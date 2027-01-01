@@ -253,6 +253,17 @@ func WhileItGoes(ctx context.Context, n Newer, shop *Shop, direct *Direct, do fu
 	return (&opened{Bench: &Bench{Direct: direct}, shop: shop}).whileItGoes(ctx, n, do)
 }
 
+// Holding makes as many short answers stand as the pass over them has to find, and counts them.
+func Holding(ctx context.Context, db *pgx.Conn, shop *Shop, answers int64) (int64, error) {
+	return (&opened{Bench: &Bench{DB: db}, shop: shop}).holding(ctx, answers)
+}
+
+// OfOneRun tells a statement that names a short answer.
+func OfOneRun(s Sent) bool { return s.ofOneRun() }
+
+// WrittenOn gives the issues on which the writes of two passes ran.
+func WrittenOn(before, after []Item) []Written { return writtenOn(before, after) }
+
 // Begun starts a load and says how long it took to get ready, or that it did not.
 func Begun(ctx context.Context, s *Station, load Load, pacing Pacing) (Hour, error) {
 	_, _, ready, err := s.begun(ctx, load, "one", "", pacing)
@@ -320,4 +331,4 @@ func NewTurn(subject string, group int, round func(runs int) (took, pages float6
 }
 
 // PutAt names the item of a turn.
-func PutAt(turn *Turn, item string) { turn.item.Item = item }
+func PutAt(turn *Turn, item string, stands ...Stand) { turn.item.Item, turn.item.Stands = item, stands }

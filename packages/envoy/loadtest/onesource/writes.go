@@ -128,6 +128,14 @@ type Alike struct {
 type Stock struct {
 	Issues, Documents Places
 	Alone             []Alike
+	Most              Stand
+}
+
+// Stand is an issue with the comments and questions that it holds.
+type Stand struct {
+	Issue     string `json:"issue"`
+	Comments  int64  `json:"comments"`
+	Questions int64  `json:"questions"`
 }
 
 const passesAlone = 10
@@ -140,7 +148,7 @@ type sized struct {
 const bySize = `select i.key, coalesce(c.rows, 0), coalesce(a.rows, 0) from issues i join projects p on p.key = i.project_key
 	left join (select issue_key, count(*) as rows from comments group by 1) c on c.issue_key = i.key
 	left join (select issue_key, count(*) as rows from asks group by 1) a on a.issue_key = i.key
-	where i.status in ('todo', 'in_progress') and p.visibility = 'public' and i.key <> all($1) and coalesce(c.rows, a.rows) is not null
+	where i.status in ('todo', 'in_progress') and p.visibility = 'public' and coalesce(c.rows, a.rows) is not null
 	order by coalesce(c.rows, 0) + coalesce(a.rows, 0) desc, i.key limit 2000`
 
 func alike(all []sized, at, many int) (Alike, []sized) {
@@ -158,27 +166,32 @@ func alike(all []sized, at, many int) (Alike, []sized) {
 	return group, slices.DeleteFunc(slices.Clone(all), func(one sized) bool { return slices.Contains(group.IDs, one.id) })
 }
 
-func forThePasses(ctx context.Context, db *pgx.Conn, taken []string) ([]Alike, error) {
-	rows, err := db.Query(ctx, bySize, taken)
+func (s *Stock) forThePasses(ctx context.Context, db *pgx.Conn, taken []string) error {
+	rows, err := db.Query(ctx, bySize)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	all, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (one sized, err error) {
 		return one, row.Scan(&one.id, &one.comments, &one.questions)
 	})
 	if err != nil || len(all) == 0 {
-		return nil, err
+		return err
+	}
+	s.Most = Stand{all[0].id, all[0].comments, all[0].questions}
+	if all = slices.DeleteFunc(all, func(one sized) bool { return slices.Contains(taken, one.id) }); len(all) == 0 {
+		return nil
 	}
 	many := min(max(len(all)/3, 1), passesAlone)
 	first, left := alike(all, 0, many)
 	first.Place = 1
-	if len(left) < 2 {
-		return []Alike{first}, nil
+	if s.Alone = []Alike{first}; len(left) < 2 {
+		return nil
 	}
 	middle := left[min(len(left), inTheLoad)/2]
 	second, _ := alike(left, slices.Index(left, middle), many)
 	second.Place = slices.Index(all, middle) + 1
-	return []Alike{first, second}, nil
+	s.Alone = append(s.Alone, second)
+	return nil
 }
 
 func (s Stock) every() []string {
@@ -199,7 +212,7 @@ const inStock = `with counted as materialized (select %[1]s as id, count(*) as r
 // next build is asked for.
 func Stocked(ctx context.Context, db *pgx.Conn, taken []string) (stock Stock, err error) {
 	taken = append([]string{""}, taken...)
-	if stock.Alone, err = forThePasses(ctx, db, taken); err != nil {
+	if err = stock.forThePasses(ctx, db, taken); err != nil {
 		return stock, Fail("the issues for the writes alone", err)
 	}
 	for _, group := range stock.Alone {
@@ -395,19 +408,20 @@ func (s *Shop) StillOpen(ctx context.Context, db *pgx.Conn) error {
 }
 
 // Level gives the issue of a group that holds the fewest rows beyond those of the group, and fills it up
-// to as many comments and questions. So each pass of the writes finds as many as the one before it.
-func (s *Shop) Level(ctx context.Context, log *Log, db *pgx.Conn, group Alike) (string, error) {
+// to as many comments and questions. So each pass of the writes finds as many as the one before it, or more
+// where the issues differ.
+func (s *Shop) Level(ctx context.Context, log *Log, db *pgx.Conn, group Alike) (Stand, error) {
 	const step = "the issue for the writes alone"
 	rows, err := db.Query(ctx, `select x.key, (select count(*) from comments c where c.issue_key = x.key), (select count(*) from asks a where a.issue_key = x.key)
 		from unnest($1::text[]) with ordinality x(key, place) order by x.place`, group.IDs)
 	if err != nil {
-		return "", Fail(step, err)
+		return Stand{}, Fail(step, err)
 	}
 	all, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (one sized, err error) {
 		return one, row.Scan(&one.id, &one.comments, &one.questions)
 	})
 	if err != nil {
-		return "", Fail(step, err)
+		return Stand{}, Fail(step, err)
 	}
 	beyond := func(one sized) int64 {
 		return max(0, one.comments-group.Comments) + max(0, one.questions-group.Questions)
@@ -416,7 +430,7 @@ func (s *Shop) Level(ctx context.Context, log *Log, db *pgx.Conn, group Alike) (
 	filler := s.As("fill")
 	for range group.Comments - one.comments {
 		if _, err := s.made(ctx, post(s.Person, onIssue(one.id, "comments"), body())); err != nil {
-			return "", Fail(step, err)
+			return Stand{}, Fail(step, err)
 		}
 	}
 	for range group.Questions - one.questions {
@@ -425,12 +439,13 @@ func (s *Shop) Level(ctx context.Context, log *Log, db *pgx.Conn, group Alike) (
 			_, err = s.Client.Do(ctx, filler.closing(id))
 		}
 		if err != nil {
-			return "", Fail(step, err)
+			return Stand{}, Fail(step, err)
 		}
 	}
-	log.Say("where a pass of the writes goes", Count("place", group.Place), ID("issue", one.id), Count("comments", group.Comments), Count("questions", group.Questions),
+	stand := Stand{one.id, max(one.comments, group.Comments), max(one.questions, group.Questions)}
+	log.Say("where a pass of the writes goes", Count("place", group.Place), ID("issue", stand.Issue), Count("comments", stand.Comments), Count("questions", stand.Questions),
 		Count("filled_up", max(0, group.Comments-one.comments)+max(0, group.Questions-one.questions)), Count("more_than_the_group", beyond(one)))
-	return one.id, nil
+	return stand, nil
 }
 
 func (s *Shop) document() string { return s.Documents[s.next()%len(s.Documents)] }

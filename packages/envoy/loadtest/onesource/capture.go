@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // Tap stands between one server and its database and keeps, in memory alone, each statement that
@@ -745,6 +746,15 @@ func (d *Direct) First(ctx context.Context, sent Sent) (value string, rows int64
 
 func (s Sent) names(id string) bool {
 	return slices.ContainsFunc(s.values, func(value []byte) bool { return isID(value, id) })
+}
+
+func (s Sent) ofOneRun() bool {
+	for i, value := range s.values {
+		if i < len(s.types) && s.types[i] == pgtype.UUIDOID || len(value) == len(uuid.Nil.String()) && uuid.Validate(string(value)) == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func isID(value []byte, id string) bool {

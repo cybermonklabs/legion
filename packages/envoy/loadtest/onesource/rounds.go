@@ -15,11 +15,13 @@ const (
 
 // Pass is one measurement of each list and each write alone. Only names the lists of a control, which has no
 // writes. Against is what an earlier pass found: an item that is clearly dearer now runs in more rounds, and
-// with Either one that is clearly cheaper too.
+// with Either one that is clearly cheaper too. Answers is how many short answers the pass that ends overdue ones
+// has to find, as many as it found with the build before.
 type Pass struct {
 	Only    []Word `json:"only,omitempty"`
 	Against []Item `json:"against,omitempty"`
 	Either  bool   `json:"either,omitempty"`
+	Answers int64  `json:"answers,omitempty"`
 }
 
 // Round is what one of the rounds over all items found for one of them. A machine that is slow for some
@@ -105,6 +107,7 @@ func (p Pass) more(ctx context.Context, turns []*Turn, items []Item, anew func(c
 		}
 		for _, turn := range again {
 			turn.into = turns[slices.IndexFunc(turns, func(one *Turn) bool { return one.group == group && one.item.Subject == turn.item.Subject })]
+			turn.into.item.Stands = slices.Concat(turn.into.item.Stands, turn.item.Stands)
 			for id, plan := range turn.plans {
 				turn.into.plans[id] = plan
 			}

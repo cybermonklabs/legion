@@ -731,17 +731,19 @@ func TestTheWaitForACloneEndsAtItsLatestHour(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	now := time.Now()
-	c.Tell = 20 * time.Millisecond
-	c.Awaited = [2]onesource.Awaited{{From: now.Add(time.Second), By: now.Add(2 * time.Second)}, {From: now, By: now}}
-	for half, want := range map[int][2]int{1: {1, 2}, 2: {0, 0}} {
+	began := time.Now()
+	c.Tell = 2 * time.Second
+	c.Awaited = [2]onesource.Awaited{{From: began.Add(2 * time.Second), By: began.Add(7 * time.Second)}, {From: began, By: began}}
+	for half, want := range map[int][2]int{1: {1, 3}, 2: {1, 0}} {
+		now := began.Add(-time.Second)
+		c.Clock = func() time.Time { now = now.Add(time.Second); return now }
 		c.out.Reset()
 		if _, err := c.Clone(ctx, half, ""); !errors.Is(err, onesource.ErrGone) || !strings.Contains(err.Error(), "before its latest hour") {
 			t.Errorf("half %d ends its wait with %v", half, err)
 		}
 		early, late := strings.Count(c.out.String(), `"after_its_hour":false`), strings.Count(c.out.String(), `"after_its_hour":true`)
-		if early != want[0] || late < want[1] {
-			t.Errorf("half %d says %d times before its hour and %d times after it that it waits; want %d and at least %d", half, early, late, want[0], want[1])
+		if early != want[0] || late != want[1] {
+			t.Errorf("half %d says %d times before its hour and %d times after it that it waits; want %d and %d", half, early, late, want[0], want[1])
 		}
 	}
 }

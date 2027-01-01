@@ -3,6 +3,7 @@ package onesource_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/loadtest/onesource"
 )
@@ -191,16 +193,23 @@ func TestALoadThatIsNotReadyInTimeNamesTheStatementThatRanLongest(t *testing.T) 
 	t.Parallel()
 	ctx := t.Context()
 	conn := connected(t)
-	mustExec(t, conn, `create table slow_list (id int); insert into slow_list values (1)`)
-	busy, err := pgx.ConnectConfig(ctx, conn.Config())
-	if err != nil {
-		t.Fatal(err)
+	mustExec(t, conn, `create table slow_list (id int); insert into slow_list values (1); create table later_list (id int); insert into later_list values (1)`)
+	over := make(chan error, 2)
+	for _, table := range []string{"slow_list", "later_list"} {
+		busy, err := pgx.ConnectConfig(ctx, conn.Config())
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			_, err := busy.Exec(ctx, `select pg_sleep(300) from `+table)
+			over <- err
+		}()
+		for runs := false; !runs; {
+			if err := conn.QueryRow(ctx, `select exists (select from pg_stat_activity where datname = current_database() and query = 'select pg_sleep(300) from ' || $1 and state = 'active')`, table).Scan(&runs); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	over := make(chan error, 1)
-	go func() {
-		_, err := busy.Exec(ctx, `select pg_sleep(300) from slow_list`)
-		over <- err
-	}()
 	started := func(script string, within time.Duration, ctx context.Context) (onesource.Hour, error, string) {
 		var log, unread bytes.Buffer
 		load, _ := commands(t, &unread, `cd "$HOME"; `+script)
@@ -208,15 +217,6 @@ func TestALoadThatIsNotReadyInTimeNamesTheStatementThatRanLongest(t *testing.T) 
 		station := &onesource.Station{Database: conn.Config(), Log: onesource.NewLog(&log, time.Now), Now: time.Now}
 		ready, err := onesource.Begun(ctx, station, load, onesource.Pacing{Warm: time.Minute, Hour: time.Hour})
 		return ready, err, log.String()
-	}
-	for {
-		var runs bool
-		if err := conn.QueryRow(ctx, `select exists (select from pg_stat_activity where datname = current_database() and query like 'select pg_sleep(300)%' and state = 'active')`).Scan(&runs); err != nil {
-			t.Fatal(err)
-		}
-		if runs {
-			break
-		}
 	}
 	ready, err, said := started("exec sleep 60", 3*time.Second, ctx)
 	if err == nil || !ready.Late || !strings.Contains(said, `"tables":"slow_list"`) || !strings.Contains(said, "ran longest") || strings.Contains(said, "pg_sleep") {
@@ -239,11 +239,14 @@ func TestALoadThatIsNotReadyInTimeNamesTheStatementThatRanLongest(t *testing.T) 
 	if ended, err := onesource.Freed(ctx, conn, time.Hour); err != nil || ended != 0 {
 		t.Errorf("%d statements of over an hour were ended, %v; want none", ended, err)
 	}
-	if ended, err := onesource.Freed(ctx, conn, 0); err != nil || ended != 1 {
-		t.Errorf("%d statements were ended, %v; want the one that still ran", ended, err)
+	if ended, err := onesource.Freed(ctx, conn, 0); err != nil || ended != 2 {
+		t.Errorf("%d statements were ended, %v; want the two that still ran", ended, err)
 	}
-	if err := <-over; err == nil {
-		t.Error("the statement came to its own end")
+	for range 2 {
+		var closed *pgconn.PgError
+		if err := <-over; !errors.As(err, &closed) || closed.Code != "57P01" {
+			t.Errorf("a statement that counts as ended came to its end with %v; want the code 57P01", err)
+		}
 	}
 }
 

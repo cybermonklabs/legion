@@ -114,7 +114,11 @@ func (s *Station) learn(ctx context.Context, build Build) (_ *known, err error) 
 		taken.Route = routeOf(left[0])
 		k.takes[string(write.Name)] = taken
 	}
-	newer, passes, err := s.innerSent(ctx, build, o)
+	newer, err := s.newerSent(ctx, o)
+	if err != nil {
+		return nil, err
+	}
+	passes, err := s.passesSent(ctx, build, o)
 	if err != nil {
 		return nil, err
 	}

@@ -67,6 +67,7 @@ type world struct {
 	beside                                      bool
 	half                                        int
 	picks                                       *onesource.Picks
+	most                                        onesource.Stand
 	exit                                        int
 	lacks                                       map[onesource.Build]bool
 	late                                        map[string]int
@@ -171,7 +172,7 @@ func (w *world) Use(picks *onesource.Picks) { w.picks = picks }
 
 func (w *world) Picks() *onesource.Picks {
 	if w.picks == nil {
-		w.picks = &onesource.Picks{Salt: fmt.Sprintf("the choice on clone %d", w.half)}
+		w.picks = &onesource.Picks{Salt: fmt.Sprintf("the choice on clone %d", w.half), Stock: onesource.Stock{Most: w.most}}
 	}
 	return w.picks
 }
@@ -1230,8 +1231,20 @@ func TestPartThreeIsNoPassWhereAnItemIsLeftOutOrNoneIsThere(t *testing.T) {
 func TestPartThreeIsHeldAgainstTheHeadRightBeforeTheRollout(t *testing.T) {
 	t.Parallel()
 	w := newWorld()
-	w.more = []onesource.Item{{Subject: "a write", Item: "open issue #1", Write: true, Runs: 30, Pages: 1, Median: 1, Plans: map[string]onesource.Plan{"1": {}}, Rounds: make([]onesource.Round, 3)}}
-	w.passes(t, usual())
+	w.more = []onesource.Item{
+		{Subject: "a write", Item: "open issue #1", Write: true, Runs: 30, Pages: 1, Median: 1, Plans: map[string]onesource.Plan{"1": {}}, Rounds: make([]onesource.Round, 3), Stands: []onesource.Stand{{Issue: "ONE-7", Comments: 41, Questions: 5}}},
+		{Subject: pass, Item: "all", Runs: 30, Rows: 71, Pages: 1, Median: 1},
+	}
+	w.most = onesource.Stand{Issue: "ONE-1", Comments: 90, Questions: 9}
+	out := w.passes(t, usual())
+	for _, want := range []string{
+		`"item":"open issue #1","side":"before","issue":"ONE-7","comments":41,"questions":5`, `"item":"open issue #1","side":"after","issue":"ONE-7","comments":41,"questions":5`,
+		`"issue":"ONE-1","comments":90,"questions":9`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the log lacks %s", want)
+		}
+	}
 	if len(w.held) != 6 {
 		t.Fatalf("%d passes ran; want one of the original, of the build before and of the control, two of the head and one of the deletion", len(w.held))
 	}
@@ -1239,6 +1252,9 @@ func TestPartThreeIsHeldAgainstTheHeadRightBeforeTheRollout(t *testing.T) {
 		held, either := i == 3 || i == 4, i == 3
 		if (len(pass.Against) > 0) != held || pass.Either != either || (len(pass.Only) > 0) != (i == 5) {
 			t.Errorf("pass %d is held against %d items, either way %v, for %q", i+1, len(pass.Against), pass.Either, pass.Only)
+		}
+		if want := map[int]int64{4: 71}[i]; pass.Answers != want {
+			t.Errorf("pass %d has to find %d short answers; want %d", i+1, pass.Answers, want)
 		}
 		for _, item := range pass.Against {
 			if item.Plans != nil || item.Rounds != nil || item.Runs != 30 {

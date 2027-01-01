@@ -26,6 +26,8 @@ type Result struct {
 	Changed         []ItemOf        `json:"changed_beside_a_migration,omitempty"`
 	Uncompared      []string        `json:"without_a_compared_item,omitempty"`
 	Without         map[string]Word `json:"without_a_comparison,omitempty"`
+	Written         []Written       `json:"issues_of_the_writes,omitempty"`
+	LargestIssue    *Stand          `json:"largest_issue,omitempty"`
 	GoneIndexes     []string        `json:"gone_indexes,omitempty"`
 	GoneInPlans     []string        `json:"gone_in_plans,omitempty"`
 
@@ -50,6 +52,36 @@ type Result struct {
 	Old  map[string][]string        `json:"hours_with_old_work,omitempty"`
 
 	Answers map[Build]Fetched `json:"answers_of_sessions,omitempty"`
+}
+
+// Written is where the two builds of part 3 wrote for one place, as each issue was before the first write there.
+type Written struct {
+	Place  string  `json:"place"`
+	Before []Stand `json:"before"`
+	After  []Stand `json:"after"`
+}
+
+func writtenOn(before, after []Item) (all []Written) {
+	for _, was := range before {
+		if len(was.Stands) == 0 || slices.ContainsFunc(all, func(one Written) bool { return one.Place == was.Item }) {
+			continue
+		}
+		one := Written{Place: was.Item}
+		for _, side := range []struct {
+			items []Item
+			to    *[]Stand
+		}{{before, &one.Before}, {after, &one.After}} {
+			for _, item := range side.items {
+				for _, stand := range item.Stands {
+					if item.Item == one.Place && !slices.Contains(*side.to, stand) {
+						*side.to = append(*side.to, stand)
+					}
+				}
+			}
+		}
+		all = append(all, one)
+	}
+	return all
 }
 
 // Fetched is how many of their answers the sessions get from a build, and how many sessions get fewer
@@ -351,6 +383,9 @@ func (r *run) judgeThree(h *Half) {
 	alone := result.uncompared(before, result.LeftOut)
 	result.Uncompared = slices.Compact(slices.Sorted(slices.Values(append(result.Uncompared, alone...))))
 	result.PartThree = partMeasured
+	if result.Written = writtenOn(before, after); h.Picks != nil {
+		result.LargestIssue = &h.Picks.Stock.Most
+	}
 	runs := result.Runs
 	result.holds(before, after)
 	result.Runs = min(runs, result.Runs)
@@ -369,13 +404,19 @@ func (r *run) judgeThree(h *Half) {
 	for _, left := range result.LeftOut {
 		r.sayLoss("part 3 leaves an item out", left)
 	}
-	for _, was := range before {
-		for _, is := range after {
-			if was.Background && was.Subject == is.Subject {
-				r.log.Say("part 3 does not judge a background pass", Name("subject", Word(was.Subject)), Count("pages_before", was.Pages), Count("pages_after", is.Pages),
-					Count("live_before", was.Live), Count("live_after", is.Live))
+	for _, place := range result.Written {
+		for _, side := range []struct {
+			name   Word
+			stands []Stand
+		}{{"before", place.Before}, {"after", place.After}} {
+			for _, stand := range side.stands {
+				r.log.Say("an issue on which the writes of part 3 ran, before the first of them", Placed("item", place.Place), Name("side", side.name), ID("issue", stand.Issue),
+					Count("comments", stand.Comments), Count("questions", stand.Questions))
 			}
 		}
+	}
+	if largest := result.LargestIssue; largest != nil {
+		r.log.Say("the largest issue that is open and that everybody sees", ID("issue", largest.Issue), Count("comments", largest.Comments), Count("questions", largest.Questions))
 	}
 	for _, index := range result.GoneIndexes {
 		r.log.Say("the deletion removes an index", Name("index", Word(index)), Yes("in_a_plan_of_part_two", slices.Contains(result.GoneInPlans, index)))

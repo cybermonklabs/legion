@@ -93,6 +93,7 @@ type There struct {
 	Family       func(method, path string) Route
 	LookEvery    time.Duration
 	Tell         time.Duration
+	Clock        func() time.Time
 	Awaited      [2]Awaited
 	Issue, UID   string
 
@@ -252,7 +253,10 @@ func (t *There) put(ctx context.Context, name string, content map[string][]byte)
 // half where that of the second clone is there already, and where its latest hour has passed.
 func (t *There) Clone(ctx context.Context, half int, seen string) (Cloned, error) {
 	secret := t.Secrets[half-1]
-	awaits := t.Awaited[half-1]
+	awaits, clock := t.Awaited[half-1], t.Clock
+	if clock == nil {
+		clock = time.Now
+	}
 	for told := (time.Time{}); ; {
 		found, err := t.read(ctx, secret)
 		if err == nil {
@@ -274,7 +278,7 @@ func (t *There) Clone(ctx context.Context, half int, seen string) (Cloned, error
 				return Cloned{}, Fail("the Secret "+Word(t.Secrets[1]), err)
 			}
 		}
-		now := time.Now()
+		now := clock()
 		if !awaits.By.IsZero() && now.After(awaits.By) {
 			return Cloned{}, errLate
 		}

@@ -779,7 +779,11 @@ func (r *run) alone(ctx context.Context, n int, h *Half, letter Word, build Buil
 		if err := r.serving(ctx, h); err != nil {
 			return err
 		}
-		items, err := r.rig.Alone(ctx, build, Pass{Against: numbersOf(h.Items[against]), Either: name == "alone "+again})
+		pass := Pass{Against: numbersOf(h.Items[against]), Either: name == "alone "+again}
+		if build == Deletes {
+			pass.Answers = answersIn(h.Items[against])
+		}
+		items, err := r.rig.Alone(ctx, build, pass)
 		if err != nil {
 			return Fail("each list and each write alone", err)
 		}
@@ -809,6 +813,15 @@ func (r *run) alone(ctx context.Context, n int, h *Half, letter Word, build Buil
 		}
 		return nil
 	})
+}
+
+func answersIn(items []Item) int64 {
+	for _, item := range items {
+		if item.Subject == string(overduePass) {
+			return item.Rows
+		}
+	}
+	return 0
 }
 
 func numbersOf(items []Item) []Item {

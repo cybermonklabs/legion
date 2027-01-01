@@ -3,6 +3,7 @@ package onesource_test
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -95,7 +96,7 @@ func TestMoreRoundsOfAWriteRunItsWholeGroupOnAnotherIssue(t *testing.T) {
 	}
 	turns := slices.Concat(group("first", 0, 40), group("second", 1, 25))
 	for i, turn := range turns {
-		onesource.PutAt(turn, fmt.Sprintf("open issue #%d", i/2+1))
+		onesource.PutAt(turn, fmt.Sprintf("open issue #%d", i/2+1), onesource.Stand{Issue: fmt.Sprintf("ONE-%d", i/2+1), Comments: 7})
 	}
 	before := []onesource.Item{
 		{Subject: "comment", Item: "open issue #1", Runs: 3, Pages: 1, Median: 20}, {Subject: "ask", Item: "open issue #1", Runs: 3, Pages: 1, Median: 20},
@@ -104,10 +105,22 @@ func TestMoreRoundsOfAWriteRunItsWholeGroupOnAnotherIssue(t *testing.T) {
 	var groups []int
 	items, err := bench.Measure(context.Background(), turns, onesource.Pass{Against: before}, func(_ context.Context, of int) ([]*onesource.Turn, error) {
 		groups = append(groups, of)
-		return group("another", of, 21), nil
+		more := group("another", of, 21)
+		for _, turn := range more {
+			onesource.PutAt(turn, "open issue #1", onesource.Stand{Issue: "ONE-3", Comments: 7})
+		}
+		return more, nil
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	stands := onesource.WrittenOn(items, items[2:])
+	want := []onesource.Written{
+		{Place: "open issue #1", Before: []onesource.Stand{{Issue: "ONE-1", Comments: 7}, {Issue: "ONE-3", Comments: 7}}},
+		{Place: "open issue #2", Before: []onesource.Stand{{Issue: "ONE-2", Comments: 7}}, After: []onesource.Stand{{Issue: "ONE-2", Comments: 7}}},
+	}
+	if !reflect.DeepEqual(stands, want) {
+		t.Errorf("the writes ran on %+v; want %+v", stands, want)
 	}
 	once := []string{"first comment", "first ask", "second comment", "second ask"}
 	if want := slices.Concat(once, once, once, slices.Repeat([]string{"another comment", "another ask"}, 3)); !slices.Equal(order, want) || !slices.Equal(groups, []int{0}) {

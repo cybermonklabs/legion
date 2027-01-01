@@ -382,13 +382,13 @@ type Met struct {
 
 // Item is one list or write alone, for one of its items. None says why nobody can compare the list, which
 // then has no other item and no measurement. More is how many of its runs belong to the rounds that it got
-// because an earlier pass named it.
+// because an earlier pass named it. Stands are the issues on which a write ran, as they were before its first run.
 type Item struct {
 	Subject string          `json:"subject"`
 	Item    string          `json:"item"`
 	Largest bool            `json:"largest,omitempty"`
 	Write   bool            `json:"write,omitempty"`
-	At      string          `json:"at,omitempty"`
+	Stands  []Stand         `json:"stands,omitempty"`
 	Smaller *Met            `json:"smaller,omitempty"`
 	Runs    int             `json:"runs"`
 	Rows    int64           `json:"rows"`
@@ -402,9 +402,6 @@ type Item struct {
 	None    Word            `json:"none,omitempty"`
 	Rounds  []Round         `json:"rounds,omitempty"`
 	More    int             `json:"more_runs,omitempty"`
-
-	Background bool  `json:"background,omitempty"`
-	Live       int64 `json:"live,omitempty"`
 }
 
 func (i Item) each() map[string]Sends {
@@ -510,8 +507,7 @@ const (
 // Compare gives each item that reads over a tenth and over ten pages more with the later build, or
 // whose median is over a tenth and over 5 ms longer. An item for which the two builds return another
 // number of rows is no comparison: it is left out, for somebody to say why. A statement that counts for a
-// write in one of the two counts in both. A background pass is neither a list nor a write, and it reads each
-// short answer of the last hour, so it is not compared.
+// write in one of the two counts in both.
 func Compare(before, after []Item) (found Comparison) {
 	type key struct{ subject, item string }
 	later := map[key]Item{}
@@ -537,9 +533,6 @@ func Compare(before, after []Item) (found Comparison) {
 			Most: grown(b, a, pages), RoundsBefore: b.Rounds, RoundsAfter: a.Rounds,
 		}
 		if a.Runs > 0 && b.Runs > 0 {
-			if a.Background {
-				continue
-			}
 			switch {
 			case a.Rows != b.Rows:
 				loss.Why = otherRows

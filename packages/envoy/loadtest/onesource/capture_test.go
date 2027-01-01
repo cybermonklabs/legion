@@ -268,7 +268,8 @@ func TestASettingOfOnePipelineHoldsForThatPipelineAlone(t *testing.T) {
 	sent := tap.During(func() {
 		batch := &pgx.Batch{}
 		batch.Queue(`select set_config('test.before', current_setting('statement_timeout'), true)`)
-		batch.Queue(`select set_config('test.viewer', $1, true), set_config('statement_timeout', '1', true)`, "viewer-3")
+		batch.Queue(`select set_config('test.viewer', $1, true), set_config('statement_timeout', '1min', true)`, "viewer-3")
+		batch.Queue(`select id from watched where current_setting('statement_timeout') = '0'`)
 		batch.Queue(`select set_config('statement_timeout', current_setting('test.before'), true)`)
 		batch.Queue(read)
 		if err := server.SendBatch(ctx, batch).Close(); err != nil {
@@ -280,8 +281,8 @@ func TestASettingOfOnePipelineHoldsForThatPipelineAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plans) != 2 || plans[0].Plan.Rows != 100 || plans[1].Plan.Rows != 0 {
-		t.Errorf("the replay gives %+v; want the viewer's 100 rows in its pipeline, and none after it", plans)
+	if len(plans) != 3 || plans[0].Plan.Rows != 1000 || plans[1].Plan.Rows != 100 || plans[2].Plan.Rows != 0 {
+		t.Errorf("the replay gives %+v; want 1000 rows where the server's limit is off, the viewer's 100 rows in its pipeline, and none after it", plans)
 	}
 }
 

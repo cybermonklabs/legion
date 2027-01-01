@@ -241,6 +241,9 @@ func TestThePassesOfTheWritesGetIssuesOfOneSize(t *testing.T) {
 		}
 		return ids
 	}
+	if want := (onesource.Stand{Issue: "ONE-1", Comments: 200, Questions: 20}); stock.Most != want {
+		t.Errorf("the largest issue is %+v; want %+v, which a list reads", stock.Most, want)
+	}
 	first, second := stock.Alone[0], stock.Alone[1]
 	if len(first.IDs) != 10 || !sameOf(first.IDs[:5], like(1)) || first.Place != 1 || first.Comments != 200 || first.Questions != 20 {
 		t.Errorf("for the largest issue the passes get %+v; want its five other copies first", first)
@@ -265,6 +268,7 @@ func TestEachPassOfTheWritesFindsAsManyRowsAsTheOneBefore(t *testing.T) {
 	b := &board{stored: conn}
 	shop := shopOn(t, b)
 	group := onesource.Alike{Place: 1, IDs: []string{"ONE-1", "ONE-2", "ONE-4"}, Comments: 5, Questions: 3}
+	var last int64
 	for _, pass := range []struct{ issue, leaves, says string }{
 		{"ONE-1", `insert into public.asks (issue_key) select 'ONE-1' from generate_series(1, 4)`, `"filled_up":0,"more_than_the_group":0`},
 		{"ONE-2", `insert into public.comments (issue_key) values ('ONE-2')`, `"filled_up":0,"more_than_the_group":0`},
@@ -272,21 +276,43 @@ func TestEachPassOfTheWritesFindsAsManyRowsAsTheOneBefore(t *testing.T) {
 		{"ONE-2", `select 1`, `"filled_up":0,"more_than_the_group":1`},
 	} {
 		var log bytes.Buffer
-		issue, err := shop.Level(t.Context(), onesource.NewLog(&log, time.Now), conn, group)
-		if err != nil || issue != pass.issue || !strings.Contains(log.String(), pass.says) {
-			t.Errorf("a pass goes to %q, %v, and says %q; want %s with %s", issue, err, log.String(), pass.issue, pass.says)
+		stand, err := shop.Level(t.Context(), onesource.NewLog(&log, time.Now), conn, group)
+		if err != nil || stand.Issue != pass.issue || !strings.Contains(log.String(), pass.says) {
+			t.Errorf("a pass goes to %q, %v, and says %q; want %s with %s", stand.Issue, err, log.String(), pass.issue, pass.says)
 		}
 		var comments, questions int64
 		if err := conn.QueryRow(t.Context(), `select (select count(*) from public.comments where issue_key = $1), (select count(*) from public.asks where issue_key = $1)`, pass.issue).Scan(&comments, &questions); err != nil {
 			t.Fatal(err)
 		}
-		if comments < group.Comments || questions < group.Questions {
-			t.Errorf("the pass on %s finds %d comments and %d questions; want 5 and 3 at least", pass.issue, comments, questions)
+		if comments < group.Comments || questions < group.Questions || comments != stand.Comments || questions != stand.Questions {
+			t.Errorf("the pass on %s finds %d comments and %d questions, and names %+v; want the same, 5 and 3 at least", pass.issue, comments, questions, stand)
 		}
+		if comments+questions < last {
+			t.Errorf("the pass on %s finds %d comments and questions; want no fewer than the %d of the pass before", pass.issue, comments+questions, last)
+		}
+		last = comments + questions
 		mustExec(t, conn, pass.leaves)
 	}
 	if len(b.open) != 0 || len(b.comments) != 3 {
 		t.Errorf("%d questions are open and %d comments stand; want each question closed that filled an issue up, and its 3 comments", len(b.open), len(b.comments))
+	}
+}
+
+func TestThePassOverShortAnswersFindsAsManyWithTwoBuilds(t *testing.T) {
+	t.Parallel()
+	conn := connected(t)
+	mustExec(t, conn, `create temp table graph_nodes (kind text, state text, attributes jsonb);
+		insert into graph_nodes select 'interaction', case n when 1 then 'gone' else 'ended' end, '{"source": "going_requests"}' from generate_series(1, 6) n;
+		insert into graph_nodes values ('interaction', 'ended', '{"source": "going_runs"}')`)
+	b := &board{}
+	shop := shopOn(t, b)
+	b.going = func(string) {
+		mustExec(t, conn, `insert into graph_nodes values ('interaction', 'asked', '{"source": "going_requests"}')`)
+	}
+	for _, c := range []struct{ asked, want int64 }{{0, 35}, {35, 35}, {40, 40}, {20, 40}} {
+		if stand, err := onesource.Holding(t.Context(), conn, shop, c.asked); err != nil || stand != c.want {
+			t.Errorf("asked for %d, %d short answers stand, %v; want %d", c.asked, stand, err, c.want)
+		}
 	}
 }
 
@@ -391,6 +417,9 @@ func TestANewerShortAnswerIsAskedForWhileTheAnswerGoesOn(t *testing.T) {
 		newer, err := onesource.NewerIn(sent, first, 2)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if onesource.OfOneRun(sent[0]) || !onesource.OfOneRun(sent[1]) {
+			t.Error("the statement with a run's id is no statement of one run, or the one without it is")
 		}
 		two := tap.During(func() {
 			for range 2 {

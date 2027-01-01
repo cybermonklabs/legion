@@ -1018,8 +1018,12 @@ For a write, its whole group runs again, on another issue of the same size.
 The head before the deletion has two passes, and an item that differs clearly between them gets its three more rounds before the `rollout`, since nobody can measure that head later.
 The result names what still differs between the two, which decides nothing.
 
-The pass of the server that ends overdue short answers reads each one of the last hour, so it reads more after each pass of the writes.
-It is neither a list nor a write: part 3 names its pages and does not judge them.
+The pass of the server that ends overdue short answers reads each one of the last hour.
+So the head before the deletion runs it after its writes, and the head that deletes runs it before its own, with as many short answers.
+Its `rows` are those answers, and part 3 judges it like a list.
+
+The result names how many comments and questions each issue of these writes held before the first of them, and how many the largest issue holds.
+Where two issues of one size still differ, the later build gets the larger one.
 
 Before anybody measures or reads, each build gives each old question, comment and message the index of its blocks.
 The program waits for that, and stops once the rows that wait have not fallen for ten minutes, or after four hours.
