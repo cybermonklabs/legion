@@ -466,13 +466,26 @@ func requireBlockedByAlone(t *testing.T, database *store.Store, what string, pid
 
 func TestAnAdmissionOfTheBuildBeforeAndADeliveryWriteCommitTogether(t *testing.T) {
 	t.Parallel()
+	fixtureStarted := time.Now()
+	fixturePhase := func(t *testing.T, name string) {
+		t.Logf("TWOBUILD_RED_PHASE %q %s", name, time.Since(fixtureStarted))
+	}
+	t.Cleanup(func() { fixturePhase(t, "cleanup complete") })
+	fixturePhase(t, "database begin")
 	builds := newTwoBuilds(t)
+	fixturePhase(t, "database end")
+	fixturePhase(t, "reserve two process slots begin")
 	dispatchSlots.reserve(t, 2)
+	fixturePhase(t, "reserve two process slots end")
 	apitest.EnablePlannedBlockerDelivery(t, builds.database)
 	requireNoDeadlock := countGraphDeadlocks(t, builds)
 	daemons := newProjectDaemons(t)
+	fixturePhase(t, "boot previous begin")
 	previous := builds.startNamed(t, true, previousApplication, daemons.env(t))
+	fixturePhase(t, "boot previous end")
+	fixturePhase(t, "boot current begin")
 	current := builds.startNamed(t, false, currentApplication, daemons.env(t))
+	fixturePhase(t, "boot current end")
 	installWritePauses(t, builds.database)
 	apitest.SeedExec(t, builds.database, "the protected base of "+apitest.ProtectedDeliveryRepo, `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
@@ -483,13 +496,16 @@ func TestAnAdmissionOfTheBuildBeforeAndADeliveryWriteCommitTogether(t *testing.T
 
 	config := builds.database.Pool.Config().Copy()
 	config.ConnConfig.RuntimeParams["application_name"] = headWriterApplication
+	fixturePhase(t, "open head writer begin")
 	writer, writerPID := apitest.OneConnectionStoreOn(t, config)
+	fixturePhase(t, "open head writer end")
 
 	for i, order := range []struct {
 		name           string
 		admissionFirst bool
 	}{{"the admission commits first", true}, {"the delivery write commits first", false}} {
 		t.Run(order.name, func(t *testing.T) {
+			fixturePhase(t, "start commit order")
 			planted := &graphFixture{t: t, process: current}
 			project := planted.project()
 			blocker, waiter := planted.issue(project, "Delivered and open", ""), planted.issue(project, "Waits for the delivery", "")
@@ -516,18 +532,24 @@ func TestAnAdmissionOfTheBuildBeforeAndADeliveryWriteCommitTogether(t *testing.T
 			admission := crossBuildWrite{previous, http.MethodPatch, path,
 				jsonBody(t, map[string]any{"expected_sequence": sequence, "check_admission": true, "status": "in_progress"})}.
 				sendAs(daemons.signs(t, project, http.MethodPatch, path))
+			fixturePhase(t, "wait for admission behind its lock begin")
 			admissionPID, _ := queuedBackend(t, builds.database, admissionPause, previousWriters, eventInsertStatement)
+			fixturePhase(t, "wait for admission behind its lock end")
 
 			headPause := pauseWritesOf(t, builds.database, headWriterApplication)
 			headStored := make(chan error, 1)
 			go func() {
 				headStored <- delivery.UpsertPullRequestHead(context.Background(), writer.Pool, nil, headIntoTheProtectedBase(blocker, open, "open"))
 			}()
+			fixturePhase(t, "wait for delivery behind its lock begin")
 			queuedBackend(t, builds.database, headPause, []string{headWriterApplication}, commitStatement)
+			fixturePhase(t, "wait for delivery behind its lock end")
 			requireBlockedByAlone(t, builds.database, "the admission", admissionPID, admissionPause)
 			requireBlockedByAlone(t, builds.database, "the delivery write", writerPID, headPause)
 
 			admits := func() {
+				fixturePhase(t, "complete admission begin")
+				defer fixturePhase(t, "complete admission end")
 				endPause(t, admissionPause)
 				answer := awaitAnswer(t, admission, "the "+builds.previousName()+"'s admission")
 				var admitted struct {
@@ -541,6 +563,8 @@ func TestAnAdmissionOfTheBuildBeforeAndADeliveryWriteCommitTogether(t *testing.T
 				}
 			}
 			stores := func() {
+				fixturePhase(t, "complete delivery write begin")
+				defer fixturePhase(t, "complete delivery write end")
 				endPause(t, headPause)
 				if err := testwait.Receive(t, "this build's delivery write", headStored); err != nil {
 					t.Errorf("this build's delivery write: %v", err)
@@ -553,8 +577,12 @@ func TestAnAdmissionOfTheBuildBeforeAndADeliveryWriteCommitTogether(t *testing.T
 				stores()
 				admits()
 			}
+			fixturePhase(t, "check blocker after both commits begin")
 			requireUnmetBlockers(t, builds.database, "after the second pull request", waiter, blocker)
+			fixturePhase(t, "check blocker after both commits end")
 		})
 	}
+	fixturePhase(t, "check deadlock counter begin")
 	requireNoDeadlock()
+	fixturePhase(t, "check deadlock counter end")
 }
