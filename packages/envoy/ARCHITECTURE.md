@@ -1535,6 +1535,8 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - The list of what a person wrote and received (`GET /api/v1/people/{login}/nodes`, `GET /api/v2/nodes?person=`) steps from one session of the person to the next and reads the newest `alias_of` tie of each: each write that a session proves states its tie again, so a session holds dozens of equal ties.
   It takes no session from `session_owners`: a token that may only record results writes no row there, and its session's tie counts for the list all the same.
+  For a reader from whom something is hidden, only a delivery to a session that they see puts a node on the list, in its rows, its total and the relations of a row: otherwise the list would say that the person has an agent that the reader may not see.
+  Such a reader sees no session that has neither an owner nor a project on record, so its tie does not count for them.
   The sessions, the deliveries to them and what the person wrote come from `graph_tuples_person_nodes_in` alone, because the longest list has more than 200,000 of them and a visit to the table for each takes longer from disk than a statement may run.
   A column that this read needs and the index lacks brings those visits back.
   While the index is missing, a step can read every tie of the person: a person with a few hundred sessions waits a little longer, and the longest list runs past the limit of a statement.
