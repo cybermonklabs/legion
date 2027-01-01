@@ -308,9 +308,18 @@ func TestIssueTimelineKeepsFirstReviewUnknownForLegacyReviewer(t *testing.T) {
 	check("after another reviewer and the legacy reviewer both submit")
 }
 
+func recordTimelineOpened(t *testing.T, tour *testserver.RouteTour, repos []string, number int) {
+	t.Helper()
+	payload := fmt.Sprintf(`{"kind":"pr","action":"opened","repo":"%s","number":"%d","head_sha":"%040d","state":"open","draft":"false"}`,
+		timelineReviewHeadRepo, number, number)
+	if wrote, err := delivery.RecordWindowEnvelope(t.Context(), tour.Database.Pool, repos, payload); err != nil || !wrote {
+		t.Fatalf("record pull request #%d's opening in the merge window: wrote %t, %v", number, wrote, err)
+	}
+}
+
 func TestIssueTimelineAwaitsFirstReviewOnlyForOpenPullsInConfiguredRepos(t *testing.T) {
 	t.Parallel()
-	tour, issue, _ := timelineReviewTour(t)
+	tour, issue, repos := timelineReviewTour(t)
 	const untracked = "example/untracked-reviews"
 	apitest.SeedExec(t, tour.Database, "a repository whose window was read before it left the config", `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
@@ -318,13 +327,17 @@ func TestIssueTimelineAwaitsFirstReviewOnlyForOpenPullsInConfiguredRepos(t *test
 	for _, test := range []struct {
 		name, repo, state string
 		number            int
-		awaits            bool
+		opened, awaits    bool
 	}{
-		{"tracked open", timelineReviewHeadRepo, "open", 43, true},
-		{"tracked closed", timelineReviewHeadRepo, "closed", 44, false},
-		{"untracked open", untracked, "open", 45, false},
+		{"tracked open", timelineReviewHeadRepo, "open", 43, true, true},
+		{"tracked open that the merge window holds no record of", timelineReviewHeadRepo, "open", 54, false, false},
+		{"tracked closed", timelineReviewHeadRepo, "closed", 44, false, false},
+		{"untracked open", untracked, "open", 45, false, false},
 	} {
 		apitest.WritePullRequestHeads(t, tour.Database, apitest.PullRequestHead{Repo: test.repo, Number: test.number, State: test.state, Issue: issue})
+		if test.opened {
+			recordTimelineOpened(t, tour, repos, test.number)
+		}
 		t.Run(test.name, func(t *testing.T) {
 			output := timelineReviewOutputs(t, tour, issue)[test.number]
 			if output.State != test.state || string(output.FirstReviewAt) != "null" || output.AwaitsReview == nil || *output.AwaitsReview != test.awaits {
@@ -395,6 +408,7 @@ func TestIssueTimelineStillAwaitsFirstReviewAfterCommentOnlyReview(t *testing.T)
 	tour, issue, repos := timelineReviewTour(t)
 	const pull = 49
 	apitest.WritePullRequestHeads(t, tour.Database, apitest.PullRequestHead{Repo: timelineReviewHeadRepo, Number: pull, State: "open", Issue: issue})
+	recordTimelineOpened(t, tour, repos, pull)
 	at := apitest.DatabaseClock(t, tour.Database).Add(-time.Minute)
 	payload := fmt.Sprintf(`{"kind":"review","action":"submitted","repo":"%s","number":"%d","state":"commented","author":"alice","review_id":"4901","submitted_at":"%s","head_sha":"%040d","commit_id":"%040d"}`,
 		timelineReviewHeadRepo, pull, at.Format(time.RFC3339Nano), pull, pull)

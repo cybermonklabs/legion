@@ -108,15 +108,24 @@ func TestTheListMarksAReviewOfAPullItPassesOver(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectReviewSeen(t, r, "a direct read that shows no review", false, "")
+	unknown := windowTestPull(8, "main")
+	unknown["reviewDecision"] = "CHANGES_REQUESTED"
+	fake.mu.Lock()
+	fake.pulls = append(fake.pulls, unknown)
+	fake.mu.Unlock()
 	setPull7(fake, pull, "head-7c", "CHANGES_REQUESTED")
 	if _, err := r.readOpen(t.Context(), repo, &windowPassCost{}, &windowRepairBatch{}); err != nil {
 		t.Fatal(err)
 	}
 	var head string
 	if err := r.pool.QueryRow(t.Context(), `select head_sha from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&head); err != nil || head != "head-7" {
-		t.Fatalf("the list wrote #7's head %q, %v; want it passed over at head-7", head, err)
+		t.Errorf("the list wrote #7's head %q, %v; want it passed over at head-7", head, err)
 	}
 	expectReviewSeen(t, r, "the list passes over a pull request with changes requested", true, "")
+	var rows int
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from pull_request_window_facts where number = 8`).Scan(&rows); err != nil || rows != 0 {
+		t.Errorf("the list left %d facts rows of #8, which it passed over with no record, %v; want none", rows, err)
+	}
 }
 
 func TestTheReadinessReadMarksASingleOpinionUnderAReviewRequiredDecision(t *testing.T) {

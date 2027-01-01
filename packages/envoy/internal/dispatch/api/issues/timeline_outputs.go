@@ -52,8 +52,8 @@ type timelinePullRequest struct {
 	State             string     `json:"state" enum:"open,closed,merged"`
 	Draft             bool       `json:"draft"`
 	OpenedAt          *time.Time `json:"opened_at"`
-	FirstReviewAt     *time.Time `json:"first_review_at"`
-	AwaitsFirstReview bool       `json:"awaits_first_review" description:"True when an open, non-draft pull request in a configured repository still awaits its first review. A review that only comments does not count. An approval whose webhook Dispatch missed, while GitHub still requires more reviews, can still show as awaited."`
+	FirstReviewAt     *time.Time `json:"first_review_at" description:"When Dispatch received the first approving or change-requesting review of the pull request. Null where it has received none, or where it knows of an earlier review without its time."`
+	AwaitsFirstReview bool       `json:"awaits_first_review" description:"True when the merge window holds a record of an open, non-draft pull request in a configured repository and Dispatch has seen no approving or change-requesting review of it. A review that only comments does not count."`
 	MergedAt          *time.Time `json:"merged_at"`
 	ClosedAt          *time.Time `json:"closed_at"`
 }
@@ -95,6 +95,7 @@ const timelinePulls = `
 		coalesce(h.state = 'open' and config.repo is not null
 			and not ` + timelinePullDraft + `
 			and least(f.first_review_at, cf.first_review_at) is null
+			and (f.repo is not null or cf.repo is not null)
 			and f.review_seen is not true and cf.review_seen is not true
 			and not exists (
 				select 1 from pull_request_reviews r where r.repo = any(array[w.repo, config.repo]) and r.number = w.number

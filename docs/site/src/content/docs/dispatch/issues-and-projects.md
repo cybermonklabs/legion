@@ -690,8 +690,9 @@ and a thin line shows the time when no step of the task ran.
 A test or a review that sent the work back has a line under its bar.
 Each pull request of the task is a line under its bars: an outline until its first approving or change-requesting review,
 then a filled line while it is open, and a dot when it merges.
-Dispatch knows the first review only in a repository the merge window watches;
-elsewhere the line is filled from the start, as it is for a draft that nobody has reviewed.
+Dispatch knows the first review only in a repository the merge window watches.
+Elsewhere, where the merge window holds no record of the pull request, or where Dispatch has seen a review but not when the first one was,
+the line is filled from the start, as it is for a draft that nobody has reviewed.
 A document that a step of the task wrote is a small square.
 Pull requests and documents that belong to no task are in the last row, **Not tied to a task**.
 

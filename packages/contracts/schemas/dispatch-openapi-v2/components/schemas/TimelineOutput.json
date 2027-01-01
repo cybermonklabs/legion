@@ -4,7 +4,7 @@
       "additionalProperties": false,
       "properties": {
         "awaits_first_review": {
-          "description": "True when an open, non-draft pull request in a configured repository still awaits its first review. A review that only comments does not count. An approval whose webhook Dispatch missed, while GitHub still requires more reviews, can still show as awaited.",
+          "description": "True when the merge window holds a record of an open, non-draft pull request in a configured repository and Dispatch has seen no approving or change-requesting review of it. A review that only comments does not count.",
           "type": "boolean"
         },
         "closed_at": {
@@ -18,6 +18,7 @@
           "type": "boolean"
         },
         "first_review_at": {
+          "description": "When Dispatch received the first approving or change-requesting review of the pull request. Null where it has received none, or where it knows of an earlier review without its time.",
           "format": "date-time",
           "type": [
             "null",
