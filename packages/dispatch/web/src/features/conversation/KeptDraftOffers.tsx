@@ -35,16 +35,16 @@ interface OfferPress {
 
 export function DraftOffer({
   body,
+  children,
   drop,
-  lead,
   left,
   note,
   replacement = "",
   take,
 }: {
   readonly body: string;
+  readonly children: ReactNode;
   readonly drop: OfferPress;
-  readonly lead: ReactNode;
   readonly left?: RefCallback<HTMLElement>;
   readonly note?: string;
   readonly replacement?: string;
@@ -53,7 +53,7 @@ export function DraftOffer({
   return (
     <div className="space-y-2" ref={left}>
       <div className={`space-y-1 text-sm ${textMutedOnSurfaceMuted}`} role="status">
-        <p>{lead}</p>
+        <p>{children}</p>
         <blockquote
           className={`border-l-2 pl-2 whitespace-pre-wrap ${quoteAccentBorder} ${quoteBodyText}`}
         >
@@ -91,10 +91,10 @@ export function DraftOffer({
 }
 
 export function KeptReplyOffer({
-  lead,
+  children,
   mutationKey,
 }: {
-  readonly lead: ReactNode;
+  readonly children: ReactNode;
   readonly mutationKey: MutationKey;
 }): ReactNode {
   const store = useHeldSends();
@@ -116,7 +116,6 @@ export function KeptReplyOffer({
             else unsent.write(name, undefined);
           },
         }}
-        lead={lead}
         note={
           refused?.refusal instanceof SendInterruptedError
             ? KEPT_REPLY_NOTE.interrupted
@@ -125,7 +124,9 @@ export function KeptReplyOffer({
               : undefined
         }
         replacement={draft.replacement}
-      />
+      >
+        {children}
+      </DraftOffer>
     </div>
   );
 }
@@ -142,10 +143,9 @@ export function KeptReplyToDeleted({
   readonly parentKind: ReplyTarget["parentKind"];
 }): ReactNode {
   return (
-    <KeptReplyOffer
-      lead={<GoneReply actor={actor} agentNames={agentNames} deleted parentKind={parentKind} />}
-      mutationKey={mutationKey}
-    />
+    <KeptReplyOffer mutationKey={mutationKey}>
+      <GoneReply actor={actor} agentNames={agentNames} deleted parentKind={parentKind} />
+    </KeptReplyOffer>
   );
 }
 
@@ -187,25 +187,23 @@ export function KeptDraftOffers({
         <DraftOffer
           body={changed.body}
           drop={{ label: OFFER_LABELS.dropEdit, press: onDiscardChanged }}
-          lead={
-            keptEdit === undefined
-              ? (words?.changedLead ?? CHANGED_EDIT_LEAD)
-              : KEPT_EDIT_WORDS[keptEdit]
-          }
           left={left}
           take={
             onTakeChanged === undefined
               ? undefined
               : { label: OFFER_LABELS.takeEdit, press: onTakeChanged }
           }
-        />
+        >
+          {keptEdit === undefined
+            ? (words?.changedLead ?? CHANGED_EDIT_LEAD)
+            : KEPT_EDIT_WORDS[keptEdit]}
+        </DraftOffer>
       )}
       {}
       {offered === undefined ? null : (
         <DraftOffer
           body={offered.draft.body}
           drop={{ label: "Discard my draft", press: onDropOffered }}
-          lead={`You wrote this draft${offered.kind === undefined || offered.kind === kind ? "" : ` as ${KIND_WORDS[offered.kind]},`} for other words: “${offered.anchor.quote}”. It is kept here:`}
           left={left}
           note={offered.note}
           replacement={offered.draft.replacement}
@@ -214,7 +212,9 @@ export function KeptDraftOffers({
               ? undefined
               : { label: "Use my draft", press: onTakeOffered }
           }
-        />
+        >
+          {`You wrote this draft${offered.kind === undefined || offered.kind === kind ? "" : ` as ${KIND_WORDS[offered.kind]},`} for other words: “${offered.anchor.quote}”. It is kept here:`}
+        </DraftOffer>
       )}
       {}
       {gone.map((away) => (
@@ -222,15 +222,6 @@ export function KeptDraftOffers({
           body={away.draft.body}
           drop={{ label: OFFER_LABELS.dropDraft, press: () => onDropGone(away) }}
           key={away.replyTo.id}
-          lead={
-            <GoneReply
-              actor={away.replyTo.actor}
-              deleted={away.listing === "deleted"}
-              parentKind={away.replyTo.parentKind}
-              waits={goneTakes === "once empty"}
-              words={words?.goneReply}
-            />
-          }
           left={left}
           replacement={away.draft.replacement}
           take={
@@ -238,7 +229,15 @@ export function KeptDraftOffers({
               ? { label: OFFER_LABELS.takeHere, press: () => onTakeGone(away) }
               : undefined
           }
-        />
+        >
+          <GoneReply
+            actor={away.replyTo.actor}
+            deleted={away.listing === "deleted"}
+            parentKind={away.replyTo.parentKind}
+            waits={goneTakes === "once empty"}
+            words={words?.goneReply}
+          />
+        </DraftOffer>
       ))}
     </>
   );

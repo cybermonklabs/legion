@@ -303,7 +303,7 @@ export function DefinePopover({
   }, [range, rect]);
 
   const tooltips = useTooltips();
-  const prose = `text-[13px] leading-5 ${tooltips ? textSecondaryOnSurface : ON_PAGE.prose}`;
+  const prose = `text-sm leading-prose ${tooltips ? textSecondaryOnSurface : ON_PAGE.prose}`;
   const failure =
     definition === undefined
       ? answer?.failure
@@ -341,7 +341,7 @@ export function DefinePopover({
             Dispatch could not define these words. Press {retryKey} to try again.
           </p>
         ) : shownDraft?.length ? (
-          <div aria-label={defining} className="space-y-1.5 py-0.5" role="status">
+          <div aria-label={defining} className="space-y-2" role="status">
             {shownDraft.map(({ meaning: text }, index) => (
               <p className={prose} data-definition-meaning="" key={draftKeys[index]}>
                 {text}

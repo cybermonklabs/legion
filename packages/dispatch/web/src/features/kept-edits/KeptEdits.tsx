@@ -544,7 +544,7 @@ export function KeptEditsPanel({
       ) : null}
       {grouped.map(({ reason, entries }) => (
         <div className="space-y-2" key={reason}>
-          <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>
+          <h2 className={`text-sm font-semibold ${textPrimaryOnSurface}`}>
             {KEPT_HEADINGS[reason]}
           </h2>
           {reason === "removed" || reason === "deleted" ? (
