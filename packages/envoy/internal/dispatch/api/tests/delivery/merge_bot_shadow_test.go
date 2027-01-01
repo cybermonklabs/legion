@@ -1033,8 +1033,9 @@ func TestTheShadowReportKeepsGitHubsWordsOutOfItsRefusalAndLog(t *testing.T) {
 	}
 	handler, _ := shadowServer(t, records, nil, nil)
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow?repo="+shadowRepo+"&day="+shadowDay.Format(time.DateOnly), nil, "alice")
-	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadGateway || code != "GITHUB_UNREADABLE" {
-		t.Fatalf("GET /api/v2/merge-bot/shadow = %d %s, want 502 GITHUB_UNREADABLE", response.Code, response.Body.String())
+	want := "Dispatch could not read the .github/workflows/ci.yaml merge_group runs of " + shadowRepo + " from GitHub"
+	if code, words := testserver.RefusalOf(t, response); response.Code != http.StatusBadGateway || code != "GITHUB_UNREADABLE" || words != want {
+		t.Fatalf("GET /api/v2/merge-bot/shadow = %d %s, want 502 GITHUB_UNREADABLE saying %q", response.Code, response.Body.String(), want)
 	}
 	if strings.Contains(response.Body.String(), canary) {
 		t.Errorf("the refusal holds GitHub's words: %s", response.Body.String())

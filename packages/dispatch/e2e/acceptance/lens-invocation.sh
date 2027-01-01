@@ -300,7 +300,7 @@ expect R2 "the catalogue that holds the ten kinds holds no lens_kind $unheld_kin
 
 lenses_on R2 "read the lenses on the spec before the write" "$spec"
 jq -c '[.lenses[].address]' "$work/body" >"$work/spec-before.json"
-person_send POST "/api/v1/issues/$key/lenses" "$(jq -cn --arg on "$spec" --arg k "$unheld_kind" '{on: $on, kind: $k}')"
+person_send POST "/api/v2/issues/$key/lenses" "$(jq -cn --arg on "$spec" --arg k "$unheld_kind" '{on: $on, kind: $k}')"
 cp "$work/body" "$work/refusal.json"
 refused_status="$status"
 lenses_on R2 "read the lenses on the spec after the write" "$spec"
@@ -335,7 +335,7 @@ pass R2 "the BOTEC's tuples are as they were"
 
 lenses_on R3 "read the lenses on the spec before the write" "$spec"
 jq -c '[.lenses[].address]' "$work/body" >"$work/spec-before.json"
-person_send POST "/api/v1/issues/$key/lenses" "$(jq -cn --arg on "$spec" '{on: $on, findings: ["A finding of no kind."]}')"
+person_send POST "/api/v2/issues/$key/lenses" "$(jq -cn --arg on "$spec" '{on: $on, findings: ["A finding of no kind."]}')"
 cp "$work/body" "$work/refusal.json"
 refused_status="$status"
 lenses_on R3 "read the lenses on the spec after the write" "$spec"

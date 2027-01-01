@@ -713,6 +713,10 @@ func (r *recordingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.
 	return r.inner.SendBatch(ctx, batch)
 }
 
+func (r *recordingQueryer) WithOwnerReads(_ context.Context, _ store.OwnerRule, read func(store.Queryer) error) error {
+	return read(r)
+}
+
 func (r *recordingQueryer) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	for _, queued := range batch.QueuedQueries {
 		r.statements = append(r.statements, queued.SQL)

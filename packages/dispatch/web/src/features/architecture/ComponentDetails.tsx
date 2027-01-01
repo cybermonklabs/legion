@@ -1,4 +1,4 @@
-import { Badge, Button, IconButton } from "@legion/design/ui";
+import { Badge, DisclosureButton, IconButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, type Ref, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -149,14 +149,15 @@ export function ComponentDetails({
           )}
           {done.length === 0 ? null : (
             <div className="mt-2">
-              <Button
-                aria-expanded={showDone}
-                icon={showDone ? "chevron-down" : "chevron-right"}
-                onClick={() => setShowDone((current) => !current)}
-                variant="ghost"
-              >
-                {`${showDone ? "Hide" : "Show"} ${done.length} done`}
-              </Button>
+              <div className={`flex min-h-9 text-sm md:min-h-7 ${textSecondaryOnSurface}`}>
+                <DisclosureButton
+                  dense
+                  onClick={() => setShowDone((current) => !current)}
+                  open={showDone}
+                >
+                  {`${showDone ? "Hide" : "Show"} ${done.length} done`}
+                </DisclosureButton>
+              </div>
               {showDone ? (
                 <ul
                   aria-label={`Done work on ${component.title}`}
@@ -266,7 +267,7 @@ function WorkRow({
       >
         <IconButton
           aria-expanded={expanded}
-          icon={expanded ? "chevron-down" : "chevron-right"}
+          icon={expanded ? "triangle-down" : "triangle-right"}
           label={expanded ? `Collapse children of ${issue.key}` : `Expand children of ${issue.key}`}
           onClick={onToggle}
         />

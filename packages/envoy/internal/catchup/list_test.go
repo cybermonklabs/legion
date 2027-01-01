@@ -58,6 +58,11 @@ type fakeCalls struct {
 	refuse  func(caller calls.Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error)
 	stands  func(session string) (native.HeartbeatMail, error)
 	follows func()
+	owed    func(session string, programs []map[string]uint64) (*calls.Owed, error)
+	report  func(session string, stopped lists.Case) (calls.Report, error)
+	again   func(request calls.GiveAgainRequest) (calls.Given, error)
+	place   func(session string) (calls.PlaceSet, error)
+	ends    func(session string, request native.MoveEndRequest) (native.MoveEndResult, error)
 	asked   atomic.Int64
 }
 
@@ -105,6 +110,30 @@ func (f *fakeCalls) FollowUp(context.Context, stores.Conns, *calls.Followed) err
 func (f *fakeCalls) NamesStand(context.Context, *stores.Store, string) error { return nil }
 
 func (f *fakeCalls) GoThrough(context.Context, *stores.Store, string) error { return nil }
+
+func (f *fakeCalls) OldestOwed(_ context.Context, _ stores.Conns, session string, programs []map[string]uint64) (*calls.Owed, error) {
+	return f.owed(session, programs)
+}
+
+func (f *fakeCalls) Report(_ context.Context, _ stores.Conns, session string, stopped lists.Case) (calls.Report, error) {
+	f.asked.Add(1)
+	return f.report(session, stopped)
+}
+
+func (f *fakeCalls) GiveAgain(_ context.Context, _ stores.Conns, request calls.GiveAgainRequest) (calls.Given, error) {
+	f.asked.Add(1)
+	return f.again(request)
+}
+
+func (f *fakeCalls) SetPlace(_ context.Context, _ stores.Conns, session string) (calls.PlaceSet, error) {
+	f.asked.Add(1)
+	return f.place(session)
+}
+
+func (f *fakeCalls) EndByMove(_ context.Context, _ stores.Conns, session string, request native.MoveEndRequest) (native.MoveEndResult, error) {
+	f.asked.Add(1)
+	return f.ends(session, request)
+}
 
 type waveClock struct{ *clocktest.Fake }
 

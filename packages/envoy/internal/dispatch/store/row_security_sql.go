@@ -272,10 +272,7 @@ func rowSecurityStoredColumns(classes RowSecurityList, name string) []RowSecurit
 			RowSecurityColumn{"copied_owner_required", "boolean"}, RowSecurityColumn{"copied_parties", "text[]"})
 	}
 	if table.Writer && !table.TargetOnly {
-		columns = append(columns, RowSecurityColumn{"writer_project", "text"}, RowSecurityColumn{"writer_person", "text"},
-			RowSecurityColumn{"writer_recorded", "boolean"}, RowSecurityColumn{"writer_decides", "boolean"},
-			RowSecurityColumn{"writer_project_known", "boolean"}, RowSecurityColumn{"writer_origin", "text"},
-			RowSecurityColumn{"recipient_project", "text"})
+		columns = append(columns, writerColumns...)
 		if table.Recipient != "" {
 			columns = append(columns, recipientDecisionColumns...)
 		}
