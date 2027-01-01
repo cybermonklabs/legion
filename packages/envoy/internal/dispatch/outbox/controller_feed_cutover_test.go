@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -205,9 +206,15 @@ func TestAControllerFeedStoredBeforeItsPublishWasRecordedIsNotStoredAgain(t *tes
 			provisionFeedReceipts(t, rig)
 			seedProject(t, rig.database)
 			rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
-			outbox := holding(t, rig.guardedDeps(t, map[string]string{feedRole: feedHolder}))
+			deps := rig.guardedDeps(t, map[string]string{feedRole: feedHolder})
+			outbox := holding(t, deps)
 			event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
-			item, err := envelope(event, "", nil)
+			pending, _, _, err := readBatch(ctx, deps, outbox.instance)
+			at := slices.IndexFunc(pending, func(row pendingEvent) bool { return row.event.ID == event.ID })
+			if err != nil || at < 0 {
+				t.Fatalf("read feed %d as the outbox reads it: %d rows without it (%v)", event.ID, len(pending), err)
+			}
+			item, err := envelope(pending[at].event, pending[at].slug, pending[at].record)
 			if err != nil {
 				t.Fatalf("encode feed %d: %v", event.ID, err)
 			}
@@ -250,7 +257,12 @@ func TestAControllerFeedStoredBeforeItsPublishWasRecordedIsNotStoredAgain(t *tes
 				t.Fatalf("feed %d is still owed after the retry: attempts %d, error %s", event.ID, attempts, publishFailure(failure))
 			}
 			if copies := feedCopiesOn(t, rig, subject); copies[feedKey(event)] != 1 || len(copies) != 1 {
-				t.Fatalf("after the retry the controller's subject stores %v, want feed %d once", copies, event.ID)
+				var kept []bus.ControllerFeedID
+				for _, copied := range storedOn(t, rig.client, subject) {
+					id, _ := bus.ControllerFeedOf(envelopeOf(t, copied))
+					kept = append(kept, id)
+				}
+				t.Fatalf("after the retry the controller's subject stores %v as %+v, want feed %d once", copies, kept, event.ID)
 			}
 			if tc.receipt {
 				if forwards := feedForwardsOf(t, rig, recv); len(forwards) != 0 {
