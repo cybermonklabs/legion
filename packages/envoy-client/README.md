@@ -220,6 +220,7 @@ export async function clear(
 - **`save` brings `replaced`**: what became of each name.
   `start` returns each answer with its name, and the service is asked again for a name without one.
   It also brings `leftOut` where more than 1,000 sessions were replaced, since the mail of the oldest does not come any more.
+  The answer `unknown` also stands for a session whose mail still comes by the old path: none of it comes here, so tell the agent once that mail of that session can be missing.
 - A message from a replaced session has `from`, the session to which it was sent, and `handledElsewhere` where another session has or may have handled it.
 
 The interface stands in `src/native/mail-open.ts`, `src/native/mail-options.ts` and `src/native/host.ts`.
