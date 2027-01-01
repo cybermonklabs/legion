@@ -565,6 +565,14 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueComponentMembers},
 		Calls: ownerCalls(`select * from public.dispatch_component_member_keys(array['CAT/cat-child'])`),
 	},
+	"dispatch_conversation_first": {
+		Rows: []string{catalogueProject, catalogueSession, catalogueIssues, catalogueMessages, catalogueComments},
+		Calls: ownerCalls(
+			`select public.dispatch_conversation_first('message', '`+catalogueDirectMessageID+`')`,
+			`select public.dispatch_conversation_first('message', '`+catalogueMessageID+`')`,
+			`select public.dispatch_conversation_first('comment', '`+catalogueCommentID+`')`,
+		),
+	},
 	"dispatch_direct_message_keys": {
 		Rows:  []string{catalogueMessages, catalogueDirectPost},
 		Calls: ownerCalls(`select * from public.dispatch_direct_message_keys('a')`),
@@ -764,6 +772,28 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_session_last_event_keys": {
 		Rows:  []string{catalogueProject, catalogueSession, catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_session_last_event_keys(array['cat-session'])`),
+	},
+	"dispatch_session_of_another": {
+		Rows:  []string{catalogueTiedSession},
+		Calls: ownerCalls(`select public.dispatch_session_of_another('cat-tied', 'b')`),
+	},
+	"dispatch_session_hidden": {
+		Rows: []string{
+			catalogueProject, cataloguePrivateProject, catalogueSession, catalogueReachedProject,
+			`insert into public.session_projects (session_id, project_key) values ('cat-older', 'CAT')`,
+			`insert into public.agent_sessions (id, target_project_keys) values ('cat-token', '{CAT}') on conflict do nothing`,
+			`insert into public.session_projects_filled default values on conflict do nothing`,
+		},
+		Calls: []OwnerFunctionCall{
+			{Setup: []string{catalogueSeesNothing}, SQL: `select public.dispatch_session_hidden('cat-older', null)`},
+			{Setup: []string{catalogueSeesNothing}, SQL: `select public.dispatch_session_hidden('cat-session', null)`},
+			{Setup: []string{catalogueSeesNothing}, SQL: `select public.dispatch_session_hidden('cat-token', null)`},
+			{Setup: []string{catalogueLimitedViewer, catalogueSeesNothing}, SQL: `select public.dispatch_session_hidden('cat-older', null)`},
+		},
+		Unread: map[string]string{
+			"events":         "only the branch of an open reader in session_clause_visible reads it, and this function asks that one only for a reader who is not open",
+			"session_owners": "only the branch of an open reader in session_clause_visible reads it, and this function asks that one only for a reader who is not open",
+		},
 	},
 	"dispatch_session_recorded": {
 		Rows: []string{catalogueListedSessions, catalogueListedWrites, catalogueTiedSession},

@@ -222,7 +222,7 @@ func (s *Server) writeSessionUse(ctx context.Context, tx pgx.Tx, use store.Sessi
 }
 
 func (s *Server) tieSession(ctx context.Context, pool *store.Pool, session, person string, proof access.SessionProof) (bool, error) {
-	ctx = store.AsideFromRequest(asof.WithoutCut(ctx))
+	ctx = store.WithSystemWork(store.AsideFromRequest(asof.WithoutCut(ctx)))
 	newest, err := writeSessionTie(ctx, pool, sessionUseSettings, session, person, proof)
 	if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		return newest, err

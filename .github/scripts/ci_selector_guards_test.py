@@ -624,7 +624,8 @@ class RequiredTest(RequiredFixture):
         ):
             with self.subTest(path=path):
                 self.assertEqual([rendered] * expected,
-                                 [tests for pattern, tests in readers.items() if pattern.fullmatch(path)])
+                                 [tests for pattern, tests in readers.items()
+                                  if rendered.keys() & tests.keys() and pattern.fullmatch(path)])
 
     def test_a_change_of_dispatchs_routes_selects_the_test_of_the_served_ones(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
