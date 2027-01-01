@@ -102,7 +102,9 @@ func plainRule(t *testing.T, rule string, columns []RowSecurityColumn) string {
 	}
 	// A row with unfinished keys, and whether nothing is private where the rule of a search asks it, are judged alike in both forms.
 	compared := strings.ReplaceAll(plain, ReadsUnfinished("public.dispatch_viewer_open()", "public.dispatch_viewer_projects()"), "")
-	compared = strings.ReplaceAll(compared, requestRowViewer.NothingPrivate, "")
+	if slices.ContainsFunc(columns, func(column RowSecurityColumn) bool { return column.Name == "names_project" }) {
+		compared = strings.ReplaceAll(compared, searchNothingPrivate, "")
+	}
 	if plain == rule || strings.Contains(compared, "dispatch_privacy_active") || strings.Contains(compared, "unnest(") {
 		t.Fatalf("the rule is not made of the known comparisons:\n%s\nis left as\n%s", rule, plain)
 	}
@@ -490,7 +492,7 @@ func TestOnlyARuleForRequestsAsksWhatIsPublic(t *testing.T) {
 		t.Errorf("functions with the open arm that a login without the request role may run: %v", got)
 	}
 	other := requestRowViewer
-	other.Projects, other.AllPublic, other.NothingPrivate = "array(select key from public.projects where visibility = 'public')", "", ""
+	other.Projects, other.AllPublic = "array(select key from public.projects where visibility = 'public')", ""
 	for name := range RowSecurityClasses {
 		if table := RowSecurityClasses[name]; table.Class == RowSecurityOpen || table.TargetOnly || len(table.CustomKeyColumns) != 0 && name != "search_records" && name != "search_opened_hits" {
 			continue

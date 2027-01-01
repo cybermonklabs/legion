@@ -157,7 +157,7 @@ func RowSecuritySourcePredicate(classes RowSecurityList, name, alias string, vie
 
 func searchRecordPolicies(table string) []RowSecurityPolicy {
 	reader := requestRowViewer
-	reader.Person, reader.Session = "(select public.dispatch_viewer_person())", "(select public.dispatch_viewer_session())"
+	reader.Person, reader.Session, reader.NothingPrivate = "(select public.dispatch_viewer_person())", "(select public.dispatch_viewer_session())", searchNothingPrivate
 	reader.Unfinished = ReadsUnfinished("public.dispatch_viewer_open()", "public.dispatch_viewer_projects()")
 	read := searchRecordPredicate(table, "", reader)
 	if table == "search_records" {

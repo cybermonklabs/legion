@@ -39,12 +39,13 @@ type RowSecurityViewer struct {
 }
 
 var requestRowViewer = RowSecurityViewer{
-	Projects:       "(select public.dispatch_viewer_projects())",
-	Open:           "(select public.dispatch_viewer_open())",
-	Parties:        "(select public.dispatch_viewer_parties())",
-	AllPublic:      "(select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))",
-	NothingPrivate: "(select not coalesce(public.dispatch_privacy_active(), true))",
+	Projects:  "(select public.dispatch_viewer_projects())",
+	Open:      "(select public.dispatch_viewer_open())",
+	Parties:   "(select public.dispatch_viewer_parties())",
+	AllPublic: "(select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))",
 }
+
+const searchNothingPrivate = "(select not coalesce(public.dispatch_privacy_active(), true))"
 
 func (v RowSecurityViewer) forFewRows() RowSecurityViewer {
 	v.FewRows = true
@@ -139,9 +140,13 @@ func rowSecurityTargetPredicate(table RowSecurityTable, column func(string) stri
 // although that project stands in filter_project_keys. A person's search without a project filter is the reader's own only
 // where the reader names no session, as the server's rule (searchRecordSeenWhereSQL) lists it only at the person's own
 // sign-in; a limited reader's own searches stay its agents' too, as that rule has it. The policy gives more than that rule
-// in two cases alone: to a personal token that names no session, which it cannot tell from the person's own sign-in, and
-// the search of an agent that has worked in a project the reader does not see, since the policy asks maker_project_key, the
-// project that the agent had when it searched, and the rule every project that the agent has worked in.
+// in six cases alone: to a personal token that names no session, which it cannot tell from the person's own sign-in; the
+// search of an agent that has worked in a project the reader does not see, since the policy asks maker_project_key, the
+// project of the agent when the record was stamped, and the rule every project that the agent has worked in; to a reader
+// of every project, the search of an agent that was never recorded, whose maker_project_key marks every project; while
+// nothing is private, a search whose list of projects was cut off, since the reader's projects then hold every public one
+// (dispatch_viewer_projects adds them only for a full member, never for a limited one);
+// to a restricted member, their own key search; and a key search whose key names a project made after it.
 func searchRecordPredicate(name, alias string, viewer RowSecurityViewer) string {
 	if viewer.Anonymous {
 		return "false"
