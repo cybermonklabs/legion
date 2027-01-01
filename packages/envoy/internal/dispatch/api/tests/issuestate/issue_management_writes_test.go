@@ -127,6 +127,9 @@ type rigCase struct {
 	run  func(t *testing.T, rig *testserver.LegionStatusRig)
 }
 
+// requireManagementWrites sends each write as each writer. A writer that is refused leaves its tree
+// as it was, which each refusal checks, so the next writer takes the same tree. A write that is
+// taken uses its tree up.
 func requireManagementWrites(t *testing.T, project testserver.ManagementProject, writers func(*testing.T, *testserver.LegionStatusRig) []apitest.ManagementWriter, writes []managementWrite, also ...rigCase) {
 	t.Helper()
 	t.Run(project.Name, func(t *testing.T) {
@@ -137,14 +140,21 @@ func requireManagementWrites(t *testing.T, project testserver.ManagementProject,
 		}
 		each := writers(t, rig)
 		for _, write := range writes {
+			var unchanged *apitest.ManagedTree
 			for _, writer := range each {
 				t.Run(write.name+"/"+writer.Name, func(t *testing.T) {
-					tree := rig.ManagedTree(t, write.shape)
+					if unchanged == nil {
+						made := rig.ManagedTree(t, write.shape)
+						unchanged = &made
+					}
+					tree := *unchanged
+					unchanged = nil
 					before := childStatusSnapshotOf(t, rig, tree.Keys()...)
 					response := write.send(t, rig, writer.As, tree)
 					if !writer.Allowed {
 						requireChildStatusRefusal(t, response, "STATUS_WRITE_NOT_PERMITTED", "only a person or the project's controller")
 						requireChildStatusUnchanged(t, rig, before, tree.Keys()...)
+						unchanged = &tree
 						return
 					}
 					apitest.RequireTaken(t, write.name+" by "+writer.Name, response, http.StatusOK)
