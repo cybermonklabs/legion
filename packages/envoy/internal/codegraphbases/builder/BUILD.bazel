@@ -14,6 +14,7 @@ go_library(
         "identity.go",
         "measure.go",
         "phase.go",
+        "reason.go",
         "request.go",
         "retention.go",
         "run.go",

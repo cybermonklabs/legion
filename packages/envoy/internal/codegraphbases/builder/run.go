@@ -18,8 +18,14 @@ import (
 	"github.com/sjawhar/envoy/internal/codegraphbases/testguard"
 )
 
-// Execute runs one Job in its main container and saves the outcome for that Pod.
+// Execute runs one Job in its main container and saves the outcome for that Pod. main prints its
+// error to the pod's stderr, so the error reads like a run reason (ruling 145) and unwraps to the
+// original.
 func Execute(ctx context.Context, kind jobspec.Kind, req Request, stderr io.Writer) error {
+	return withheld(execute(ctx, kind, req, stderr))
+}
+
+func execute(ctx context.Context, kind jobspec.Kind, req Request, stderr io.Writer) error {
 	if err := req.Validate(kind); err != nil {
 		return err
 	}
@@ -102,7 +108,7 @@ func Execute(ctx context.Context, kind jobspec.Kind, req Request, stderr io.Writ
 	runErr = errors.Join(roleErr, runErr)
 	reasons := slices.Clone(task.indexReasons)
 	if runErr != nil {
-		reasons = append(reasons, runErr.Error())
+		reasons = append(reasons, runReason(runErr))
 	}
 	result.Reason = strings.Join(reasons, "\n")
 	return errors.Join(runErr, task.saveReceipts(ctx, generation, store, report, stderr))
@@ -252,7 +258,7 @@ func (j *buildJob) run(ctx context.Context, ops jobOperations) error {
 				}
 			}
 		}
-		j.result.Reason = err.Error()
+		j.result.Reason = runReason(err)
 		var failure *stageFailure
 		switch {
 		case ctx.Err() != nil:
@@ -357,7 +363,7 @@ func (j *buildJob) publishRegions(ctx context.Context, regions []string, lists m
 	}
 	err := errors.Join(errs...)
 	if err != nil {
-		j.result.Reason = err.Error()
+		j.result.Reason = runReason(err)
 		if ctx.Err() != nil {
 			j.result.Outcome = "preempted"
 		}
