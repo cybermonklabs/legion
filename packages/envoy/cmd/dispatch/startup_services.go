@@ -85,6 +85,7 @@ func (startup *startupState) prepareServices() {
 		ProcessID:   database.Pool.Identity().String(),
 		Metrics:     startup.met,
 		Rooms:       startup.connectRooms(signingKey),
+		RoomSeal:    startup.roomSeal(signingKey),
 	})
 	logProcessRoles(startup.ctx, boot, len(startup.declaredCallers), documentService.ProcessID())
 	specForm, err := documents.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)

@@ -47,6 +47,9 @@ const stepRecordText = "attempt its place among the issue's runs of the same tas
 	"pull_request the pull request the run worked on, its repository as owner/name and its number, each null " +
 	"where the run holds none"
 
+const hiddenRunText = "A run that an agent of a private project recorded is left out for a caller who cannot see that " +
+	"project, and attempt counts the runs that are left. "
+
 const DependencyConflictText = "A write that meets other writes of the same parents or dependencies at each of its attempts " +
 	"is 503 WRITE_CONFLICT with Retry-After: it changed nothing, so send the same request again. "
 
