@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The embedder and the search reranker now post to Azure AI Foundry through one client.
+  The embedder now reads each answer's body to its end, as the reranker does: it refuses an answer that has more than one JSON value, other bytes after its JSON value, or a body that breaks off after its JSON value, and an answer whose body never ends times out at the call's 60-second bound, as an outage. The embed queue splits a batch refused so and tries its halves again, as for any decode failure; a search whose every query embedding call is refused so answers by keywords alone, marked `degraded: embedder_unavailable`. After it reads an answer, up to its 16 MiB cap, the embedder reads up to 64 KiB more before it closes it, so the next call can use the same connection.
+  The embedder's error texts change: a status outside 2xx is `HTTP 503` without the reason phrase, and a sign-in, size or decode failure reads `embed: azure embeddings: sign-in: ...`, `... answer exceeds 16777216 bytes` or `... decode answer: ...`.
+  The reranker's error texts change too: an HTTP refusal adds Azure's error code where it sent one, and a sign-in, size or decode failure reads `rerank: azure rerank: sign-in: ...`, `... answer exceeds 1048576 bytes` or `... decode answer: ...`. Search logs only the kind and the status, so its log lines do not change.
+time: 2027-01-01T05:40:40Z
+custom:
+  Issue: INFRA-5540
