@@ -250,7 +250,10 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		}
 		var waitingOn []string
 		if taskForm {
-			waitingOn, err = issuekit.IssuesWaitingOn(ctx, tx, []string{key})
+			var merged []string
+			if merged, err = pullReads.issuesMergedThrough(ctx, tx); err == nil {
+				waitingOn, err = issuekit.IssuesWaitingOn(ctx, tx, append([]string{key}, merged...))
+			}
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
@@ -258,6 +261,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			for _, issue := range waitingOn {
 				owners = append(owners, store.IssueOwner(issue))
 			}
+			pullReads.locked = append([]string{key}, waitingOn...)
 		}
 		project, err = issues.LockedProjectOf(ctx, tx, key, owners...)
 		if err == nil {

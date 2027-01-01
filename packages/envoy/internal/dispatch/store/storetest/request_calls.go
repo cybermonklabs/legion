@@ -841,6 +841,9 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`select * from public.dispatch_writer_keys('{"kind":"session","id":"cat-session"}'::jsonb, null, null, false, null, null, 'credential')`,
 		),
 	},
+	"document_version_words_may_wait": {
+		Calls: ownerCalls(`select public.document_version_words_may_wait()`),
+	},
 	"embedding_windows_dequeue": {
 		Rows:  []string{catalogueQueuedWindow},
 		Calls: ownerCalls(`select public.embedding_windows_dequeue('document_block', '` + catalogueArtifactID + `', '{}')`),

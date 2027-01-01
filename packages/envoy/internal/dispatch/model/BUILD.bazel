@@ -74,6 +74,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
     ] + glob(["testdata/event_payloads/*.json"]),  # keep
     embed = [":model"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model/answercases",

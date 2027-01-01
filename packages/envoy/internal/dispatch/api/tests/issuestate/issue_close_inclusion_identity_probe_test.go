@@ -4,7 +4,6 @@ package issuestate_test
 
 import (
 	"fmt"
-	"io/fs"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -14,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -121,7 +119,7 @@ func TestAVerifiedCloseKeepsTheRepositoryIdentityFromReportAcceptance(t *testing
 	}
 }
 
-func TestAVerifiedCloseUsesARefreshedPullForAnUpgradedReceipt(t *testing.T) {
+func TestAVerifiedCloseUsesARefreshedPullForAReceiptWithoutIDs(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
@@ -138,7 +136,7 @@ func TestAVerifiedCloseUsesARefreshedPullForAnUpgradedReceipt(t *testing.T) {
 			t.Parallel()
 			rig := newInclusionCloseRig(t)
 			attempt := rig.Setup(t, apitest.CloseRepo, tc.head, apitest.MergeCommit, inclusionPull)
-			receipt := rig.upgradeLegacyReceipt(t, attempt)
+			receipt := rig.takeReceiptsIDs(t, attempt)
 			rig.anchorLaunch(t, attempt, apitest.InclusionRepoID)
 			rig.requireAcceptedPullIDs(t, receipt, 0, 0)
 			missing := testserver.WantCloseRefused(t, rig.requestClose(t), apicode.CloseDeliveryMissing)
@@ -195,7 +193,7 @@ func TestAVerifiedCloseCreditsALegacyReceiptOnlyThroughItsLaunchIDs(t *testing.T
 			t.Parallel()
 			rig := newInclusionCloseRig(t)
 			attempt := rig.Setup(t, apitest.CloseRepo, apitest.HeadCommit, apitest.MergeCommit, inclusionPull)
-			receipt := rig.upgradeLegacyReceipt(t, attempt)
+			receipt := rig.takeReceiptsIDs(t, attempt)
 			observed := int64(apitest.InclusionRepoID)
 			if tc.anchor {
 				rig.anchorLaunch(t, attempt, apitest.InclusionRepoID)
@@ -214,26 +212,16 @@ func TestAVerifiedCloseCreditsALegacyReceiptOnlyThroughItsLaunchIDs(t *testing.T
 	}
 }
 
-func (rig *inclusionCloseRig) upgradeLegacyReceipt(t *testing.T, attempt string) string {
+func (rig *inclusionCloseRig) takeReceiptsIDs(t *testing.T, attempt string) string {
 	t.Helper()
-	const version = 20261226044647
-	const downPath = "migrations/20261226044647_workflow_merge_inclusions_attempt.down.sql"
-	down, err := fs.ReadFile(store.Migrations(), downPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := storetest.RunScript(t.Context(), rig.Database.Pool, string(down)); err != nil {
-		t.Fatalf("restore the schema that predates identity columns: %v", err)
-	}
-	apitest.SeedExec(t, rig.Database, "restore the earlier schema migration history", `delete from schema_migrations where version = $1`, int64(version))
+	apitest.SeedExec(t, rig.Database, "the accepted reports from before their pull request's ids", `
+		delete from workflow_merge_inclusions where pull_number <> 0 or repository_id <> 0 or pull_request_id <> 0;
+		update workflow_run_reports set pull_repository_id = null, pull_request_id = null, pull_identity_checked = false;
+		update pull_request_heads set pull_repository_id = null, pull_request_id = null`)
 	var receipt string
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select id::text from workflow_run_reports
 		where run_id = $1 and state = 'accepted'`, attempt).Scan(&receipt); err != nil {
 		t.Fatal(err)
-	}
-	applied, err := storetest.MigrateVersions(t.Context(), rig.Database, []int{version})
-	if err != nil || len(applied) != 1 || applied[0] != version {
-		t.Fatalf("identity upgrade applied %v, %v, want version %d", applied, err, version)
 	}
 	return receipt
 }

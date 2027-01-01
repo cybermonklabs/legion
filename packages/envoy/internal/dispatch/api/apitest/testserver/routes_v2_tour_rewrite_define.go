@@ -27,7 +27,7 @@ func rewriteDefineTourSteps() []TourStep {
 				}
 			},
 			Missing:           []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.AskNotFound}},
-			RefusesUndeclared: true,
+			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidInput,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/asks/{id}/rewrite", Status: http.StatusOK,

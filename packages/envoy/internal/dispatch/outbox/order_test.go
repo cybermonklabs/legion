@@ -1797,7 +1797,7 @@ func someIDs(ids []int64) string {
 // The row counts two things, because each is blind to work the other sees.
 //
 // seq_tup_read + idx_tup_fetch of pg_stat_xact_user_tables counts the heap tuples the claim read,
-// taken inside the claim's own transaction, as api/tests/documents/suggestion_outcomes_test.go's
+// taken inside the claim's own transaction, as api/tests/artifacts/suggestion_outcomes_test.go's
 // TestOldPendingSuggestionsOnOtherIssuesCostAPassNothing counts them. It misses a scan that walks
 // a btree and fetches no heap row, which is what an index whose leading column is not the one the
 // claim's predicate names gives: rebuild event_delivery_queue_retry as (id, next_attempt_at) and the
