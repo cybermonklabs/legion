@@ -1,6 +1,6 @@
 # The overload check
 
-`overload.sh` runs INFRA-7287's checks `c-overload` and `c-live` on one machine.
+`overload.sh` runs INFRA-7287's check `c-overload` on one machine.
 It starts two Dispatch servers of one build behind one address and a worker of the same build beside them, loads them with production's mix, and judges what the clients and the servers saw.
 
 It needs Linux without gVisor, since it pins each part to CPUs of its own and reads the machine's counters.
@@ -23,12 +23,16 @@ The report is *overload/report.md* under `LOADTEST_ROOT`.
 | `prepare` | Builds both servers, writes and copies the made-up rows with the rig's own build, takes them to the head's schema, waits until the background work is quiet and keeps the result as a template. A second `prepare` goes on at the stage at which the first one stopped. |
 | `install` | Makes the database again from the template, starts two servers of one build and waits until they are quiet. |
 | `search` | Finds the highest load at which the limits hold for five minutes, on the base alone. Its last steps are of 5 %. |
+| `series` | The check itself, in one run of one build: the highest load for five minutes, twice it for three, that load again, and six minutes later the way to Postgres frozen for 90 s. On the base it comes first: where the base misses at the first load, that load drops by 5 % and the series starts again. |
 | `four` | Runs base, head, head and base at 90 % of that load. If the base misses in one, the load drops a step and the four run again. |
 | `burst` | Holds the burst's multiple of the mean rate for ten minutes. The rate is chosen so that the burst is the reference load. With a seed after the build, the arrivals are others, for a second reading of one build. |
 | `overload` | Sends twice the highest load for three minutes between two steps at the reference load, and more until 5 % of the answers are refusals. |
 | `stalls` | Stalls the commits for 60 s, then freezes the way to Postgres for 90 s, without live pages. |
 | `live` | Closes every live page's socket at once, then freezes the way to Postgres for 90 s with the pages open. |
-| `listener` | Ends the listener without a warning two minutes into a steady rate of GitHub's deliveries, starts it again, and reports how long and how many deliveries were refused. `all` leaves it out: it belongs to the test at ten times. |
+| `listener` | Ends the listener without a warning two minutes into a steady rate of GitHub's deliveries, starts it again, and reports how long and how many deliveries were refused. It belongs to the test at ten times. |
+
+`all` runs `prepare`, `search`, `series base`, `series head` and `report`.
+The other parts are for questions beside the check.
 
 ## Whose Inbox the copies fill
 
@@ -85,9 +89,11 @@ On a cluster, the pods' events and the readings come from its own records, in th
   A caller queues only while every connection of the pool is in use, so no wait was longer than the time between two readings that found one free.
   This holds for each pool and for work that no request asked for, and it names the longest wait for a room's own connections.
 - **A void run** is named with its reason, kept beside the others and made again once.
-- **The control** is the overload on the base, with the schedule that the head needed.
-  It has to fail line (e), or the half of (c) that asks for 90 % of the answers.
-  Where it fails neither and the head failed nothing, both builds run the overload again at a quarter more, up to four times the highest load.
+- **The time after the overload** counts from one minute after it up to the freeze, and the time after the freeze from one minute after that to the end.
+- **A write that is stored twice** is found by its marker: each write carries its own, and after the run the database is asked how often it stands there.
+  This covers the writes that got a successful answer in the end, with all their earlier tries.
+- **The control** is the same series on the base.
+  It has to fail line (e) after the overload, or the half of (c) that asks for 90 % of the answers.
 
 ## What stands in for production
 

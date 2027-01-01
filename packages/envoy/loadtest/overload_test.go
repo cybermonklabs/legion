@@ -522,6 +522,29 @@ func TestTheJudgePassesARightServerAndFailsEachFault(t *testing.T) {
 			change(d)
 		}
 	}
+	frozen := func(slowFor time.Duration) func(*overloadData) {
+		return func(d *overloadData) {
+			from := d.steps[2].From.Add(90 * time.Second)
+			to := from.Add(15 * time.Second)
+			d.stalls = []overloadStall{{Kind: stallDatabase, From: from, To: to}}
+			each(1, "", func(t *overloadTry) {
+				switch at := time.Unix(0, t.sent); {
+				case !at.Before(from) && at.Before(to):
+					t.status, t.failure, t.serverMs = 0, responseTimeout, -1
+				case !at.Before(to) && at.Before(to.Add(slowFor)):
+					t.serverMs = 1500
+				}
+			})(d)
+		}
+	}
+	stored := func(counts ...int) func(*overloadData) {
+		return func(d *overloadData) {
+			d.stored = &effectsInput{}
+			for _, n := range counts {
+				d.stored.Writes = append(d.stored.Writes, effectsWrite{Kind: "POST /x", DBCount: n})
+			}
+		}
+	}
 	for _, row := range []struct {
 		name    string
 		traffic func(int, string) overloadTraffic
@@ -594,6 +617,11 @@ func TestTheJudgePassesARightServerAndFailsEachFault(t *testing.T) {
 			}
 		}), []string{"c", "d"}},
 		{"no request after the overload", in("after", func(w *overloadTraffic) { w.perSecond = 0 }), nil, []string{"e"}},
+		{"the database freezes after the overload", right, frozen(50 * time.Second), nil},
+		{"slow for longer than a minute after the database froze", right, frozen(75 * time.Second), []string{"e"}},
+		{"each answered write is stored once", right, stored(1, 1), nil},
+		{"a write is stored twice", right, stored(1, 2), []string{"h"}},
+		{"no write was answered", right, stored(), []string{"h"}},
 		{"every live page reconnects", right, reconnect(150, func(*overloadData) {}), nil},
 		{"fewer live pages than asked for", right, reconnect(10, func(*overloadData) {}), []string{"live"}},
 		{"slow in the minute in which the pages reconnect", right, reconnect(150, func(d *overloadData) {

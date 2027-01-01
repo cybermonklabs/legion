@@ -96,6 +96,7 @@ type overloadData struct {
 	steps    []overloadStep
 	stalls   []overloadStall
 	closed   *overloadReconnect
+	stored   *effectsInput
 	events   []podEvent
 	samples  []overloadSample
 	pools    []poolReading
@@ -259,6 +260,9 @@ func readOverloadData(p overloadPaths) (*overloadData, error) {
 		return nil, err
 	}
 	if err := readJSONFile(filepath.Join(p.run, overloadReconnectFile), &d.closed); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if err := readJSONFile(filepath.Join(p.run, effectsInputFile), &d.stored); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	agent, index, err := d.readTries(filepath.Join(p.run, attemptsFile))
@@ -621,7 +625,13 @@ func (d *overloadData) changesBack() []overloadStep {
 	var out []overloadStep
 	for i, s := range d.steps[1:] {
 		if s.Factor < d.steps[i].Factor {
-			out = append(out, overloadStep{Name: "after " + d.steps[i].Name, From: s.From, To: s.To})
+			end := s.To
+			for _, stall := range d.stalls {
+				if stall.From.After(s.From) && stall.From.Before(end) {
+					end = stall.From
+				}
+			}
+			out = append(out, overloadStep{Name: "after " + d.steps[i].Name, From: s.From, To: end})
 		}
 	}
 	for _, stall := range d.stalls {
@@ -697,7 +707,30 @@ func (d *overloadData) judge(minutes []overloadMinute) []overloadLine {
 		judgeLimits("live", "the minute after the pages lost their socket", d.closed.At, first)
 		judgeLimits("live", "from there to the stall", first, end)
 	}
+	if d.stored != nil {
+		out = append(out, d.storesOnce())
+	}
 	return append(out, d.servesOn())
+}
+
+// storesOnce reads how often each answered write stands in the database, the tries of one write together.
+func (d *overloadData) storesOnce() overloadLine {
+	out := overloadLine{Line: "h", Step: "the whole run"}
+	lost := 0
+	for _, w := range d.stored.Writes {
+		switch {
+		case w.DBCount > 1:
+			out.Named = append(out.Named, fmt.Sprintf("%s at %s stands %d times", w.Kind, w.AckedAt.Format(time.TimeOnly), w.DBCount))
+		case w.DBCount == 0:
+			lost++
+		}
+	}
+	out.Pass = len(d.stored.Writes) > 0 && len(out.Named) == 0
+	out.Says = fmt.Sprintf("%d of %d answered writes are stored more than once, and %d are not found", len(out.Named), len(d.stored.Writes), lost)
+	if len(out.Named) > 0 {
+		out.Says += ": " + strings.Join(out.Named[:min(len(out.Named), overloadListedAnswers)], "; ")
+	}
+	return out
 }
 
 // unjudged names the steps that no line reads for their limits.
@@ -1122,6 +1155,9 @@ func (d *overloadData) verdict(cpus map[string]float64) overloadVerdict {
 	}
 	if d.dropped > 0 && !out.Pass {
 		out.NotRead = append(out.NotRead, fmt.Sprintf("the generator dropped %d requests at its cap, so the server had less than the full load", d.dropped))
+	}
+	if d.stored == nil {
+		out.NotRead = append(out.NotRead, "the run has no "+effectsInputFile+", so nothing says whether a write is stored twice")
 	}
 	if d.shared {
 		out.NotRead = append(out.NotRead, "a trial on a shared machine: neither work outside the run nor a helper with too few CPUs voids it")

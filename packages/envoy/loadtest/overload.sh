@@ -7,11 +7,14 @@
 #   overload.sh install base|head  set the rows back and start two servers of that build
 #   overload.sh run NAME RATE STEPS [loadgen run flags]
 #                                  one run of STEPS at RATE times the mix's hour, and its verdict
-#   overload.sh search|four|burst|overload|stalls|live [base|head]
-#                                  one part of the check
+#   overload.sh search             the highest load that the base holds
+#   overload.sh series base|head   that load, twice it, that load again and a frozen database; the base
+#                                  first, since it settles the load
+#   overload.sh four|burst|overload|stalls|live [base|head]
+#                                  other parts, which `all` leaves out
 #   overload.sh burst base|head SEED
 #                                  the burst with other arrivals than the check's own, kept beside it
-#   overload.sh all                every part, in the check's order
+#   overload.sh all                prepare, search, the series on the base and on the head, report
 #   overload.sh listener           what the loss of the listener costs GitHub's deliveries
 #   overload.sh report             one page of every verdict so far
 #   overload.sh stop               stop everything
@@ -106,6 +109,7 @@ pg() {
   shift
   "$(jq -r .pg_bindir "$STACK")/psql" -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$(port postgres)" -U postgres -d "$db" "$@"
 }
+whole() { local m; m=$(minutes "$1"); printf '%s\n' "${m%m}"; }
 minutes() { printf '%sm\n' "$(awk -v n="$1" -v s="$SCALE" 'BEGIN { m = int(n * s + 0.5); print (m < 1 ? 1 : m) }')"; }
 times() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.4g\n", a * b }'; }
 background() {
@@ -530,6 +534,29 @@ cmd_search() {
   note "the highest load that holds on the base: $rate"
 }
 
+# cmd_series BUILD: the check's one series in one run: the highest load, twice it for 3 minutes, that load
+# again, and later the database frozen for 90 s. A load that the base misses in its own series is none
+# that it holds, so the base's series starts again 5 % lower.
+cmd_series() {
+  local build=$1 rate quiet freeze round=1 works=false
+  if [ "$build" = base ]; then rate=$(state '.load // .highest') || die "search first"; else rate=$(state .load) || die "series base first: it settles the load"; fi
+  quiet=$((1 + $(whole 5)))
+  freeze=$(($(whole 5) + $(whole 3) + quiet))
+  while :; do
+    cmd_install "$build"
+    held "series-$build" "$rate" "reference=$(minutes 5)@1,overload=$(minutes 3)@2,after=$((quiet + 3 + $(whole 5)))m@1" -live-resume -stall "database=90s@${freeze}m" || true
+    [ "$build" = base ] || return 0
+    ! jq -e 'all(.lines[] | select(.line == "a"); .pass)' "$RUNS/series-base/verdict.json" >/dev/null || break
+    rate=$(times "$rate" 0.9524)
+    round=$((round + 1))
+    ((round <= 4)) || die "the base misses the limits at the first load of its series, four times in a row"
+    note "the base misses the limits at the first load of its series, so the series starts again at $rate"
+  done
+  works=$(jq 'any(.lines[]; (.pass | not) and (.line == "e" and .step == "after overload" or .line == "c" and (.step | endswith("90 % of the answers"))))' "$RUNS/series-base/verdict.json")
+  state_set --arg r "$rate" --argjson w "$works" '.load = ($r | tonumber) | .control = {works: $w, outcome: (if $w then "the base fails, as it must" else "the base does not fail" end)}'
+  note "the first load of the series is $rate; the control: $(state .control.outcome)"
+}
+
 # cmd_four: base, head, head, base at the reference load, each from the same rows. Where the base
 # misses in one, the load drops a step and the four run again.
 cmd_four() {
@@ -698,7 +725,7 @@ cmd_report() {
   local f
   {
     printf '# The overload check\n\n'
-    jq -r '"- Base: \(.builds.base.commit)\n- Head: \(.builds.head.commit)\n- Rows: \(.rows.issues) issues, \(.rows.documents_without_editor_state) documents without editor state\n- Highest load that holds on the base: \(.highest) times the mix\u0027s hour\n- Reference load: \(.reference)\n- The four runs: \(if .four then "the head held in \(.four.head_held) of 2" else "not run" end)\n- The overload of the head: \(.overload.factor) times the reference load, refusals \(.overload.refusal_share) of the answers, 5 % reached: \(.overload.reached)\n- The control, the same schedule on the base: \(.control.outcome // "not run")"' "$STATE"
+    jq -r '"- Base: \(.builds.base.commit)\n- Head: \(.builds.head.commit)\n- Rows: \(.rows.issues) issues, \(.rows.documents_without_editor_state) documents without editor state\n- Highest load that holds on the base: \(.highest) times the mix\u0027s hour\n- First load of the series: \(.load // "not run")\n- The control, the same series on the base: \(.control.outcome // "not run")"' "$STATE"
     printf '\nProduction runs two workers beside its two servers. This installation has one, on %s CPUs where each of production'"'"'s has 9, and each run lists the background work that it did.\n' "${CPU_COUNT[worker]}"
     jq -r '"\nFiles of the base that name OVERLOADED or DATABASE_BUSY: \(if (.base_refusals // "") == "" then "none, so it gives neither refusal" else .base_refusals end)"' "$STATE"
     printf '\nNamed before the first run as entries that the rig cannot send:\n\n'
@@ -738,16 +765,12 @@ case $1 in
   search) cmd_search ;;
   four) cmd_four ;;
   burst) cmd_burst "$(build_of "${2:-}")" "${3:-}" ;;
-  overload | stalls | live) "cmd_$1" "$(build_of "${2:-}")" ;;
+  series | overload | stalls | live) "cmd_$1" "$(build_of "${2:-}")" ;;
   all)
     cmd_prepare
     cmd_search
-    cmd_four
-    cmd_burst head
-    cmd_overload head
-    cmd_overload base
-    cmd_stalls head
-    cmd_live head
+    cmd_series base
+    cmd_series head
     cmd_report
     ;;
   listener) cmd_listener ;;
