@@ -16,9 +16,9 @@ export const STATUS_ROLES: Readonly<Record<string, TimelineRole>> = {
   testing: "test",
 };
 
-export function childGroup(status: string): ChildGroup {
-  if (MOVING_ORDER.includes(status)) return "moving";
-  return WAITING_ORDER.includes(status) ? "waiting" : "finished";
+export function childGroup(child: Pick<TimelineChildIssue, "closed_at" | "status">): ChildGroup {
+  if (child.status === "done" || child.closed_at !== null) return "finished";
+  return WAITING_ORDER.includes(child.status) ? "waiting" : "moving";
 }
 
 export interface StatusSpan extends Span {
@@ -37,15 +37,14 @@ export function statusSpans(child: TimelineChildIssue, now: number): readonly St
 }
 
 export function inStatusSince(child: TimelineChildIssue, now: number): number | undefined {
-  const own = statusSpans(child, now).filter((span) => span.status === child.status);
-  return own[own.length - 1]?.from;
+  return statusSpans(child, now).find((span) => span.open && span.status === child.status)?.from;
 }
 
 /** 95% of the finished status times of INFRA-3570's children were shorter than 4.2 days. */
 export const STATUS_LIMIT = 4 * DAY;
 
 export function longInStatus(child: TimelineChildIssue, now: number): boolean {
-  if (childGroup(child.status) !== "moving") return false;
+  if (childGroup(child) !== "moving") return false;
   const since = inStatusSince(child, now);
   return since !== undefined && now - since > STATUS_LIMIT;
 }
@@ -65,7 +64,7 @@ function ranked(value: number, other: number): number {
 }
 
 export function childGroups(children: readonly TimelineChildIssue[], now: number): ChildGroups {
-  const of = (group: ChildGroup) => children.filter((child) => childGroup(child.status) === group);
+  const of = (group: ChildGroup) => children.filter((child) => childGroup(child) === group);
   const since = (child: TimelineChildIssue) =>
     inStatusSince(child, now) ?? Number.POSITIVE_INFINITY;
   const closed = (child: TimelineChildIssue) =>

@@ -95,6 +95,7 @@ export const TIMELINE_WORDS = {
   finish: (day: string) => `Expected to finish about ${day}`,
   finish_at_once: (most: number) =>
     `At most ${most} ${most === 1 ? "task" : "tasks"} at once, as so far.`,
+  finish_one_at_once: "One task at a time.",
   finish_between: (early: DayParts, last: DayParts) =>
     early.month === last.month && early.year === last.year
       ? `(${early.day} to ${last.day} ${last.month})`
@@ -107,8 +108,17 @@ export const TIMELINE_WORDS = {
   finish_range_dates: "The dates in brackets use this range.",
   finish_range: (tasks: number, low: number, high: number) =>
     `(${tasks} finished ${tasks === 1 ? "task" : "tasks"}; half of them took ${Math.round(low * 10) / 10} to ${Math.round(high * 10) / 10} times)`,
-  finish_unestimated: (count: number) =>
-    `${count} ${count === 1 ? "task has" : "tasks have"} no estimate.`,
+  finish_uncounted: (unestimated: number, undated: number) =>
+    `${[
+      ...(unestimated === 0
+        ? []
+        : [`${unestimated} ${unestimated === 1 ? "task has" : "tasks have"} no estimate`]),
+      ...(undated === 0
+        ? []
+        : [
+            `${undated} ${undated === 1 ? "task has no date and is" : "tasks have no date and are"} not counted`,
+          ]),
+    ].join(", and ")}.`,
   key: "Key",
   makes_late: (hours: string) => `Still expected, ${hours}, makes the issue late`,
   makes_late_key: "Makes the issue late",
@@ -121,6 +131,7 @@ export const TIMELINE_WORDS = {
   no_date_estimate: (cause: string) => `no date: waits for ${cut(cause)}, which has no estimate`,
   no_date_itself: "no date: waits for itself",
   no_date_outside: (cause: string) => `no date: waits for ${cut(cause)}, which is not in the plan`,
+  no_estimate: "No estimate",
   no_step: "No step running",
   nothing_for: (days: number) => `nothing for ${days} ${days === 1 ? "day" : "days"}`,
   not_in_plan: "not in the plan",
@@ -176,11 +187,12 @@ export const TIMELINE_WORDS = {
     started: string,
     ended: string | null | undefined,
     result: string | null,
-    backward: boolean
+    backward: boolean,
+    ahead = false
   ) =>
     [
       `${role} ${hours}`,
-      `started ${started}`,
+      `${ahead ? "starts" : "started"} ${started}`,
       ...(ended === null ? ["still running"] : ended === undefined ? [] : [`ended ${ended}`]),
       ...(result === null ? [] : [result === "failed" && backward ? "sent back" : result]),
     ].join(", "),

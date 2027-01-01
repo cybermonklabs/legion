@@ -264,6 +264,44 @@ test("a link to a heading of the plan's text keeps the heading where the page pu
   }
 });
 
+// SLOW(>=2s): seeds a plan of three tasks with two runs, loads today's Plan tab twice with the
+// timeline's read held, scrolls the plan's first heading into the first screen, then lets the read
+// through.
+test("a reader who has scrolled keeps the plan's text where it stood when the timeline arrives, also where the browser does not anchor the scroll @phone", async ({
+  page,
+}) => {
+  const { key } = await seedPlan();
+  const text = textOf(page);
+  for (const anchoring of ["anchoring", "no anchoring"]) {
+    await page.goto("about:blank");
+    const release = await holdTheTimeline(page, key);
+    await page.goto(`/issues/${key}/plan`);
+    await expectView(page, "Plan");
+    if (anchoring === "no anchoring") {
+      await page.addStyleTag({ content: "html, body { overflow-anchor: none !important; }" });
+    }
+    await expect(placeOf(page), `${anchoring}: the place is held`).toBeAttached();
+    const heading = text.getByRole("heading", { name: FIRST, exact: true });
+    await expect(heading).toBeAttached();
+    const start = await settledValue(`${anchoring}: start`, () => topOf(heading));
+    await page.evaluate((by) => window.scrollBy(0, by), start - 240);
+    const before = await settledValue(`${anchoring}: before`, () => topOf(heading));
+    expect(before, `${anchoring}: the heading stands in the first screen`).toBeLessThan(
+      await page.evaluate(() => window.innerHeight)
+    );
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+    await expect(timelineOf(page)).toHaveCount(0);
+    await release();
+    await expect(timelineOf(page)).toBeVisible();
+    const after = await settledValue(`${anchoring}: after`, () => topOf(heading));
+    const moved = Math.abs(after - before);
+    expect({ anchoring, moved: moved <= 1 }, `moved ${moved} px`).toEqual({
+      anchoring,
+      moved: true,
+    });
+  }
+});
+
 // SLOW(>=2s): seeds a plan of three tasks with two runs, loads today's Plan tab and presses
 // keys through it.
 test("on today's Plan tab Tab reaches the timeline before the plan's text, a focused row of the timeline takes its keys, and the page and the written plan keep theirs", async ({

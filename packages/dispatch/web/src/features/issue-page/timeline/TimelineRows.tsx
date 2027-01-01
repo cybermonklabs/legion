@@ -40,9 +40,9 @@ import {
   pageTimelineUsed,
 } from "../../../theme/classes";
 import { focusVisibleRing } from "../../../theme/shell-classes";
+import { statusText } from "../../project/board-model";
 import { parseDispatchReference, referenceHref } from "../../refs/routes";
-import { authorText, pageChrome } from "../page-structure";
-import { issueStatusWord, PLAN_WORDS } from "../page-words";
+import { authorText, pageChrome } from "../page-marks";
 import type { TaskName } from "./task-names";
 import {
   type AgentsAtOnce,
@@ -470,7 +470,7 @@ function HoursWords({ frame, task, used }: { frame: Frame; task: TimelineTask; u
     ...(!task.in_plan
       ? [TIMELINE_WORDS.not_in_plan]
       : estimate === undefined
-        ? [PLAN_WORDS.no_estimate]
+        ? [TIMELINE_WORDS.no_estimate]
         : []),
   ];
   if (used === 0 && words.length === 0) return null;
@@ -740,16 +740,18 @@ export function TaskRow({
   const press = useNamePress(onPress === undefined ? undefined : () => onPress(task));
   const runName = (run: TimelineRun, span: Span): string => {
     const open = runOpen(run);
+    const ahead = open && span.from > frame.now;
     const ended = instant(run.ended_at);
     let end: string | null | undefined = ended === undefined ? undefined : frame.when(ended);
-    if (open) end = frame.closed ? undefined : null;
+    if (open) end = frame.closed || ahead ? undefined : null;
     return TIMELINE_WORDS.run(
       TIMELINE_WORDS.roles[run.role],
       hoursWords(span.to - span.from),
       frame.when(span.from),
       end,
       open ? null : run.result,
-      sendsBack(run)
+      sendsBack(run),
+      ahead
     );
   };
   return (
@@ -952,8 +954,8 @@ export function ChildIssueRow({
   stop: boolean;
   tasks: readonly TimelineTask[];
 }): ReactNode {
-  const group = childGroup(child.status);
-  const status = issueStatusWord(child.status);
+  const group = childGroup(child);
+  const status = statusText(child.status);
   const since = group === "moving" ? inStatusSince(child, frame.now) : undefined;
   const closed = instant(child.closed_at);
   const standing =
@@ -1055,7 +1057,7 @@ export function ChildIssueRow({
             const style = spanStyle(frame.axis, span);
             if (role === undefined || style === undefined) return null;
             const name = TIMELINE_WORDS.status_span(
-              issueStatusWord(span.status),
+              statusText(span.status),
               frame.when(span.from),
               span.open ? null : frame.when(span.to)
             );
@@ -1092,7 +1094,9 @@ export function CloseMarks({
   return (
     <span aria-hidden="true" className="absolute inset-x-0 top-1 bottom-1 block">
       {days.map((closeDay) => {
-        const style = atStyle(frame.axis, (closeDay.from + closeDay.to) / 2);
+        const from = Math.max(closeDay.from, frame.axis.from);
+        const to = Math.min(closeDay.to, frame.axis.to);
+        const style = from > to ? undefined : atStyle(frame.axis, (from + to) / 2);
         if (style === undefined) return null;
         const name = TIMELINE_WORDS.closed_day(frame.day(closeDay.from), closeDay.count);
         return (

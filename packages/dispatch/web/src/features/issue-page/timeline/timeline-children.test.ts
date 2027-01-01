@@ -17,23 +17,23 @@ import { wallClock } from "./timeline-time";
 
 const at = (hours: number): number => NOW + hours * HOUR;
 
-test("a child in progress, testing or needs review moves, todo, backlog, triage and icebox have not started, and every other status has finished", () => {
-  expect(["in_progress", "testing", "needs_review"].map((status) => childGroup(status))).toEqual([
-    "moving",
-    "moving",
-    "moving",
-  ]);
-  expect(["todo", "backlog", "triage", "icebox"].map((status) => childGroup(status))).toEqual([
+test("only a child done or closed has finished, todo, backlog, triage and icebox have not started, and every other status has started, retro and a status the page does not know too", () => {
+  const group = (status: string, closed: string | null = null) =>
+    childGroup({ closed_at: closed, status });
+  expect(
+    ["in_progress", "testing", "needs_review", "retro", "anything"].map((status) => group(status))
+  ).toEqual(["moving", "moving", "moving", "moving", "moving"]);
+  expect(["todo", "backlog", "triage", "icebox"].map((status) => group(status))).toEqual([
     "waiting",
     "waiting",
     "waiting",
     "waiting",
   ]);
-  expect(["done", "retro", "anything"].map((status) => childGroup(status))).toEqual([
-    "finished",
-    "finished",
-    "finished",
-  ]);
+  expect(
+    ["done", "retro", "todo"].map((status, index) =>
+      group(status, index === 0 ? null : hoursFromNow(-1))
+    )
+  ).toEqual(["finished", "finished", "finished"]);
 });
 
 test("moving children go longest in their present status first, the ones without a time last by key as numbers; not started go todo, backlog, triage, icebox; finished go newest close first", () => {
@@ -54,9 +54,9 @@ test("moving children go longest in their present status first, the ones without
     childIssue("C-1", "done", { closed_at: hoursFromNow(-5) }),
   ];
   const groups = childGroups(children, NOW);
-  expect(groups.moving.map((child) => child.key)).toEqual(["A-2", "A-1", "A-3", "A-10"]);
+  expect(groups.moving.map((child) => child.key)).toEqual(["A-2", "A-1", "A-3", "A-10", "C-3"]);
   expect(groups.waiting.map((child) => child.key)).toEqual(["B-2", "B-1", "B-4", "B-3"]);
-  expect(groups.finished.map((child) => child.key)).toEqual(["C-1", "C-10", "C-2", "C-3"]);
+  expect(groups.finished.map((child) => child.key)).toEqual(["C-1", "C-10", "C-2"]);
   expect([...childTimes(groups, NOW)].sort((one, other) => one - other)).toEqual([
     at(-400),
     at(-300),
@@ -67,7 +67,7 @@ test("moving children go longest in their present status first, the ones without
   ]);
 });
 
-test("the time in the present status starts at the last span of that status, an open span ends now, and no span of it gives no time", () => {
+test("the time in the present status starts at the last span of that status while it is open, an open span ends now, and an ended span or no span of it gives no time", () => {
   const back = childIssue("A-1", "testing", {
     spans: [
       statusSpan("testing", -100, -90),
@@ -85,6 +85,8 @@ test("the time in the present status starts at the last span of that status, an 
     spans: [statusSpan("in_progress", -10, null)],
   });
   expect(inStatusSince(other, NOW)).toBeUndefined();
+  const ended = childIssue("A-4", "testing", { spans: [statusSpan("testing", -168, -160)] });
+  expect(inStatusSince(ended, NOW)).toBeUndefined();
   expect(inStatusSince(childIssue("A-3", "testing", { spans: null }), NOW)).toBeUndefined();
   expect(statusSpans(childIssue("A-3", "testing", { spans: null }), NOW)).toEqual([]);
 });
@@ -118,5 +120,8 @@ test("a moving child is long in its status past 4 days in it, not at exactly 4 d
     longInStatus(childIssue("B-1", "todo", { spans: [statusSpan("testing", -200, -150)] }), NOW)
   ).toBe(false);
   expect(longInStatus(childIssue("A-2", "testing", { spans: null }), NOW)).toBe(false);
+  expect(
+    longInStatus(childIssue("A-4", "testing", { spans: [statusSpan("testing", -168, -160)] }), NOW)
+  ).toBe(false);
   expect(longInStatus(childIssue("A-3", "testing"), NOW)).toBe(false);
 });

@@ -999,6 +999,52 @@ test("a moving child issue is a row with its title, its time in its status and a
   }
 });
 
+// SLOW(>=2s): seeds an issue with a child and a grandchild, opens its timeline, and moves each
+// through the API while the page stays open.
+test("a grandchild or a child that moves shows its new status on the open parent's timeline without a reload", async ({
+  browser,
+}) => {
+  await createProject({ key: "TLM", name: "Timeline moves" });
+  const parent = await createIssue({ project: "TLM", title: "Ship the kit" });
+  const child = await createIssue({ parent: parent.key, project: "TLM", title: "Pack the kit" });
+  const grandchild = await createIssue({
+    parent: child.key,
+    project: "TLM",
+    title: "Fold the box",
+  });
+  const { context, page } = await readerOn(browser, "alice", DESKTOP, "running");
+  try {
+    const read = await openTimeline(page, parent.key);
+    expect((read.child_issues ?? []).map((one) => one.key).sort()).toEqual(
+      [child.key, grandchild.key].sort()
+    );
+    await page.evaluate(() => {
+      (window as unknown as { stayed?: boolean }).stayed = true;
+    });
+    const standing = (key: string) => row(page, `#${key}`).locator("[data-timeline-facts]");
+    await changeIssueStatus(
+      grandchild.key,
+      { status: "in_progress" },
+      { idempotencyKey: `tlm-moves-${grandchild.key}` }
+    );
+    await expect(standing(grandchild.key)).toHaveText(
+      new RegExp(`^${issueStatusWord("in_progress")}\\b`)
+    );
+    await changeIssueStatus(
+      child.key,
+      { status: "testing" },
+      { idempotencyKey: `tlm-moves-${child.key}` }
+    );
+    await expect(standing(child.key)).toHaveText(new RegExp(`^${issueStatusWord("testing")}\\b`));
+    expect(
+      await page.evaluate(() => (window as unknown as { stayed?: boolean }).stayed),
+      "the page reloaded to show the moves"
+    ).toBe(true);
+  } finally {
+    await context.close();
+  }
+});
+
 test("a fold opens its rows below its own row and closes again by a press, Enter or Space, on desktop and phone", async ({
   browser,
 }) => {

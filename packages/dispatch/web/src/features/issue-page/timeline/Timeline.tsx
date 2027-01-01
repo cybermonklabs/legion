@@ -12,8 +12,8 @@ import type {
 import { SegmentedControl } from "../../../components/SegmentedControl";
 import { pageGanttLink, pageGanttPlanned, pageTimelineArrow } from "../../../theme/classes";
 import { focusVisibleRing } from "../../../theme/shell-classes";
-import { pageChrome } from "../page-structure";
-import { issueStatusWord } from "../page-words";
+import { statusText } from "../../project/board-model";
+import { pageChrome } from "../page-marks";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { useDispatchMinute } from "./minute-clock";
 import {
@@ -60,6 +60,7 @@ import {
   outputTimes,
   pullRequestMarks,
   ROLES,
+  ranAtOnce,
   SINCE_SPANS,
   type Since,
   type Span,
@@ -253,7 +254,7 @@ function keyOf(
     ...CHILD_STATUSES.map((status) => ({
       look: ROLE_LOOK[STATUS_ROLES[status] ?? "implement"],
       shown: children.statuses.has(status),
-      words: issueStatusWord(status),
+      words: statusText(status),
     })),
     {
       look: `w-1.5! h-2.5! ${CLOSED_LOOK}`,
@@ -451,6 +452,7 @@ function TimelineChart({
   );
   const reach = SINCE_SPANS[since];
   const most = mostAtOnce(all, now);
+  const ran = ranAtOnce(all, now);
   const freed = useMemo(() => freedBy(all, planned, now), [all, now, planned]);
   const historyFailed = ratio === null && read.signs_incomplete === true;
   const frame: Frame = {
@@ -486,7 +488,7 @@ function TimelineChart({
           ),
           ...(between === undefined ? [] : [TIMELINE_WORDS.finish_range_dates]),
         ]),
-    TIMELINE_WORDS.finish_at_once(most),
+    ran === 0 ? TIMELINE_WORDS.finish_one_at_once : TIMELINE_WORDS.finish_at_once(most),
   ].join(" ");
   const counts = taskCounts(all);
   const owned = counts.done + counts.underWay + counts.notStarted;
@@ -780,9 +782,9 @@ function TimelineChart({
                   </>
                 ) : null}
               </button>
-              {finish.unestimated === 0
+              {finish.unestimated + finish.undated === 0
                 ? null
-                : ` ${TIMELINE_WORDS.finish_unestimated(finish.unestimated)}`}
+                : ` ${TIMELINE_WORDS.finish_uncounted(finish.unestimated, finish.undated)}`}
             </p>
             <p
               className="m-0 max-w-prose text-xs text-page-muted"

@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef } from "react";
 
 import { artifactBlocksQuery, heldIssueQuery, issueTimelineQuery } from "../../api/queries";
 import type { Artifact, IssueDetails } from "../../api/types";
-import { moveTheBox, scrollportTop, whatScrolls } from "../doc/readers-place";
+import { moveTheBox, scrollportTop, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import { isOwnDocument } from "./own-documents";
 
@@ -45,7 +45,7 @@ function whereTheTextStands(chart: HTMLElement): number | undefined {
 // The chart above the plan's text arrives, and can change its height, after the text. A browser
 // that anchors the scroll keeps a reader who stands in the text where they are, but not at the top
 // of the page, where a link into the text can leave its target in the first screen; and not every
-// browser anchors. So the text stays where it stood while the reader reads in it, and while a link
+// browser anchors. So the text stays where it stood once the reader has scrolled, and while a link
 // into it holds the place the page took the reader to.
 export function useTextStaysUnder(
   box: HTMLElement | null,
@@ -68,12 +68,15 @@ export function useTextStaysUnder(
   useLayoutEffect(() => {
     if (box === null) return;
     let stood = whereTheTextStands(box);
+    let away = whereTheReaderIs(whatScrolls(box));
     const read = () => {
       stood = whereTheTextStands(box);
+      away = whereTheReaderIs(whatScrolls(box));
     };
     const sizes = new ResizeObserver(() => {
       const now = whereTheTextStands(box);
-      const kept = (stood !== undefined && stood < 0) || (link.current.holds && drawn.current);
+      const kept =
+        away > 0 || (stood !== undefined && stood < 0) || (link.current.holds && drawn.current);
       if (
         stood !== undefined &&
         now !== undefined &&

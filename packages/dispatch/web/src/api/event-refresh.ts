@@ -45,6 +45,7 @@ import type {
   IssueReferenceSummary,
   IssueReferencesAnswer,
   IssueSummary,
+  IssueTimeline,
   MessageRead,
   MyRepliesResponse,
   MyReplyRow,
@@ -1203,7 +1204,23 @@ function changesSteps(event: DispatchEvent): boolean {
   }
 }
 
+function movesChild(event: DispatchEvent): boolean {
+  return (
+    event.type === "child.added" || event.type === "child.removed" || event.type === "child.status"
+  );
+}
+
+function timelinesListing(key: string): RefreshTarget {
+  return {
+    queryKey: ["issue"],
+    matchesKey: (queryKey) => queryKey.length === 3 && queryKey[2] === "timeline",
+    when: (data) =>
+      (data as IssueTimeline | undefined)?.child_issues.some((child) => child.key === key) === true,
+  };
+}
+
 function changesTimeline(event: DispatchEvent): boolean {
+  if (movesChild(event)) return true;
   switch (event.type) {
     case "artifact.created":
     case "artifact.removed":
@@ -1524,6 +1541,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (changesTimeline(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "timeline"] });
   }
+  if (movesChild(event)) targets.push(timelinesListing(key));
   if (
     event.type === "issue.closed" ||
     event.type === "workflow.report.accepted" ||

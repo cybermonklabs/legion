@@ -784,7 +784,7 @@ test("a started task with no estimate says no estimate, not that it waits for it
   }
 });
 
-test("a run with no length is drawn at the narrowest width", () => {
+test("a run with no length is drawn at the narrowest width, and one that starts after now says when it starts and not that it runs", () => {
   const view = renderTimeline(
     timelineRead([timelineTask("t1", { runs: [timelineRun("implement", 0.05, null)] })])
   );
@@ -794,7 +794,7 @@ test("a run with no length is drawn at the narrowest width", () => {
     );
     const place = bar?.parentElement;
     expect([bar?.getAttribute("aria-label"), place?.style.width, place?.style.minWidth]).toEqual([
-      `Implement 0m, started ${when(0.05)}, still running`,
+      `Implement 0m, starts ${when(0.05)}`,
       "0%",
       "3px",
     ]);
@@ -1272,7 +1272,7 @@ test("a task's name is the first sentence of its line as plain words, in its row
   }
 });
 
-test("one line under the switches says when the issue is expected to finish, with no history one date that is late once past the due date, its late words never broken, and how many tasks have no estimate", () => {
+test("one line under the switches says when the issue is expected to finish, with no history one date that is late once past the due date, its late words never broken, and how many tasks have no estimate and how many have no date and are not counted, in one sentence", () => {
   const tasks = [
     timelineTask("a", { estimate_minutes: 30 * 60 }),
     timelineTask("b", { estimate_minutes: 24 * 60, needs: ["a"] }),
@@ -1311,16 +1311,33 @@ test("one line under the switches says when the issue is expected to finish, wit
     late: TIMELINE_WORDS.finish_late(before),
     place: [true, true],
     unbroken: true,
-    words: `${TIMELINE_WORDS.finish(day(end))}. ${TIMELINE_WORDS.finish_late(before)} ${TIMELINE_WORDS.finish_unestimated(1)}`,
+    words: `${TIMELINE_WORDS.finish(day(end))}. ${TIMELINE_WORDS.finish_late(before)} ${TIMELINE_WORDS.finish_uncounted(1, 0)}`,
   });
   expect(lineOf(timelineRead(tasks, { due_date: dueDay(end) }))).toMatchObject({
     late: null,
-    words: `${TIMELINE_WORDS.finish(day(end))}. ${TIMELINE_WORDS.finish_unestimated(1)}`,
+    words: `${TIMELINE_WORDS.finish(day(end))}. ${TIMELINE_WORDS.finish_uncounted(1, 0)}`,
   });
   expect(lineOf(timelineRead(tasks.slice(0, 2))).words).toBe(`${TIMELINE_WORDS.finish(day(end))}.`);
   expect(lineOf(timelineRead([tasks[2] ?? timelineTask("c")])).words).toBeNull();
   expect(lineOf(timelineRead(tasks, { closed_at: hoursFromNow(0) })).words).toBeNull();
-  expect(TIMELINE_WORDS.finish_unestimated(2)).toBe("2 tasks have no estimate.");
+  const blocked = [
+    childTask("CHILD-2", "t1"),
+    timelineTask("e", { estimate_minutes: 60, needs: ["CHILD-2/t1"] }),
+  ];
+  expect(lineOf(timelineRead([...tasks.slice(0, 2), ...blocked])).words).toBe(
+    `${TIMELINE_WORDS.finish(day(end))}. 1 task has no date and is not counted.`
+  );
+  expect(
+    lineOf(timelineRead([...tasks, ...blocked], { due_date: dueDay(end - 2 * 24 * HOUR) }))
+  ).toMatchObject({
+    late: TIMELINE_WORDS.finish_late(before),
+    words: `${TIMELINE_WORDS.finish(day(end))}. ${TIMELINE_WORDS.finish_late(before)} 1 task has no estimate, and 1 task has no date and is not counted.`,
+  });
+  expect(TIMELINE_WORDS.finish_uncounted(2, 0)).toBe("2 tasks have no estimate.");
+  expect(TIMELINE_WORDS.finish_uncounted(0, 3)).toBe("3 tasks have no date and are not counted.");
+  expect(TIMELINE_WORDS.finish_uncounted(2, 2)).toBe(
+    "2 tasks have no estimate, and 2 tasks have no date and are not counted."
+  );
 });
 
 test("with history the finish gives the range its quartiles make, may be late in the normal colours while the due date falls inside it, and is late and red only once the early end is past it", () => {
@@ -1599,7 +1616,7 @@ test("the finish line opens, by pointer or by keyboard, where its hours come fro
   expect(await detailOf(timelineRead([timelineTask("a")]), true)).toEqual({
     after: ["true", false],
     before: ["false", true, true],
-    words: "Hours as the agents wrote them, no history yet. At most 1 task at once, as so far.",
+    words: "Hours as the agents wrote them, no history yet. One task at a time.",
   });
 });
 
@@ -2578,7 +2595,7 @@ test("a moving child issue is a row with its title as a link, its time in its st
       TIMELINE_WORDS.closed_key
     );
     expect(view.container.querySelector("[data-timeline-finish]")?.textContent).toContain(
-      TIMELINE_WORDS.finish_unestimated(1)
+      TIMELINE_WORDS.finish_uncounted(1, 1)
     );
   } finally {
     view.unmount();
@@ -2672,6 +2689,59 @@ test("the children not started fold into one row, the finished into one row with
     ).toEqual(["10%", "100%"]);
   } finally {
     many.unmount();
+  }
+});
+
+test("a child closed on the day the issue closed keeps its close mark inside the axis", () => {
+  const view = renderTimeline(
+    timelineRead([], {
+      child_issues: [childIssue("C-1", "done", { closed_at: hoursFromNow(-15.3) })],
+      closed_at: hoursFromNow(-15),
+    })
+  );
+  try {
+    const marks = rowOf(view, "+#finished").querySelectorAll<HTMLElement>("[data-timeline-closed]");
+    expect([...marks].map((mark) => Number.parseFloat(mark.style.left))).toEqual([
+      expect.any(Number),
+    ]);
+    const left = Number.parseFloat(marks[0]?.style.left ?? "");
+    expect(left >= 0 && left <= 100).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a child in retro or in a status the page does not know has started and shows its status word with no time, and a child whose span in its status has ended shows no time and no warning", () => {
+  const view = renderTimeline(
+    timelineRead([], {
+      child_issues: [
+        childIssue("R-1", "retro"),
+        childIssue("T-1", "testing", { spans: [statusSpan("testing", -168, -160)] }),
+        childIssue("U-1", "anything"),
+        childIssue("D-1", "done", { closed_at: hoursFromNow(-2) }),
+      ],
+    })
+  );
+  try {
+    expect(
+      [...view.container.querySelectorAll("[data-timeline-task]")].map((row) =>
+        row.getAttribute("data-timeline-task")
+      )
+    ).toEqual(["#R-1", "#T-1", "#U-1", "+#finished"]);
+    expect(
+      ["#R-1", "#T-1"].map(
+        (key) => rowOf(view, key).querySelector("[data-timeline-facts]")?.textContent
+      )
+    ).toEqual(["Retro · R-1", "Testing · T-1"]);
+    expect(rowOf(view, "#U-1").querySelector("[data-timeline-facts]")?.textContent).not.toContain(
+      " for "
+    );
+    expect(view.container.querySelector("[data-timeline-long]")).toBeNull();
+    expect(view.container.querySelector("[data-timeline-counts]")?.textContent).toBe(
+      "Child issues: 1 finished, 3 started."
+    );
+  } finally {
+    view.unmount();
   }
 });
 

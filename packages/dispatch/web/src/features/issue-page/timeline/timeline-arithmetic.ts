@@ -284,7 +284,7 @@ export function expectedMinutes(
   return task.estimate_minutes === null ? undefined : task.estimate_minutes * (ratio?.median ?? 1);
 }
 
-export function mostAtOnce(tasks: readonly TimelineTask[], now: number): number {
+export function ranAtOnce(tasks: readonly TimelineTask[], now: number): number {
   const steps = tasks.flatMap((task) => {
     const merged: { from: number; to: number }[] = [];
     const spans = task.runs
@@ -308,7 +308,11 @@ export function mostAtOnce(tasks: readonly TimelineTask[], now: number): number 
     held += step;
     best = Math.max(best, held);
   }
-  return Math.max(best, 1);
+  return best;
+}
+
+export function mostAtOnce(tasks: readonly TimelineTask[], now: number): number {
+  return Math.max(ranAtOnce(tasks, now), 1);
 }
 
 function datedTasks(tasks: readonly TimelineTask[]): ReadonlySet<string> {
@@ -541,6 +545,7 @@ export interface Finish {
   readonly early: number;
   readonly last: number;
   readonly lateness: Lateness | undefined;
+  readonly undated: number;
   readonly unestimated: number;
 }
 
@@ -580,7 +585,11 @@ export function finishOf(
   const unestimated = tasks.filter(
     (task) => !isChild(task) && task.in_plan && !isDone(task) && task.estimate_minutes === null
   ).length;
-  return { at, early, last, lateness: latenessOf(early, last, due), unestimated };
+  const estimated = new Set(
+    tasks.flatMap((task) => (task.estimate_minutes === null ? [] : [task.key]))
+  );
+  const undated = [...undatedTasks(tasks).keys()].filter((key) => estimated.has(key)).length;
+  return { at, early, last, lateness: latenessOf(early, last, due), undated, unestimated };
 }
 
 export function lateChain(

@@ -1101,6 +1101,52 @@ test("a child's status move refreshes its parent's detail and no other issue's",
   }
 });
 
+test("a child's status move reads again each open timeline that lists its issue as a child, and no other", async () => {
+  jest.useFakeTimers();
+  const queryClient = newClient();
+  const reads: Record<string, number> = { "OTHER-1": 0, "ROOT-1": 0 };
+  const unsubscribes = Object.keys(reads).map((key) =>
+    new QueryObserver(queryClient, {
+      queryFn: async () => {
+        reads[key] += 1;
+        return { child_issues: [{ key: key === "ROOT-1" ? "CORE-1" : "CORE-9" }] };
+      },
+      queryKey: ["issue", key, "timeline"],
+    }).subscribe(() => {})
+  );
+  let hook: { unmount: () => void } | undefined;
+
+  try {
+    await waitFor(() => expect(reads).toEqual({ "OTHER-1": 1, "ROOT-1": 1 }));
+    await advance(1_200);
+    hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
+    const { socket, sub } = openFeed();
+    receive(
+      socket,
+      eventFrame(sub, {
+        actor: { id: "s", kind: "session" },
+        created_at: "2026-01-01T00:00:00Z",
+        id: 1,
+        issue_key: "CORE-1",
+        notify: false,
+        payload: { child_key: "CORE-2", from: "todo", to: "in_progress" },
+        project: "CORE",
+        seq: 4,
+        type: "child.status",
+      } as unknown as DispatchEvent)
+    );
+    await waitFor(() => expect(reads["ROOT-1"]).toBe(2));
+    await advance(1_200);
+    expect(reads).toEqual({ "OTHER-1": 1, "ROOT-1": 2 });
+  } finally {
+    realClock();
+    hook?.unmount();
+    for (const unsubscribe of unsubscribes) {
+      unsubscribe();
+    }
+  }
+});
+
 function stepRecorded(id: number): DispatchEvent {
   return {
     actor: { id: "legion", kind: "session" },

@@ -913,7 +913,7 @@ test("a retrospective run is not in the hours used: an implement run of 2 hours 
   expect(hoursUsed(task, NOW)).toBe(2 * HOUR);
 });
 
-test("a task that waits for an open child task has no forecast and names it, one that waits for a child closed as done starts when it closed, and a child task gets no forecast", () => {
+test("a task that waits for an open child task has no forecast and names it, one that waits for a child closed as done starts when it closed, and a child task gets no forecast, and the finish counts the one with no forecast as having no date", () => {
   const tasks = timelineTasks({
     issue_key: "ROOT-1",
     tasks: [
@@ -927,9 +927,14 @@ test("a task that waits for an open child task has no forecast and names it, one
   expect([...planned.keys()]).toEqual(["u"]);
   expect(planned.get("u")).toEqual({ from: NOW, to: at(1) });
   expect([...undatedTasks(tasks)]).toEqual([["t", { cause: "CHILD-2/open", kind: "child" }]]);
+  expect(finishOf(tasks, planned, undefined, NOW)).toMatchObject({
+    at: at(1),
+    undated: 1,
+    unestimated: 0,
+  });
 });
 
-test("forecasts, the late chain, arrows and what waits end on a circle across issues and on a task that needs itself", () => {
+test("forecasts, the late chain, arrows and what waits end on a circle across issues and on a task that needs itself, and the finish counts both as having no date", () => {
   const tasks = timelineTasks({
     issue_key: "PARENT-1",
     tasks: [
@@ -952,6 +957,19 @@ test("forecasts, the late chain, arrows and what waits end on a circle across is
     ["a", { kind: "circle", next: "CHILD-2/b" }],
     ["s", { kind: "itself" }],
   ]);
+  expect(finishOf(tasks, planned, undefined, NOW)).toMatchObject({ undated: 2, unestimated: 0 });
+});
+
+test("the finish counts a task in a circle with no estimate only as having no estimate, and one with an estimate as having no date", () => {
+  const tasks = [
+    timelineTask("a", { estimate_minutes: null, needs: ["b"] }),
+    timelineTask("b", { needs: ["a"] }),
+    timelineTask("r", { runs: [timelineRun("implement", -1, null)] }),
+  ];
+  expect(finishOf(tasks, forecasts(tasks, NOW), undefined, NOW)).toMatchObject({
+    undated: 1,
+    unestimated: 1,
+  });
 });
 
 test("child tasks count toward none of the own task counts", () => {
@@ -981,6 +999,7 @@ test("the finish runs the same forecast with the quartile ratios, with the same 
     early: at(10),
     last: at(40),
     lateness: undefined,
+    undated: 0,
     unestimated: 1,
   });
   expect(finish(ratio, at(30))?.lateness).toBe("may_be_late");
