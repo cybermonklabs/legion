@@ -5,20 +5,24 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// OperatorStop is a stop of a repository's landings that an operator set, with PUT
-// /api/internal/merge-bot/stops/{owner}/{repo}. While it stands, the bot sends no merge call and
-// posts no merge-bot success in the repository. It reads the stop again before each of them, so a
-// stop that is set while a landing is under way stops that landing before its next merge call. The
-// bot still settles the merges that it sent, takes back each success that no merge holds, and keeps
-// its stagings; a passed staging waits in flight and lands once the stop is cleared. By names the
-// operator and Reason says why, in the operator's words.
+// OperatorStop is an operator's stop of a repository's landings as it stands, set with PATCH
+// /api/v2/settings and its member merge_bot. While Stopped, the bot sends no merge call and posts no
+// merge-bot success in the repository. It reads the stop again before each of them, so a stop that
+// is set while a landing is under way stops that landing before its next merge call. The bot still
+// settles the merges that it sent, takes back each success that no merge holds, and keeps its
+// stagings; a passed staging waits in flight and lands once the stop is cleared. Reason, By and At
+// are the words, the operator and the time of the change that made the state so, the stop or the
+// resume; By and At are zero where nobody ever stopped the repository.
 type OperatorStop struct {
-	Repo      string
-	By        string
-	Reason    string
-	StoppedAt time.Time
+	Repo    string
+	Stopped bool
+	Reason  string
+	By      model.Actor
+	At      time.Time
 }
 
 const operatorStopReason = "an operator stopped the merge bot's landings in the repository"
@@ -26,33 +30,33 @@ const operatorStopReason = "an operator stopped the merge bot's landings in the 
 var errOperatorStop = fmt.Errorf("%w: %s", errLandingWaits, operatorStopReason)
 
 func (l *landing) operatorStop(ctx context.Context) error {
-	stop, stands, err := l.store.OperatorStop(ctx, l.s.Repo)
+	stop, err := l.store.OperatorStop(ctx, l.s.Repo)
 	if err != nil {
 		return fmt.Errorf("read the operator's stop of the landings: %w", err)
 	}
-	l.b.noticeOperatorStop(l.s.Repo, stop, stands)
-	if stands {
+	l.b.noticeOperatorStop(l.s.Repo, stop)
+	if stop.Stopped {
 		return errOperatorStop
 	}
 	return nil
 }
 
-func (b *Bot) noticeOperatorStop(repo string, stop OperatorStop, stands bool) {
+func (b *Bot) noticeOperatorStop(repo string, stop OperatorStop) {
 	noticed, was := b.stopsNoticed[repo]
-	if stands == was && (!stands || noticed.StoppedAt.Equal(stop.StoppedAt)) {
+	if stop.Stopped == was && (!was || noticed.At.Equal(stop.At)) {
 		return
 	}
 	if b.stopsNoticed == nil {
 		b.stopsNoticed = map[string]OperatorStop{}
 	}
-	if !stands {
+	if !stop.Stopped {
 		delete(b.stopsNoticed, repo)
-		b.log().Info("dispatch: merge bot lands again: the operator's stop of its landings was cleared", "repo", repo, "stopped_by", noticed.By)
+		b.log().Info("dispatch: merge bot lands again: an operator resumed its landings", "repo", repo, "resumed_by", stop.By.ID, "reason", stop.Reason)
 		return
 	}
 	b.stopsNoticed[repo] = stop
 	b.log().Warn("dispatch: merge bot posts no merge-bot success and sends no merge: an operator stopped its landings",
-		"repo", repo, "stopped_by", stop.By, "reason", stop.Reason, "stopped_at", stop.StoppedAt)
+		"repo", repo, "stopped_by", stop.By.ID, "reason", stop.Reason, "stopped_at", stop.At)
 }
 
 func landingWaitReason(err error) string {

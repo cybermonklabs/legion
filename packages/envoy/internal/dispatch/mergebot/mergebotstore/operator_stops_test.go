@@ -5,55 +5,57 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func sameStop(a, b mergebot.OperatorStop) bool {
-	return a.Repo == b.Repo && a.By == b.By && a.Reason == b.Reason && a.StoppedAt.Equal(b.StoppedAt)
-}
-
-// TestAnOperatorStopStandsUntilClearedAndKeepsItsRecord sets, repeats, lists and clears stops. A
-// repeat or a second operator's stop keeps the first one; a clear ends only the stop of its own
-// repository, and a cleared stop stays as the record of who stopped and resumed the landings.
-func TestAnOperatorStopStandsUntilClearedAndKeepsItsRecord(t *testing.T) {
+// TestAnOperatorStopStandsUntilResumedAndKeepsItsRecord stops, repeats, reads and resumes. A repeat
+// of the state that stands, or a second operator's stop, changes and records nothing; a resume ends
+// only the stop of its own repository; and each stop stays as the record of who stopped and resumed
+// the landings, when and why.
+func TestAnOperatorStopStandsUntilResumedAndKeepsItsRecord(t *testing.T) {
 	t.Parallel()
 	s, pool := openStore(t)
-	const repo, other = "acme/widgets", "acme/gadgets"
-	if _, stands, err := s.OperatorStop(t.Context(), repo); err != nil || stands {
-		t.Fatalf("before any stop: stands=%t error=%v", stands, err)
+	const repo, other, never = "acme/widgets", "acme/gadgets", "acme/never"
+	octo, hubot := model.Actor{Kind: "user", ID: "octo"}, model.Actor{Kind: "session", ID: "ses-hubot"}
+	if stop, err := s.OperatorStop(t.Context(), repo); err != nil || stop != (mergebot.OperatorStop{Repo: repo}) {
+		t.Fatalf("before any stop = %+v error=%v", stop, err)
 	}
-	first, set, err := s.StopLandings(t.Context(), repo, "person:ops@example.com", "main is red")
-	if err != nil || !set || first.Repo != repo || first.By != "person:ops@example.com" || first.Reason != "main is red" || first.StoppedAt.IsZero() {
-		t.Fatalf("first stop = %+v set=%t error=%v", first, set, err)
+	if stop, changed, err := s.SetOperatorStop(t.Context(), repo, octo, "nothing stands", false); err != nil || changed || stop.Stopped {
+		t.Fatalf("a resume where nothing stands = %+v changed=%t error=%v", stop, changed, err)
 	}
-	again, set, err := s.StopLandings(t.Context(), repo, "person:other@example.com", "a second reason")
-	if err != nil || set || !sameStop(again, first) {
-		t.Fatalf("a second stop = %+v set=%t error=%v, want the first %+v kept", again, set, err, first)
+	first, changed, err := s.SetOperatorStop(t.Context(), repo, octo, "main is red", true)
+	if err != nil || !changed || !first.Stopped || first.Repo != repo || first.By != octo || first.Reason != "main is red" || first.At.IsZero() {
+		t.Fatalf("first stop = %+v changed=%t error=%v", first, changed, err)
 	}
-	if _, _, err := s.StopLandings(t.Context(), other, "person:ops@example.com", "a release rolls"); err != nil {
+	again, changed, err := s.SetOperatorStop(t.Context(), repo, hubot, "a second reason", true)
+	if err != nil || changed || !sameStop(again, first) {
+		t.Fatalf("a second stop = %+v changed=%t error=%v, want the first %+v kept", again, changed, err, first)
+	}
+	if _, _, err := s.SetOperatorStop(t.Context(), other, octo, "a release rolls", true); err != nil {
 		t.Fatal(err)
 	}
-	stops, err := s.OperatorStops(t.Context())
-	if err != nil || len(stops) != 2 || stops[0].Repo != other || !sameStop(stops[1], first) {
-		t.Fatalf("standing stops = %+v error=%v", stops, err)
+	stops, err := s.OperatorStops(t.Context(), []string{other, repo, never})
+	if err != nil || len(stops) != 3 || stops[0].Repo != other || !stops[0].Stopped || !sameStop(stops[1], first) ||
+		stops[2] != (mergebot.OperatorStop{Repo: never}) {
+		t.Fatalf("stops = %+v error=%v", stops, err)
 	}
-	cleared, was, err := s.ResumeLandings(t.Context(), repo, "person:other@example.com")
-	if err != nil || !was || !sameStop(cleared, first) {
-		t.Fatalf("resume = %+v was=%t error=%v, want the first stop %+v", cleared, was, err, first)
+	resumed, changed, err := s.SetOperatorStop(t.Context(), repo, hubot, "main is green", false)
+	if err != nil || !changed || resumed.Stopped || resumed.By != hubot || resumed.Reason != "main is green" || !resumed.At.After(first.At) {
+		t.Fatalf("resume = %+v changed=%t error=%v", resumed, changed, err)
 	}
-	if _, stands, err := s.OperatorStop(t.Context(), repo); err != nil || stands {
-		t.Fatalf("after the resume: stands=%t error=%v", stands, err)
+	if stop, err := s.OperatorStop(t.Context(), repo); err != nil || !sameStop(stop, resumed) {
+		t.Fatalf("after the resume = %+v error=%v, want %+v", stop, err, resumed)
 	}
-	if _, stands, err := s.OperatorStop(t.Context(), other); err != nil || !stands {
-		t.Fatalf("the resume of %s cleared the stop of %s: stands=%t error=%v", repo, other, stands, err)
+	if stop, err := s.OperatorStop(t.Context(), other); err != nil || !stop.Stopped {
+		t.Fatalf("the resume of %s cleared the stop of %s: %+v error=%v", repo, other, stop, err)
 	}
-	if _, was, err := s.ResumeLandings(t.Context(), repo, "person:other@example.com"); err != nil || was {
-		t.Fatalf("a second resume: was=%t error=%v", was, err)
+	if stop, changed, err := s.SetOperatorStop(t.Context(), repo, octo, "again", false); err != nil || changed || !sameStop(stop, resumed) {
+		t.Fatalf("a second resume = %+v changed=%t error=%v", stop, changed, err)
 	}
-	next, set, err := s.StopLandings(t.Context(), repo, "person:other@example.com", "main is red again")
-	if err != nil || !set || next.Reason != "main is red again" {
-		t.Fatalf("a stop after the resume = %+v set=%t error=%v", next, set, err)
+	if next, changed, err := s.SetOperatorStop(t.Context(), repo, hubot, "main is red again", true); err != nil || !changed || next.Reason != "main is red again" {
+		t.Fatalf("a stop after the resume = %+v changed=%t error=%v", next, changed, err)
 	}
-	rows, err := pool.Query(t.Context(), `select stopped_by || ' ' || reason || ' ' || coalesce(cleared_by, 'standing')
+	rows, err := pool.Query(t.Context(), `select (stopped_by->>'id') || ' ' || reason || ' / ' || coalesce((cleared_by->>'id') || ' ' || cleared_reason, 'standing')
 		from merge_bot_operator_stops where repo = $1 order by stopped_at`, repo)
 	if err != nil {
 		t.Fatal(err)
@@ -69,8 +71,12 @@ func TestAnOperatorStopStandsUntilClearedAndKeepsItsRecord(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"person:ops@example.com main is red person:other@example.com", "person:other@example.com main is red again standing"}
+	want := []string{"octo main is red / ses-hubot main is green", "ses-hubot main is red again / standing"}
 	if !slices.Equal(record, want) {
 		t.Fatalf("record = %q, want %q", record, want)
 	}
+}
+
+func sameStop(a, b mergebot.OperatorStop) bool {
+	return a.Repo == b.Repo && a.Stopped == b.Stopped && a.By == b.By && a.Reason == b.Reason && a.At.Equal(b.At)
 }

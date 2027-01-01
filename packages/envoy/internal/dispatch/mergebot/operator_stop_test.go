@@ -8,21 +8,22 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-const operator = "person:ops@example.com"
+var operator = model.Actor{Kind: "user", ID: "octo"}
 
 func stopLandings(t *testing.T, r *stagingRig, reason string) {
 	t.Helper()
-	if _, set, err := r.s.StopLandings(t.Context(), stagingRepo, operator, reason); err != nil || !set {
-		t.Fatalf("stop the landings of %s: set=%t error=%v", stagingRepo, set, err)
+	if _, changed, err := r.s.SetOperatorStop(t.Context(), stagingRepo, operator, reason, true); err != nil || !changed {
+		t.Fatalf("stop the landings of %s: changed=%t error=%v", stagingRepo, changed, err)
 	}
 }
 
 func resumeLandings(t *testing.T, r *stagingRig) {
 	t.Helper()
-	if _, was, err := r.s.ResumeLandings(t.Context(), stagingRepo, operator); err != nil || !was {
-		t.Fatalf("resume the landings of %s: was=%t error=%v", stagingRepo, was, err)
+	if _, changed, err := r.s.SetOperatorStop(t.Context(), stagingRepo, operator, "main is green again", false); err != nil || !changed {
+		t.Fatalf("resume the landings of %s: changed=%t error=%v", stagingRepo, changed, err)
 	}
 }
 
@@ -94,7 +95,7 @@ func TestMergeBotStopSetDuringALandingStopsItBeforeItsNextMergeCall(t *testing.T
 	g.onPost = func(post githubapp.CheckRunPost) {
 		switch {
 		case post.HeadSHA == "head-2" && post.Conclusion == "success" && stoppedAt.IsZero():
-			_, _, stopErr = r.s.StopLandings(t.Context(), stagingRepo, operator, "a bad change landed")
+			_, _, stopErr = r.s.SetOperatorStop(t.Context(), stagingRepo, operator, "a bad change landed", true)
 			stoppedAt = time.Now()
 		case post.HeadSHA == "head-2" && post.Conclusion == "failure" && !stoppedAt.IsZero() && refusedAt.IsZero():
 			refusedAt = time.Now()

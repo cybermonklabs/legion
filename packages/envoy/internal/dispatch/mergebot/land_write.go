@@ -170,7 +170,7 @@ type LandingObservation struct {
 
 type LandStore interface {
 	mainFailureRecords
-	OperatorStop(ctx context.Context, repo string) (OperatorStop, bool, error)
+	OperatorStop(ctx context.Context, repo string) (OperatorStop, error)
 	LandingObservations(ctx context.Context, repo string, numbers []int) (map[int]LandingObservation, error)
 	IssueRevisions(ctx context.Context, repo string, issues []string) (map[string]string, error)
 	CIRecordRevisions(ctx context.Context, repo string, heads []string) (map[string]string, error)
