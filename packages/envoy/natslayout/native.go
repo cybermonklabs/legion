@@ -228,6 +228,8 @@ func (n *nativeBuilder) right(to string, publish []string) {
 			takesInfo = true
 		case !strings.HasPrefix(entry, jsSubjects):
 			n.publish(to, entry)
+		case stream == topology.LeftoverStream:
+			// It stands only on today's servers, and no table of theirs names it.
 		case n.account(stream) != "":
 			response, err := nativeResponse(entry)
 			if err != nil {
