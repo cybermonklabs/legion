@@ -62,7 +62,7 @@ import { asSession, replyRowId, seedCommentThread } from "./inbox-threads";
 import { gotoIssue, phase } from "./issue-page";
 import { blockNode, focusRow, nodeRow } from "./issue-page-g";
 import { composerField } from "./issue-page-l";
-import { issueHeader } from "./issue-page-p";
+import { detailsGroup } from "./issue-page-p";
 import { openView, viewPanel } from "./issue-views";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
@@ -522,7 +522,10 @@ test("a focus set on Approve or in a field ends no hold, and nothing is pressed 
     await page.keyboard.down("Space");
     await loseTheEditor(page, transport);
 
-    const approve = issueHeader(page).getByRole("button", { exact: true, name: "Approve" });
+    const approve = detailsGroup(page, "review").getByRole("button", {
+      exact: true,
+      name: "Approve",
+    });
     await createNamedVersion(artifactId, "As typed");
     await expect(approve, "the typed text passed the request to its agent").toHaveCount(0);
     await requestApproval(artifactId, { summary: "Read it." });
