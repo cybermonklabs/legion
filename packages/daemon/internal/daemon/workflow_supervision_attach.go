@@ -73,6 +73,7 @@ func (w *workflowRuntime) newOutbox(publisher notify.Roles, sup *supervisor, tre
 		runner.readAffectedIssue = w.readAffectedTaskIssue
 		runner.wakeFoldTasks = w.readAdmittedTask
 		runner.checkAutomaticClose = w.readAutomaticCloseWait
+		runner.readIssueAgain = w.readIssueAgain
 		runner.requestRoster = w.taskIssues.requestRoster
 		runner.releaseOutsideForTeam = w.releaseExecutingTeamTasks
 	}
