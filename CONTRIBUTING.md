@@ -1,6 +1,7 @@
 # Contributing to Legion
 
 `README.md` has the commands that build and test the repository.
+See [A running Dispatch, listener or broker of your own branch](docs/testing/a-dispatch-of-your-own-branch.md) to try a change against running servers: one command starts them from your checkout.
 The `AGENTS.md` at the root and beside most packages holds the rules for working in that part.
 
 ## Pull requests and merging
@@ -141,6 +142,16 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The shards of the daemon test run in the jobs `runner-bound-1` to `runner-bound-K`, which test every size of test; the other jobs run only small tests.
   One `main-cache` job builds and tests each nonempty part.
   The run succeeds, and so becomes the next comparison base, only when every part does.
+  For a push to `main`, each `main-cache` job publishes the record of its part of the targets as `bazel-bep-<part>`.
+  In the `selection` artifact, `parts/` names each part's targets.
+  Its `run.env` names the comparison base as `LEGION_BASE_SHA`, the start of the selection as `LEGION_SELECTION_BASE_SHA`, the attempt of `select` that published it as `LEGION_SELECTION_ATTEMPT`, and the parts as `LEGION_PARTS`.
+  The comparison base is the newest first-parent commit whose run passed, so a check that compares with the base sees every change since that pass.
+  The selection starts at the newest later commit whose run published a complete selection, whatever the run's result.
+  It adds every package of that run's parts that did not pass in or after the attempt of its `select` job.
+  A run that published no selection tested nothing, so the older run's range covers its commits.
+  The run tests every target if that selection has expired, cannot be read or does not match its run's jobs, or if a later run ran parts without a selection that GitHub lists.
+  If the inventory check fails on `main`, the parts still run when `select` publishes the selection.
+  The failed inventory check keeps the run red, and the next run's inventory check still compares against the newest commit whose inventory check passed, until a commit repairs the findings.
   The GitHub `ci` job builds and tests without restoring a Bazel repository cache; where it can sign in to the build service, Bazel sends the actions that may run remotely there, as `bazel/remote/README.md` says.
   GitHub runs no full suite.
   The deployment's full-suite publisher (agent-infra `cluster-grants/merge-bot-full`) runs `bazel test //...` at every test size with the deployment's build service.
@@ -154,6 +165,11 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Releases do not wait for these GitHub checks.
   Run a named Go test yourself with the daemon Go build Job.
   Run a Bazel test label yourself with `"$LEGION_REMOTE_TEST" --ref <commit> --bazel <label>`, the deployment's runner that `README.md` names under "Development".
+  A `legion-remote-test.sh --bazel` Job does not set `GITHUB_ACTIONS`, and some rows skip, or want another result, where it is not `true`.
+  So a target can pass in a Job and fail in `ci`.
+  For a few labels, use `test-target.yaml`.
+  For many, run the Job on a scratch commit whose `.bazelrc` says `--test_env=CI=true` and `--test_env=GITHUB_ACTIONS=true` in `build:ci-test-env`; push it to a backup ref, and never merge it.
+  A row that then fails and names a missing program or kernel feature shows what the Job lacks, not a fault of the change.
 
 - To locate a `Test…` function in a sharded Go suite, find its one-based line number in `test.outputs/declared-tests.txt` from an unfiltered shard at that commit.
   The one-based shard number is `((line_number - 1) % shards) + 1`, where `shards` is the suite's count in `BUILD.bazel`.
