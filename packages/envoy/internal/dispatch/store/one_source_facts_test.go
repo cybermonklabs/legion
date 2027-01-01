@@ -909,9 +909,7 @@ func TestOneSourceFactsLetTwoWritersOfTwoItemsEnd(t *testing.T) {
 				first.err = first.execAndCommit(ctx, restate(items.other))
 				<-second.ended
 				for _, err := range []error{first.err, second.err} {
-					var refused *pgconn.PgError
-					deadlocked := errors.As(err, &refused) && refused.Code == pgerrcode.DeadlockDetected
-					if err != nil && (!deadlocked || turns.locks != nil) {
+					if err != nil && (!ReadSQLState(err).Is(pgerrcode.DeadlockDetected) || turns.locks != nil) {
 						t.Errorf("a writer of two items: %v", err)
 					}
 				}
@@ -1057,8 +1055,8 @@ func TestOneSourceFactsRefuseTruncate(t *testing.T) {
 		{"the facts as a replica", `set local session_replication_role = replica; truncate graph_tuples`, pgerrcode.ObjectNotInPrerequisiteState, "cannot truncate graph_tuples"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			var refused *pgconn.PgError
-			if err := commitOf(t.Context(), database, test.write); !errors.As(err, &refused) || refused.Code != test.code || !strings.Contains(refused.Message, test.want) {
+			err := commitOf(t.Context(), database, test.write)
+			if state := ReadSQLState(err); !state.Is(test.code) || !strings.Contains(state.PgError().Message, test.want) {
 				t.Errorf("the commit answered %v, want %s and %q", err, test.code, test.want)
 			}
 		})

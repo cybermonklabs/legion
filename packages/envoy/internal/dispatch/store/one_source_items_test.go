@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -248,8 +246,7 @@ func TestOneSourceFactsLetAnAnswerBesideTheCorrectionStand(t *testing.T) {
 	}
 	database.locking.RetryBudget = time.Millisecond
 	err = database.migrate(t.Context(), migrationsThrough(t, itemsAnswerActCorrected))
-	var refused *pgconn.PgError
-	if !errors.As(err, &refused) || refused.Code != pgerrcode.LockNotAvailable || !strings.HasPrefix(refused.Message, "could not obtain lock on row") {
+	if state := ReadSQLState(err); !state.Is(pgerrcode.LockNotAvailable) || !strings.HasPrefix(state.PgError().Message, "could not obtain lock on row") {
 		t.Fatalf("beside an open answer the correction ends with %v, want it refused at once with %s", err, pgerrcode.LockNotAvailable)
 	}
 	var applied bool

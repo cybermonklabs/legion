@@ -3,12 +3,10 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -294,8 +292,7 @@ func TestANamedPersonsRowWithoutItsItemIsRefused(t *testing.T) {
 		_, err := s.db.Pool.Exec(t.Context(), `
 			insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through, replied_at, last_reply_id)
 			select $1, id, $2, 'CORE', $3, '-infinity', '-infinity', id from gen_random_uuid() id`, bob, kind, s.issue)
-		var refused *pgconn.PgError
-		if !errors.As(err, &refused) || refused.Code != pgerrcode.ObjectNotInPrerequisiteState {
+		if !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
 			t.Errorf("a row of a %s that is not stored: %v, want SQLSTATE %s", kind, err, pgerrcode.ObjectNotInPrerequisiteState)
 		}
 	}
