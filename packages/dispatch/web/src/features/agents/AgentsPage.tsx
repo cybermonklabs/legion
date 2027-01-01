@@ -998,6 +998,10 @@ function AgentFilterBar({
   /** The page's refusal of the reader's last pick in the machine or the role list, in words, and
    *  the list it was in; null while it refused none. */
   const [refusal, setRefusal] = useState<{ list: BoundedFilter; words: string } | null>(null);
+  const write = (changed: Partial<AgentFilters>) => {
+    setRefusal(null);
+    onFilters(changed);
+  };
   /** The machine or the role row. The address writes a list whole (`commaListParam`), so a pick
    *  that would take the list's text there (`commaListText`) past `SEARCH_QUERY_MAX` characters is
    *  refused, in words under the list, and the address keeps the list it had; any other change is
@@ -1025,8 +1029,7 @@ function AgentFilterBar({
         });
         return;
       }
-      setRefusal(null);
-      onFilters(list === "machine" ? { machines: [...next] } : { roles: [...next] });
+      write(list === "machine" ? { machines: [...next] } : { roles: [...next] });
     },
     onQueryChange: () => setRefusal(null),
     options,
@@ -1040,8 +1043,7 @@ function AgentFilterBar({
       kind: "many",
       label: "Group",
       name: "Filter by group",
-      onChange: (next) =>
-        onFilters({ groups: AGENT_GROUPS.filter((group) => next.includes(group)) }),
+      onChange: (next) => write({ groups: AGENT_GROUPS.filter((group) => next.includes(group)) }),
       optionLabel: (value) => GROUP_FILTER_LABELS.get(value) ?? value,
       options: AGENT_GROUPS,
       searchLabel: "Search groups",
@@ -1063,7 +1065,7 @@ function AgentFilterBar({
             id: "group",
             label: "Group by",
             onChange: (next) =>
-              onFilters({ grouping: AGENT_GROUPINGS.find((grouping) => grouping === next) }),
+              write({ grouping: AGENT_GROUPINGS.find((grouping) => grouping === next) }),
             options: AGENT_GROUPINGS.map((grouping) => ({
               label: AGENT_GROUPING_LABELS[grouping],
               value: grouping,
@@ -1085,7 +1087,7 @@ function AgentFilterBar({
       search={{
         "data-testid": "agents-filter-search",
         label: "Search agents",
-        onChange: (value) => onFilters({ search: value }),
+        onChange: (value) => write({ search: value }),
         placeholder: "Search agents",
         ref: searchInputRef,
         value: filters.search,

@@ -5181,6 +5181,65 @@ test("a machine pick that would take the list past 1,000 characters is refused, 
   }
 });
 
+test("a refused machine pick's words go once a Group pick is written", async () => {
+  const user = userEvent.setup();
+  const hosts = Array.from({ length: 99 }, (_, index) => `host-${String(index).padStart(4, "0")}`);
+  const page = renderAgents({
+    initialEntry: `/agents?machine=${[...hosts, "build-host"].join(",")}`,
+    listedAgents: [...agents, deployerAgent()],
+  });
+  const words =
+    "Not added: the address keeps at most 1,000 characters of machines, and this pick would make 1,012.";
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    await user.click(await filterTrigger(user, region, "machine"));
+    await user.click(filterOption("machine", "deploy-host"));
+    await waitFor(() => expect(screen.queryByText(words)?.textContent).toBe(words));
+
+    await user.click(screen.getByRole("button", { name: "Filter by group" }));
+    await user.click(filterOption("group", "Active"));
+    await waitFor(() =>
+      expect(
+        new URLSearchParams(screen.getByTestId("location-search").textContent ?? "").get("group")
+      ).toBe("active")
+    );
+    await user.click(screen.getByRole("button", { name: "Filter by machine" }));
+    expect(screen.getByRole("listbox", { name: "Machine options" })).toBeTruthy();
+    expect(screen.queryByText(words)).toBeNull();
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a letter typed on the closed machine row opens its search with the letter in it, and Down walks to the next row", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents({ listedAgents: [...agents, deployerAgent()] });
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const group = await filterTrigger(user, region, "group");
+    expect(group).toHaveFocus();
+    await user.keyboard("{ArrowDown}");
+    const machine = screen.getByRole("button", { name: "Filter by machine" });
+    expect(machine).toHaveFocus();
+    expect(machine).toHaveAttribute("aria-expanded", "false");
+
+    await user.keyboard("d");
+    const search = screen.getByRole("combobox", { name: "Search machines" });
+    expect(machine).toHaveAttribute("aria-expanded", "true");
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue("d");
+    await user.keyboard("e");
+    expect(search).toHaveValue("de");
+    expect(optionTexts("machine")).toEqual(["deploy-host"]);
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
 test("a link naming a group and a role opens the page narrowed to them, and unticking each in its Filter row takes it off", async () => {
   const user = userEvent.setup();
   const page = renderAgents({

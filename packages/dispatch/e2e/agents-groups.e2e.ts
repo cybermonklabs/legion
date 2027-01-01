@@ -304,7 +304,7 @@ test("each filter on the Agents page is a multi-select with a text box, a count 
 });
 
 // SLOW(>=2s): forty sessions, each on a machine of its own, then one page load and two picks
-test("the machine filter narrows forty machines to the ones typed, and two picks list the rows of either", async ({
+test("the machine filter narrows forty machines to the ones typed on its closed row, and two picks list the rows of either", async ({
   browser,
 }) => {
   const machines = Array.from({ length: 40 }, (_, index) =>
@@ -330,7 +330,11 @@ test("the machine filter narrows forty machines to the ones typed, and two picks
 
     await openFilter(page, "machine");
     await expect(filterOptions(page)).toHaveCount(40);
-    await page.getByRole("combobox", { name: "Search machines" }).fill("relay");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("listbox")).toHaveCount(0);
+    await expect(agentFilter(page, "machine")).toBeFocused();
+    await page.keyboard.type("relay");
+    await expect(page.getByRole("combobox", { name: "Search machines" })).toHaveValue("relay");
     await expect(filterOptions(page)).toHaveText(["relay-0", "relay-10", "relay-20", "relay-30"]);
 
     await page.getByRole("option", { exact: true, name: "relay-10" }).click();

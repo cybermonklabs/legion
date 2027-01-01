@@ -69,15 +69,17 @@ export function FieldChoices({
   close,
   field,
   listId,
+  typed,
 }: {
   readonly close: () => void;
   readonly field: PickManyField | PickOneField;
   readonly listId: string;
+  readonly typed?: string;
 }): ReactNode {
   const listed = useListed(field);
   const many = field.kind === "many";
   const searchable = many && field.searchLabel !== undefined;
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(searchable ? (typed ?? "") : "");
   const labelOf = (value: string): string =>
     field.kind === "one"
       ? (field.options.find((option) => option.value === value)?.label ?? value)
@@ -88,7 +90,9 @@ export function FieldChoices({
       : field.selected.some((picked) => listed.normalize(picked) === listed.normalize(value));
   const visible = choicesMatching(listed.options, labelOf, listed.normalize, query);
   const firstChosen = listed.options.find(chosen);
-  const [activeValue, setActiveValue] = useState<string | undefined>(firstChosen);
+  const [activeValue, setActiveValue] = useState<string | undefined>(
+    searchable && typed !== undefined ? undefined : firstChosen
+  );
   const active =
     activeValue !== undefined && visible.includes(activeValue) ? activeValue : visible[0];
   const optionId = (value: string) => `${listId}-${encodeURIComponent(value)}`;

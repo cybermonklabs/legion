@@ -4,7 +4,8 @@ body: |-
   rows the Inbox and the Threads tab use: each row names a field and its chosen values, and opens
   its options in place. The Filter button counts the chosen values. The chips of the chosen values
   are gone; untick a value in its row, or clear the row, to take it off. View holds the grouping as
-  a row of the same kind.
+  a row of the same kind. In any Filter panel, a letter typed on a closed row that has a search
+  opens that row with the letter in its search; Up and Down still move between the rows.
 time: 2027-01-01T09:48:30Z
 custom:
     Issue: INFRA-6758
