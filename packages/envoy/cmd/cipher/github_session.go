@@ -20,7 +20,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -128,14 +127,27 @@ func cmdGitHubSession(args []string, stderr io.Writer, ancestorOwner func(path s
 	return serveGitHubSession(ctx, startup, endStartup, root, *dir, ready, grant, acquire, stderr, report)
 }
 
+// githubSessionGrant is one released pilot grant: its id, issued (the clock reading taken just
+// before the request for it was sent), its end (nil for a grant that ends with its session) and its
+// Airlock binding.
 type githubSessionGrant struct {
 	id      string
+	issued  time.Time
 	expires *time.Time
 	airlock *AirlockRelease
 }
 
+// halfLife is the middle of the grant's life, from issued to its end. It needs a grant that ends.
+func (g githubSessionGrant) halfLife() time.Time {
+	return g.issued.Add(g.expires.Sub(g.issued) / 2)
+}
+
+// githubSessionRelease requests a grant of the profile name for locations, a successor of the
+// grant replaces where replaces is not "", and releases it. It answers the grant once the release
+// is the single Airlock token placeholder the pilot serves with.
 func githubSessionRelease(ctx context.Context, c *client, signer Signer, name string, locations []string, replaces string) (githubSessionGrant, error) {
 	var grant githubSessionGrant
+	issued := time.Now()
 	result, _, err := c.createRequest(ctx, signer, []string{name}, githubSessionReason, nil, requestSessionID(), locations, createRequestBody{Replaces: replaces})
 	if err != nil {
 		return grant, fmt.Errorf("request the pilot grant: %w", err)
@@ -162,7 +174,7 @@ func githubSessionRelease(ctx context.Context, c *client, signer Signer, name st
 	if values.ExpiresAt != nil && !time.Now().Before(*values.ExpiresAt) {
 		return grant, errors.New("the pilot grant has already expired")
 	}
-	return githubSessionGrant{id: *result.GrantID, expires: values.ExpiresAt, airlock: values.Airlock}, nil
+	return githubSessionGrant{id: *result.GrantID, issued: issued, expires: values.ExpiresAt, airlock: values.Airlock}, nil
 }
 
 func openGitHubSessionDir(dir string, ancestorOwner func(path string, uid int) int) (*os.Root, error) {
@@ -219,12 +231,14 @@ func openGitHubSessionDir(dir string, ancestorOwner func(path string, uid int) i
 	return root, nil
 }
 
+// githubSessionRoute serves the pilot's requests under one grant; close closes its idle upstream
+// connections.
 type githubSessionRoute struct {
 	http.Handler
-	expires *time.Time
-	close   func()
+	close func()
 }
 
+// route builds the relay that serves the pilot's requests under g through g's Airlock proxy.
 func (g githubSessionGrant) route(sentinel string, redirects *githubSessionRedirects, stderr io.Writer) (*githubSessionRoute, error) {
 	proxy, err := airlockProxyURL(g.airlock)
 	if err != nil {
@@ -243,7 +257,6 @@ func (g githubSessionGrant) route(sentinel string, redirects *githubSessionRedir
 	download := githubSessionTransport(proxyURL, nil)
 	return &githubSessionRoute{
 		Handler: newGitHubSessionRelay(sentinel, g.airlock.ProxyPassword, api, download, redirects, stderr),
-		expires: g.expires,
 		close: func() {
 			api.CloseIdleConnections()
 			download.CloseIdleConnections()
@@ -251,6 +264,10 @@ func (g githubSessionGrant) route(sentinel string, redirects *githubSessionRedir
 	}, nil
 }
 
+// serveGitHubSession serves the pilot's socket and GitHub CLI configuration in root under grant
+// and writes readiness to ready. It then serves until ctx ends (0), the server stops (1) or the
+// broker refuses a renewal of the grant for good (1), renewing the grant with acquire as requests
+// need it (githubSessionRenewal).
 func serveGitHubSession(ctx, startup context.Context, endStartup context.CancelFunc, root *os.Root, dir string, ready *os.File, grant githubSessionGrant, acquire func(context.Context, string) (githubSessionGrant, error), stderr io.Writer, report func(error)) int {
 	if ctx.Err() != nil {
 		return 0
@@ -262,9 +279,12 @@ func serveGitHubSession(ctx, startup context.Context, endStartup context.CancelF
 		report(err)
 		return 1
 	}
-	var active atomic.Pointer[githubSessionRoute]
-	active.Store(route)
-	defer func() { active.Load().close() }()
+	renewals, endRenewals := context.WithCancel(ctx)
+	renewal := newGitHubSessionRenewal(renewals, time.Now, grant, route, acquire, func(next githubSessionGrant) (*githubSessionRoute, error) {
+		return next.route(sentinel, redirects, stderr)
+	}, stderr)
+	defer renewal.close()
+	defer endRenewals()
 	socket := filepath.Join(dir, githubSessionSocket)
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
 	if err != nil {
@@ -297,8 +317,8 @@ func serveGitHubSession(ctx, startup context.Context, endStartup context.CancelF
 	}
 	server := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			current := active.Load()
-			if current.expires != nil && !time.Now().Before(*current.expires) {
+			current := renewal.current(r.Context())
+			if current == nil {
 				http.Error(w, "the pilot grant expired", http.StatusServiceUnavailable)
 				return
 			}
@@ -312,6 +332,7 @@ func serveGitHubSession(ctx, startup context.Context, endStartup context.CancelF
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
 	defer func() {
+		endRenewals()
 		drain, end := context.WithTimeout(context.Background(), 2*time.Second)
 		defer end()
 		if server.Shutdown(drain) != nil {
@@ -334,76 +355,207 @@ func serveGitHubSession(ctx, startup context.Context, endStartup context.CancelF
 		return 1
 	}
 	endStartup()
-	if err := renewGitHubSession(ctx, grant, acquire, done, func(next githubSessionGrant) error {
-		route, err := next.route(sentinel, redirects, stderr)
-		if err == nil {
-			active.Swap(route).close()
-		}
-		return err
-	}, stderr); err != nil {
+	renewal.mu.Lock()
+	renewal.renewing = true
+	renewal.tries.Add(1)
+	go renewal.successor(renewal.grant)
+	renewal.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return 0
+	case err := <-done:
+		report(fmt.Errorf("serve the pilot socket: %w", err))
+		return 1
+	case err := <-renewal.refused:
 		report(err)
 		return 1
 	}
-	return 0
 }
 
-func renewGitHubSession(ctx context.Context, grant githubSessionGrant, acquire func(context.Context, string) (githubSessionGrant, error), stopped <-chan error, install func(githubSessionGrant) error, stderr io.Writer) error {
-	var delay time.Duration
-	for {
-		var due <-chan time.Time
-		var timer *time.Timer
-		if grant.expires != nil {
-			remaining := time.Until(*grant.expires)
-			if remaining <= 0 {
-				return errors.New("the pilot grant expired before a live successor was available")
-			}
-			if delay == 0 {
-				delay = max(remaining/2, 250*time.Millisecond)
-			}
-			timer = time.NewTimer(min(remaining, delay))
-			due = timer.C
+const (
+	// githubSessionTry bounds each try for a grant after the start, and a request's wait for a
+	// fresh grant.
+	githubSessionTry = 20 * time.Second
+	// githubSessionRetry is the least time from a failed try for a grant to the next try of the
+	// same kind.
+	githubSessionRetry = 30 * time.Second
+)
+
+// githubSessionRenewal holds the pilot's grant and the route that serves under it, and takes the
+// next grant when a request needs one. A request after the grant's half-life is served with the
+// grant at once and starts one successor try in the background. A request after the grant ended
+// waits for the one fresh try that runs, as the start does, and is served under its grant. A try
+// that fails leaves the grant as it is, and no try of its kind starts until githubSessionRetry
+// later; a request after the end gets no route meanwhile. A try the broker refuses for good sends
+// the refusal to refused. A grant with no end is never renewed, and a session that no request
+// reaches makes no try.
+type githubSessionRenewal struct {
+	ctx     context.Context
+	now     func() time.Time
+	acquire func(context.Context, string) (githubSessionGrant, error)
+	open    func(githubSessionGrant) (*githubSessionRoute, error)
+	stderr  io.Writer
+	refused chan error
+	tries   sync.WaitGroup
+
+	mu    sync.Mutex
+	grant githubSessionGrant
+	route *githubSessionRoute
+	// renewing is true while a successor try runs.
+	renewing bool
+	// renewFailed is when the last successor try of grant failed.
+	renewFailed time.Time
+	// fresh is closed when the fresh try that runs ends; it is nil while none runs.
+	fresh chan struct{}
+	// freshFailed is when the last fresh try failed.
+	freshFailed time.Time
+}
+
+// newGitHubSessionRenewal holds grant, served by route. Its tries run under ctx, read the time from
+// now, take grants with acquire, build their routes with open and report a failure on stderr.
+func newGitHubSessionRenewal(ctx context.Context, now func() time.Time, grant githubSessionGrant, route *githubSessionRoute, acquire func(context.Context, string) (githubSessionGrant, error), open func(githubSessionGrant) (*githubSessionRoute, error), stderr io.Writer) *githubSessionRenewal {
+	return &githubSessionRenewal{ctx: ctx, now: now, acquire: acquire, open: open, stderr: stderr, refused: make(chan error, 1), grant: grant, route: route}
+}
+
+// current answers the route a request is served with, or nil when no live grant can be had, and
+// starts the try the request calls for. For a grant that has ended it waits for the fresh try, no
+// longer than ctx and githubSessionTry.
+func (s *githubSessionRenewal) current(ctx context.Context) *githubSessionRoute {
+	s.mu.Lock()
+	now, grant := s.now(), s.grant
+	if grant.expires == nil || now.Before(*grant.expires) {
+		if grant.expires != nil && !now.Before(grant.halfLife()) && !s.renewing && !now.Before(s.renewFailed.Add(githubSessionRetry)) {
+			s.renewing = true
+			s.tries.Add(1)
+			go s.successor(grant)
 		}
-		select {
-		case <-ctx.Done():
-			if timer != nil {
-				timer.Stop()
-			}
+		route := s.route
+		s.mu.Unlock()
+		return route
+	}
+	wait := s.fresh
+	if wait == nil {
+		if now.Before(s.freshFailed.Add(githubSessionRetry)) {
+			s.mu.Unlock()
 			return nil
-		case err := <-stopped:
-			if timer != nil {
-				timer.Stop()
-			}
-			return fmt.Errorf("serve the pilot socket: %w", err)
-		case <-due:
 		}
-		if !time.Now().Before(*grant.expires) {
-			return errors.New("the pilot grant expired before a live successor was available")
-		}
-		renewal, end := context.WithDeadline(ctx, minTime(*grant.expires, time.Now().Add(20*time.Second)))
-		next, err := acquire(renewal, grant.id)
-		end()
-		if ctx.Err() != nil {
-			return nil
-		}
-		if pilotSuccessorRefusedForGood(err) {
-			return fmt.Errorf("the broker refused the pilot grant successor: %w", err)
-		}
-		if err == nil && (next.id == grant.id || next.expires != nil && !next.expires.After(*grant.expires)) {
-			err = errors.New("the broker did not return a later successor")
-		}
-		if err == nil {
-			err = install(next)
-		}
-		if err != nil {
-			fmt.Fprintln(stderr, "agent-secrets github-session: could not renew the pilot grant; keeping the current grant until its deadline")
-			delay = 30 * time.Second
-			continue
-		}
-		grant, delay = next, 0
+		wait = make(chan struct{})
+		s.fresh = wait
+		s.tries.Add(1)
+		go s.replace(grant, wait)
+	}
+	s.mu.Unlock()
+	bound, end := context.WithTimeout(ctx, githubSessionTry)
+	defer end()
+	select {
+	case <-wait:
+	case <-bound.Done():
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.grant.id == grant.id {
+		return nil
+	}
+	return s.route
+}
+
+// successor asks for a successor of grant, bounded by grant's end and githubSessionTry, and
+// installs it when the broker answers another grant that ends later and grant is still the
+// current one.
+func (s *githubSessionRenewal) successor(grant githubSessionGrant) {
+	defer s.tries.Done()
+	try, end := context.WithDeadline(s.ctx, minTime(*grant.expires, s.now().Add(githubSessionTry)))
+	next, err := s.acquire(try, grant.id)
+	end()
+	if err == nil && (next.id == grant.id || next.expires != nil && !next.expires.After(*grant.expires)) {
+		err = errors.New("the broker did not return a later successor")
+	}
+	var route *githubSessionRoute
+	if err == nil {
+		route, err = s.open(next)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.renewing = false
+	switch {
+	case s.ctx.Err() != nil:
+	case pilotRenewalRefusedForGood(err):
+		s.refuse(fmt.Errorf("the broker refused the pilot grant successor: %w", err))
+	case err != nil:
+		fmt.Fprintln(s.stderr, "agent-secrets github-session: could not renew the pilot grant; keeping the current grant until its deadline")
+		s.renewFailed = s.now()
+	case s.grant.id == grant.id:
+		s.install(next, route)
+		return
+	}
+	if route != nil {
+		route.close()
 	}
 }
 
-func pilotSuccessorRefusedForGood(err error) bool {
+// replace asks for a fresh grant in place of ended, as the start does, bounded by
+// githubSessionTry, and installs it unless another grant has replaced ended meanwhile. It closes
+// done when it ends.
+func (s *githubSessionRenewal) replace(ended githubSessionGrant, done chan struct{}) {
+	defer s.tries.Done()
+	defer close(done)
+	try, end := context.WithDeadline(s.ctx, s.now().Add(githubSessionTry))
+	next, err := s.acquire(try, "")
+	end()
+	var route *githubSessionRoute
+	if err == nil {
+		route, err = s.open(next)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fresh = nil
+	switch {
+	case s.ctx.Err() != nil:
+	case pilotRenewalRefusedForGood(err):
+		s.refuse(fmt.Errorf("the broker refused a new pilot grant: %w", err))
+	case err != nil:
+		fmt.Fprintln(s.stderr, "agent-secrets github-session: could not take a new pilot grant; requests get 503 until the next try, 30 s later")
+		s.freshFailed = s.now()
+	case s.grant.id == ended.id:
+		s.install(next, route)
+		return
+	}
+	if route != nil {
+		route.close()
+	}
+}
+
+// install makes next, served by route, the current grant, and closes the route it replaces. It
+// runs with mu held.
+func (s *githubSessionRenewal) install(next githubSessionGrant, route *githubSessionRoute) {
+	replaced := s.route
+	s.grant, s.route, s.renewFailed = next, route, time.Time{}
+	replaced.close()
+}
+
+// refuse sends err to refused unless a refusal is already there.
+func (s *githubSessionRenewal) refuse(err error) {
+	select {
+	case s.refused <- err:
+	default:
+	}
+}
+
+// close waits for the tries that run, which end with the renewal's context, and closes the
+// current route.
+func (s *githubSessionRenewal) close() {
+	s.tries.Wait()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.route.close()
+}
+
+// pilotRenewalRefusedForGood reports whether err, from a try for a successor or a fresh grant, is
+// a refusal a later try would meet again: an enrollment the broker no longer holds, a request the
+// broker did not grant, or a replaced grant the broker does not know, that is no longer live, that
+// never ends or that is not the caller's.
+func pilotRenewalRefusedForGood(err error) bool {
 	var decision pilotGrantDecisionError
 	if enrollmentNotLive(err) || errors.As(err, &decision) {
 		return true
