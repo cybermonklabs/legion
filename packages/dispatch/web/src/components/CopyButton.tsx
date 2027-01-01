@@ -79,7 +79,7 @@ export function CopyButton({
   return (
     <>
       <span
-        className={`inline-flex size-(--copy-box) shrink-0 items-center justify-center ${className ?? ""}`}
+        className={`inline-flex size-(--copy-box) shrink-0 items-center justify-center *:max-h-full *:max-w-full ${className ?? ""}`}
       >
         <PaletteScope name={tooltips ? null : "page"}>
           <IconButton

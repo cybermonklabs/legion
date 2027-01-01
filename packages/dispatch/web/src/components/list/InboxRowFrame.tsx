@@ -152,7 +152,7 @@ export function ShortRowFrame({
       section={section}
       selected={selected}
     >
-      <div className="@container/inbox-row flex flex-col gap-1 py-1">
+      <div className="@container/inbox-row flex flex-col gap-1 py-1 xl:any-pointer-coarse:gap-2">
         <div
           className="flex items-center gap-2 row-tight:flex-wrap row-tight:gap-y-1"
           data-inbox-row-head=""
@@ -190,7 +190,7 @@ export function ShortRowFrame({
               {children("owner")}
               {actions == null ? null : (
                 <div
-                  className="ml-auto flex shrink-0 items-center gap-2 row-tight:basis-full row-tight:flex-wrap row-tight:justify-end row-tight:empty:hidden"
+                  className="ml-auto flex shrink-0 items-center gap-2 xl:any-pointer-coarse:gap-4 row-tight:basis-full row-tight:flex-wrap row-tight:justify-end row-tight:empty:hidden"
                   data-inbox-row-actions=""
                 >
                   {actions}

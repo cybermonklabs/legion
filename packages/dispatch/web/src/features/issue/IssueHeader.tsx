@@ -414,7 +414,7 @@ export function IssueHeader({
         </div>
       ) : null}
       <div
-        className={`flex flex-wrap items-center gap-2 ${issue.claim === null ? "" : "xl:any-pointer-coarse:mb-2"}`}
+        className={`flex flex-wrap items-center gap-2 ${XL_CLEARANCE_FOR_28} ${issue.claim === null ? "" : "xl:any-pointer-coarse:mb-2"}`}
       >
         <div
           className="flex min-w-0 grow basis-full flex-col gap-2 sm:flex-row sm:items-start 2xl:basis-auto"
