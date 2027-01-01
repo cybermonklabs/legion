@@ -141,7 +141,7 @@ func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
 		duty.role != generatedMerger && attempt != nil && attempt.Report != nil {
 		return true
 	}
-	inputs, ready := w.generatedInputs(duty)
+	inputs, ready := w.generatedInputs(duty, false)
 	if ready && attempt == nil && w.mergeDutyElsewhere(slot.Key, inputs[0].Attempt) != nil {
 		return true
 	}
@@ -305,7 +305,7 @@ func (w *TaskWorkflow) pullHoldsReport(pull *TaskPull, receipt *report.Receipt) 
 		(pull.Head == receipt.Commit || slices.Contains(w.pullFacts(pull).carriedReceipts, receipt.ID))
 }
 
-func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool) {
+func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([]AttemptInput, bool) {
 	task, source := w.generatedSource(duty)
 	if source == nil || !source.PassStands && !source.Delivered {
 		return nil, false
@@ -318,6 +318,13 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 		return inputs, duty.role == generatedRetro
 	}
 	pull := w.ReportedPull(source)
+	if pull == nil && replayMerger {
+		pull = w.DeliveryPull(source)
+	}
+	replayUnreadPull := pull == nil && replayMerger
+	if replayUnreadPull {
+		pull = w.ReportedPullObservation(source)
+	}
 	if pull == nil && (ResultPullRequest(source) != nil || task.Merges == nil) ||
 		pull != nil && (pull.State != "open" || !w.pullHoldsReport(pull, source.Report)) {
 		return nil, false
@@ -336,7 +343,7 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 			continue
 		}
 		a := w.TaskResultAttempt(slot)
-		if a == nil || !a.PassStands || !w.reviewReadyForSuccessor(a) {
+		if a == nil || !a.PassStands || !replayUnreadPull && !w.reviewReadyForSuccessor(a) {
 			return nil, false
 		}
 		if pull != nil && !w.pullHoldsReport(pull, a.Report) {

@@ -136,6 +136,7 @@ type taskPullState struct {
 	stateAt                                         *time.Time
 	unownedJoin                                     bool
 	currentConflict                                 bool
+	namedObservationOnly                            bool
 	reviewCheckPolicy                               *taskPullWindowReadiness
 	// latest marks the latest observation under its lowercased name, the one Pull returns.
 	latest bool
@@ -154,6 +155,7 @@ type TaskWorkflow struct {
 	pullState             map[taskPullID]taskPullState
 	positionalSteps       []StepRead
 	otherPullObservations []TaskPull
+	namedPullObservations []TaskPull
 	openingInIssueRepo    bool
 	closeOpenPulls        []TaskPull
 	dependencies          map[string]resolvedTaskDependencies
@@ -1556,9 +1558,13 @@ func (w *TaskWorkflow) pullObservations() iter.Seq[*TaskPull] {
 // Pull returns the latest observation stored under the pull's lowercased name; PullRequests can hold
 // several spellings of one name, each its own observation.
 func (w *TaskWorkflow) Pull(repo string, number int) *TaskPull {
+	return w.pullByName(w.PullRequests, repo, number)
+}
+
+func (w *TaskWorkflow) pullByName(pulls []TaskPull, repo string, number int) *TaskPull {
 	var found *TaskPull
-	for i := range w.PullRequests {
-		p := &w.PullRequests[i]
+	for i := range pulls {
+		p := &pulls[i]
 		if strings.EqualFold(p.Repository, repo) && p.Number == number {
 			if w.pullFacts(p).latest {
 				return p
@@ -1585,6 +1591,10 @@ func (w *TaskWorkflow) addPull(pull TaskPull, facts taskPullState) {
 	}
 	pull.RepositoryID, pull.PullID = facts.repositoryID, facts.pullRequestID
 	w.pullState[taskPullID{pull.Repository, pull.Number}] = facts
+	if facts.namedObservationOnly {
+		w.namedPullObservations = append(w.namedPullObservations, pull)
+		return
+	}
 	w.PullRequests = append(w.PullRequests, pull)
 }
 
@@ -1594,6 +1604,21 @@ func (w *TaskWorkflow) ReportedPull(attempt *TaskAttempt) *TaskPull {
 		return nil
 	}
 	return w.Pull(pull.Repository, pull.Number)
+}
+
+func (w *TaskWorkflow) ReportedPullObservation(attempt *TaskAttempt) *TaskPull {
+	pull := ResultPullRequest(attempt)
+	if pull == nil {
+		return nil
+	}
+	current := w.Pull(pull.Repository, pull.Number)
+	if w.pullFacts(current).latest {
+		return current
+	}
+	if observation := w.pullByName(w.namedPullObservations, pull.Repository, pull.Number); observation != nil {
+		return observation
+	}
+	return current
 }
 
 func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {

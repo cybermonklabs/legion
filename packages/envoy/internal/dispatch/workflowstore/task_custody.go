@@ -116,7 +116,7 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	if !slot.Ready || slot.ReadinessRevision != take.ReadinessRevision {
 		return report.TaskGrant{}, false, ErrTaskStale
 	}
-	inputs, ready := w.taskInputs(*task)
+	inputs, ready := w.taskInputs(*task, false)
 	if !ready {
 		return report.TaskGrant{}, false, ErrTaskStale
 	}
@@ -348,14 +348,14 @@ func (w *TaskWorkflow) RetainsOutsideLaunch(a *TaskAttempt, number int64) bool {
 
 // RetainedOutsideLaunchReady checks that the original execution can keep using its inputs.
 func (w *TaskWorkflow) RetainedOutsideLaunchReady(a *TaskAttempt, number int64) bool {
-	return w.RetainsOutsideLaunch(a, number) && a.LatestLaunch().ScopeEndedAt == nil && w.launchAllowed(a, true)
+	return w.RetainsOutsideLaunch(a, number) && a.LatestLaunch().ScopeEndedAt == nil && w.launchAllowed(a, true, false)
 }
 
 // PreparedOutsideRegistrationReady permits the original holder to complete the existing launch binding.
 func (w *TaskWorkflow) PreparedOutsideRegistrationReady(a *TaskAttempt, number, readiness int64) bool {
 	latest := w.retainedOutsideLaunch(a, number)
 	return latest != nil && latest.Session == "" && latest.Placement != nil &&
-		latest.EndedAt == nil && latest.ScopeEndedAt == nil && latest.ReadinessRevision == readiness && w.launchAllowed(a, true)
+		latest.EndedAt == nil && latest.ScopeEndedAt == nil && latest.ReadinessRevision == readiness && w.launchAllowed(a, true, false)
 }
 
 func (w *TaskWorkflow) retainedOutsideLaunch(a *TaskAttempt, number int64) *AttemptLaunch {
@@ -372,10 +372,10 @@ func (w *TaskWorkflow) retainedOutsideLaunch(a *TaskAttempt, number int64) *Atte
 
 // LaunchAllowed reports whether the selected attempt can confirm a launch.
 func (w *TaskWorkflow) LaunchAllowed(a *TaskAttempt) bool {
-	return w.launchAllowed(a, false)
+	return w.launchAllowed(a, false, false)
 }
 
-func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool {
+func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside, replayMerger bool) bool {
 	if a == nil || !a.Current || w.RevokedByFold(a) || a.Report != nil || w.InputsHeld(a.TaskKey, a.ID, a.Inputs) {
 		return false
 	}
@@ -401,7 +401,7 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool 
 	}) {
 		return true
 	}
-	expected, ready := w.taskInputs(*task)
+	expected, ready := w.taskInputs(*task, replayMerger)
 	return ready && sameAttemptInputs(expected, a.Inputs)
 }
 
@@ -410,13 +410,13 @@ func (w *TaskWorkflow) MatchesCurrentInputs(a *TaskAttempt) bool {
 	if task == nil || task.TaskKey() != a.TaskKey {
 		return false
 	}
-	expected, ready := w.taskInputs(*task)
+	expected, ready := w.taskInputs(*task, false)
 	return ready && sameAttemptInputs(expected, a.Inputs)
 }
 
-func (w *TaskWorkflow) taskInputs(task PlanTask) ([]AttemptInput, bool) {
+func (w *TaskWorkflow) taskInputs(task PlanTask, replayMerger bool) ([]AttemptInput, bool) {
 	if duty, generated := generatedTaskOf(task.TaskKey()); generated {
-		return w.generatedInputs(duty)
+		return w.generatedInputs(duty, replayMerger)
 	}
 	return w.CurrentInputs(task)
 }
@@ -948,11 +948,14 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 	if launch.DurableReports {
 		confirmation.ReportWriteRoute = report.DurableWriteRoute
 	}
+	latest := a.LatestLaunch()
+	replayMerger := GeneratedMerger(a.TaskKey) && latest != nil && latest.Number == launch.Number &&
+		!latest.Retired && latest.EndedAt == nil && latest.ScopeEndedAt == nil &&
+		latest.Session != "" && latest.Session == launch.Session && w.LaunchHasBinding(a.ID, launch.Number, launch.BindingID)
 	prepared := launch.Session != "" && w.PreparedOutsideRegistrationReady(a, launch.Number, launch.ReadinessRevision)
-	if !w.LaunchAllowed(a) && !w.RetainedOutsideLaunchReady(a, launch.Number) && !prepared {
+	if !w.launchAllowed(a, false, replayMerger) && !w.RetainedOutsideLaunchReady(a, launch.Number) && !prepared {
 		return report.Confirmation{}, ErrTaskStale
 	}
-	latest := a.LatestLaunch()
 	if a.TaskKey == PlanningTaskKey && w.Plan != nil && (latest == nil || launch.Number != latest.Number) {
 		return report.Confirmation{}, ErrTaskStale
 	}

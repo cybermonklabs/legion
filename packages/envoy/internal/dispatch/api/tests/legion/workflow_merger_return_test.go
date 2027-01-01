@@ -144,9 +144,16 @@ func TestGeneratedMergerConfirmationRequiresTheOriginalPullIdentity(t *testing.T
 				t.Fatalf("the bound merger lost the original pull identity: %+v", p)
 			}
 			setIdentity(repositoryID+1, apitest.TestPullID(repositoryID+1, apitest.SettlementPull))
+			savedBinding := binding
+			binding = uuid.NewString()
+			apitest.WantStatus(t, "refuse a different binding for the held merger", request(), http.StatusConflict)
+			binding = savedBinding
 			replay := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "replay the held original placement", request(), http.StatusOK))
 			if replay.Placement == nil || *replay.Placement != *confirmed.Placement {
 				t.Fatalf("held merger replay placed it on %+v, originally %+v", replay.Placement, confirmed.Placement)
+			}
+			if launches := apitest.TaskAttemptIn(t, m.Workflow(t), m.merger).Launches; len(launches) != 1 {
+				t.Fatalf("the replay changed the number of held merger launches: %+v", launches)
 			}
 		})
 	}
@@ -372,11 +379,11 @@ func TestCustody81BoundMergerReturnsAConflictAtTheCurrentBaseOnce(t *testing.T) 
 		{name: "current conflict and missing review", readiness: report.GitHubReadinessNo, conflict: "CONFLICTING", review: "REVIEW_REQUIRED", returns: true},
 		{name: "current base with missing review", readiness: report.GitHubReadinessNo, conflict: "MERGEABLE", review: "REVIEW_REQUIRED"},
 		{name: "invalidated conflict at current base", readiness: report.GitHubReadinessNo, conflict: "CONFLICTING", observation: "invalidated"},
-		{name: "one complete replacement pull with same name and head", readiness: report.GitHubReadinessNo, conflict: "CONFLICTING", observation: "replacement"},
-		{name: "newer partial observation", readiness: report.GitHubReadinessNo, conflict: "CONFLICTING", observation: "partial"},
+		{name: "one complete replacement pull with same name and head", conflict: "CONFLICTING", observation: "replacement"},
+		{name: "newer partial observation", conflict: "CONFLICTING", observation: "partial"},
 		{name: "merger launched at carried head before original head returned", readiness: report.GitHubReadinessNo, conflict: "CONFLICTING", observation: "carried"},
-		{name: "provider conflict belongs to another pull", readiness: report.GitHubReadinessNo, conflict: "CONFLICTING", observation: "provider replacement"},
-		{name: "provider conflict lacks immutable IDs", readiness: report.GitHubReadinessNo, conflict: "CONFLICTING", observation: "unidentified provider"},
+		{name: "provider conflict belongs to another pull", readiness: report.GitHubReadinessUnknown, conflict: "CONFLICTING", observation: "provider replacement"},
+		{name: "provider conflict lacks immutable IDs", readiness: report.GitHubReadinessUnknown, conflict: "CONFLICTING", observation: "unidentified provider"},
 		{name: "renamed original was observed closed later", readiness: report.GitHubReadinessNo, conflict: "CONFLICTING", observation: "renamed"},
 		{name: "renamed original disagrees on state at the same time", readiness: report.GitHubReadinessNo, conflict: "CONFLICTING", observation: "renamed tied"},
 	} {
@@ -481,7 +488,11 @@ func TestCustody81BoundMergerReturnsAConflictAtTheCurrentBaseOnce(t *testing.T) 
 					held = pull
 				}
 			}
-			if held == nil || held.Head != apitest.TaskWorkflowHead || held.Base != "main" || held.State != "open" || held.Protected ||
+			if tc.observation == "replacement" || tc.observation == "partial" {
+				if held != nil {
+					t.Fatalf("the workflow presented a pull without the bound identity: %+v", held)
+				}
+			} else if held == nil || held.Head != apitest.TaskWorkflowHead || held.Base != "main" || held.State != "open" || held.Protected ||
 				held.GitHubReadiness == nil || held.GitHubReadiness.State != tc.readiness || held.GitHubReadiness.Head != apitest.TaskWorkflowHead {
 				t.Fatalf("UNKNOWN: the open pull at the bound head must show readiness %s: %+v", tc.readiness, held)
 			}

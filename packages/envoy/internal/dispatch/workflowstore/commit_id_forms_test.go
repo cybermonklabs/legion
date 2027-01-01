@@ -219,12 +219,10 @@ func (q *commitIDFormsQueryer) Query(context.Context, string, ...any) (pgx.Rows,
 	return &commitIDFormsRows{rows: q.rows}, nil
 }
 
-// commitIDFormsHeadRow is ReadTaskPullHead's row: repo, head, branch, issue, event_at, facts_at,
-// in_repository, author, state, attribution_complete, ambiguous, repository id and pull id.
 func commitIDFormsHeadRow(head, branch, issue, state string, factsAt time.Time) commitIDFormsRow {
 	eventAt, inRepository := factsAt.Add(-time.Minute), true
 	return commitIDFormsRow{values: []any{commitIDFormsRepo, head, branch, issue, &eventAt, &factsAt, &inRepository,
-		"octocat", state, true, false, int64(91), int64(92)}}
+		"octocat", state, true, false, false, int64(91), int64(92)}}
 }
 
 var commitIDFormsHeads = []struct {

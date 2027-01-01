@@ -282,7 +282,8 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, re
 				continue
 			}
 			if attempt != nil {
-				if pull := workflow.ReportedPull(attempt); pull != nil && workflow.DeliveryMerge(pull) != "" {
+				if pull := workflow.ReportedPullObservation(attempt); pull != nil && (workflow.DeliveryMerge(pull) != "" ||
+					pull.State == "merged" && pull.Merge != "" && workflow.DeliveryPull(attempt) == nil) {
 					reason := fmt.Sprintf("For task %s, the identity of the reported pull request is not yet known.", task.ID)
 					if workflow.UnanchoredLegacyPull(attempt) {
 						reason = fmt.Sprintf("For task %s, the identity of the reported pull request is not yet known: its launch recorded no GitHub ids of the pull request.", task.ID)

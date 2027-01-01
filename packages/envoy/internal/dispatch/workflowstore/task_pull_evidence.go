@@ -243,15 +243,17 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	var issueRepositories []string
 	var issueNumbers []int
 	var repositoryIDs, pullIDs []int64
-	addSubject := func(pull report.ResultPullRequest) {
+	var reported []bool
+	addSubject := func(pull report.ResultPullRequest, result bool) {
 		repositories = append(repositories, strings.ToLower(pull.Repository))
 		numbers = append(numbers, pull.Number)
 		repositoryIDs = append(repositoryIDs, pull.RepositoryID)
 		pullIDs = append(pullIDs, pull.PullID)
+		reported = append(reported, result)
 	}
 	opening := w.taskOpeningReference()
 	if pull := opening.PullRequest(); pull != nil && w.checkOnlyDefaultPlan() {
-		addSubject(*pull)
+		addSubject(*pull, false)
 	}
 	for i := range w.Attempts {
 		attempt := &w.Attempts[i]
@@ -265,7 +267,14 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 		}
 		if PlanTask(attempt.Definition).ProducesWork() {
 			if pull := ResultPullRequest(attempt); pull != nil {
-				addSubject(*pull)
+				subject := *pull
+				state := w.byAttempt[attempt.ID]
+				if state.pullRepositoryID != 0 && state.pullRequestID != 0 {
+					subject.RepositoryID, subject.PullID = state.pullRepositoryID, state.pullRequestID
+				} else if w.legacyReceipt(attempt) && subject.RepositoryID == 0 && subject.PullID == 0 {
+					subject.RepositoryID, subject.PullID = launchAnchor(attempt)
+				}
+				addSubject(subject, true)
 				continue
 			}
 		}
@@ -276,10 +285,14 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 		if launch != nil && !launch.Retired && launch.Placement != nil && launch.Placement.PullRequest > 0 {
 			p := launch.Placement
 			addSubject(report.ResultPullRequest{Repository: p.Repository, Number: p.PullRequest,
-				RepositoryID: p.RepositoryID, PullID: p.PullID})
-			if opening != nil && opening.Kind == "pull_request" && opening.Number == p.PullRequest &&
-				strings.EqualFold(opening.Repository, p.Repository) {
-				addSubject(*opening.PullRequest())
+				RepositoryID: p.RepositoryID, PullID: p.PullID}, false)
+			reference := opening.PullRequest()
+			if reference == nil && p.RepositoryID == 0 && p.PullID == 0 {
+				reference = w.OpeningGitHubReference.PullRequest()
+			}
+			if reference != nil && reference.Number == p.PullRequest &&
+				strings.EqualFold(reference.Repository, p.Repository) {
+				addSubject(*reference, false)
 			}
 		}
 	}
@@ -289,7 +302,8 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			issueNumbers = append(issueNumbers, task.PullRequest)
 		}
 	}
-	rows, err := q.Query(ctx, taskPullEvidenceQuery, w.Issue, repositories, numbers, issueRepositories, issueNumbers, repositoryIDs, pullIDs)
+	rows, err := q.Query(ctx, taskPullEvidenceQuery, w.Issue, repositories, numbers, issueRepositories, issueNumbers,
+		repositoryIDs, pullIDs, reported)
 	if err != nil {
 		return err
 	}
@@ -305,14 +319,18 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &facts.applicabilityBranch, &facts.applicabilityRepository,
 			&facts.carriedReceipts, &facts.joinedReceipts, &facts.landedReceipts, &facts.keptReceipts,
 			&readiness, &conflictInvalidatedAt, &configured, &baseCurrent, &rulesRefCurrent, &policyFenceCurrent, &latestIdentity,
-			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt, &facts.latest); err != nil {
+			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt, &facts.latest, &facts.namedObservationOnly); err != nil {
 			return err
 		}
-		p.GitHubReadiness = readiness.forPull(p, configured, baseCurrent, rulesRefCurrent && policyFenceCurrent)
+		if facts.namedObservationOnly {
+			w.addPull(p, facts)
+			continue
+		}
 		sameReadinessSubject := facts.latest && configured && readiness != nil &&
 			readiness.Head == p.Head && readiness.BaseRef == p.Base && !readiness.ReadAt.IsZero() &&
 			facts.repositoryID > 0 && facts.pullRequestID > 0 &&
 			readiness.RepositoryID == facts.repositoryID && readiness.PullID == facts.pullRequestID
+		p.GitHubReadiness = readiness.forPull(p, configured, sameReadinessSubject, baseCurrent, rulesRefCurrent && policyFenceCurrent)
 		facts.currentConflict = sameReadinessSubject && latestIdentity && baseCurrent &&
 			(conflictInvalidatedAt == nil || readiness.ReadAt.After(*conflictInvalidatedAt)) && readiness.Conflict == "CONFLICTING"
 		if sameReadinessSubject && rulesRefCurrent && (p.State == "merged" || policyFenceCurrent) &&
@@ -348,6 +366,9 @@ func (w *TaskWorkflow) readOtherPullObservations(ctx context.Context, q store.Qu
 		namedRepos, namedNumbers = append(namedRepos, strings.ToLower(pull.Repository)), append(namedNumbers, pull.Number)
 		facts := w.pullFacts(pull)
 		hold(pull.Repository, pull.Number, facts.repositoryID, facts.pullRequestID)
+	}
+	for _, pull := range w.namedPullObservations {
+		seenRepos, seenNumbers = append(seenRepos, pull.Repository), append(seenNumbers, pull.Number)
 	}
 	for i := range w.Attempts {
 		attempt := &w.Attempts[i]
@@ -484,7 +505,7 @@ type taskPullCheck struct {
 	At    time.Time `json:"at"`
 }
 
-func (o *taskPullWindowReadiness) forPull(p TaskPull, configured, baseCurrent, policyCurrent bool) *report.GitHubReadiness {
+func (o *taskPullWindowReadiness) forPull(p TaskPull, configured, sameSubject, baseCurrent, policyCurrent bool) *report.GitHubReadiness {
 	if !configured {
 		return nil
 	}
@@ -495,10 +516,10 @@ func (o *taskPullWindowReadiness) forPull(p TaskPull, configured, baseCurrent, p
 	switch {
 	case o.Head != p.Head || o.BaseRef != p.Base:
 		fact.State = report.GitHubReadinessStale
-	case o.Review == "REVIEW_REQUIRED" || o.Review == "CHANGES_REQUESTED" ||
-		o.OpenReviewRequests != nil && *o.OpenReviewRequests > 0 || baseCurrent && o.Conflict == "CONFLICTING":
+	case sameSubject && (o.Review == "REVIEW_REQUIRED" || o.Review == "CHANGES_REQUESTED" ||
+		o.OpenReviewRequests != nil && *o.OpenReviewRequests > 0 || baseCurrent && o.Conflict == "CONFLICTING"):
 		fact.State = report.GitHubReadinessNo
-	case !o.NonCandidate && baseCurrent && policyCurrent && o.Conflict == "MERGEABLE" &&
+	case sameSubject && !o.NonCandidate && baseCurrent && policyCurrent && o.Conflict == "MERGEABLE" &&
 		o.OpenReviewRequests != nil && *o.OpenReviewRequests == 0 && o.reviewPolicyMet() && o.requiredChecksEnded():
 		fact.State = report.GitHubReadinessYes
 	}
@@ -585,31 +606,34 @@ const taskPullUnownedJoin = `proof.own and exists (
 var taskPullEvidenceQuery = `
 	with requested as (
 		select repo, number, min(nullif(repository_id, 0)) as repository_id, min(nullif(pull_id, 0)) as pull_id,
-			count(distinct nullif(repository_id, 0)) > 1 or count(distinct nullif(pull_id, 0)) > 1 as conflicting
-		from unnest($2::text[], $3::integer[], $6::bigint[], $7::bigint[]) r(repo, number, repository_id, pull_id)
+			count(distinct nullif(repository_id, 0)) > 1 or count(distinct nullif(pull_id, 0)) > 1 as conflicting,
+			bool_or(reported) as reported
+		from unnest($2::text[], $3::integer[], $6::bigint[], $7::bigint[], $8::boolean[]) r(repo, number, repository_id, pull_id, reported)
 		group by repo, number
 	), known_subjects as (
 		select b.repo, b.number, b.original_author, b.original_branch, true as bound,
 			coalesce(b.original_repository_id, r.repository_id) as repository_id,
-			coalesce(b.original_pull_request_id, r.pull_id) as pull_id
+			coalesce(b.original_pull_request_id, r.pull_id) as pull_id,
+			coalesce(r.reported, false) as reported
 		from workflow_task_pull_requests b left join requested r on r.repo = b.repo and r.number = b.number
 		where b.issue_key = $1 and r.conflicting is not true
 		  and (b.original_repository_id is null or r.repository_id is null or r.repository_id = b.original_repository_id)
 		  and (b.original_pull_request_id is null or r.pull_id is null or r.pull_id = b.original_pull_request_id)
 		union all
-		select r.repo, r.number, null::text, null::text, false, r.repository_id, r.pull_id
+		select r.repo, r.number, null::text, null::text, false, r.repository_id, r.pull_id, r.reported
 		from requested r
 		where not r.conflicting
 		  and not exists (select from workflow_task_pull_requests b where b.repo = r.repo and b.number = r.number)
 	), subjects as (
 		select known_subjects.*, false as needs_issue from known_subjects
 		union all
-		select distinct r.repo, r.number, null::text, null::text, false, null::bigint, null::bigint, true
+		select distinct r.repo, r.number, null::text, null::text, false, null::bigint, null::bigint, false, true
 		from unnest($4::text[], $5::integer[]) r(repo, number)
 		where not exists (select from requested s where s.repo = r.repo and s.number = r.number)
 		  and not exists (select from workflow_task_pull_requests b where b.repo = r.repo and b.number = r.number)
 	)
-	select distinct on (h.repo, h.number) h.repo, h.number, case when s.bound and not proof.own then '' else h.head_sha end,
+	select distinct on (h.repo, h.number) h.repo, h.number,
+	       case when s.bound and not proof.own and not observation.named_only then '' else h.head_sha end,
 	       coalesce(h.merge_commit_sha, ''), h.state, h.base_ref,
 	       case when (not s.bound or proof.own)
 	                 and not h.base_sha_unordered
@@ -617,9 +641,9 @@ var taskPullEvidenceQuery = `
 	                 and h.base_sha_event_at is not distinct from h.event_at
 	            then coalesce(h.base_sha, '') else '' end,
 	       proof.own and coalesce(` + store.ProtectedPullRequestMerge + `, false),
-	       coalesce(case when ` + store.RepositoryDefaultBranch + ` = h.base_ref and j.issue_key is distinct from h.issue_key
+	       coalesce(case when not observation.named_only and ` + store.RepositoryDefaultBranch + ` = h.base_ref and j.issue_key is distinct from h.issue_key
 	                     then j.delivered_merge end, ''),
-	       coalesce(case when ` + store.RepositoryDefaultBranch + ` = h.base_ref and j.state <> 'closed' and j.delivered_merge = ''
+	       coalesce(case when not observation.named_only and ` + store.RepositoryDefaultBranch + ` = h.base_ref and j.state <> 'closed' and j.delivered_merge = ''
 	                          and j.issue_key is distinct from h.issue_key then j.repo || '#' || j.number end, ''),
 	       ` + taskPullUnownedJoin + `,
 	       case when proof.own then h.repo else '' end,
@@ -666,7 +690,8 @@ var taskPullEvidenceQuery = `
 	       coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0),
 	       case when h.state = 'merged' then coalesce(h.merged_at, h.event_at) else h.event_at end,
 	       h.repo = (select p.repo from pull_request_heads p where lower(p.repo) = lower(h.repo) and p.number = h.number
-	                 order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1)
+	                 order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1),
+	       observation.named_only
 	from subjects s cross join lateral (
 		select p.* from pull_request_heads p
 		where p.number = s.number and p.pull_repository_id = s.repository_id and p.pull_request_id = s.pull_id
@@ -689,8 +714,19 @@ var taskPullEvidenceQuery = `
 		  and (s.pull_id is null or p.pull_request_id = s.pull_id)
 		  and exists (select from pull_request_heads n where lower(n.repo) = s.repo and n.number = s.number
 		              and n.pull_repository_id = p.pull_repository_id and n.pull_request_id = p.pull_request_id)
+		union all (
+			select p.* from pull_request_heads p
+			where s.reported and lower(p.repo) = s.repo and p.number = s.number
+			  and ((s.repository_id is not null and p.pull_repository_id is distinct from s.repository_id)
+			    or (s.pull_id is not null and p.pull_request_id is distinct from s.pull_id))
+			  and p.attribution_complete and (p.issue_key = $1 or p.issue_key is null)
+			order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1)
 	) h` + store.PullRequestRepositoryProofJoins + `
-	cross join lateral (select (` + store.PullRequestRepositoryProof + `) is true as own) proof
+	cross join lateral (select
+		(s.repository_id is not null and h.pull_repository_id is distinct from s.repository_id) or
+		(s.pull_id is not null and h.pull_request_id is distinct from s.pull_id) as named_only
+	) observation
+	cross join lateral (select not observation.named_only and (` + store.PullRequestRepositoryProof + `) is true as own) proof
 	left join merge_window_repositories r on r.repo = lower(h.repo)
 	left join repository_default_branches b on b.repo = lower(h.repo)
 	` + store.PullRequestMergeTargetJoin + `
@@ -699,8 +735,8 @@ var taskPullEvidenceQuery = `
 	left join workflow_task_readiness_repositories watched on watched.repo = lower(h.repo)
 	where (s.bound or h.attribution_complete and (h.issue_key = $1 or not s.needs_issue and h.issue_key is null))
 	  and (lower(h.repo) = s.repo or h.attribution_complete and h.issue_key = $1)
-	  and (s.repository_id is null or s.pull_id is null or not (` + taskPullSupersededByIncomplete + `))
-	order by h.repo, h.number, (lower(h.repo) = s.repo and h.number = s.number) desc, s.bound desc`
+	  and (observation.named_only or s.repository_id is null or s.pull_id is null or not (` + taskPullSupersededByIncomplete + `))
+	order by h.repo, h.number, observation.named_only, (lower(h.repo) = s.repo and h.number = s.number) desc, s.bound desc`
 
 // taskPullOtherObservationsQuery reads the issue's attributed pull occurrences other than the
 // current ones ($2, $3) that share a lowercased name ($4, $5) or both immutable IDs ($6, $7). Only

@@ -4,6 +4,7 @@ package legion_test
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"strconv"
 	"testing"
@@ -124,14 +125,15 @@ func TestLegacyPreparedTesterRequiresItsBoundOpeningPull(t *testing.T) {
 				return attempt, slot
 			}
 			before, slot := readPrepared("read prepared tester immediately after import")
-			var bindings int
-			var hasProductionRole bool
-			if err := pool.QueryRow(ctx, `select
-				(select count(*) from workflow_task_pull_requests where repo = $1 and number = $2),
-				attributes ? 'production_check_role'
-				from workflow_nodes where kind = 'plan' and id = $3`, repo, number, planID).Scan(&bindings, &hasProductionRole); err != nil || bindings != 0 || hasProductionRole {
-				t.Fatalf("import must leave the explicit pull unbound and the production check role absent: bindings=%d role present=%t error=%v", bindings, hasProductionRole, err)
+			requireUnbound := func(step string) {
+				t.Helper()
+				var bindings int
+				if err := pool.QueryRow(ctx, `select count(*) from workflow_task_pull_requests where repo = $1 and number = $2`,
+					repo, number).Scan(&bindings); err != nil || bindings != 0 {
+					t.Fatalf("%s: bindings = %d, want zero: %v", step, bindings, err)
+				}
 			}
+			requireUnbound("after import")
 
 			requireBinding := func(step string) {
 				t.Helper()
@@ -147,18 +149,31 @@ func TestLegacyPreparedTesterRequiresItsBoundOpeningPull(t *testing.T) {
 				}
 			}
 			if tc.bind {
-				put := rig.Call(t, http.MethodPut, "/plans/"+planID, rig.Daemon, map[string]any{
-					"source": "default", "generation": generation, "tasks": tasks, "production_check_role": "tester",
-				})
-				plan := apitest.DecodeBody[report.PlanRecord](t, apitest.WantStatus(t, "write the absent production check role on the imported plan", put, http.StatusOK))
-				if plan.ID != planID || plan.Generation != generation || plan.Source != "default" || plan.ProductionCheckRole != "tester" {
-					t.Fatalf("Plan PUT did not write the production check role on the same imported default: %+v", plan)
+				putPlan := func(step string, body map[string]any) {
+					t.Helper()
+					put := rig.Call(t, http.MethodPut, "/plans/"+planID, rig.Daemon, body)
+					plan := apitest.DecodeBody[report.PlanRecord](t, apitest.WantStatus(t, step, put, http.StatusOK))
+					if plan.ID != planID || plan.Generation != generation || plan.Source != "default" {
+						t.Fatalf("%s: Plan PUT answered a different default plan: %+v", step, plan)
+					}
 				}
-				requireBinding("read binding after authenticated Plan PUT")
+				body := map[string]any{"source": "default", "generation": generation, "tasks": tasks}
+				putPlan("repeat the imported plan with the current daemon fields", body)
+				requireUnbound("after an unchanged Plan PUT")
+				legacy := maps.Clone(body)
+				legacy["production_check_role"] = "tester"
+				putPlan("accept the obsolete field from an older daemon", legacy)
+				requireUnbound("after an unchanged Plan PUT with the obsolete field")
+				apitest.SeedExec(t, rig.Database, "retain a historical binding to the original pull", `
+					insert into workflow_task_pull_requests
+						(repo, number, issue_key, task_key, original_author, original_branch, original_repository_id, original_pull_request_id)
+					values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+					repo, number, issue.Key, slot.Key, author, branch, originalRepoID, originalPullID)
+				requireBinding("read the retained original binding")
 				apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, importBody), importID, planID, 0)
-				after, selected := readPrepared("read the original preparation after Plan PUT and exact import replay")
+				after, selected := readPrepared("read the original preparation after exact import replay")
 				if !after.StartedAt.Equal(*before.StartedAt) || selected.Key != slot.Key {
-					t.Fatalf("Plan PUT changed the queued preparation's start or slot: start %v -> %v, slot %q -> %q", before.StartedAt, after.StartedAt, slot.Key, selected.Key)
+					t.Fatalf("exact import replay changed the queued preparation's start or slot: start %v -> %v, slot %q -> %q", before.StartedAt, after.StartedAt, slot.Key, selected.Key)
 				}
 			}
 			if tc.replace {
