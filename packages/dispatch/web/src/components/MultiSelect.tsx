@@ -39,7 +39,6 @@ import {
 import { armHeldControl, armPickFrom, focusLost, keepRepeatsAway } from "./focus-place";
 import { PanelPopover } from "./PanelPopover";
 import type { PanelDismissal } from "./PanelPopoverBody";
-import { TruncatedText } from "./TruncatedText";
 import { PagePalette, useTooltips } from "./tooltips";
 
 function fold(value: string | undefined): string {
