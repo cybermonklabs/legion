@@ -576,7 +576,7 @@ in_pod() { cluster exec -i "$1" -c roles -- sh -c 'for e in /proc/[0-9]*/environ
     v=$(tr "\0" "\n" <"$e" 2>/dev/null) || continue
     case $v in *LEGION_ROLE=*) PATH=$(printf "%s\n" "$v" | sed -n "s/^PATH=//p"):$PATH; break ;; esac
   done
-  '"$2" sh "${@:3}" </dev/null; }
+  exec "$@"' sh "${@:2}" </dev/null; }
 
 read_of() { talk "$1" read >"$at/read-$1.new" && mv "$at/read-$1.new" "$at/read-$1.json"; }
 of() { jq -r "${@:2}" "$at/read-$1.json"; }
@@ -610,11 +610,11 @@ begin() {
   within 900 "an agent runs" agent_runs || lack "no agent runs in the pod of the issue" || return 1
   look_at_image
 }
-agent_runs() { in_pod "$pod" 'grep -qsz "^LEGION_ROLE=" /proc/[0-9]*/environ'; }
+agent_runs() { in_pod "$pod" sh -c 'grep -qsz "^LEGION_ROLE=" /proc/[0-9]*/environ'; }
 
 look_at_image() {
   local found controller
-  found=$(in_pod "$pod" 'exec bun -e "$1"' '
+  found=$(in_pod "$pod" bun -e '
     const found = new Set(); let looked = 0;
     for (const cwd of ["/opt", process.env.HOME]) try {
       for (const file of new Bun.Glob("**/{package,plugin}.json").scanSync({ cwd, dot: true, absolute: true })) {
@@ -624,9 +624,9 @@ look_at_image() {
       }
     } catch {}
     console.log(JSON.stringify({ looked, found: [...found] }));') && keep .plugins "$found"
-  in_pod "$pod" 'dispatch --help 2>&1; true' >"$at/help-dispatch" || rm -f "$at/help-dispatch"
-  in_pod "$pod" 'for g in session role inbox topic; do envoy $g --help 2>&1 | sed "s/^ */$g /"; done' >"$at/help-envoy" || rm -f "$at/help-envoy"
-  if ! controller=$(pod_of controller) || ! in_pod "$controller" 'legion controller --help 2>&1 | sed "s/^ */controller /"' >"$at/help-legion"; then rm -f "$at/help-legion"; fi
+  in_pod "$pod" sh -c 'dispatch --help 2>&1; true' >"$at/help-dispatch" || rm -f "$at/help-dispatch"
+  in_pod "$pod" sh -c 'for g in session role inbox topic; do envoy $g --help 2>&1 | sed "s/^ */$g /"; done' >"$at/help-envoy" || rm -f "$at/help-envoy"
+  if ! controller=$(pod_of controller) || ! in_pod "$controller" sh -c 'legion controller --help 2>&1 | sed "s/^ */controller /"' >"$at/help-legion"; then rm -f "$at/help-legion"; fi
 }
 has() { [ -r "$at/help-$1" ] && command grep -qE -- "^ *($2)([^a-z-]|\$)" "$at/help-$1"; }
 
@@ -653,7 +653,7 @@ adapter() {
 }
 lacks() {
   local word what verbs lacking=()
-  in_pod "$pod" 'command -v "$1" >/dev/null || [ -n "$(find /opt /usr/local -maxdepth 7 -name "$1" -print -quit 2>/dev/null)" ]' "$(adapter)" ||
+  in_pod "$pod" sh -c 'command -v "$1" >/dev/null || [ -n "$(find /opt /usr/local -maxdepth 7 -name "$1" -print -quit 2>/dev/null)" ]' sh "$(adapter)" ||
     lacking+=("the program $(adapter)")
   while IFS=';' read -r word what verbs; do
     has "$word" "$verbs" || lacking+=("a command of $word to $what")
@@ -803,8 +803,8 @@ drive_questions() {
   keep_text .tool "$tool"
   begin talk || return 0
   join_agent || return 0
-  if [ -n "$tool" ] && in_pod "$pod" 'f=$(readlink -f "$(command -v "$2")") || f=
-    grep -rlqF -- "$1" /opt/legion $f 2>/dev/null' "$tool" "$program"; then keep .named true; else keep .named false; fi
+  if [ -n "$tool" ] && in_pod "$pod" sh -c 'f=$(readlink -f "$(command -v "$2")") || f=
+    grep -rlqF -- "$1" /opt/legion $f 2>/dev/null' sh "$tool" "$program"; then keep .named true; else keep .named false; fi
   within 1800 "the agent asked a person in Dispatch" in_workflow '.asks | length > 0' || true
   workflow && keep .asked "$(jq '.asks | length' "$at/workflow.json")"
   plan_refused session/set_mode session/set_mode '{"modeId": "plan"}' || true
@@ -943,7 +943,7 @@ drive_fourth_program() {
   jq -e .takes <<<"$(with_role implementer true | takes "$file")" >/dev/null && keep .files "$(jq -nc --arg file "$AGENT_ROLES_FILE" '[$file]')" ||
     lack "the daemon does not take $program with the one file $AGENT_ROLES_FILE" || return 0
   begin talk || return 0
-  keep .ours "$(in_pod "$pod" 'n=$(find /opt/legion -type f | wc -l); grep -rlF -- "$1" /opt/legion 2>/dev/null; echo "$n"' "$program" | jq -Rsc 'rtrimstr("\n") | split("\n") | {looked: (.[-1] | tonumber), found: .[:-1]}')"
+  keep .ours "$(in_pod "$pod" sh -c 'n=$(find /opt/legion -type f | wc -l); grep -rlF -- "$1" /opt/legion 2>/dev/null; echo "$n"' sh "$program" | jq -Rsc 'rtrimstr("\n") | split("\n") | {looked: (.[-1] | tonumber), found: .[:-1]}')"
   join_agent || return 0
   within 5400 "the task has a report" in_workflow 'any(.attempts[]; .definition.role == "implementer" and .report != null)' || true
   workflow && keep .report "$(jq '[.attempts[] | select(.definition.role == "implementer" and .report != null) | .report.status][-1]' "$at/workflow.json")"
