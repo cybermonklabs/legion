@@ -3796,14 +3796,13 @@ function installRelay(
       endFollows(ended)
       takeOverFollows(added.topics ?? [], since)
       const unopened = vars.unopened?.sessionID === identity.id ? vars.unopened : undefined
+      const ownAsks = topicTurns.lastAsks()
       for (const topic of [...(added.topics ?? []), ...dated].filter((each) =>
         userTopics.has(each),
       )) {
-        const at = since.get(topic) ?? 0
+        const at = Math.min(since.get(topic) ?? 0, ownAsks.at(topic) ?? Number.POSITIVE_INFINITY)
         topicTurns.takeOver(topic, at)
-        if (unopened !== undefined) {
-          unopened.snapshot.follows[topic] = Math.min(unopened.snapshot.follows[topic] ?? at, at)
-        }
+        if (unopened !== undefined) unopened.snapshot.follows[topic] = at
         relay?.adoptFollows([topic], at)
         relay?.dateFollow(topic, at)
       }

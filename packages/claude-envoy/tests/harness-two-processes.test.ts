@@ -568,40 +568,71 @@ describe("the saved time of a topic that two live processes of a session follow"
     },
   )
 
-  test("it stays where a process that moves to the session follows the topic too before its relay opens, and a message from before that is shown there", async () => {
-    const { scheduler, stateDirectory, listener, first, start, kill, ...world } =
-      await twoProcesses()
-    const { pass, follow, bring } = world
-    const third = start("p3", { offset: 3_000 })
-    const notifier = new FakeNotifier()
-    const handoffPid = third.pid
-    const three = await started(scheduler, third, stateDirectory, "ses_elsewhere", {
-      notifier,
-      handoffPid,
-    })
-    const read = listener.holdNext(
-      ({ process, op, session }) => process === "p3" && op === "read" && session === SESSION,
-      "before-apply",
-    )
-    let isReading = false
-    void read.reached.then(() => {
-      isReading = true
-    })
-    await act(scheduler, third, "resume", () => third.handOff(stateDirectory, SESSION))
-    for (let waited = 0; waited < 200 && !isReading; waited += 1) await pass(1_000, third)
+  test.each([
+    ["it stays where the other process was asked first", true],
+    ["it is that of this process's own follow where it was asked first", false],
+  ])(
+    "%s, and a process that moves to the session is asked for the topic too before its relay opens, and a message from between the two is shown there",
+    async (_what, isOtherFirst) => {
+      const { scheduler, stateDirectory, listener, first, start, kill, ...world } =
+        await twoProcesses()
+      const { pass, follow, bring, holdReads } = world
+      const third = start("p3", { offset: 3_000 })
+      const notifier = new FakeNotifier()
+      const handoffPid = third.pid
+      const three = await started(scheduler, third, stateDirectory, "ses_elsewhere", {
+        notifier,
+        handoffPid,
+      })
+      const read = listener.holdNext(
+        ({ process, op, session }) => process === "p3" && op === "read" && session === SESSION,
+        "before-apply",
+      )
+      let isReading = false
+      void read.reached.then(() => {
+        isReading = true
+      })
+      await act(scheduler, third, "resume", () => third.handOff(stateDirectory, SESSION))
+      for (let waited = 0; waited < 200 && !isReading; waited += 1) await pass(1_000, third)
+      const release = isOtherFirst ? () => undefined : holdReads(third)
+      if (isOtherFirst) await follow(TEAM)
+      const begun = isOtherFirst
+        ? undefined
+        : await act(scheduler, third, "follow", () => three.follow([TEAM]))
+      await scheduler.advance(10_000)
+      const storedAt = third.process.now()
+      await scheduler.advance(10_000)
+      if (!isOtherFirst) await follow(TEAM)
+      const { pending } =
+        begun ?? (await act(scheduler, third, "follow", () => three.follow([TEAM])))
+      release()
+      read.release()
+      await scheduler.drive("p3's follow", pending, choicesOf("p3", "write"))
+      kill(first)
+      await bring(third, storedAt)
+      expect({ session: third.session(), shown: shownBy(notifier) }).toEqual({
+        session: SESSION,
+        shown: 1,
+      })
+    },
+  )
+
+  test("it is that of this process's own follow where the other process follows the topic too while this one reads the list, and a message from between the two is shown here", async () => {
+    const world = await twoProcesses()
+    const { scheduler, second, two, notifier, begin, follow, bring, holdReads } = world
+    const before = second.process.now()
+    await scheduler.advance(10_000)
+    const release = holdReads(second)
+    const followed = await begin(second, "follow", () => two.follow([TEAM]))
+    await scheduler.advance(5_000)
+    const storedAt = second.process.now()
+    await scheduler.advance(5_000)
     await follow(TEAM)
-    await scheduler.advance(10_000)
-    const storedAt = third.process.now()
-    await scheduler.advance(10_000)
-    const { pending } = await act(scheduler, third, "follow", () => three.follow([TEAM]))
-    read.release()
-    await scheduler.drive("p3's follow", pending, choicesOf("p3", "write"))
-    kill(first)
-    await bring(third, storedAt)
-    expect({ session: third.session(), shown: shownBy(notifier) }).toEqual({
-      session: SESSION,
-      shown: 1,
-    })
+    release()
+    await followed()
+    await bring(second, storedAt)
+    await bring(second, before, `${MAIL}-before`)
+    expect([shownBy(notifier), shownBy(notifier, "-before")]).toEqual([1, 0])
   })
 
   test("it is that of the later follow where one process left the topic in between, also after mail reached the other", async () => {

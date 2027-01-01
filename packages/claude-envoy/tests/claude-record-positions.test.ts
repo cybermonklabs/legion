@@ -112,6 +112,48 @@ test("the end of a role topic is still known after a restart, also when the foll
   expect(claudeRecordReplay(await restarted.read()).consumer).toEqual(drained)
 })
 
+test("the time of another process's follow that no position has yet is in no position of this process, and not in the state that a move back to the session reads", async () => {
+  const configDir = temporary()
+  const transcriptPath = join(configDir, `${sessionId}.jsonl`)
+  await writeFile(transcriptPath, "")
+  const open = () => {
+    const active = createClaudeRecordRuntime({
+      binding,
+      records: createClaudeHostRecords({ binding, configDir, transcriptPath }),
+      now: () => 50,
+    })
+    return { active, writer: claudeRecordStateWriter(active, { ledger: [] }) }
+  }
+  const [here, other] = [open(), open()]
+  const own = { [OF_A]: 10 }
+  const times = async () => ({
+    saved: (await here.active.read().then(claudeRecordReplay)).consumer?.follows,
+    kept: here.writer.state().consumer?.follows,
+  })
+  try {
+    await here.writer.ledger({ ledger: [], state: { topics: [OF_A] } })
+    await other.writer.ledger({ ledger: [], state: { topics: [OF_B] } })
+    let guessed: number | undefined
+    await here.writer.takeChanges?.(({ since }) => {
+      guessed = since.get(OF_B)
+      return { topics: [] }
+    })
+    await here.writer.consumer({ follows: { ...own, [OF_B]: 50 } })
+    const before = await times()
+    await other.writer.consumer({ follows: { [OF_B]: 20 } })
+    await here.writer.takeChanges?.(() => ({ topics: [] }))
+    await here.writer.consumer({ follows: { ...own, [OF_B]: 20 } })
+    expect({ guessed, before, after: await times() }).toEqual({
+      guessed: 50,
+      before: { saved: { ...own, [OF_B]: 50 }, kept: own },
+      after: { saved: { ...own, [OF_B]: 20 }, kept: { ...own, [OF_B]: 20 } },
+    })
+  } finally {
+    await here.active.close()
+    await other.active.close()
+  }
+})
+
 test("a follow that another process of the session saved survives the next save, and has the time of its own line until a position gives it one", async () => {
   const configDir = temporary()
   const transcriptPath = join(configDir, `${sessionId}.jsonl`)

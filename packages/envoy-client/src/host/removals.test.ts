@@ -1256,6 +1256,20 @@ test("a removal that ends after a newer one of its topic leaves the newer one's 
   expect([TOPIC, TEAM].map(waiting.isOvertaken)).toEqual([true, false]);
 });
 
+test("a topic that the other process follows too keeps what this one was asked for, until this one leaves it", () => {
+  const turns = createTopicTurns(() => T0);
+  const seen = () => [turns.ownAskAt(TOPIC, 50), turns.isFollowedAfter(TOPIC, 90_000)];
+  turns.follow([TOPIC], 100_000);
+  turns.takeOver(TOPIC, 10);
+  const own = seen();
+  turns.remove([TOPIC]);
+  turns.takeOver(TOPIC, 10);
+  expect([own, seen()]).toEqual([
+    [100_000, true],
+    [undefined, false],
+  ]);
+});
+
 describe("the save of a request", () => {
   const followed = followRecord([TOPIC]);
   const { records } = removalClaim(BINDING, { ...REQUEST, state: "taken-out" }, T0);
