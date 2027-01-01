@@ -230,7 +230,7 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 			"an issue blocked before its admission holds no slot", named.Admission.Active, named.Issues["FP-15"].Slot)
 	}
 	p.holdsNoSlot("FP-15", "while Dispatch shows it blocked by FP-98 before its admission")
-	p.board.place("FP-98", record.DoneStatus, "", false)
+	p.board.place("FP-98", "in_progress", "", false)
 	p.move(15, "todo", "FP-98")
 	p.waitSlot("FP-15")
 	r15 := p.runID("FP-15")
