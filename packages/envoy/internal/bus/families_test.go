@@ -13,11 +13,12 @@ import (
 // Every subject the stream carries has a family of eventline's table of its own, in each of its
 // forms: each pattern the stream stores (StreamCarriedSubjects), the notification subjects, the
 // listener's own lanes and a reader's own lanes among them, read from that list, so a subject or a
-// lane added to the stream without a row of the table fails here, naming it. Each pattern is tried
-// with tails that give its subjects their project form where its family has one (an agent subject,
-// an issue's topic, a kept role lane, and the failed-delivery report of an agent subject), and
-// every form contracts.TopicForms gives a subject must land on the subject's family. The test fails
-// unless those four families were each tried in two forms.
+// lane added to the stream without a row of the table fails here, naming it. Each pattern that ends
+// in > is tried with tails that give its subjects their project form where its family has one (an
+// agent subject, an issue's topic, a kept role lane, and the failed-delivery report of an agent
+// subject), and any other pattern as it is, and every form contracts.TopicForms gives a subject must
+// land on the subject's family. The test fails unless those four families were each tried in two
+// forms.
 //
 // internal/bus imports eventline, so eventline cannot take a prefix from it, and its table writes
 // each one as a literal; each one that a constant here names is that constant: a subject one token
@@ -36,10 +37,11 @@ func TestEveryStoredSubjectPatternHasAFamily(t *testing.T) {
 	twoForms := map[string]bool{}
 	for _, pattern := range patterns {
 		prefix, wildcard := strings.CutSuffix(pattern, ">")
+		tried := tails
 		if !wildcard {
-			t.Fatalf("the stream subject %q is no prefix followed by >", pattern)
+			tried = []string{""}
 		}
-		for _, tail := range tails {
+		for _, tail := range tried {
 			subject := prefix + tail
 			forms := contracts.TopicForms(subject)
 			family := eventline.SubjectFamily(subject)

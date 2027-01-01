@@ -230,19 +230,21 @@ func TestGuardTakesAListenerThatHoldsTheStacksTokenAlone(t *testing.T) {
 	t.Parallel()
 	const token, password = "stack-listener-token", "url-password-77aa"
 	for _, row := range []struct {
-		name  string
-		takes func(bearer string) bool
-		want  string
+		name    string
+		takes   func(bearer string) bool
+		refusal int
+		want    string
 	}{
-		{"it takes the stack's token alone", func(bearer string) bool { return bearer == "Bearer "+token }, ""},
-		{"it refuses the stack's token", func(string) bool { return false }, "/v1/sessions with the stack's listener token answered 401 not this one"},
-		{"it takes any token", func(string) bool { return true }, "/v1/sessions answers 200 to a token that is not the stack's"},
+		{"it takes the stack's token alone", func(bearer string) bool { return bearer == "Bearer "+token }, http.StatusUnauthorized, ""},
+		{"it refuses the stack's token", func(string) bool { return false }, http.StatusUnauthorized, "/v1/sessions with the stack's listener token answered 401 not this one"},
+		{"it takes any token", func(string) bool { return true }, http.StatusUnauthorized, "/v1/sessions answers 200 to a token that is not the stack's"},
+		{"it is unavailable when the other token comes", func(bearer string) bool { return bearer == "Bearer "+token }, http.StatusServiceUnavailable, "/v1/sessions answered 503 to a token that is not the stack's, want 401"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/v1/sessions" && !row.takes(r.Header.Get("Authorization")) {
-					http.Error(w, "not this one", http.StatusUnauthorized)
+					http.Error(w, "not this one", row.refusal)
 					return
 				}
 				_, _ = w.Write([]byte(`[]`))
@@ -521,7 +523,7 @@ func TestForeignCommandsRequireTheirOwnPersonalTokenPaths(t *testing.T) {
 			writeFixtureJSON(t, stackPath, stack)
 			seed := filepath.Join(root, "seed.json")
 			writeFixtureJSON(t, seed, conditionalFixtureSeed())
-			mix := credentialFileAt(t, "routes.txt", "1 cli token GET /api/v1/whoami\n")
+			mix := credentialFileAt(t, "routes.txt", "1 cli token GET /api/v2/me\n")
 			localTokens := filepath.Join(root, tokensFileName)
 			if err := os.WriteFile(localTokens, []byte("not a tokens file"), 0o600); err != nil {
 				t.Fatal(err)
@@ -610,8 +612,8 @@ func TestPersonalTokenPathDefaultsFollowTheResolvedLocalStack(t *testing.T) {
 	if err := os.WriteFile(explicit, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	tokenMix := credentialFileAt(t, "token-routes.txt", "1 cli token GET /api/v1/whoami\n")
-	plainMix := credentialFileAt(t, "plain-routes.txt", "1 pod agent GET /api/v1/projects\n")
+	tokenMix := credentialFileAt(t, "token-routes.txt", "1 cli token GET /api/v2/me\n")
+	plainMix := credentialFileAt(t, "plain-routes.txt", "1 pod agent GET /api/v2/projects\n")
 	foreign := []string{"-allow-foreign", "-url", srv.URL, "-listener", srv.URL,
 		"-nats", "nats://127.0.0.1:1", "-nats-mon", srv.URL, "-pprof", srv.URL,
 		"-pg", "postgres://postgres@127.0.0.1:1/dispatch?sslmode=disable",

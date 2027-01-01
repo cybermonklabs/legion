@@ -32,9 +32,9 @@ type API interface {
 	SetFormGate(gate FormGate)
 	SettleIssueDocuments(ctx context.Context, issueKey string) error
 	PrepareIssueClose(ctx context.Context, issueKey string, deferred []CloseSnapshot) error
-	WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, stripUnindexed bool) error
+	WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, late *LateStates, copies CopyWrite) error
 	MarkReopenOwedAskDocuments(ctx context.Context, issueKey string, reopened []string) error
-	ClosedIssueVersions(ctx context.Context, issueKey string) ([]ClosedIssueVersion, error)
+	ClosedIssueVersions(ctx context.Context, issueKey string, restored []model.AskApprovalDocument) ([]ClosedIssueVersion, error)
 	FollowClosedIssueVersions(ctx context.Context, issueKey string, versions []ClosedIssueVersion) error
 	LoadBeforeLock(ctx context.Context, artifactID string, owner store.Owner) (context.Context, store.TurnLoad)
 	StoredHistoryBytes(ctx context.Context, pool *store.Pool, artifactID string) (int64, error)
@@ -63,7 +63,7 @@ type API interface {
 	RejectDeletedCommentSuggestion(ctx context.Context, artifactID, commentID, markID string, actor model.Actor) (string, error)
 	ProjectMark(ctx context.Context, artifactID, markID string, record MarkRecord, actor model.Actor) error
 	Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger)
-	JoinWrite(ctx context.Context, artifactID string) error
+	JoinMark(ctx context.Context, artifactID string, kind MarkKind, id string, verified Anchored) (Anchored, error)
 	NamedVersion(ctx context.Context, artifactID, summary string, actor model.Actor) (VersionResult, error)
 	Evict(ctx context.Context, artifactID string) error
 	PublishRoomSignals(sent RoomSignals)

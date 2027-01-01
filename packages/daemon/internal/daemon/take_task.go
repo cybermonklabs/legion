@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -86,11 +85,9 @@ func originalTaskKey(source dispatch.WorkflowSnapshot, task string) string {
 			return task
 		}
 	}
-	if source.Plan != nil {
-		for _, definition := range source.Plan.Tasks {
-			if definition.ID == task {
-				return cmp.Or(definition.BlockID, definition.ID)
-			}
+	for _, slot := range source.Tasks {
+		if slot.ID == task && !slot.Cancelled {
+			return slot.Key
 		}
 	}
 	return task

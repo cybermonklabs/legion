@@ -3,7 +3,7 @@ package conversations
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -12,7 +12,7 @@ import (
 )
 
 func shapeItemBlocks(blocks *displaymodel.ItemBlocks, reader *texttrees.Reader) {
-	mode := core.GraphTextMode(blocks.Item)
+	mode := graphkit.GraphTextMode(blocks.Item)
 	for index := range blocks.Blocks {
 		reader.TextIn(mode, &blocks.Blocks[index].TextTree, pmdoc.PieceMarkdown(blocks.Blocks[index].Text))
 	}

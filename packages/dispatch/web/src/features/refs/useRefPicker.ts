@@ -76,6 +76,7 @@ export interface RefPicker {
   readonly door: RefPickerDoor | undefined;
   readonly rows: readonly RefPickerRow[];
   readonly activeId: string | undefined;
+  readonly arrowMoves: number;
   readonly state: RefPickerState;
   readonly searchFailure?: string;
   readonly selectionPending: boolean;
@@ -311,6 +312,7 @@ export function useRefPicker({
   const open = trigger !== undefined && !dismissedHere;
   const query = open ? trigger.query : "";
   const [activeId, setActiveId] = useState<string | undefined>(undefined);
+  const [arrowMoves, setArrowMoves] = useState(0);
   const [selectionQuery, setSelectionQuery] = useState(query);
   const sameQuery = selectionQuery === query;
   if (!sameQuery) {
@@ -595,6 +597,7 @@ export function useRefPicker({
       setActiveId(
         ordered[stepActive(index < 0 ? 0 : index, key === "ArrowDown" ? 1 : -1, ordered.length)]?.id
       );
+      setArrowMoves((count) => count + 1);
       return { action: "moved" };
     }
     if (key === "ArrowRight" && active?.parts !== undefined) {
@@ -611,6 +614,7 @@ export function useRefPicker({
 
   return {
     activeId: visible ? active?.id : undefined,
+    arrowMoves,
     door: visible ? door : undefined,
     highlight: setActiveId,
     instruction:

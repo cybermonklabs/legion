@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
@@ -51,7 +52,7 @@ func newDependencyRig(t *testing.T) *dependencyRig {
 		}
 		deps := *api.ServerDepsForTest(tour.Served)
 		deps.ParentStatusRule = *core.NewParentStatusRuleForTest(core.ParentStatusRuleFieldsForTest{Projects: []string{project}})
-		if _, err := api.RunParentStatusRepairAtBootForTest(r.Context(), deps); err != nil {
+		if err := usecases.RunParentStatusRepairAtBoot(r.Context(), deps); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}

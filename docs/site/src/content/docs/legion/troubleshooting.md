@@ -67,10 +67,10 @@ legion config check --config legion.yaml
 | `role_config_files.<role> …` (another refusal) | The message names the entry: a role that is not Legion's, an empty list, a relative path, a path named twice or already every role's, the controller without `controller: daemon`, or a role on `claude`. |
 | `tmux runtime: provider key <NAME> is a variable every pane already carries` (or `tmux runtime: provider key <NAME> would not reach OMP: every pane carries <NAME>_FILE`) | A `provider_keys` entry names a variable every pane already holds: one the tmux runtime sets on a pane itself, or one the pane inherits from the daemon's own environment; or one whose `<NAME>_FILE` pointer a pane holds. A pane's shim refuses to start over a key its environment already names, an empty value included, and skips without a word a key whose pointer it names, so that key would never reach Oh My Pi. Name the key by a variable of the provider's own, or stop setting that name in the daemon's environment. A credential-shaped name (`…_TOKEN`, `…_KEY`, …) in the daemon's environment reaches no pane and is refused here for no key. |
 | `tmux runtime: pane variable <NAME> is one the runtime sets on every pane itself` (or `tmux runtime: pane variable <NAME> is part of the git identity each launch sets for its role`, or `tmux runtime: pane variable <NAME> would keep provider key <NAME> from OMP: …`) | A `runtime.tmux.pane_env` entry names a variable the runtime writes on every pane itself, one of the six the launch sets so the role commits as its own App, or a provider key or that key's `<NAME>_FILE` pointer, which a pane's shim would then refuse to start over or skip. Take the entry out; the value a pane needs is the runtime's own. `PATH`, the four `XDG_*` directories, `OTEL_RESOURCE_ATTRIBUTES` (which the runtime adds each launch's issue, role, repository and experiment arms to) and `PUBLIC_LEAK_CHECK` are the operator's to set here. |
-| `the daemon's own PATH leads with <entry>, not the daemon's launcher directory <dir>: …` (or `the daemon's own PATH does not hold the daemon's launcher directory <dir>, which must be its first entry: …`, and the same two of the pane environment's own: `runtime.tmux.pane_env's PATH leads with <entry>, not the daemon's launcher directory <dir>: …` or `runtime.tmux.pane_env's PATH does not hold the daemon's launcher directory <dir>, which must be its first entry: …`) | Lead the daemon's own `PATH`, and the `PATH` of `runtime.tmux.pane_env` where the file sets one, with the state directory's `bin/`: a pane's `gh`, `git` and `jj` are the wrappers the daemon writes there, and one of the three found before them answers in their place. The message names the entry that leads instead and every directory before `bin/` that holds a `gh`, a `git` or a `jj`. First, and not merely present, because a launch prefix that runs `mise x` keeps only the first entry of a pane's `PATH` ahead of the directories mise prepends, and `PI_SHELL_PREFIX` covers the agent's bash tool alone. Set `PATH` in the daemon's own unit or shell and run the check under that same environment. The directory itself need not exist yet: a deployment's first boot passes this check and then writes the wrappers ([What a pane's gh, git and jj are](https://github.com/sjawhar/legion/blob/main/docs/deployment.md#what-a-panes-gh-git-and-jj-are)). |
+| `the daemon's own PATH leads with <entry>, not the daemon's launcher directory <dir>: …` (or `the daemon's own PATH does not hold the daemon's launcher directory <dir>, which must be its first entry: …`, and the same two of the pane environment's own: `runtime.tmux.pane_env's PATH leads with <entry>, not the daemon's launcher directory <dir>: …` or `runtime.tmux.pane_env's PATH does not hold the daemon's launcher directory <dir>, which must be its first entry: …`) | Lead the daemon's own `PATH`, and the `PATH` of `runtime.tmux.pane_env` where the file sets one, with the state directory's `bin/`: a pane's `gh`, `git` and `jj` are the wrappers the daemon writes there, and one of the three found before them answers in their place. The message names the entry that leads instead and every directory before `bin/` that holds a `gh`, a `git` or a `jj`. First, and not merely present, because a launch prefix that runs `mise x` keeps only the first entry of a pane's `PATH` ahead of the directories mise prepends, and `PI_SHELL_PREFIX` covers the agent's bash tool alone. Set `PATH` in the daemon's own unit or shell and run the check under that same environment. The directory itself need not exist yet: a deployment's first boot passes this check and then writes the wrappers. |
 | `LEGION_TMUX_PATH is not an absolute executable path: "<path>"` (or `tmux is on no entry of the daemon's PATH past its launcher directory <dir> (<PATH>); install tmux, or set LEGION_TMUX_PATH to an absolute executable path`) | The daemon runs the tmux `LEGION_TMUX_PATH` names in its own environment, and otherwise the first `tmux` on its `PATH` past the launcher directory, which holds the wrappers and no tmux. Point the variable at a real tmux binary by absolute path (`mise which tmux` prints an install path), or install tmux where the daemon's `PATH` finds it. Boot resolves it where it resolves the daemon's git, jj and gh, and `legion config check` makes the same read, so a relative path, a missing file and a file with no execute bit are all named by the check rather than at the first pane. |
-| `runtime.tmux.pane_user: this host has no user "<name>": make the account and its own group first (docs/deployment.md)` (or `runtime.tmux.pane_user: the user "<name>" is root: …`, `runtime.tmux.pane_user: the user "<name>" is the daemon's own user: …`, `runtime.tmux.pane_user is <name>, and this host has no sudo on the daemon's PATH past its launcher directory: …`, or `runtime.tmux.pane_user is <name>, and this daemon is not a member of that user's group <group> (gid <gid>): …`) | Make the pane user with a group of its own, put the daemon's user in that group, and restart the daemon, which keeps the groups it was started with however long it runs. The user may be neither root, which reads every file on the host, nor the daemon's own, which reads every key of the deployment. Every pane and every act on a pane's state runs through `sudo -n -u <the pane user>`, so the host needs a sudo on the daemon's `PATH` past the launcher directory, or `LEGION_SUDO_PATH` naming one ([Running panes as their own user](https://github.com/sjawhar/legion/blob/main/docs/deployment.md#running-panes-as-their-own-user)). |
-| `runtime.tmux.pane_user is <name>, and this daemon could not run …` (or `runtime.tmux.pane_user is <name>, and the self-test of … answered no line, want one: …`, `runtime.tmux.pane_user is <name>, and the self-test of … answered more than one line, want one: …`, `runtime.tmux.pane_user is <name>, and … ran as root (uid 0): …`, `runtime.tmux.pane_user is <name>, and … ran as this daemon's own user (uid <n>): …`, `runtime.tmux.pane_user is <name> (uid <n>), and … ran as uid <n>: …`, `runtime.tmux.pane_user is <name>, and sudo dropped <names> from the environment a pane of this deployment runs under: …`, or `runtime.tmux.pane_user is <name>, and this host's /proc hides that user's processes from the daemon (<how>): …`) | Before it starts anything, boot reads its own `/proc` mount and then runs one `legion worker-shim host self-test` as the pane user, and these are what it found. Write the sudo rule the deployment guide gives — the daemon's own user, as the pane user alone, `NOPASSWD:SETENV:` on that binary's `worker-shim` and nothing else — in a file of `/etc/sudoers.d` that `visudo -c` accepts. A name sudo dropped was taken out by its `env_delete` or `env_check` list, whose built-in forms drop names such as `PYTHONPATH` and `TERMINFO` that no rule of the operator's names, or by the dynamic linker: let it through with `Defaults:<daemon user> env_delete -= "<NAME>"` where an `env_delete` list dropped it, or take it out of the daemon's own environment, which works whatever dropped it (the deployment guide's "Running panes as their own user" says which remedy fits which name). A `/proc` mounted with `hidepid` hides the pane user's processes from the daemon, which would read a pane whose entry it cannot see as gone and relaunch its claim over a running agent, and fail every check of one whose read it is refused: mount `/proc` with `hidepid=0`, or, under any `hidepid` but `ptraceable`, with a `gid=` naming a group the daemon's user is in, since a mount with no `gid=` lets group 0 alone see every process. The message quotes sudo's own first line of standard error where sudo refused the call. |
+| `runtime.tmux.pane_user: this host has no user "<name>": make the account and its own group first` (or `runtime.tmux.pane_user: the user "<name>" is root: …`, `runtime.tmux.pane_user: the user "<name>" is the daemon's own user: …`, `runtime.tmux.pane_user is <name>, and this host has no sudo on the daemon's PATH past its launcher directory: …`, or `runtime.tmux.pane_user is <name>, and this daemon is not a member of that user's group <group> (gid <gid>): …`) | Make the pane user with a group of its own, put the daemon's user in that group, and restart the daemon, which keeps the groups it was started with however long it runs. The user may be neither root, which reads every file on the host, nor the daemon's own, which reads every key of the deployment. Every pane and every act on a pane's state runs through `sudo -n -u <the pane user>`, so the host needs a sudo on the daemon's `PATH` past the launcher directory, or `LEGION_SUDO_PATH` naming one. |
+| `runtime.tmux.pane_user is <name>, and this daemon could not run …` (or `runtime.tmux.pane_user is <name>, and the self-test of … answered no line, want one: …`, `runtime.tmux.pane_user is <name>, and the self-test of … answered more than one line, want one: …`, `runtime.tmux.pane_user is <name>, and … ran as root (uid 0): …`, `runtime.tmux.pane_user is <name>, and … ran as this daemon's own user (uid <n>): …`, `runtime.tmux.pane_user is <name> (uid <n>), and … ran as uid <n>: …`, `runtime.tmux.pane_user is <name>, and sudo dropped <names> from the environment a pane of this deployment runs under: …`, or `runtime.tmux.pane_user is <name>, and this host's /proc hides that user's processes from the daemon (<how>): …`) | Before it starts anything, boot reads its own `/proc` mount and then runs one `legion worker-shim host self-test` as the pane user, and these are what it found. Write the sudo rule — the daemon's own user, as the pane user alone, `NOPASSWD:SETENV:` on that binary's `worker-shim` and nothing else — in a file of `/etc/sudoers.d` that `visudo -c` accepts. A name sudo dropped was taken out by its `env_delete` or `env_check` list, whose built-in forms drop names such as `PYTHONPATH` and `TERMINFO` that no rule of the operator's names, or by the dynamic linker: let it through with `Defaults:<daemon user> env_delete -= "<NAME>"` where an `env_delete` list dropped it, or take it out of the daemon's own environment, which works whatever dropped it. A `/proc` mounted with `hidepid` hides the pane user's processes from the daemon, which would read a pane whose entry it cannot see as gone and relaunch its claim over a running agent, and fail every check of one whose read it is refused: mount `/proc` with `hidepid=0`, or, under any `hidepid` but `ptraceable`, with a `gid=` naming a group the daemon's user is in, since a mount with no `gid=` lets group 0 alone see every process. The message quotes sudo's own first line of standard error where sudo refused the call. |
 | `runtime.tmux.pane_user is <name>, and that user can read <setting> (<path>), which is a key of this daemon's own: every pane would read it. …` (or `<setting> names <path>, which the pane user <name> could not read (<why>): …`) | Boot asks the pane user which of the daemon's own keys it can read, and refuses the boot naming each one it reads: the `legion.yaml` that holds `postgres_dsn` or an inline `private_key`, each of the daemon's own NATS seed and service token files (`nats_daemon_nkey_seed_file` or `NATS_DAEMON_NKEY_SEED_FILE`, `nats_daemon_service_token_file` or `NATS_DAEMON_SERVICE_TOKEN_FILE`; the pane seed is every pane's and no key of the daemon's), `operator_token_file`, the machine identity token file the daemon trades at the secrets broker (`AGENT_SECRETS_MACHINE_TOKEN_FILE` in its environment: a pane that read it could trade as the daemon), the file of the PostgreSQL service the connection names (the DSN's `servicefile`, `PGSERVICEFILE`, else the daemon user's `~/.pg_service.conf`), the database password file (`passfile`, the service's `passfile`, `PGPASSFILE`, else the daemon user's `~/.pgpass`), the client key (`sslkey`, the service's `sslkey`, `PGSSLKEY`, else `~/.postgresql/postgresql.key`) and `/proc/<the daemon's pid>/environ`. Make the file unreadable to that user, as the message says, and start the daemon again. The same call reads the other way for the overlays a pane loads: an entry of `pi_config_files`, `role_config_files` or an experiment arm that the pane user cannot read refuses the boot too, since a pane's Oh My Pi will not start on an overlay it cannot read. No key is asked about by a path the daemon has not already read as a regular file, so a secret pasted where a path goes is never sent to the pane user's helper, which reads the paths from the request the daemon writes on its input. |
 | `runtime.tmux.pane_user is <name> (uid <n>), and the <what> <path> belongs to uid <n>: …` | Under a pane user every shared clone and every issue workspace is made by that user's own helper and belongs to it, and one an earlier daemon made belongs to the daemon's user, which that helper may not write. Stop the daemon and run the one `chown -R` the message names, as root, then start it again: it names what lies below `<state_dir>/repos/github.com` and `<state_dir>/workspaces` and never one of those two, which the daemon makes and gives its mode and its group at every boot, and a `repos/github.com` of the pane user's is an entry the next boot renames aside, stranding every clone under it. The daemon re-owns nothing itself: a walk of every clone at each boot is a walk of the whole volume, and one stopped partway leaves a tree half of each user's. |
 | `runtime.kubernetes.pod.env sets <NAME>, which …` | An entry of the operator's pod env names a variable Legion's runtime, the worker image, every launch or the pod baseline sets, or one that moves where Oh My Pi keeps the session a resume reads (`PI_CODING_AGENT_DIR`, `PI_CONFIG_DIR`, `OMP_CONFIG_ROOT`, `OMP_SESSION_STORAGE`, `OMP_SESSION_SQL_DSN_FILE`, `OMP_SESSION_SQL_DSN`). The message says who sets it. Take the entry out: a pod's disk dies with the pod, so every session a resume reads is a row in the database `runtime.kubernetes.session_store` names, and a variable set twice reaches the agent's container twice. |
@@ -458,7 +458,7 @@ Check, in order:
    `admission_cap` (which counts only holders that are not P0), `p0Holders` counts the holders
    that are P0 outside `cap`, and `p0Bound` gives the P0 bound in force.
    A P0 issue needs no free regular slot and starts outside `cap` while below any P0 bound.
-   A parent whose own first phase waits for its open children is in `blocked`, with each child it
+   Under a plan that names no role, a parent whose own first phase waits for its open children is in `blocked`, with each child it
    waits for.
    So is a parent in phase `awaiting_children`, whose phases had started: it holds no slot, `held`
    names it `awaiting_children`, and it goes on by itself once no child under it is open
@@ -574,7 +574,7 @@ start it by hand. Without `answeredAt`, check, in order:
    anyone acting as them) add a reply in the thread of any ask of the root, one that leaves the
    turn with the agent: that new act wakes the root on its own event.
 
-A root whose architect registered its spec while the approval request waits on the person is in
+A root whose design gate the daemon records while the approval request waits on the person is in
 `awaiting_person` with `waitingOn.kind` `gate`, once nothing else of its tree is at work; one still
 `admitted` waiting on its design gate stays there for one of the reasons above, or because
 Dispatch shows the request on the architect's turn (a reply or a newer version since the request),
@@ -589,23 +589,32 @@ until someone approves the latest version from the document's header or the Inbo
 earlier version does not count: the spec changed since. The gate holds the tree's start and its
 merger's start, and work already in flight goes on. `gatedSteps` carries one entry for each step
 that holds the tree, each with its own `artifactId`, `currentVersion`, `approvedVersion` and
-`status` (`unregistered`, `waiting`, `approved`, `changes_requested`, `open_on_basis` or
-`pending_on_basis`): one per step `gates.design` lists, then `criteria` where the deployment's list
-names `spec` and not `criteria` and the root registered its Verification document. The tree waits
-until every entry reads `approved` or `open_on_basis`, and `designGate` beside it is the `spec`
-step's record alone.
+`status` (`unregistered`, `waiting`, `approved`, `changes_requested`, and, recorded before this
+release only, `open_on_basis` or `pending_on_basis`): one per step `gates.design` lists, then
+`criteria` where the deployment's list names `spec` and not `criteria` and the daemon holds a
+`criteria` record of the root. The tree waits until every entry reads `approved` or
+`open_on_basis`, and `designGate` beside it is the `spec` step's record alone.
 
-A root whose architect wrote its spec as a view on an ancestor can register the step on that
-ancestor's approval. Then the step reads `open_on_basis`: it is open, and no person approved the
-root's own version. `basis` names the ancestor `issue`, its `artifactId`, the approved `version`,
-the `approver` and `approvedAt`, and `approvedVersion` is the root's version that its architect
-registered. A step that reads `pending_on_basis` is closed until a person approves the ancestor's
-version that `basis` names; `basis.askId` is the open approval request, so read that request on the
-ancestor, not an approval request on the root. A root that leaves the workflow ends the wait. The
-daemon then drops the read of the request it had queued, and a read that runs after the wait ended
-reads nothing of Dispatch. On a root, `treeRuns` says whether its tree runs:
-`false` on a root that lingers, or that waits in the line for its tree to open after a
-re-admission, whatever its architect's claim reads.
+Nothing registers a design-gate step: Dispatch reads the approval of the issue's documents itself.
+The person approves the document in Dispatch, and the work that needs that approval starts then.
+The daemon's former registration route, `POST /legion/v1/gates/register`, answers every request
+`410 ROUTE_REMOVED` with this message and records nothing; an older plugin that still calls the
+route shows the message to its agent:
+
+```text
+This route is removed: Dispatch reads the approval; there is nothing to register. Request approval of the issue's documents in Dispatch. Legion starts the work that needs the approval when a person approves.
+```
+
+A step on an ancestor's approval, recorded before this release only, reads `open_on_basis`: it is
+open, and no person approved the root's own version. `basis` names the ancestor `issue`, its
+`artifactId`, the approved `version`, the `approver` and `approvedAt`, and `approvedVersion` is the
+root's version that the step was recorded at. A step that reads `pending_on_basis` is closed until
+a person approves the ancestor's version that `basis` names; `basis.askId` is the open approval
+request, so read that request on the ancestor, not an approval request on the root. A root that
+leaves the workflow ends the wait. The daemon then drops the read of the request it had queued, and
+a read that runs after the wait ended reads nothing of Dispatch. On a root, `treeRuns` says whether
+its tree runs: `false` on a root that lingers, or that waits in the line for its tree to open after
+a re-admission, whatever its architect's claim reads.
 
 <a id="an-approval-that-opened-no-gate"></a>**An approval that opened no gate.** A gate opens only
 on an approval that Dispatch records as a person's, or on Dispatch's carry of one
@@ -615,9 +624,9 @@ whose record holds no kind reads as `person`, the default of Dispatch's column. 
 opens no gate, ends no step's wait on an ancestor's approval and queues no parked root. For each
 such approval the daemon writes the info line `intake: an approval Dispatch does not record as a
 person's opens nothing`: once when it applies the approval's event, and once for each of its own
-reads of Dispatch that shows the approval. Those reads are `register_gate`'s, the gate seed's, the
-pending-basis seed's, the read of a re-parented root's new parent, the design news, and the read
-of an issue's Verification document that the judge of its close makes. The line has these fields:
+reads of Dispatch that shows the approval. Those reads are the gate seed's, the pending-basis
+seed's, the design news, and the read of an issue's Verification document that the judge of its
+close makes. The line has these fields:
 
 - `issue` and `artifact`: the issue and the document that the review is on.
 - `version`: the version of the document that the review is of.
@@ -633,13 +642,11 @@ of an issue's Verification document that the judge of its close makes. The line 
   at all: it is `false` from a Dispatch that does not serve it.
 - `seq`: the sequence of the review's event in the issue's Dispatch event log. A line about a
   review from a document's list of reviews has no `seq`.
-- `read`, on the lines of `register_gate`, of the design news and of the close's read only: the
-  read that showed the review. `register_gate` writes `approval` (the root's own document),
-  `reviews` (the newest review of that document), and `ancestor`, `nearer` and `ancestor_reviews`
-  (the reads of a registration on an ancestor's approval). The design news writes `design_news`,
-  with `tree`, the root of the tree whose news it is, and with no `issue` and no `seq`. The close's
-  read writes `close_checks`, for the approvals of the issue's Verification document that it passed
-  over when it read the newest version a person approved.
+- `read`, on the lines of the design news and of the close's read only: the read that showed the
+  review. The design news writes `design_news`, with `tree`, the root of the tree whose news it is,
+  and with no `issue` and no `seq`. The close's read writes `close_checks`, for the approvals of the
+  issue's Verification document that it passed over when it read the newest version a person
+  approved.
 
 To open the gate, a person approves the current version, from the document's header or from the
 approval question in their Dispatch Inbox.
@@ -729,7 +736,7 @@ which the list says:
   the person's approval followed it`, the one line here that names the issue and not the root.
 - `outbox parked decision not relayed: the gate no longer holds the approval it reports`: the
   decision is an approval, and the gate holds it no more: a later changes request cleared it, or
-  another document was registered on its step. The line names the approval's version.
+  the step's record now names another document. The line names the approval's version.
 - `outbox parked decision not relayed: a newer changes request of its document replaced it`: a
   later changes request of the same document is kept under the same reference, so the tree's
   architect is told that one and not this one. The line names the reference and the version.
@@ -863,7 +870,7 @@ again only for a start someone decided, in a new session. This release holds no 
 migration `20261205174728_release_cyber_policy_holds` clears `claims.held_for`, so each claim that
 daemon held reads as failed under `provider_error`, with its session and its failure sentence, and
 every start retries it on that session: a role's next phase start, a child architect's next phase
-start, the starts a re-admission gives the tree's members, a production check's look, the
+start, the starts a re-admission gives the tree's members, the
 operator's `legion claims retry`, and the keeper of the daemon's own controller. Its `worker-died`
 notices promise the same start as any
 failure's. The same migration takes the outbox key `decided`, which that daemon wrote on a start
@@ -1107,8 +1114,13 @@ notices that come to it, and the controller is woken. Unless the root's `phase` 
 controller relaunches the architect with `retry`, which keeps its session.
 When the failure's cause stays, it moves the tree to the backlog and names it in the daily view.
 A child's own architect
-that failed holds nothing and wakes no controller: the architect above it is told with a
-`worker-died` and takes the child's notices, and the child's next phase start starts it again.
+that failed holds nothing and wakes no controller. The architect above it takes the child's
+notices, and the child's next phase start starts it again. The failed architect answered for
+the workers of the child's team, and of each issue beneath it that has no running architect of its
+own. Each of them that runs and has an open task is told the role that answers now, also when its
+team took the task from another issue, and the architect above is not told. Without such a worker, and at the child's acceptance, the architect above is
+told with a `worker-died`. The same workers are told when an operator or the controller stops a
+child's own architect.
 What brings a root's architect back depends on where its tree stands:
 
 - **Its tree runs and does not linger:** retry it (`legion claims retry --claim <token>`, with
@@ -1327,7 +1339,8 @@ Read the `cause` on its line,
 `supervise: this claim's launches failed launch_failure_limit times within the hour; …`, fix it,
 and retry the claim (`legion claims retry --claim <token>`): a retry by a person or the
 controller, or a person's re-admission of its issue (a move of it or of its tree's root back to
-`todo`), clears the count and launches the claim at once.
+`todo`), clears the count and launches the claim at once. For a failed or exhausted task claim, the
+first launch of a new attempt of its task does the same, and a repeat of the attempt that failed does not.
 
 A claim whose process the daemon found dead before the restart is on that list as well.
 Its record says the death was charged, and the boot raises the relaunch that death raised again, in
@@ -1363,8 +1376,7 @@ The `dueAt` the list names is the pacing's estimate of that moment at the read, 
 a later read can name an earlier or a later one.
 A claim that reads `running` out of a turn, or `starting` with its agent registered, it starts
 again in a fresh session at once.
-A project pause's stop of such a claim records the relaunch as owed for the pause's end, even when
-it reaches the claim before the boot raises the relaunch.
+Project Pause holds the relaunch until Resume releases eligible work.
 
 After a boot onto a new plugin contract, the wakes alone understate the wave: the stale-plugin
 lane holds at most one minute of the pacing at a time, so what it has reserved is a minute's
@@ -1399,8 +1411,7 @@ starts registers on this daemon's contract and reports ready, so the issue's pha
 whole of the refusal.
 
 Nothing the daemon keeps says that of one claim: the state carries no per-claim record of a
-refresh that is not finishing, and the notice of a stalled round that the issue's architect gets
-is of a pod update round, never of a refresh.
+refresh that is not finishing, and no notice to the project's controller names one.
 What is left is the count and three log lines.
 `claimsToRefresh` is the count for the class: it stands at what the lane has left to do, is 0 when
 it has nothing left, and names no claim.
@@ -1590,7 +1601,7 @@ Nothing adds the two lines to these commits:
 - A commit that a git command other than `git commit` made: a merge, a revert, a cherry-pick or a rebase.
 
 - A `git commit` when the git whose version `legion git` reads is older than 2.32, the first git with `git commit --trailer`: the real git in a pod, and under tmux the first git on `PATH` after `bin/` that is a compiled program.
-  A host's git wrapper script that runs another git older than 2.32 makes the commit fail on the two `--trailer` options instead (`docs/deployment.md`, "What a pane's `gh`, `git` and `jj` are").
+  A host's git wrapper script that runs another git older than 2.32 makes the commit fail on the two `--trailer` options instead.
 
 - A `git commit` whose caller asks git for an isolated configuration, as hermetic tests do: `GIT_CONFIG_NOSYSTEM` set to a value git reads as true, such as `1`, or `GIT_CONFIG_GLOBAL=/dev/null`.
   `legion git` then hands the commit to git as written, so its message and commit id are what git alone makes.
@@ -1609,10 +1620,10 @@ It takes that role's identity from `LEGION_ROLE_IDENTITIES`, which the daemon wr
 It prints one line for each commit it rewrote: `legion jj: <role>: <old commit id> -> <new commit id>`.
 A commit with no `Legion-Role` trailer keeps the author that jj gave it.
 So do a commit whose role has no identity in the table, a commit that a remote bookmark holds, and an immutable commit.
-So does a commit that only a git tag or another ref of git's other than `HEAD` and a local branch names, and every commit of a push where the step prints that it could not read what the push sends or could not set the author, but one with an empty author that the step filled first (`docs/deployment.md`).
+So does a commit that only a git tag or another ref of git's other than `HEAD` and a local branch names, and every commit of a push where the step prints that it could not read what the push sends or could not set the author, but one with an empty author that the step filled first.
 A role process with no table runs no step, such as a pane of a release without daemon API contract entry `20261125161436`.
 In a pod the image's jj wrapper hands each push to the step.
-Under tmux the `jj` in the state directory's `bin/` does, or the image's wrapper where that is the first jj on the daemon's `PATH` (`docs/deployment.md`, "What a pane's `gh`, `git` and `jj` are").
+Under tmux the `jj` in the state directory's `bin/` does, or the image's wrapper where that is the first jj on the daemon's `PATH`.
 
 **The delivery of a task changes no working copy.**
 The daemon sends a ready task at once, to a role as its working copy stands: it sets no author, moves no `@`, makes no working copy, and waits for no turn or background work of another role.
@@ -1914,9 +1925,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   its process ask the runtime to stop or release the process
   before their write, so after their refusal that process is gone. The daemon's next look at the
   claim finds it gone and recovers the claim as a daemon start over the same row would. A refused
-  repair also carries `droppedReports=` and `droppedStops=`, the reports
-  and the project pause's stops that the owed write held, and the line is the only record that they
-  were lost. The decision's event is dropped, with the `supervise: an event failed` error beside
+  repair also carries `droppedReports=` and `droppedStops=`, the reports and any retained Pause
+  stop records that the owed write held. The decision's event is dropped, with the `supervise: an event failed` error beside
   this line. The refusal is told once, as an alert and in a `claim-write-refused` notice to the
   architect described in [An agent keeps failing](#an-agent-keeps-failing). The line is a defect of the daemon or
   of its schema to file, not an outage.
@@ -2349,10 +2359,10 @@ there is no repository to move to until the issue, an ancestor or the project na
 Under `runtime: kubernetes`, once the daemon has moved the record it replaces the issue's pod,
 because that pod holds the clone, the gh directories and the token of the repository the issue has
 left.
-Every role in the pod is asked to push its work and to answer the update round, as for any other
-pod replacement.
+The update round asks no role anything; it replaces the pod once nothing holds it, as for any
+other pod replacement.
 The issue's branch and its pull request are on the repository the issue left, and the
-replacement makes no rescue: work a role has not pushed by the round's bound goes with the pod,
+replacement makes no rescue: work a role has not pushed when the pod goes is lost with the pod,
 except on a kept volume (`runtime.kubernetes.sandbox.microvm.keep_volume`, or the volume of an issue
 admitted under `codex_issues`), where it stays in the old repository's workspace on the volume,
 beside the workspace the next pod makes of the new repository.
@@ -2430,7 +2440,10 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   daemon writes one for each failed delivery: its message is the step that failed (each is
   listed under [A message the intake gave up](#a-message-the-intake-gave-up)), `error` says what
   fails, `delivered` how many times JetStream has delivered the message and `retry_in` how long
-  the daemon waits for its next delivery. A handler that does not
+  the daemon waits for its next delivery.
+  The issue worker is the exception: its warning has no `retry_in` and comes at most once a minute for each issue.
+  Its event comes again after 1 second, then 2, then 4 and so on, up to 30 seconds.
+  A handler that does not
   finish writes none of those lines while it holds
   ([a handling that outlives its window](#a-handling-that-outlives-its-window)).
   The stall is all that shows until the handler passes the intake handler limit and the daemon
@@ -2438,12 +2451,15 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   ([GitHub, NATS and the Secrets Broker](#github-nats-and-the-secrets-broker)), whose entry
   says the limit this deployment runs with and where the daemon prints it. A consumer that
   stops is not a stall: it stops the daemon (`workflow intake stopped: …`).
-- **`unavailable`** names what NATS did not answer in time, or refused, or says that the oldest
-  waiting message is not known; the rest of the state is
+- **`unavailable`** names what NATS did not answer in time, or refused, or says that the number or
+  the oldest of the waiting messages is not known; the rest of the state is
   served all the same. Every consumer is read at the same time, each within two seconds,
   so one consumer's read that does not answer leaves the others' as they are. `read the consumer's
   info: …` leaves `waiting` 0 and `stalled` false, since neither is known: check that the daemon
   reaches NATS and that the consumer exists (`nats consumer info ENVOY_NOTIFICATIONS <name>`).
+  `the number of waiting messages is not known yet: …` leaves `waiting` 0 and `stalled` false too:
+  NATS still counts the messages for that consumer, for example after its leader changed. Read
+  again later.
   `the age of the oldest waiting message is not known: …` is no failure of NATS: `waiting` and
   `stalled` are right, and the daemon is still to receive the oldest of those messages. After a
   restart it ends once JetStream delivers again what the daemon before had put back: within five
@@ -2471,6 +2487,7 @@ hold's target sequence. For each of these lines, check the logged `error` and an
 refusal for the leader probes on
 `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<consumer>-probe-leader` and
 `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<consumer>-probe-empty`.
+Without the grant for these probes, recovery tries again without end, and a hold that already stands lasts longer, until the consumer itself reaches its target.
 
 A hold counts only the Dispatch consumer that it was made with. Where NATS or an operator made that
 consumer again, or its rank projects changed, the daemon reads a new target through the one that
@@ -2487,15 +2504,16 @@ through its durable intake consumers ([Intake events wait](#intake-events-wait))
 
 When the handling of a message fails, the daemon puts the message back, and JetStream delivers it
 again: one second after the first failure, and twice as long after each later failure, up to five
-minutes. When a retry calls for a longer wait, the daemon waits that long. Each failure
-writes one warning, which carries the failure's `error`, the wait (`retry_in`), JetStream's count
-of the message's deliveries (`delivered`), and the message's `subject` and `stream_seq`. Search for
-`retry_in` and `delivered` together to find every one of them, because the warning's message is
-the step that failed.
+minutes. When a retry calls for a longer wait, the daemon waits that long. Each failure but those of
+the issue worker (below) writes one warning, which carries the failure's `error`, the wait
+(`retry_in`), JetStream's count of the message's deliveries (`delivered`), and the message's
+`subject` and `stream_seq`. Search for `retry_in` and `delivered` together to find every one of
+them, because the warning's message is the step that failed.
 
 An event of an issue goes to the daemon's issue worker. When the worker fails, the warning is
 `intake: the issue worker could not settle the notification`, with `issue`, `revision`, `event` and
-`error`. It carries no `retry_in`: the event comes again after the same short delay each time.
+`error`. It carries no `retry_in`, and it comes at most once a minute for each issue. The event
+comes again after 1 second, then 2, then 4 and so on, up to 30 seconds.
 
 A Dispatch event that the issue worker does not take, such as one of a project, takes these four
 steps before every other step, for its read-back
@@ -2828,19 +2846,19 @@ A person can end the repeated line with an edit or move that writes the issue's 
   logged it.
   - The listener writes `checks held a head` for a head's record that it has
     not settled after 10 minutes with no event. The line names what holds the record: `running`
-    names each check run that has not finished, `suites` names each check suite that holds it,
+    names each check run that has not finished and holds the record, which a job of an earlier
+    attempt whose end was lost does not, `suites` names each check suite that holds it,
     with its App: a suite not completed that is GitHub Actions' or whose App the record does not
     know, or a GitHub Actions suite of a workflow run waiting for a person to approve it (a fork's
     pull request from a first-time contributor), which GitHub reports completed with
     `conclusion=action_required` and no pull request listed, and which the record holds as
     `status=waiting conclusion=action_required` until the approved runs are read; the same suite
     listing its pull request, as a bot's review wait on a head in the pull request's own
-    repository, holds nothing. `overflowed`, `no_run_id`, `legacy`
-    and `claimed` name the other holds. It is a warning when every recorded check run has
-    finished. The listener reads the record from the bucket's
-    stream leader for this line; when that read fails, the line is a warning with
-    `record_unread`, the read's error, and names the head and its holds without `running`,
-    `suites` or `no_run_id`. A read that finds no record writes no line: the bucket has moved on
+    repository, holds nothing. `overflowed`, `event_refused` (the head's event was past its size
+    limit, or NATS refused it), `no_run_id`, `legacy` and `claimed` name the other holds. It is a warning when the record holds a check run and
+    `running` is empty. The listener reads the record from the bucket's stream leader for this
+    line; when that read fails, the line is a warning with `record_unread`, the read's error, and
+    names the head and its holds without `running`, `suites` or `no_run_id`. A read that finds no record writes no line: the bucket has moved on
     from that record, and a later record that is still held gets its own line.
   - Such a head waits for a webhook of the run that holds it: the listener's record takes the
     run's end only from a webhook of that run, so the head stays held until GitHub delivers one,

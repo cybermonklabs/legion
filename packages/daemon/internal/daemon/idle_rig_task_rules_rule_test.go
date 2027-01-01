@@ -553,6 +553,8 @@ func TestTheIdleRigsDispatchFakeShowsAReadAnOpenWhole(t *testing.T) {
 	closing := "/api/v2/issues/" + issue + "/tasks/" + task + "/release/close"
 	for round := range 300 {
 		attempt := fmt.Sprintf("b-%d", round)
+		board := newLiveDispatchWithoutServer(t, "T")
+		board.show(issue, "in_progress")
 		w := newTaskFakeOf(t, board, issue, idleRigTaskGiven{key: task, attempt: attempt, team: "team-1", revision: 4}, idleRigTaskSlot{})
 		read := func() (dispatch.WorkflowSnapshot, string) {
 			answered := callTaskFake(t, w, http.MethodGet, "/api/v2/issues/"+issue+"/workflow", nil)

@@ -145,6 +145,8 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 					"$JS.API.CONSUMER.CREATE.ENVOY_CI_COPIES.dispatch-ci",
 					"$JS.API.CONSUMER.CREATE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts",
 				}
+			case config.NATSFanout:
+				owner = natsgrant.FanoutOwner()
 			case config.NATSDaemon:
 				owner = natsgrant.DaemonOwner()
 				require.NotContains(t, serviceGrant(entry).Publish, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.>")
@@ -266,12 +268,6 @@ func TestAScopedDaemonReadsEachSubjectOfItsWakesThroughItsOwnReader(t *testing.T
 	_, err = testnatsstream.Provision([]string{url}, testnatsstream.Settings{Environment: testnats.SeedOnly(adminSeed)})
 	require.NoError(t, err)
 	adminJS, err := jetstream.New(admin, testnats.RequestTimeout(t))
-	require.NoError(t, err)
-	stream, err := adminJS.Stream(t.Context(), bus.Stream)
-	require.NoError(t, err)
-	captured := stream.CachedInfo().Config
-	captured.Subjects = append(captured.Subjects, "private.*.notifications.>")
-	_, err = adminJS.UpdateStream(t.Context(), captured)
 	require.NoError(t, err)
 	settings := serviceSettings(t, url, keys)
 	settings.Services, err = config.ParseNATSServices("daemon/-/-="+account, boot.Settings{})

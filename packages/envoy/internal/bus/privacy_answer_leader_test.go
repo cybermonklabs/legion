@@ -19,7 +19,7 @@ import (
 func TestAPrivacyAnswerIsAbsentOnlyWhereItsLeaderSaysSo(t *testing.T) {
 	t.Parallel()
 	const noMessage = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-	const noStream = `{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`
+	const noStream = `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":404,"err_code":10059,"description":"stream not found"}}`
 	const named = `"config":{"name":"` + privacyAnswerStream + `"}`
 	const leader = named + `,"cluster":{"name":"hub","leader":"one"}`
 	for _, row := range []struct {
