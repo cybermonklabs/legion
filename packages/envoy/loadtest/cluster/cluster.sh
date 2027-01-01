@@ -1137,7 +1137,10 @@
 #       built at the multiple (fills-after-multiply), and its parts, each from the copy's Dispatch's
 #       start to seed-finish's settled read: graph-build-sized (meaning_vectors) and word-counts
 #       (the term statistics totals). In image mode search-items-rebuild times copy-fills between
-#       multiply and server boot; the seed keeps its search_items_fill wait. --scope-questions-sql
+#       multiply and server boot; the seed keeps its search_items_fill wait. copy-fills builds no index
+#       where a row of search_items was updated in place, and then looks for a row whose score lacks a word
+#       (-check-word-scores), on the 1x clone also for rows that an index does not find
+#       (-check-word-rows); each stops prepare. --scope-questions-sql
 #       FILE gives each document its row in document_scope_questions: it runs once on dispatch in the
 #       SQL pod behind the target guard, after those and before the copy's Dispatch starts, since a
 #       server that writes one of the rows meanwhile ends its one snapshot (scope-questions;
@@ -5930,9 +5933,10 @@ copy_multiply_script() {
   copy_script "$1" dispatch "" "${tail% }"
 }
 
+# copy_fills_script MARKER OUT [FLAGS]
 copy_fills_script() {
   local script
-  script=$(copy_script "$1" dispatch "" "-copy-id $COPY_ID -out $2")
+  script=$(copy_script "$1" dispatch "" "-copy-id $COPY_ID -out $2${3:-}")
   printf '%s\n' "${script/\/work\/loadgen copy //work/loadgen copy-fills }"
 }
 
@@ -6173,7 +6177,7 @@ copy_run() {
   if copy_image_migrated dispatch; then
     started=$(utc_ms)
     bound=$(copy_step_bound) || exit 1
-    copy_detached copy-fills "$bound" "the explicit search_items copy fill (loadgen copy-fills)" "$(copy_fills_script copy-fills "$COPY_DIR")"
+    copy_detached copy-fills "$bound" "the explicit search_items copy fill (loadgen copy-fills)" "$(copy_fills_script copy-fills "$COPY_DIR" "${COPY_DEFER_READY:+ -check-word-scores}")"
     copy_fill_counts_check
     copy_step search-items-rebuild "$started"
   fi

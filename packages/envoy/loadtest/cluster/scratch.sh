@@ -1414,7 +1414,7 @@ prepare_m1_multiply() {
   scratch_deadlock "$PREPARE_M1" 1s "$2"
   started=$(utc_ms)
   prepare_m1_job prepare-m1-fills 86400 "search_items fill (loadgen copy-fills)" "its search_items were still filled" \
-    "$2"$'\n'"$(copy_fills_script prepare-m1-fills "$PREPARE_M1_COPY_DIR")"
+    "$2"$'\n'"$(copy_fills_script prepare-m1-fills "$PREPARE_M1_COPY_DIR" " -check-word-rows -check-word-scores")"
   scratch_step search-items-1x "$started"
 }
 

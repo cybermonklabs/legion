@@ -12046,7 +12046,7 @@ cmp -s "$fake/runner/work/copy/instance.json" "$LOADTEST_CLUSTER_ROOT/instances/
   fail "the runner's instance.json is not the tool's instance line: $(cat "$fake/runner/work/copy/instance.json" 2>/dev/null)"
 prep_json=$fake/runner/work/copy/prepare.json
 steps=$(jq -r '[.steps[].step] | join(" ")' "$prep_json" 2>/dev/null)
-[ "$steps" = "create up restore mark migrate before-multiply-1 before-multiply-2 before-multiply-3 settings fill drop-meaning-graphs clone-m1 copy ranking multiply search-items-rebuild probe fills-after-multiply graph-build-sized word-counts search-upkeep graph-build-1x hnsw-m1 delete-m1 hnsw-m10 databases neighbour-seed vacuum checkpoint" ] ||
+[ "$steps" = "create up restore mark migrate before-multiply-1 before-multiply-2 before-multiply-3 settings fill drop-meaning-graphs clone-m1 copy ranking multiply search-items-rebuild probe fills-after-multiply graph-build-sized word-counts search-upkeep graph-build-1x hnsw-m1 delete-m1 hnsw-m10 databases neighbour-seed vacuum checkpoint workers-back" ] ||
   fail "prepare.json's steps are not each step in order: '$steps'"
 grep -q "^psql dispatch .*/work/before-multiply-1.sql$" "$fake/pod-calls" && grep -q "^psql dispatch .*/work/before-multiply-2.sql$" "$fake/pod-calls" ||
   fail "each SQL before the multiply did not run on dispatch: $(cat "$fake/pod-calls")"

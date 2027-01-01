@@ -129,10 +129,10 @@ scrubbed_order_checks() {
   grep -A12 '^prepare-m1-multiply ' "$starts" | grep -qE -- "^/work/loadgen copy -target cloudsql .* -image-migrated -after-copy-fill search_items -multiple 1 -private-projects none -out /work/copy-m1 -copy-id $id -public-projects /work/copy-m1/public-projects.json -title-check-accept comments\.body( sh)?$" &&
     [ "$(grep '^prepare-m1-multiply ' "$starts")" = "prepare-m1-multiply sh -c DSN_HOST=10.9.8.11" ] ||
     fail "$what: the clone's second run is not one at multiple 1 of the copy $id on the clone's address, into a directory of its own: $(grep -A12 '^prepare-m1-multiply ' "$starts")"
-  grep -A12 '^prepare-m1-fills ' "$starts" | grep -qE -- "^/work/loadgen copy-fills .* -copy-id $id -out /work/copy-m1( sh)?$" || fail "$what: the clone's search fill is not of the copy $id: $(grep -A12 '^prepare-m1-fills ' "$starts")"
+  grep -A12 '^prepare-m1-fills ' "$starts" | grep -qE -- "^/work/loadgen copy-fills .* -copy-id $id -out /work/copy-m1 -check-word-rows -check-word-scores( sh)?$" || fail "$what: the clone's search fill checks no words or is not of the copy $id: $(grep -A12 '^prepare-m1-fills ' "$starts")"
   grep -A12 '^copy-multiply ' "$starts" | grep -qE -- "^/work/loadgen copy .* -multiple 10 -max-multiple 490 -private-projects none -out /work/copy -copy-id $id -public-projects /work/public-projects.json -title-check-accept comments\.body( sh)?$" ||
     fail "$what: the main copy's second run is not one at multiple 10 of the copy $id: $(grep -A12 '^copy-multiply ' "$starts")"
-  grep -A12 '^copy-fills ' "$starts" | grep -qE -- " -copy-id $id -out /work/copy( sh)?$" || fail "$what: the main copy's search fill is not of the copy $id"
+  grep -A12 '^copy-fills ' "$starts" | grep -qE -- " -copy-id $id -out /work/copy -check-word-scores( sh)?$" || fail "$what: the main copy's search fill checks no words or is not of the copy $id"
   grep -qF -- "-server http://dispatch-m1.$ns.svc:8766 -out /work/copy-m1" "$fake/rank-clone-runs" && grep -qF 'DSN_HOST=10.9.8.11' "$fake/rank-clone-runs" ||
     fail "$what: the source was not ranked on the clone through its own server: $(cat "$fake/rank-clone-runs")"
   jq -e '.multiple == 12 and .largest == {rule: "the rule", candidates: 20, clone: [{key: "PUB-1", answer_bytes: 900}], copy: null} and (.ready_at | type == "string")' "$fake/runner/work/copy/copy.json" >/dev/null ||
@@ -155,7 +155,7 @@ grep -A12 '^prepare-scrub ' "$fake/runner-starts" | grep -qE -- "^/work/loadgen 
   fail "the scrub is not loadgen copy -scrub-only of the copy $run: $(grep -A12 '^prepare-scrub ' "$fake/runner-starts")"
 prep_json=$fake/runner/work/copy/prepare.json
 steps=$(jq -r '[.steps[].step] | join(" ")' "$prep_json" 2>/dev/null)
-[ "$steps" = "create up restore mark migrate before-multiply-1 before-multiply-2 before-multiply-3 settings scrub drop-meaning-graphs clone-m1 multiply-1x search-items-1x graph-build-1x ranking-1x hnsw-m1 delete-m1 copy multiply search-items-rebuild probe fills-after-multiply graph-build-sized word-counts search-upkeep hnsw-m10 databases neighbour-seed vacuum checkpoint" ] ||
+[ "$steps" = "create up restore mark migrate before-multiply-1 before-multiply-2 before-multiply-3 settings scrub drop-meaning-graphs clone-m1 multiply-1x search-items-1x graph-build-1x ranking-1x hnsw-m1 delete-m1 copy multiply search-items-rebuild probe fills-after-multiply graph-build-sized word-counts search-upkeep hnsw-m10 databases neighbour-seed vacuum checkpoint workers-back" ] ||
   fail "prepare.json's steps are not the new order's: '$steps'"
 jq -e '.search_index_build == {outcome: "none", line: null, failures: []} and .search_items_before_multiply.rows.issue == 11 and .migrations_after_scrub == null' "$prep_json" >/dev/null ||
   fail "prepare.json does not record the counts before the scrub and that no fill server built an index: $(jq -c '{search_index_build, search_items_before_multiply}' "$prep_json")"

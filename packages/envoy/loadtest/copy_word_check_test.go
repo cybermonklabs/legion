@@ -1,0 +1,142 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// openWordCheckFixture is a copy on this server's own schema, before its fill, with the server's keyword indexes.
+func openWordCheckFixture(t *testing.T) *store.Store {
+	t.Helper()
+	db := storetest.Open(t)
+	seed, err := os.ReadFile(filepath.Join("testdata", "fillcompat", "seed.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fillFixtureExec(t, db, string(seed), pgx.QueryExecModeSimpleProtocol)
+	prepareFillFixture(t, db)
+	if _, err := db.BuildSearchIndexes(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+// wordCheckRows gives each item of search_items two more rows, which hold text.
+func wordCheckRows(t *testing.T, db *store.Store, text string) {
+	t.Helper()
+	fillFixtureExec(t, db, `insert into public.search_items (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)
+		select kind, id || '-' || g, project_key, issue_key, author, written_at, node_kind, node_id, name, $1, to_tsvector('pg_catalog.english', $1)
+		from public.search_items, generate_series(1, 2) g`, text)
+}
+
+func TestCopyFillsBuildNoIndexOverARowUpdatedInPlace(t *testing.T) {
+	t.Parallel()
+	db := openWordCheckFixture(t)
+	fillFixtureExec(t, db, `create function public.touch_loadtest_row() returns trigger language plpgsql as $$ begin
+		update public.search_items set name = name where kind = new.kind and id = new.id; return null; end $$;
+		create trigger touch_loadtest_row after insert on public.search_items for each row when (new.kind = 'issue') execute function public.touch_loadtest_row()`)
+	indexes := func() (n int) {
+		t.Helper()
+		if err := db.Pool.QueryRow(t.Context(), `select count(*) from pg_index where indrelid = 'public.search_items'::regclass and not indisprimary`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	had := indexes()
+	err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir())
+	if err == nil || !strings.HasPrefix(err.Error(), "rows updated in place: search_items holds 2 of them") {
+		t.Fatalf("a fill with two rows updated in place ended with %v", err)
+	}
+	if left := indexes(); left != 0 || had == 0 {
+		t.Errorf("search_items has %d indexes after the refusal, of %d before the fill, want none", left, had)
+	}
+
+	fillFixtureExec(t, db, `drop trigger touch_loadtest_row on public.search_items`)
+	fillFixtureExec(t, db, `vacuum full public.search_items`)
+	out := t.TempDir()
+	if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, out); err != nil {
+		t.Fatalf("the fill after the table was written anew: %v", err)
+	}
+	var record copySearchFillRecord
+	raw, err := os.ReadFile(filepath.Join(out, "copy-fills.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &record); err != nil {
+		t.Fatal(err)
+	}
+	if found := record.RowsInPlace; found == nil || found.UpdatedInPlace != 0 || found.Redirects != 0 || found.Rows != 10 {
+		t.Errorf("copy-fills.json says of the rows in place %+v, want none among 10 rows", found)
+	}
+	var extensions int
+	if err := db.Pool.QueryRow(t.Context(), `select count(*) from pg_extension where extname = 'pageinspect'`).Scan(&extensions); err != nil {
+		t.Fatal(err)
+	}
+	if built := indexes(); built != had || extensions != 0 {
+		t.Errorf("the fill left %d of %d indexes, and the extension that counts %d times", built, had, extensions)
+	}
+}
+
+func TestTheWordCheckNamesAnIndexThatLacksARow(t *testing.T) {
+	t.Parallel()
+	db := openWordCheckFixture(t)
+	if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	const words = "harbor lantern magnet pollen quartz ribbon tundra walnut kestrel falcon"
+	wordCheckRows(t, db, words)
+	fillFixtureExec(t, db, `delete from public.search_word_counts where word <> all (string_to_array($1, ' '))`, words)
+	var said bytes.Buffer
+	if err := checkCopyWordRows(t.Context(), db.Pool, newLogger("copy-fills", &said), 1); err != nil {
+		t.Fatalf("whole indexes: %v", err)
+	}
+	if lines := strings.Count(said.String(), "\n"); lines != 2*copyCheckedWords {
+		t.Errorf("the check says %d lines, want one for each of %d words and two indexes:\n%s", lines, copyCheckedWords, &said)
+	}
+
+	fillFixtureExec(t, db, `update pg_index set indisready = false where indexrelid = 'public.search_items_bm25_document'::regclass`)
+	fillFixtureExec(t, db, `insert into public.search_items (kind, id, project_key, written_at, node_kind, node_id, text, search)
+		select kind, 'lost', project_key, written_at, node_kind, node_id, 'walnut', to_tsvector('pg_catalog.english', 'walnut') from public.search_items where kind = 'document' limit 1`)
+	fillFixtureExec(t, db, `update pg_index set indisready = true where indexrelid = 'public.search_items_bm25_document'::regclass`)
+	err := checkCopyWordRows(t.Context(), db.Pool, newLogger("copy-fills", &said), 1)
+	if err == nil || strings.Count(err.Error(), "search_items_bm25_document finds") != 1 || strings.Contains(err.Error(), "search_items_bm25 finds") {
+		t.Errorf("an index that lacks one row of one word: %v", err)
+	}
+	for _, word := range strings.Fields(words) {
+		if strings.Contains(said.String(), word) || err != nil && strings.Contains(err.Error(), word) {
+			t.Errorf("the check names the word %q:\n%s\n%v", word, &said, err)
+		}
+	}
+}
+
+func TestTheScoreCheckWantsSixteenCleanLines(t *testing.T) {
+	t.Parallel()
+	db := openWordCheckFixture(t)
+	if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	wordCheckRows(t, db, "repack hnsw tombstone lease gitleaks planted goroutine deadlock vacuum snapshot squash bookmark bazel shard partition graph")
+	var said bytes.Buffer
+	logger := newLogger("copy-fills", &said)
+	if err := checkCopyWordScores(t.Context(), db.Pool, logger, copyWordScores); err != nil {
+		t.Errorf("whole indexes: %v\n%s", err, &said)
+	}
+	const line = `select 'all' as index_of, 'two words' as words, 5 as looked_at, -1.5 as last, 0 as missing, (g = 3)::integer as too_low from generate_series(1, `
+	if err := checkCopyWordScores(t.Context(), db.Pool, logger, line+"16) g"); err == nil || !strings.Contains(err.Error(), "line 3, the keyword index of all") {
+		t.Errorf("a row that stands too low on line 3: %v", err)
+	}
+	if err := checkCopyWordScores(t.Context(), db.Pool, logger, line+"2) g"); err == nil || !strings.Contains(err.Error(), "printed 2 lines, not 16") {
+		t.Errorf("a check that printed 2 lines: %v", err)
+	}
+	if strings.Contains(said.String(), "two words") {
+		t.Errorf("the check logs its words:\n%s", &said)
+	}
+}
