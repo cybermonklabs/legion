@@ -30,6 +30,21 @@ const ArtifactColumns = `id::text, issue_key, project_key, session_id, ref_key, 
 // key gives both columns of the mark.
 const ArtifactDeletionJoin = ` left join artifact_deletions on artifact_deletions.artifact_id = artifacts.id`
 
+// ArtifactByIDStatement selects one artifact's metadata, including deletion and retirement.
+const ArtifactByIDStatement = `
+		select ` + ArtifactColumns + `
+		from artifacts` + ArtifactDeletionJoin + ` where id = $1
+	`
+
+// ArtifactMetadata reads the metadata of a document named by an approval request.
+func ArtifactMetadata(ctx context.Context, q store.Queryer, id string) (model.Artifact, error) {
+	artifact, err := ScanArtifact(q.QueryRow(ctx, ArtifactByIDStatement, id))
+	if err != nil {
+		return model.Artifact{}, fmt.Errorf("read the document an approval request names: %w", err)
+	}
+	return artifact, nil
+}
+
 // ScanArtifact reads ArtifactColumns; extra receives the columns a row carries after them. A
 // session-owned artifact's project is "".
 func ScanArtifact(row pgx.Row, extra ...any) (model.Artifact, error) {

@@ -1,0 +1,2 @@
+v2 problem v2 ASK_WAITING_PERSON_CHANGED 409, v1 none	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#ask_waiting_person_changed","title":"Conflict","status":409,"detail":"m","code":"ASK_WAITING_PERSON_CHANGED","error":"m"}
+v2 v2 ASK_WAITING_PERSON_CHANGED 409, v1 none	409	application/json	{}	{"code":"ASK_WAITING_PERSON_CHANGED","error":"m"}
