@@ -41,6 +41,7 @@ var checks = []check{
 	{rowSecurityCheck, ofTable},
 	{generatedCheck, ofTable},
 	{checkConstraintCheck, ofTable},
+	{domainCheck, ofTable},
 }
 
 // ofTable gives a check the table a change changes, its one parameter.
@@ -169,6 +170,44 @@ var checkConstraintCheck = `select coalesce(
 		order by con.conname limit 1),
 	'')`
 
+// typesMet is a CTE, met, of each type that a change of table $1 meets: the type of each column of
+// the table and of each column of a foreign key that references it, whose check compares them;
+// and, in turn, the base type of each domain, the element type of each array, the type of each
+// attribute of a composite type, the subtype of each range and the range of each multirange.
+const typesMet = `with recursive met (oid) as (
+	select k.oid from (
+		select a.atttypid from pg_attribute a
+			where a.attrelid = to_regclass($1::text) and a.attnum > 0 and not a.attisdropped
+		union all
+		select a.atttypid from pg_constraint con
+			join pg_attribute a on a.attrelid = con.conrelid and a.attnum = any (con.conkey)
+			where con.confrelid = to_regclass($1::text) and con.contype = 'f') k (oid)
+	union
+	select x.oid from met
+		join pg_type t on t.oid = met.oid
+		cross join lateral (
+			select t.typbasetype
+			union all select t.typelem
+			union all select a.atttypid from pg_attribute a
+				where t.typrelid <> 0 and a.attrelid = t.typrelid and a.attnum > 0 and not a.attisdropped
+			union all select r.rngsubtype from pg_range r where r.rngtypid = t.oid
+			union all select r.rngtypid from pg_range r where r.rngmultitypid = t.oid) x (oid)
+		where x.oid <> 0
+)
+`
+
+// domainCheck says why a DELETE or an UPDATE of table $1 can run code the runner cannot read: a
+// domain among the types the change meets (typesMet) has a check constraint that holds an
+// expression that can (userCode), which PostgreSQL runs on each value it gives the domain.
+var domainCheck = typesMet + `select coalesce(
+	(select format('a change of %s meets the domain %s, whose check constraint %s holds an expression, and the runner cannot tell what it writes',
+			$1::text, t.oid::regtype, con.conname)
+		from met join pg_type t on t.oid = met.oid and t.typtype = 'd'
+		join pg_constraint con on con.contypid = t.oid and con.contype = 'c'
+		where ` + userCode("con.conbin") + `
+		order by 1 limit 1),
+	'')`
+
 // onThePath holds for a schema n (pg_namespace) of the search path other than pg_catalog: one whose
 // function, operator or type PostgreSQL can find by name in place of pg_catalog's.
 const onThePath = `n.nspname <> 'pg_catalog' and n.nspname = any (current_schemas(false))`
@@ -182,13 +221,14 @@ const (
 
 // safeTags are the nodes of a stored expression that run no code of their own: a column, a
 // constant, a call of a function or an operator, which userCode reads, and the nodes of logic,
-// null tests, CASE, COALESCE, arrays, rows, fields and subscripts of builtin types. Every other
-// node can run code the runner cannot read: a subquery, an aggregate, a coercion to a domain,
-// which runs its checks, or by input and output functions, which run a domain's or a row's.
+// null tests, CASE, COALESCE, arrays, rows, fields and subscripts of builtin types, and the value
+// that a domain's check reads (COERCETODOMAINVALUE). Every other node can run code the runner
+// cannot read: a subquery, an aggregate, a coercion to a domain, which runs its checks, or by input
+// and output functions, which run a domain's or a row's.
 var safeTags = []string{"VAR", "CONST", "OPEXPR", "DISTINCTEXPR", "NULLIFEXPR", "SCALARARRAYOPEXPR", "FUNCEXPR",
 	"NAMEDARGEXPR", "BOOLEXPR", "NULLTEST", "BOOLEANTEST", "RELABELTYPE", "ARRAYCOERCEEXPR", "ARRAYEXPR", "ROWEXPR",
 	"FIELDSELECT", "CASEEXPR", "CASEWHEN", "CASETESTEXPR", "COALESCEEXPR", "COLLATEEXPR", "SQLVALUEFUNCTION",
-	"SUBSCRIPTINGREF"}
+	"SUBSCRIPTINGREF", "COERCETODOMAINVALUE"}
 
 // userCode is a condition that holds where expr, a stored expression (pg_node_tree), can run code
 // the runner cannot read: a node outside safeTags, a function that is not pg_catalog's and
