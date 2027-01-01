@@ -245,6 +245,7 @@ export function refreshOwnerArtifacts(
   return Promise.all([
     list,
     queryClient.invalidateQueries({ queryKey: ["issue", owner.issue] }),
+    queryClient.invalidateQueries({ queryKey: ["issue-summary", owner.issue] }),
   ]).then(() => undefined);
 }
 

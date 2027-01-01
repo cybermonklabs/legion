@@ -399,7 +399,7 @@ async function issueReadByAlice(
     ...stubReads(),
     spyOn(api, "getIssue").mockResolvedValue({ ...issue, title: ALICES_TITLE }),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
@@ -714,7 +714,7 @@ test("another person sees no question of the person before in the Inbox while th
     signedInLogin(app.queryClient) === "alice" ? Promise.resolve([asked]) : bobsInbox.promise
   );
   const reads = [mockAskReads([asked]), mockCommentThreadReads([]), mockIssueReads(), mockPeople()];
-  spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const handOns = answerAskHandOns().mockReturnValue(Promise.withResolvers<never>().promise);
   try {
     const pane = await screen.findByTestId("inbox-pane");

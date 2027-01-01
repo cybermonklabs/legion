@@ -609,10 +609,6 @@ export function writeRequest<M extends WriteVerb, P extends WriteRoute<M>>(
   };
 }
 
-function readUrl<P extends PathsOf<"get">>(pattern: P, params: PathParams<Op<P, "get">>): string {
-  return routeUrl(pattern, params);
-}
-
 export function issuePatchRequest(key: string, input: Body<"/api/v1/issues/{key}", "patch">) {
   return writeRequest("patch", "/api/v1/issues/{key}", { key }, input);
 }
@@ -889,29 +885,6 @@ async function versionBytes(response: Response, version: number): Promise<Artifa
     throw new TypeError(`The version was answered with ${mime}, which is no file of Dispatch's.`);
   }
   return { blob: await response.blob(), mime, version };
-}
-
-export function artifactVersionPath(owner: ArtifactOwner, slug: string, version: number): string {
-  const number = String(version);
-  if ("issue" in owner) {
-    return readUrl("/api/v1/issues/{key}/artifacts/{slug}/versions/{number}", {
-      key: owner.issue,
-      number,
-      slug,
-    });
-  }
-  if ("project" in owner) {
-    return readUrl("/api/v1/projects/{key}/artifacts/{slug}/versions/{number}", {
-      key: owner.project,
-      number,
-      slug,
-    });
-  }
-  return readUrl("/api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}", {
-    number,
-    session_id: owner.session,
-    slug,
-  });
 }
 
 type BrowserArtifactUploadInput = CreateArtifactInput &
