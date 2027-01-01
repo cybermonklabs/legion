@@ -256,6 +256,24 @@ const DURABLE: readonly Row[] = [
     ],
   },
   {
+    what: "a topic of the old path whose list was saved before anything said where it came from",
+    seeds: [
+      follows("alerts", "deploys"),
+      native({
+        list: {
+          topics: ["alerts", "deploys"],
+          leavesOut: [],
+          at: { ...SAVED_AT, untold: ["deploys"] },
+        },
+      }),
+    ],
+    saves: {
+      list: list("alerts", "deploys"),
+      takenOn: [{ topic: "deploys", reason: "move" }],
+    },
+    reads: ["This session follows these topics too, from Envoy's old path: deploys."],
+  },
+  {
     what: "in one answer, a topic that is gone, one that is new and one that is added back",
     seeds: [
       {

@@ -232,6 +232,35 @@ test("MV5: back on the old path, mail and receipts go on until the connection en
   expect((await mail.end()).handled).toEqual([expect.stringMatching(/2$/)]);
 });
 
+test.each([
+  [{ path: "legacy" }, { kind: "old-path", changes: [] }],
+  [
+    { path: "", problem: "try_again" },
+    { kind: "path-unknown", reason: "try_again" },
+  ],
+] as const)(
+  "rule 6: a renewal to %o with other rights too gives nothing more of a project that the session has lost",
+  async (says, notice) => {
+    const b = new MoveBench();
+    b.hold = "session";
+    b.says = { path: "native", renewsAtOnce: true };
+    const mail = b.session();
+    await b.run(100);
+    for (let id = 1; id <= 17; id += 1) b.store(id);
+    await b.run(100);
+    const open = [...b.seen];
+    expect(open).toHaveLength(16);
+    b.says = { ...says, projects: ["OPS"] };
+    await until("the renewal", () => b.trades.length >= 2);
+    await b.run(100);
+    b.answer("m1", "handled");
+    await b.run(1_000);
+    expect(b.seen).toEqual(open);
+    expect(b.notices).toEqual([notice]);
+    await mail.close(0);
+  }
+);
+
 test("MV5: a server that refuses the token from before the move back brings the same end", async () => {
   const b = new MoveBench();
   const mail = b.session();

@@ -43,7 +43,6 @@ export class Bench {
   presence: Partial<EnvoyPresence> = {};
   saved: Partial<SessionMailOptions> = {};
   save: (news: SessionNews) => Promise<void> = async () => {};
-  wholeList: SessionMailHost["wholeList"] = async () => [];
   onGive: () => void = () => {};
   beforeSignIn: () => Promise<void> = async () => {};
   refresh: (signal: AbortSignal) => Promise<boolean> = async () => true;
@@ -107,7 +106,7 @@ export class Bench {
         this.news.push(news);
         await this.save(news);
       },
-      wholeList: () => this.wholeList(),
+      wholeList: async () => [],
     };
     return {
       session: SESSION,

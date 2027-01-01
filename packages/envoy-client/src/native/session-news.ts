@@ -26,7 +26,7 @@ export interface ListAt {
   readonly write: string;
   readonly cameBy?: bigint;
   /** Topics that came into the list before the service said whether the old path had them, so the agent has not heard of them yet. */
-  readonly untold?: readonly string[];
+  readonly untold?: readonly string[] | undefined;
 }
 
 export type SessionWord =

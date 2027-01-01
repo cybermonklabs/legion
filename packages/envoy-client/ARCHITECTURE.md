@@ -1245,7 +1245,7 @@ This is what a host does with the words about its list and the losses of it:
 
 | Word | What the host does with it |
 | --- | --- |
-| `list` | Saves it whole and gives it back unchanged as `savedList` at a start. Its `at` has four parts, `logId`, `listSeq`, `write` and, for a session that has moved, `cameBy`; a list that comes back without one of them is another list |
+| `list` | Saves it whole and gives it back unchanged as `savedList` at a start. Its `at` has four parts, `logId`, `listSeq`, `write` and, for a session that has moved, `cameBy`; a list that comes back without one of them is another list. Where it has `untold`, the agent has not heard of those topics yet: a later `takenOn` names them, though they are in the saved list |
 | `gap` | Saves it in the write of its list and always tells the agent. With `followsSlept` it names the topics of its record beside the gap, and the same write ends `listWasAsked`; no `listAskIsOver` comes for that recovery |
 | `listWasAsked`, `listAskIsOver` | Sets the mark, or ends it, and gives it back at a start |
 | `changes`, `answered` | Adds the changes that the library made, and strikes those that are answered; no `save` does both to one change |
@@ -1315,7 +1315,8 @@ A connection that is lost while its replacement is being dialled brings no dial 
 
 Session mail needs the new path, and role mail runs on both, so `openSessionMail` alone has the sign-in look at the path of a token (`need` in `mail-connection.ts`, `mail-path.ts`).
 A token that names neither a path nor a reason names the old one, and one with a reason alone names none that is known.
-Neither opens a connection, and neither is handed to a connection that stands or says anything about its rights: the connection goes on until it ends.
+Neither opens a connection, and neither is handed to a connection that stands: with the same rights the connection goes on until it ends.
+Other rights count at once, as with any other token, since mail that waits under the old ones can be of a project that the session has lost.
 Once it is down, such a token closes the client, which would else dial by itself with the token of before (`#closeOnOtherPath` in `mail-links.ts`).
 Where the path is not known, that token is dropped, and another is asked for after 5, 10, 20 and every 30 seconds.
 The host hears each reason once until a connection stands, and after two minutes that its mail stands still.

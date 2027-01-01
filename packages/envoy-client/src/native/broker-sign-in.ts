@@ -167,6 +167,13 @@ function tokensOfOneRights(
   const pathBeside = (token: NatsToken | undefined) =>
     token === undefined || need === undefined ? undefined : otherPathOf(token.token);
   const present = () => shared.held(session) ?? newest;
+  const hasFirstRights = (token: NatsToken) =>
+    first === undefined || rightsOf(token)?.text === first.rights?.text;
+  const tellOthers = () => {
+    const tell = onOthers;
+    onOthers = undefined;
+    tell?.();
+  };
   const trade = async (signal?: AbortSignal, waitForReady?: boolean): Promise<NatsToken> => {
     const request = shared.trade(signal, waitForReady);
     pending = request;
@@ -178,14 +185,12 @@ function tokensOfOneRights(
     const other = pathBeside(newest);
     if (other === undefined) return newest;
     if (other.kind === "unknown") shared.drop(newest);
+    if (!hasFirstRights(newest)) tellOthers();
     onOtherPath();
     throw new OtherPathError(other);
   };
   const areStill = (token: NatsToken | undefined) =>
-    token === undefined ||
-    first === undefined ||
-    pathBeside(token) !== undefined ||
-    rightsOf(token)?.text === first.rights?.text;
+    token === undefined || pathBeside(token) !== undefined || hasFirstRights(token);
   const tradeAnew = async (signal: AbortSignal): Promise<boolean> => {
     const called = lastTradeBegun();
     if (pending !== undefined) {
@@ -214,9 +219,7 @@ function tokensOfOneRights(
       trade: async (signal, waitForReady) => {
         const token = await trade(signal, waitForReady);
         if (!areStill(token)) {
-          const tell = onOthers;
-          onOthers = undefined;
-          tell?.();
+          tellOthers();
           return untilReplaced(
             signal,
             "the session has other rights now, and no connection under them yet"

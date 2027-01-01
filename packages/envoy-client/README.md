@@ -217,6 +217,7 @@ No connection opens meanwhile, one that stands goes on, and the library asks for
 After a move back, mail and receipts go on until the connection ends, and then `old-path` comes.
 Its `changes` are those that have had no answer.
 The library opens nothing any more, so `close` it, and open a new one after a later move.
+The roles that the session had asked for with `want` end with it: ask for them again on `openRoleMail`.
 A change that the agent makes on the old path takes the place of one of the same topic that still waits, so leave the older one out of the next `start.changes`.
 
 ## Dispatch

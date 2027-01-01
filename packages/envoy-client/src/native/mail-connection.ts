@@ -16,5 +16,5 @@ export interface SignedIn {
 /** What a connection is for where that needs the new path. Role mail runs on both paths. */
 export type PathNeed = "session-mail";
 
-/** With a need it opens no connection under a token of another path, and rejects with an `OtherPathError`. */
+/** With a need it opens no connection under a token of another path. */
 export type SignIn = (signal: AbortSignal, need?: PathNeed) => Promise<SignedIn>;

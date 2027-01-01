@@ -196,8 +196,10 @@ function noticesOf(
     if (native.list?.leavesOut?.some((known) => saysTheSame(known, left)) !== true)
       add(leavesOutWords(left));
   const takenOn = news.takenOn.filter(({ topic }) => next?.has(topic) === true);
+  const known = new Set(saved?.topics);
+  for (const topic of native.list?.at.untold ?? []) known.delete(topic);
   const moved = takenOn
-    .filter(({ topic, reason }) => reason === "move" && saved?.topics.includes(topic) !== true)
+    .filter(({ topic, reason }) => reason === "move" && !known.has(topic))
     .map(({ topic }) => topic);
   if (moved.length > 0) add(movedWords(moved));
   const followedBefore = new Set(native.list?.topics);
