@@ -10,15 +10,17 @@ import { MemoryRouter } from "react-router-dom";
 import { holdNotifications } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
 import { precedes } from "../../__tests__/document-order";
-import { realClock, settle, tick } from "../../__tests__/fake-clock";
+import { onFakeClock, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
+import { PENDING_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
@@ -46,6 +48,8 @@ import { DecisionCard, DecisionList } from "./DecisionCard";
 import { MarginProvider, useMargin } from "./margin-context";
 import { stubViewport } from "./margin-fixture";
 import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -1571,6 +1575,54 @@ test("a kept Change's Send on the card keeps the focus while its read is out, an
     documentText.mockRestore();
   }
 });
+
+test.each([...PENDING_ORDERS])(
+  "a Change kept over a reload says on the card what its row in Pending changes says, sent again by $order",
+  async ({ steps }) => {
+    const sent = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+    const documentText = spyOn(api, "getArtifactText").mockImplementation(async () =>
+      documentAnswer()
+    );
+    const card = item({});
+    const { key, kept } = await keptCardChange(card);
+    const { client, writes } = reloadWith(key, kept);
+    const view = renderPlain(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <PendingWritesIndicator />
+          <aside>
+            <DecisionCard
+              isClosed={false}
+              issueKey="CORE-1"
+              item={card}
+              onSelect={() => {}}
+              selected={false}
+              statementExcerpt={NO_EXCERPT}
+            />
+          </aside>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    try {
+      await screen.findByRole("button", { name: "Send change" });
+      await onFakeClock(() =>
+        walkKeptRefusals({
+          client,
+          doubt: "Dispatch has not confirmed your change: it may have been posted.",
+          place: () => screen.getByRole("complementary"),
+          retriesOnPage: false,
+          sent,
+          steps,
+          toldAloud: false,
+        })
+      );
+    } finally {
+      view.unmount();
+      writes.clear();
+      documentText.mockRestore();
+    }
+  }
+);
 
 test("a kept Change's Send on the card that Dispatch refuses keeps its words in the form", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));

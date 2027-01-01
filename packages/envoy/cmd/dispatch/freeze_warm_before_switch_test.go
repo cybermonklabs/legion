@@ -29,12 +29,12 @@ func TestFreezeWarmWaitsForCoverageDeltasBeforeTheSwitch(t *testing.T) {
 	if err := step.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
-	p, _, _ := registerFreezeWarmHandler(t, ctx, database, step, "")
+	p := freezeWarmProcess(t, database, step)
 	h := freezetest.Harness{DB: database, Record: func(label string, value any) error {
 		t.Logf("%s: %+v", label, value)
 		return nil
 	}}
-	if _, err := h.Warm(ctx, p, "before-switch-baseline"); err != nil {
+	if err := h.Warm(ctx, p, "before-switch-baseline"); err != nil {
 		t.Fatalf("warm the database from before the switch: %v", err)
 	}
 	requireFreezeWarmDebt(t, ctx, h, p, freezeWarmDebt{
