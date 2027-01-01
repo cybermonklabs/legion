@@ -326,11 +326,11 @@ func (mount CallerMount) Writes() bool {
 	return !mount.Socket && (mount.Method != http.MethodGet || mount.Route.Read.Writes != routing.ReadWritesNothing)
 }
 
-// Alone says that the mount shares no world. What a write leaves behind, such as a session's tie to a
-// person, its place in a project or a project's fence, decides what the callers of another mount are
-// answered. So does a session's own read, which makes the session known, for the reads that name one.
-// A route that comes or goes would give each of them new neighbours.
 func (mount CallerMount) Alone() bool {
+	// What a write leaves behind, such as a session's tie to a person, its place in a project or a
+	// project's fence, decides what the callers of another mount are answered. So does a session's own
+	// read, which makes the session known, for the reads that name one. In a shared world, a route that
+	// comes or goes would give the others new neighbours.
 	return mount.Method != http.MethodGet || strings.Contains(mount.Pattern, "/{session_id}")
 }
 
