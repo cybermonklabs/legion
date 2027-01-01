@@ -710,6 +710,11 @@ not discarded merely because its deadline passed. [stagingStallReason](https://g
 uses **30 database-time minutes** for the initial build/first-send budget from staging start,
 each later push's send budget from its own intent time, and a concluded-run verdict budget from
 its first persisted completion observation. Completed jobs alone do not start the last budget.
+A staging tested on GitHub also has 30 minutes from its send until its run is found.
+A staging tested on the build service has no limit while every pass of its tester fails, such as
+where the bot has no build tester or the manager gives no answer: it stays in flight, and the bot
+tests nothing else in that repository. So leave `DISPATCH_MERGE_BOT_NEW_STAGING_TESTER` unset or
+`github`.
 
 The stalled writer compares the evaluated [StagingProgress](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_progress.go):
 SHA, push number, run, send time, completion time, and the number of the push's stored lost works
