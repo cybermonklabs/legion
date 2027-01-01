@@ -9,7 +9,7 @@ import { linkFor } from "./dispatch-commands/links";
 import { messageFor } from "./errors";
 
 export const DECISION_SUPPORT_LINE =
-  "Before asking a person, run skill://dispatch-decision-support.";
+  "Before asking a person, run skill://dispatch-decision-support; post none of its list, nor a summary, in an ask, reply, comment, message or document.";
 
 export interface RelatedCheckContext {
   readonly project: string;

@@ -16,7 +16,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+const (
+	AgentPodSpendTable = "example-project.spend.why"
+	AgentPodCallsTable = "example-project.calls.why"
+)
+
 func AgentPodDemandReader(t *testing.T, database *store.Pool) *podview.Reader {
+	t.Helper()
+	return AgentPodFiguresReader(t, database, "")
+}
+
+// AgentPodFiguresReader reads the spend of a session from AgentPodSpendTable and its last turn from calls, where that
+// names a table.
+func AgentPodFiguresReader(t *testing.T, database *store.Pool, calls string) *podview.Reader {
 	t.Helper()
 	monitor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
@@ -35,6 +47,6 @@ func AgentPodDemandReader(t *testing.T, database *store.Pool) *podview.Reader {
 	testcleanup.Add(t, monitor.Close)
 	return podview.New(t.Context(), podview.Config{
 		Project: "example-project", Locations: []podview.Location{{Cluster: "example-cluster", Namespace: "example-sessions"}},
-		MonitoringAPI: monitor.URL, BigQueryAPI: monitor.URL, SpendTable: "example-project.spend.why",
+		MonitoringAPI: monitor.URL, BigQueryAPI: monitor.URL, SpendTable: AgentPodSpendTable, CallsTable: calls,
 	}, monitor.Client(), time.Now, database)
 }
