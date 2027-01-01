@@ -24,12 +24,28 @@ const rfc3339 =
  * no RFC 3339 time. Two servers may write one instant with different fractions or offsets, so a
  * timestamp is compared as the instant, never as the text. Zeros after a fraction's ninth digit
  * name no finer instant, so `.1234567890` is `.123456789`; a digit past the ninth that is not 0
- * names another instant.
+ * names another instant. A day, hour, minute or offset out of its range, such as 30 February or
+ * 24:00, is no RFC 3339 time, though `Date.parse` rolls it over into the next day or month.
  */
 export function canonicalInstant(text: string): string | null {
   const match = rfc3339.exec(text);
   if (match === null) return null;
   const [, year, month, day, hour, minute, second, fraction = "", offset = "Z"] = match;
+  const [y, mo, d] = [Number(year), Number(month), Number(day)];
+  const [offsetHour, offsetMinute] = /^[+-](\d{2}):(\d{2})$/.exec(offset)?.slice(1).map(Number) ?? [
+    0, 0,
+  ];
+  const inRange =
+    mo >= 1 &&
+    mo <= 12 &&
+    d >= 1 &&
+    d <= new Date(Date.UTC(y, mo, 0)).getUTCDate() &&
+    Number(hour) <= 23 &&
+    Number(minute) <= 59 &&
+    Number(second) <= 59 &&
+    (offsetHour ?? 0) <= 23 &&
+    (offsetMinute ?? 0) <= 59;
+  if (!inRange) return null;
   const ms = Date.parse(
     `${year}-${month}-${day}T${hour}:${minute}:${second}${offset.toUpperCase()}`
   );
