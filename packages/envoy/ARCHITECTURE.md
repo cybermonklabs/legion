@@ -102,10 +102,19 @@ The four share one module, which pins their dependency versions, and one image; 
   | The mailboxes, `ENVOY_MAILBOXES` | Its state, and single messages at the leader | Nothing |
   | `envoy_fanout`, `envoy_private_projects`, `envoy_transfers` | The state of each, and single values at the leader | Nothing |
 
-- The webhook intake receiver (`cmd/intake-receiver`, `internal/intake/`) verifies raw GitHub and Slack webhook requests and stores each delivery in NATS JetStream before it answers, in the receipt form `internal/intake/delivery` writes and reads back; it delivers nothing to a session.
-  `cmd/intake-receiver/README.md` holds its closed settings table, metrics, logs and lifecycle.
-  It reads bodies against the body budget the listener also uses (`internal/bodybudget`) and boots through Envoy's service settings table (`internal/serviceboot`), and it links no listener, broker, CI store, Dispatch or GitHub client code.
+- The webhook intake receiver (`cmd/intake-receiver`, `internal/intake/`) checks GitHub and Slack webhook signatures.
+  It answers after the cloud queue confirms storage.
+  Its credentials cover the webhook secrets and publication to Pub/Sub or Simple Queue Service (SQS).
+  It uses the listener's body budget (`internal/bodybudget`) and starts through Envoy's service settings table (`internal/serviceboot`).
+  It links no listener, broker, CI store, Dispatch or GitHub client code.
+  `cmd/intake-receiver/README.md` holds its settings, metrics, logs and lifecycle.
   Its image holds only `envoy-intake-receiver` and its runtime and license files.
+
+- The listener keeps separate in-flight limits for continuous integration (CI) and other webhooks.
+  Each reader holds its cloud delivery until its handler finishes, then confirms it or gives it back after a delay.
+  The reader uses the listener's current signing secret and invokes the same handler as direct HTTP, so a delivery can wait through a secret rotation.
+  Both ingress paths share a record of completed webhook IDs while cloud reading is enabled.
+  The record lives for 72 hours in the hub and holds no raw event or signature.
 
 - The role service (`cmd/role-service`) decides who holds each role, keeps a role's messages until its holder confirms them, and tells the sender of each message that ends unread.
   It serves a group of roles once that group's record names it, and until then a listener does: the service passes each send for such a role, and each question who holds it, on to one.
@@ -738,11 +747,15 @@ The four share one module, which pins their dependency versions, and one image; 
   A load error ends the turn and is the edit's answer; an open document that cannot be copied yet is copied under the lock.
   An opening that runs again keeps what the edit prepared, but `ApplyOps` writes into it, so a second run of the edit itself after a schema install loads its own.
   Under the document lock, a preload's generation and stored history bounds must still identify the same history before newer rows can be applied to it.
-  Under that lock the edit takes only what changed since its load or its copy.
-  It reads the whole tree again only after such a change, after an install of another block schema, and for a guarded `delete_row` or `delete_column` of an open document, whose checks read the open document itself.
+
+- Under the lock, an edit takes only what changed since its load or its copy.
+  It reads the whole tree again only after such a change, after an install of another block schema, and where it takes a new copy.
+  A guarded `delete_row` or `delete_column` is checked in the tree of the copy that the edit then changes.
+  By the end of that check, the edit takes a new copy if the open document that it copied has changed or closed.
+  A copy that came from the store also gives way to an open document that now holds all that the store holds, because a page can have typed there since.
   An edit that adds a row or a block also renders the whole document there and reads it back (`pmdoc.RefuseMisreadWrite`).
   A loaded document then splices its earlier rendering, and renders whole where the splice declines; a copy takes the rendering that the room keeps for the same position.
-  Where the document's room has closed by then, or is behind the stored head, the edit keeps its copy and takes the rows stored since, as it does with a loaded document.
+  Where the document's room has closed by the time the edit has the lock, or is behind the stored head, the edit keeps its copy and takes the rows stored since, as it does with a loaded document.
   It does so only if the store took every update that the copy holds, which the room's own record (`roomInstance.storedThrough`) answers under the lock: a text that the store refused must not come back through a copy.
   Any other copy that no longer fits is let go before the edit copies or loads again, so one edit never holds two: one from another room than the open one, or one with items or deletions that wait for a missing one.
   A copy before the lock does not drain the room as a fork does, because a drain can schedule a settlement, which belongs to the write under the lock.
@@ -1006,9 +1019,14 @@ The four share one module, which pins their dependency versions, and one image; 
   It reads open transactions, not the registry of processes, since neither an absent row nor an old heartbeat proves that a call ended.
   The migration's SQL refuses for itself unless the retirement is recorded and either its transaction carries the runner's drain or no other user transaction is open, since a runner can be older than the migrations it reads from a directory.
 
-- The first completed search-upkeep activation leaves a permanent database record, because clearing temporary activation state cannot make the older embedding and coverage shape current again.
-  The activation writes its record in the same transaction, and every older upkeep function and its compatibility probe stay as they are.
-  The window writer is repaired in a separate deployment before any later compatibility-probe replacement, because an invocation already open can retain the preceding function body.
+- The first completed search-upkeep activation leaves a permanent database record (`search_upkeep_switched`), because clearing temporary activation state for a restored corpus cannot make the older embedding and coverage shape current again.
+  The activation writes its record in the same transaction, and no reset removes it.
+  Until the record exists, the older trigger functions maintain the older embedding shape and coverage counts; once it exists they return without that work, so a trigger's presence does not show which shape is current.
+  Restore tooling must preserve queued text and the record, from one consistent source state, before a schema begins recording activation.
+  The window writer is repaired in a separate deployment before the migration that replaces the compatibility probe, because an invocation already open can retain the preceding function body.
+  An image rollback keeps the newer schema, so the older release must read queued window text and restore current text and covers before it settles a vector.
+  Before the switch, the server's fold, recount, coverage read and reconcile use objects of the older upkeep.
+  Each of their transactions first takes the record's table in `row share` mode (`HoldKeptTriggers` and `HoldUpkeepSwitch` in `internal/dispatch/upkeep/gate.go`), so a removal of those objects that takes it in `exclusive` mode waits for that work.
 
 - The holder of the search upkeep and that of the embedding queue ask once a second whether they may run, and not before each batch, because a batch can come many times a second and the answer seldom changes.
   Each write still proves the hold and the marking state in its own transaction, so an answer that no longer holds can cost a look or a model call, but never a write.
@@ -1735,7 +1753,8 @@ The four share one module, which pins their dependency versions, and one image; 
   The events are the only record of a request: no table, setting or sweep holds a second copy, and `UnsubscribeRequests` (`internal/dispatch/api/core/unsubscribe_requests.go`) is the one definition of an open request, which the list, the removal, the program's question and its report all use.
 
 - A Dispatch process whose roles include `worker` runs the push sender, under one renewable hold, woken by event commits and a timer.
-  It records waiting asks and their deliveries together, then checks the Inbox rule again before sending to a device.
+  It records waiting asks and their deliveries together, then reads what waits for the person again before sending to a device.
+  The message is made from that second read alone, its title, question, count and waiting list, so it tells nothing of an ask that the person can no longer see.
   It claims a delivery in one transaction, calls the push service with no transaction open, and records the outcome in another only while its claim stands.
   A sign-out never waits on the push service.
   When the push service accepts a message and the process stops, loses its hold or gets no answer before it commits the send, the message can be sent again.
@@ -2623,7 +2642,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A check that gets no answer keeps the answer of the check before it.
 
 - An events view sends an event only to a reader who sees the event's project and that of its second issue (`contracts.DispatchSecondIssueField`), which needs no statement.
-  A `step.recorded` and a `plan.recorded` need one, also while everything is public, because they go by the record that they name.
+  A `step.recorded` and a `plan.recorded` need one, also while everything is public, because they go by the record that they name, and a step goes also by the projects that its writers name.
   An event of a direct conversation goes by all parties of its post, a message or a comment, as the stored post does (`access.PartyClause`), so a post whose parties are not stored reaches nobody while a project is private.
   One that says what became of a message (`message.delivery`, `message.accepted`, `message.withdrawn`) also has to pass by the parties of its conversation (`access.DirectEventClause`), so an agent that wrote to an agent it may not see learns nothing of what became of its message.
   A person's mark on an agent goes by whether the reader sees the agent (`access.SessionClause`).
@@ -2636,6 +2655,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A `result.superseded` does too, because it names two results and not the issue that recorded each.
   So does an event of a type that the row rule does not judge (`store.JudgesEventType`), because nobody has settled which items its payload can name.
   One statement answers for all events of a page that need it (`hiddenEvents`, `internal/dispatch/api/access/live_events.go`), and a view that gets no answer ends, so no event is left out in silence.
+  The one exception is a `plan.recorded` that does not decode: a reader who may not see every row does not get it, and only the server's log says so.
+  The server cannot take out of such a plan what that reader may not see, and a view that ended there would meet the same event again each time its page subscribed again.
   The replay and the catch-up read and count their events as the server, and leave out what the reader may not see only after that, so a hidden newest event costs a reader none of the older ones.
   A reader read before a project was made does not have it, so the view reads its reader again at its start and at each `project.created`, or it would leave out a new public project.
   A reader for whom everything is public is read again only at a `project.created` that does not say `public`, because a project that the database had lost is made again as a private one (`access.RestorePrivate`).
@@ -2667,6 +2688,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The live view of an agent and each page of its history ask `session_content_visible` before anything goes to the agent (`internal/dispatch/api/access/live_agent.go`, `agent_stream_history.go`).
   A refused reader gets what an agent that does not exist gives: `responding: false` in a view that stays open, and the history's `AGENT_HISTORY_NO_ANSWER` or unsupported probe.
+  Access can end while the agent answers, so a page of history that arrived, and each outcome of a stop that reached the agent, its timeout included, first asks once more with the caller's projects read again (`ViewerAfterWait`).
+  A caller who lost the agent gets `AGENT_HISTORY_NO_ANSWER` for the page and `AGENT_NO_ANSWER` with the cause `no_responder` for the stop, and what the stop took back stays recorded.
+  That question reads nothing while the caller saw every row and the access epoch of that read still stands, so a failed read of access withholds no answer while nothing is restricted.
   A token sees a private project only where its list names it, so it is refused its own person's agent that worked in another one, which the person's browser opens.
   An open view asks again each time the socket's access epoch closes, which the check above does within five seconds of a change, and waits three seconds for the answer, so it sends nothing more ten seconds after its reader lost the agent.
   The limit of three seconds also covers the wait for another view of the socket that is reading the same reader.
@@ -2896,11 +2920,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The auth service ends each login it admits after at most 15 minutes, so that a withdrawn right does not outlive it, and a connection it ends publishes and receives nothing until it is back.
   A service that signs in with a platform token starts to log in again before then (`natscred.Service`'s keeper): at the latest 2 minutes before the shortest login a hub that draws login lengths can give ends (`natscred.ShortestCalloutLife`).
   The keeper draws that moment for each login, so two copies whose tokens end together do not stay in step and lose their connections together.
-  It probes the token it reads: an attempt that begins more than 10 minutes before the token it presented expires takes a token that expires no sooner, and a later attempt only a later token, since each login on a token with less left would end sooner than the one before; once the auth service admits a probe, it reconnects, and the reconnect reads the token again.
+  It probes the token it reads: an attempt that begins more than 10 minutes before the token it presented expires takes a token that expires no sooner, and a later attempt only a later token, since each login on a token with less left would end sooner than the one before.
+  Once the auth service admits a probe, it reconnects, and the reconnect reads the token again.
   Each connection counts the keeper's renewals (`natscred.Renewals`), and the listener makes once more, on the new connection and within the call's own budget, a call that such a renewal cut (`bus.OnceMoreAfterRenewal`): a registration's read and clear of its known-session record, a role's renewal and the scan of the merge records.
   A session consumer call that finds the cutover marker's gate shut by such a renewal reads the marker once before it is refused, but only on a connection that is up: the session-consumer connection answers a loss at once (and so does a call under a lock, `bus.WithLockHeld`), so a call made while the renewal's reconnect is still down is refused at once, as before.
   A call cut any other way is not made again.
-  A connection of Dispatch, the listener, the intake receiver, the broker on the connection of its wake lane or the daemon that the hub ends anyway, or that loses its link, redials as `natsconn.PromptReconnect` says: at once, and then after waits that grow to 2 seconds.
+  A connection of Dispatch, the listener, the broker on the connection of its wake lane or the daemon that the hub ends anyway, or that loses its link, redials as `natsconn.PromptReconnect` says: at once, and then after waits that grow to 2 seconds.
   The listener's first waits stop at half a second, because its delivery lease would otherwise end during a short loss of the link.
   `bus.WithConnectInBackground` sets that rule, and so do the listener on each of its connections, Dispatch's `ci-backfill`, and the daemon where it signs in with its service token.
   A connection with that rule stays open however often a server refuses it (`nats.IgnoreAuthErrorAbort`), because not everything opened on it moves to a new one: the listener's store of used broker tokens would refuse every token until a restart.
@@ -3101,6 +3126,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` and `eventline` do.
   Every Go client of the listener's `/v1` API uses the bodies in `listenerwire`, and Dispatch and its load test call the listener through `listenerclient`.
+  Two parts of the load test do not: `loadtest/rosterfront.go` is a proxy that passes a caller's request on, and the load test's shell scripts call it with `curl`.
   Nearly every package imports `listenerwire` and few call the listener, so the client stands apart: a change of it builds and tests its callers alone.
   The listener, Dispatch, the webhook intake receiver, the role service and the daemon write their lines through `eventline`.
   `dispatchwire/report` defines the public Go types for plan records, task workflow requests and snapshots, and report receipts.
@@ -3346,9 +3372,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The order of Dispatch's subjects is held by depguard: `checks/subject-order/depguard.yml` names, for each subject, the subjects whose packages it may not import, and refuses every subject to each other folder of `internal/dispatch`, a new one too, but the folders that it excepts because they still import one.
   Each subject's rule comes with the pull request that makes its imports hold, so the file holds only rules that pass.
-  A subject's rule covers its test files from that pull request on, as those of `asks` and `asks/rows` do.
+  The order holds in test files too, because a lower subject's test that imports a higher subject runs again at every change of the higher one.
+  Each subject's test files stand under its rule, also where its other files do not yet; only the tests of the whole server, in `api/tests` and `app`, stand above every subject.
   The check reads only import lines and tolerates an import that Go cannot resolve, so it names `go_sdk` alone and sets `GOPROXY=off`.
-  A target of its own loads those test files, with the packages of such rules alone, so the check of the whole tree loads none.
+  One target reads the files that ship, and a second reads the test files and those under the tests' build tags.
+  The file ends with a list of the imports in test files that already broke the order: nothing is added to it, a move renames its entries, and the second target fails on an entry whose import is gone.
+  A test-support package that writes a subject's rows and imports no subject but platform, such as `refs/refstest`, has a rule of its own, so a test of a lower subject may import it by name.
   A subject's read package, which any subject but platform and access may import, stands below every subject but those two and `graphstore`, so it has a rule of its own.
   A subject's routes stand above the use cases and below `app`, so they have one too, and every other subject's rule refuses them.
   The same file holds the wire families' rule, under which a family imports only the standard library and `dispatchwire` and never `net/http`, and lib's rules: lib imports no pgx and no `net/http`, and from the Envoy module only its own packages and what lib's note depends on outside Dispatch.
@@ -3466,7 +3495,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The read service signs in with one token as `catchup-store`, whose grant reads and writes the stores, and as `catchup-answer`, whose grant answers the sessions, so the login that answers holds no right on a store.
   Only the login that answers, `catchup-answer`, still needs a hub with one account.
   With a layout step, `SERVING` exports none of the addresses at which `catchup-answer` answers the sessions.
-  The intake receiver sits alone in `INTAKE`, whose families cross only from there into the account that holds each store.
+  The hub retains the legacy `INTAKE` account and its storage imports during the cutover.
   `catchup-store` sits alone in `CATCHUP_STORE`, which imports the production storage calls derived from its grant and `$JS.API.INFO`; every call names its target store and response kind.
   The verifier judges those rows against the family table but reads only the captures the code declares, so a declared capture does not provision one.
   Only the account that holds the mailbox stream exports its stored copies' live subjects into `CLIENTS`; `SERVING` publishes none there.

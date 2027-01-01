@@ -39,7 +39,7 @@ func asksTourSteps() []TourStep {
 	}
 	dryRun := func(pattern string, path func(*testing.T, *RouteTour) map[string]string, missing []TourMissing) TourStep {
 		return TourStep{
-			Method: http.MethodPost, Pattern: pattern, Name: "dry run", Status: http.StatusOK,
+			Method: http.MethodPost, Pattern: pattern, Name: "dry run", Status: http.StatusOK, NeverKept: true,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				return TourRequest{Path: path(t, tour), Query: url.Values{"dry_run": {"true"}}, As: TourBearer("agent-token"), Body: map[string]any{
 					"comparison": uuid.NewString(), "question": "Does the tour compare questions?",

@@ -2335,6 +2335,7 @@ async function clientWrites(): Promise<ClientWrite[]> {
 const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   issue: "issue",
   updateIssue: "issue-update",
+  closeIssue: "issue-update",
   changeIssueStatus: "issue-update",
   dryRunStatusChange: "issue-update",
   claimIssue: "claim",

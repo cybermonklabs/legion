@@ -194,8 +194,6 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 	switch pattern := route.Pattern; {
 	case pattern == "/api/v1/issues/resolve":
 		return []string{url.Values{"ref": {of.Issue}}.Encode()}
-	case pattern == "/api/v1/near-copy-checks":
-		return []string{"project=" + of.Key}
 	case strings.HasSuffix(pattern, "/changes"):
 		if core.ApiRouteColumnsForTest(&route) {
 			return []string{"version_from=1&version_to=2"}

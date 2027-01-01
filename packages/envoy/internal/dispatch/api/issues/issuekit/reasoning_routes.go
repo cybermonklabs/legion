@@ -20,12 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func LensCatalogueRead(version core.ApiVersion) string {
-	if version == core.ApiV2 {
-		return "GET /api/v2/lens-kinds lists the catalogue's kinds"
-	}
-	return "GET /api/v1/schema/blocks lists the catalogue's kinds under lens_kinds"
-}
+const LensCatalogueRead = "GET /api/v2/lens-kinds lists the catalogue's kinds"
 
 type ReasoningCaller struct {
 	Proving, Recorded, Reader model.Actor `json:"-" dispatch:"private"`
@@ -77,7 +72,7 @@ func LensKindNamed(ctx context.Context, q store.Queryer, who model.Actor, id str
 	}
 	if !found {
 		return model.GraphNode{}, core.Errorf(apicode.InvalidPointer,
-			"no lens_kind node holds the id %q: a lens's kind is one of the catalogue's, and %s", id, LensCatalogueRead(core.ContextAPIVersion(ctx)))
+			"no lens_kind node holds the id %q: a lens's kind is one of the catalogue's, and %s", id, LensCatalogueRead)
 	}
 	return node, nil
 }
