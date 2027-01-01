@@ -73,13 +73,13 @@ type fakeVisibility struct {
 	asked   []Judgement
 }
 
-func (f *fakeVisibility) Judge(j Judgement) (Answer, Shown, error) {
+func (f *fakeVisibility) Judge(j Judgement) visible.Verdict {
 	f.asked = append(f.asked, j)
 	answer, set := f.answers[j.Session]
 	if !set {
-		return Whole, Shown{}, nil
+		return visible.Verdict{Answer: Whole}
 	}
-	return answer, Shown{Text: f.cut[j.Session]}, nil
+	return visible.Verdict{Answer: answer, Data: f.cut[j.Session]}
 }
 
 type world struct {

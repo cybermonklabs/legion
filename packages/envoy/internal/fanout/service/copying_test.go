@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/oldlog"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/slice"
+	"github.com/sjawhar/envoy/internal/visible"
 )
 
 type handed struct {
@@ -25,8 +26,8 @@ func (h *handed) OwedAnew(_ string, turn uint64) { h.anew = append(h.anew, turn)
 
 type everything struct{}
 
-func (everything) Judge(route.Judgement) (route.Answer, route.Shown, error) {
-	return route.Whole, route.Shown{}, nil
+func (everything) Judge(route.Judgement) visible.Verdict {
+	return visible.Verdict{Answer: visible.Whole}
 }
 
 func TestMailThatThePassJudgedBeforeAMoveIsAskedAgain(t *testing.T) {

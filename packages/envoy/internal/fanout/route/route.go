@@ -205,18 +205,11 @@ type Judgement struct {
 	Message
 }
 
-// Shown is the text of a copy with what its session may not see taken out, and the projects that it speaks of
-// and does not name (visible.Verdict.SourceProjects).
-type Shown struct {
-	Text           []byte
-	SourceProjects []string
-}
-
-// Visibility judges how much of one copy one session may see. This package calls it visible. What it shows
-// counts only with Cut: with NotNow fan-out obeys the answer alone. An error with Withheld is that of
-// visible.Verdict, and goes on in Drop.Err. With any other answer it means that there is no judgement.
+// Visibility judges how much of one copy one session may see. This package calls it visible. The verdict's data
+// and its projects count only with Cut, and its error only with Withheld, where it goes on in Drop.Err: with NotNow
+// fan-out obeys the answer alone.
 type Visibility interface {
-	Judge(j Judgement) (answer Answer, shown Shown, err error)
+	Judge(j Judgement) visible.Verdict
 }
 
 const entryLife = int64(72 * time.Hour)

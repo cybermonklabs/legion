@@ -48,26 +48,23 @@ func (s *State) route(m Message) (Verdict, error) {
 		if i == 0 && untold(asked) {
 			s.held.Untold++
 		}
-		answer, shown, err := s.visible.Judge(asked)
-		if err != nil && answer != Withheld {
-			return Verdict{}, fmt.Errorf("route: visible judged no copy of %s at %d for %s: %w", m.Subject, m.Seq, id, err)
-		}
-		switch answer {
+		judged := s.visible.Judge(asked)
+		switch judged.Answer {
 		case NotNow:
 			verdict.Behind = append(verdict.Behind, id)
 		case Withheld:
-			verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropWithheld, Err: err})
+			verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropWithheld, Err: judged.Err})
 		case AnotherSession:
 			verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropAnotherSession})
 		case Whole, Cut:
-			c, err := msg.copyFor(id, r, answer == Cut, shown)
+			c, err := msg.copyFor(id, r, judged)
 			if err != nil {
 				verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropUnreadable, Err: err})
 				continue
 			}
 			verdict.Copies = append(verdict.Copies, c)
 		default:
-			return Verdict{}, fmt.Errorf("route: visible answered %d for %s at %d", answer, m.Subject, m.Seq)
+			return Verdict{}, fmt.Errorf("route: visible answered %d for %s at %d", judged.Answer, m.Subject, m.Seq)
 		}
 	}
 	s.counts.add(s.held)
