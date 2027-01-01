@@ -83,7 +83,9 @@ func recordedManager(t *testing.T, helper recordedHelperFixture, capable bool) (
 		recordedHelperPath: helper.path, recordedReaderPath: "/run/reader/store.dsn",
 		reporter: func(string) (string, bool, error) { return outer, capable, nil },
 	}
-	m := &manager{cfg: cfg, role: "controller", namespaced: true, private: shortTempDir(t), requests: map[string]request{}, log: &roleLog{}}
+	// A microVM's launcher ends a role by the namespace it holds, which it reads through its guard.
+	m := &manager{cfg: cfg, role: "controller", namespaced: true, private: shortTempDir(t), requests: map[string]request{}, log: &roleLog{},
+		guard: &pidGuard{}}
 	t.Cleanup(m.stopActive)
 	return m, entry, outer
 }
