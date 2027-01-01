@@ -129,7 +129,7 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 			return err
 		}
 		tree := valid.Node()
-		if err := checkReviewedDocument(ctx, cmp.Or(asRead, tree)); err != nil {
+		if err := checkReviewedDocument(ctx, cmp.Or(asRead, tree), ""); err != nil {
 			return err
 		}
 
