@@ -1303,7 +1303,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_sessions_without_consumer` | listener | gauge | none | sessions whose relay on this listener found no consumer and that have not registered since ("Consumers and restarts", below) | sum |
 | `envoy_session_consumer_missing_total` | listener | counter | none | each time a session's consumer went missing for its relay on this listener | sum |
 | `envoy_session_consumer_restarts_total` | listener | counter | `reason`: `redeliver`, `lost`, `repair`, `other` | each recreation of a session consumer, by its reason | sum |
-| `envoy_session_moves_oldest_unfinished_timestamp_seconds` | listener | gauge | none | since when the oldest record of a session's move that is open, says unknown or does not decode has been so, 0 where none is | minimum of those above 0 |
+| `envoy_session_moves_oldest_unfinished_timestamp_seconds` | listener | gauge | none | since when the oldest record of a session's move that is open, says unknown or cannot be read has been so, 0 where none is | minimum of those above 0 |
 | `envoy_session_moves_last_way_back_timestamp_seconds` | listener | gauge | none | when a session last went back from the new path to the old one, 0 where none did | maximum |
 | `envoy_session_moves_last_complete_scan_timestamp_seconds` | listener | gauge | none | when the listener last read the records of sessions' moves completely, 0 before the first time | minimum of those above 0 |
 | `envoy_session_moves_listener_start_timestamp_seconds` | listener | gauge | none | when the listener began to read those records | none: it stands in for the last complete read where that is 0 |

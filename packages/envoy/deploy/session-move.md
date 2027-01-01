@@ -85,7 +85,7 @@ A second run takes over from the first one, which then ends and names it.
 | 75 | `still open` | Nobody. | Act on the reason if one is there, and run the same command again. |
 | 75 | `taken over` | The side that the line names. | Read the output of the run that it names. |
 | 75 | `stopped` | As before. The record was read, and no move is open. | Run the same command again. |
-| 75 | `not known` | Perhaps nobody: the record could not be read, or it does not show the last write. | Act on the reasons, and run the same command again. It says whether a move is open. |
+| 75 | `not known` | Perhaps nobody: the record could not be read, or it does not show the last write. | Act on the reasons, and run the same command again. It says whether a move is open. With `later_version`, only the version of the command that wrote the record says so. |
 
 A line `left behind` names a topic that the native path does not bring, and in brackets the reason from the table below.
 It stands only where the old path of the stack ended during the move, so that the session could not go back.

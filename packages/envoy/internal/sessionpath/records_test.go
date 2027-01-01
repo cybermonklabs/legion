@@ -200,7 +200,7 @@ func TestARecordThatHoldsASessionBackIsLoggedOnce(t *testing.T) {
 	h.run()
 	h.look()
 	h.Ask(h.ctx, "ses_open", nil)
-	for part, times := range map[string]int{"session=ses_open record=open": 1, "session=ses_damaged record=damaged": 1, "ses_closed": 0, topic: 0} {
+	for part, times := range map[string]int{"session=ses_open record=open": 1, "session=ses_damaged record=unreadable": 1, "ses_closed": 0, topic: 0} {
 		require.Equal(t, times, h.lines(part), "%s in\n%s", part, h.log)
 	}
 	require.Equal(t, 1, strings.Count(h.log.String(), "every record"))

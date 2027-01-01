@@ -61,9 +61,9 @@ type TransferChange struct {
 // log still keeps, or, with FloorUnknownUnreadable, it can be a later number before which this session has
 // nothing to get.
 //
-// At stands in a start that an earlier record held first: when that record was opened. Lost is mail that ended
-// or may be missing and that the session has not been told of, and Back what a move back to the old side leaves
-// to tell or to do.
+// At stands in a start that an earlier record held first: the earlier of the change's time and the opening of
+// that record. Lost is mail that ended or may be missing and that the session has not been told of, and Back
+// what a move back to the old side leaves to tell or to do.
 type TransferStart struct {
 	Seq    uint64
 	At     time.Time
