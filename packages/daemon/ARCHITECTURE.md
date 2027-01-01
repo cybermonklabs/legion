@@ -331,9 +331,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Both run under the one sudo rule the operator writes, which admits `<legion> worker-shim` and nothing else; the daemon never installs it.
   Without a pane user, a pane reads every key the daemon reads.
 
-- The daemon shares repository visibility reads across its project: a role's leak guard asks the daemon's API with its launch's boot token and generation, and the daemon answers only for a repository it serves, since its App can see repositories a role's App cannot.
-  A public answer the daemon shares lasts one hour, and a private or internal one, in the daemon's keep or the guard's own, at most two minutes from the GitHub read.
-  The leak guard falls back to its own reads when the daemon gives no answer, and its fresh reads bypass both its own kept answers and the daemon's.
+- The leak guard runs the shared public leak check and keeps no visibility: the only visibility it reads is the one the shared check asks `legion gh` for, read fresh each time.
 
 - Go is the source of truth of the API: `packages/contracts/src/legion-api.ts` mirrors `internal/api`, and its golden fixture holds the two together.
   A contract entry can hold a key or value it adds to the state back from a caller below that entry, so an older caller reads the shape it knows.
@@ -388,8 +386,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - The retained phase workflow accepts worker requests through `handoff_complete` and `request_backward_move`.
   It refuses both where the worker's claim serves an earlier run of the issue, since that turn's step belongs to a run that is over.
   People and controllers may move issues through their authorized Dispatch status writes.
-  An architect uses `sign_off`, `release_children`, `rerun_child`, `close_root` or, from accepting, `request_backward_move`.
-  Only an architect grant permits `release_children`, `rerun_child`, `sign_off` or `close_root`; the first two reach only issues beneath that architect's issue.
+  An architect uses `sign_off`, `close_root` or, from accepting, `request_backward_move`.
+  Only an architect grant permits `sign_off` or `close_root`.
+  An architect starts a child it manages that never started by adding the child's own `legion` label and writing `todo` in Dispatch itself; `release_children` and `rerun_child` answer `410 ROUTE_REMOVED`.
+  Where Dispatch proves the managing architect's session, that architect can park its started child in `backlog` and, from the same session, move it back to `todo` when the parent is unchanged and the child can run; a person or the project's controller restarts a started child in any other case.
 
 - A session's status write is not a phase decision; the daemon can record the Dispatch status and leave the retained run in its own phase.
   A controller may park merged verification and resume its own project's stopped child with `todo`, without dropping its checks.
@@ -409,7 +409,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   `expected_sequence` then refuses a write that the earlier release landed, and the daemon reads the issue again.
   An admission whose own-write row stood before the refusal takes the daemon's own move to `in_progress` as the admission that landed; a person's move still ends it.
 
-- Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
+- Legion admits a root, an orphan as a root of its own, or a child only when that issue itself carries the `legion` label, so it can share a Dispatch project with people and other agents; a parent's label does not carry to its child.
   Under the main admission rule, P0 issues hold slots outside `admission_cap`, under a bound of their own where `admission_p0_bound` sets one.
   Dispatch's typed answer alone decides whether a native issue takes a slot.
   Its visible unfinished blockers and their source revision are kept separately for display; no admission decision reads that copy.
@@ -438,6 +438,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Dispatch confirms the task's current readiness and attempt before launch.
   The task, attempt and launch identify delivery to the worker and the report it sends.
   A lost answer can be retried with the same identity.
+  Dispatch confirms a launch number only once each earlier number of the attempt is retired or sealed, so the daemon first retires each earlier launch that Dispatch holds and seals each number that Dispatch never got.
   The worker can report to Dispatch during a daemon outage.
 
 - Conversion stages durable identities before the daemon takes its leader epoch and imports each issue's records into Dispatch as one write.
@@ -527,6 +528,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   `noticeArchitect` in `internal/daemon/notice_routing.go` chooses the claim a notice goes to.
   Catch-ups and owner-step notices stay with the issue's own architect in order across a relaunch.
 
+- A role's settings list (`PI_CONFIG_FILES`) is never empty, and neither is that of a check that reads the settings of the roles.
+  Oh My Pi fills an empty list from an `.env` file, the checkout's among them, so a repository could name settings that count as the operator's.
+  A role's list starts with the daemon's own file (`OMPWorkerSettingsYAML` in `internal/runtime/omp_worker_settings.go`), the controller's too, in both runtimes.
+  The tmux boot gate and the image probe read the settings of the roles without that file, so where the operator names none their list is `:`, which names no file.
+  The answer engine runs no role: it names its one file with `--config`.
+
 - The worker host checks the current launch authority before exposing a task message.
   A project pause, a project release and a stop each block delivery from the affected launch.
   The daemon learns that a launch ended from the runtime before it starts a replacement.
@@ -558,6 +565,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The retro has its own wait, independent of the merge and close.
   A pod-update message is no news.
   The lifecycle outbox delivers deadline wakes under tmux and Kubernetes.
+  When the wake time comes and the process that declared the wait is gone, the daemon ends the wait and sends no wake, so that the next launch of the attempt starts.
   State, issue records and the CLI show each standing wait.
   A declared wait belongs to one run.
   The issue releases its admission slot only when every step that takes work has a standing wait.

@@ -2223,6 +2223,10 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 			call("CancelReportLaunch", false, func() error { return client.CancelReportLaunch(ctx, refs.steps, refs.step, launch) })
 		}
 	}
+	call("SealReportLaunch", false, func() error {
+		_, err := client.SealReportLaunch(ctx, refs.steps, refs.step, 4)
+		return err
+	})
 	submission := report.Submission{Launch: 3,
 		BindingID: uuid.NewSHA1(uuid.MustParse(refs.stepBinding), []byte("3")).String(), Session: refs.worker,
 		Facts: report.Facts{Summary: "The retained worker reports its change.", Commit: rigCommit, Body: `{}`}}
@@ -2527,7 +2531,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	}
 	for _, name := range []string{
 		"TakeTask", "ConfirmTaskLaunch", "CloseTaskRelease", "OpenTaskRelease", "PutTaskLaunchExecution",
-		"DeclareTaskWait", "EndTaskWait", "EndTaskCheckoutMismatch", "BindReportLaunch", "RetireReportLaunch",
+		"DeclareTaskWait", "EndTaskWait", "EndTaskCheckoutMismatch", "BindReportLaunch", "RetireReportLaunch", "SealReportLaunch",
 		"CancelReportLaunch", "SubmitRunReport", "SubmitRunReportBody", "ApplyRunReport", "ReturnRunReport",
 		"CheckPreparedPull", "ImportTaskWorkflow", "ContinueTaskWorkflow",
 	} {

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
 const (
@@ -25,7 +26,6 @@ const (
 	changeRunTime      = 3 * time.Minute
 	changeDecisionTime = 10 * time.Second
 	changeTries        = 3
-	changeRetryPause   = 500 * time.Millisecond
 	changeClaimPause   = time.Second
 	changeEndTime      = 10 * time.Second
 	changeEarlierTurns = 8
@@ -62,7 +62,7 @@ func (a *AgentListener) planChanges(ctx context.Context) {
 			if ctx.Err() == nil {
 				s.Log().Warn("dispatch: claim a command-bar run", apirefusal.LogFields(refusal)...)
 			}
-			_ = pauseFor(ctx, changeClaimPause)
+			_ = s.Clock().Sleep(ctx, changeClaimPause)
 			continue
 		}
 		if run := claim.Run; run != nil {
@@ -193,7 +193,7 @@ func (w *changeWork) request(kind string) agentwire.CallRequest {
 func (w *changeWork) retried(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	for try := 1; ; try++ {
 		answer, refusal := w.a.call(ctx, request)
-		if refusal == nil || !refusal.HasCode(apicode.AgentCallFailed) || try == changeTries || pauseFor(ctx, changeRetryPause) != nil {
+		if refusal == nil || !refusal.HasCode(apicode.AgentCallFailed) || try == changeTries || w.a.S.Clock().Sleep(ctx, changeRetryPause) != nil {
 			return answer, refusal
 		}
 	}
@@ -252,14 +252,15 @@ func (w *changeWork) carryOut(ctx context.Context) (string, error) {
 }
 
 func (w *changeWork) write(ctx context.Context, request agentwire.CallRequest) *apirefusal.AgentRefusal {
-	started, final := time.Now(), false
-	for pause := changeRetryPause; ; pause = min(2*pause, changeLongestPause) {
+	started, final := w.a.S.Clock().Now(), false
+	backoff := retry.Backoff{Base: changeRetryPause, Cap: changeLongestPause}
+	for attempt := 1; ; attempt++ {
 		_, refusal := w.a.callWith(ctx, request, final)
 		switch {
 		case refusal == nil || !passingRefusal(refusal) || final:
 			return refusal
-		case time.Since(started) < w.a.rowTime:
-			if pauseFor(ctx, pause) != nil {
+		case w.a.S.Clock().Now().Sub(started) < w.a.rowTime:
+			if w.a.S.Clock().Sleep(ctx, backoff.Ceiling(attempt)) != nil {
 				return refusal
 			}
 		default:

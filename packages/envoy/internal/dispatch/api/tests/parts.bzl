@@ -154,7 +154,22 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 3)]
+    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 3)] + [
+        "branch_discovery",
+        "carried_results",
+        "defined_terms",
+        "gate_answers",
+        "listener_results",
+        "open_head_states",
+        "published_states",
+        "read_only_results",
+        "settle_stops",
+        "settler_ci_record",
+        "spec_form_carries",
+        "spec_form_documents",
+        "spec_form_versions",
+        "state_marks",
+    ]
 } | {
     "failed_discovery_%d_test" % part: _part(
         ["failed_discovery_%d" % part],
@@ -297,6 +312,11 @@ _PARTS = {
             "bun",
             "git",
         ],
+    ),
+    "issue_key_census_test": _part(
+        ["issue_key_census"],
+        check = _CASES_CHECK,
+        env = {"REQUIRED_CASES": "TestTheIssueKeyCensusPartsHoldEveryRow"},
     ),
     "issue_create_scope_test": _part(
         ["issue_create_scope"],
@@ -763,8 +783,9 @@ _PARTS = {
     for part in range(1, 13)
 }
 
-# These parts add a build, a server or a setting to a test, or hold one that the race build leaves
-# out, so the package's go_test keeps the test. A test of every other group leaves it.
+# These parts add a build, a server or a setting to a test, hold one that the race build leaves
+# out, or hold a small part's test that Full CI's larger selection must run too, so the package's
+# go_test keeps the test. A test of every other group leaves it.
 _KEPT_BY_THE_GO_TEST = [
     "alone",
     "bm25_project_access",
@@ -774,6 +795,7 @@ _KEPT_BY_THE_GO_TEST = [
     "edit_time_rig",
     "edit_time_rows",
     "either_ranker",
+    "issue_key_census",
     "norace",
     "project_access",
     "snapshot_grants",
