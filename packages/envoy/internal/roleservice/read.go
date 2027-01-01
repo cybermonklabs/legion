@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
-	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -97,10 +96,6 @@ func (r *reader) judge(ctx context.Context, body []byte) visible.Verdict {
 	if !utf8.Valid(body) {
 		return visible.Verdict{Answer: visible.Withheld, Err: errors.New("its text is no UTF-8")}
 	}
-	if r.by.SeesAll && !r.by.Ceiling.Known {
-		text, err := frameprojects.WithoutListenerFields(body)
-		return visible.Verdict{Answer: visible.Whole, Data: text, Err: err}
-	}
 	frame, refusal := copyrules.ReadStoredFrame(r.facts.Lease.Role.Mailbox(), body)
 	if refusal != "" {
 		return visible.Verdict{Answer: visible.Withheld, Err: visible.Refusal(refusal)}
@@ -115,7 +110,7 @@ func (r *reader) judge(ctx context.Context, body []byte) visible.Verdict {
 		by.Projects = r.behindListener(visible.PrivateList{})
 	}
 	verdict := visible.Judge(by, visible.PrivateList{}, copied)
-	if verdict.Answer == visible.Whole || verdict.Answer != visible.NotNow && (r.by.Limited || r.by.SeesAll) {
+	if verdict.Answer == visible.Whole || verdict.Answer != visible.NotNow && r.by.Limited {
 		return verdict
 	}
 	list := r.private(ctx)

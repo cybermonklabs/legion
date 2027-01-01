@@ -250,9 +250,8 @@ func TestAReaderBehindAListenerOfSomeProjectsReadsNothingOfAnother(t *testing.T)
 		{"another session's id", "step.recorded", `{"step":"spec","session":"` + sessionB + `"}`, sessionB},
 	} {
 		for who, sees := range map[string]func(*rolelease.Caller){
-			"names its project":            func(by *rolelease.Caller) { by.Projects = []string{"ACME"} },
-			"names the other project too":  func(by *rolelease.Caller) { by.Projects = []string{"ACME", "CORE"} },
-			"sees every project by itself": func(by *rolelease.Caller) { by.SeesAll = true },
+			"names its project":           func(by *rolelease.Caller) { by.Projects = []string{"ACME"} },
+			"names the other project too": func(by *rolelease.Caller) { by.Projects = []string{"ACME", "CORE"} },
 		} {
 			t.Run(row.what+", for a caller who "+who, func(t *testing.T) {
 				s, itself := plainScene(t), agent(sessionA)
@@ -275,6 +274,16 @@ func TestAReaderBehindAListenerOfSomeProjectsReadsNothingOfAnother(t *testing.T)
 	}
 }
 
+func TestAPageHoldsNoProjectThatAnEventStatesForTheServersAlone(t *testing.T) {
+	s, a := plainScene(t), agent(sessionA)
+	a.Projects = []string{"ACME", "CORE"}
+	s.holds(a)
+	s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", "comment.created", `{"body":"See it.","references_changed":[{"kind":"ask","id":"a-1","project":"CORE"}]}`))
+	if s.read(a); len(s.copies) != 1 || !strings.Contains(s.copies[0].Body, "See it.") || !strings.Contains(s.copies[0].Body, "a-1") || strings.Contains(s.copies[0].Body, "CORE") {
+		t.Errorf("the holder reads %+v, want the comment and the item that it names, without the item's project", s.copies)
+	}
+}
+
 func TestAReaderBehindAListenerSeesWhatItSeesOfTheListenersProjects(t *testing.T) {
 	const decided, elsewhere = `{"blocked_by":["CORE-7","ACME-1"]}`, `{"blocked_by":["OTHER-7","ACME-1"]}`
 	for _, row := range []struct {
@@ -286,7 +295,6 @@ func TestAReaderBehindAListenerSeesWhatItSeesOfTheListenersProjects(t *testing.T
 		{"a public project", rolelease.Yes, func(*rolelease.Caller) {}, 1, 3},
 		{"a private project", rolelease.No, func(*rolelease.Caller) {}, 0, 3},
 		{"a private project that its token names", rolelease.No, func(by *rolelease.Caller) { by.Projects = []string{"ACME", "CORE"} }, 1, 3},
-		{"a private project, and it sees every project", rolelease.No, func(by *rolelease.Caller) { by.SeesAll = true }, 1, 3},
 		{"a public project, and it is limited", rolelease.Yes, func(by *rolelease.Caller) { by.Limited = true }, 0, 3},
 		{"a project that nobody can judge", rolelease.Unknown, func(*rolelease.Caller) {}, 0, 1},
 		{"a project that nobody can judge, and it is limited", rolelease.Unknown, func(by *rolelease.Caller) { by.Limited = true }, 0, 3},
