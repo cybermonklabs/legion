@@ -49,13 +49,46 @@ func (d ValidDocument) validateChanged(out *Node) error {
 		return out.Validate()
 	}
 	first, end := ChangedBlocks(d.doc.Children, out.Children)
-	for _, block := range out.Children[first:end] {
-		if err := validateNode(block, 1); err != nil {
-			return err
-		}
+	if err := validateChangedChildren(d.doc.Children, out.Children, 1); err != nil {
+		return err
 	}
 	if len(out.Children) == 0 || first < end && contentBreak(BlockContentBlocks, out.Children[first:end]) != "" {
 		return out.Validate()
+	}
+	return nil
+}
+
+func (d ValidDocument) validateInPlaceOf(before, after *Node, depth int) error {
+	if d.schema != active.Load() {
+		return validateNode(after, depth)
+	}
+	return validateBeside(before, after, depth)
+}
+
+func validateBeside(before, after *Node, depth int) error {
+	if err := validateOwn(after, depth); err != nil {
+		return err
+	}
+	if err := validateChangedChildren(before.Children, after.Children, depth+1); err != nil {
+		return err
+	}
+	return validateContent(after)
+}
+
+func validateChangedChildren(before, after []*Node, depth int) error {
+	first, end := ChangedBlocks(before, after)
+	for index := first; index < end; index++ {
+		child := after[index]
+		var err error
+		switch {
+		case child == nil || len(before) != len(after):
+			err = validateNode(child, depth)
+		case child != before[index]:
+			err = validateBeside(before[index], child, depth)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -64,7 +97,7 @@ func (d ValidDocument) validateChangedTransform(out *Node) error {
 	if err := d.validateChanged(out); err != nil {
 		return err
 	}
-	return refuseUncreatable(out.Children, func() *Node { return d.doc })
+	return refuseUncreatableChange(out, d.doc)
 }
 
 // ChangedBlocks is the stretch of after that before does not hold: what stands outside of it is the
@@ -79,4 +112,35 @@ func ChangedBlocks(before, after []*Node) (first, end int) {
 		end--
 	}
 	return first, end
+}
+
+func eachChangedNode(before, after []*Node, gone, made func(*Node)) {
+	first, end := ChangedBlocks(before, after)
+	before, after = before[first:len(before)-(len(after)-end)], after[first:end]
+	kept := func(was, now *Node) bool { return was == now }
+	for _, stretch := range changedStretches(keptInOrder(before, after, kept)) {
+		old, next := before[stretch.old.first:stretch.old.end], after[stretch.next.first:stretch.next.end]
+		if len(old) != len(next) {
+			for _, node := range old {
+				visitAll(node, gone)
+			}
+			for _, node := range next {
+				visitAll(node, made)
+			}
+			continue
+		}
+		for index, node := range next {
+			countTreeWork(2)
+			gone(old[index])
+			made(node)
+			eachChangedNode(old[index].Children, node.Children, gone, made)
+		}
+	}
+}
+
+func visitAll(node *Node, visit func(*Node)) {
+	Walk(node, func(node *Node) bool {
+		visit(node)
+		return true
+	})
 }

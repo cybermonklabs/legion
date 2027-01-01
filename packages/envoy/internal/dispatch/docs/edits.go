@@ -26,7 +26,7 @@ func landInsert(valid pmdoc.ValidDocument, boundary pmdoc.Boundary, at pmdoc.Ran
 	return valid.InsertAt(boundary, with)
 }
 
-func (t *batchTree) writeInsert(valid pmdoc.ValidDocument, boundary pmdoc.Boundary, at pmdoc.Range, with *pmdoc.Node, backs blockReadBacks, kept *pmdoc.WrittenReadBack) (*pmdoc.Node, error) {
+func (t *batchTree) writeInsert(valid pmdoc.ValidDocument, boundary pmdoc.Boundary, at pmdoc.Range, with *pmdoc.Node, backs *blockReadBacks, kept *pmdoc.WrittenReadBack) (*pmdoc.Node, error) {
 	tree := valid.Node()
 	out, err := landInsert(valid, boundary, at, with)
 	if err != nil {
@@ -39,7 +39,7 @@ func (t *batchTree) writeInsert(valid pmdoc.ValidDocument, boundary pmdoc.Bounda
 		}
 		out = pmdoc.AgreeWithReadBack(tree, out, index, index, false, kept)
 	}
-	if err := pmdoc.RepeatedBlockID(tree, out, with); err != nil {
+	if err := valid.RepeatedBlockID(out, with); err != nil {
 		return nil, &ErrInvalidOp{Field: "markdown", Reason: err.Error()}
 	}
 	if backs == nil {
@@ -65,7 +65,7 @@ func withLineFeeds(op model.EditOp) model.EditOp {
 	return op
 }
 
-func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, backs blockReadBacks, kept *pmdoc.WrittenReadBack) (*pmdoc.Node, error) {
+func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, backs *blockReadBacks, kept *pmdoc.WrittenReadBack) (*pmdoc.Node, error) {
 	into, inside, err := intoBlock(op)
 	if err != nil {
 		return nil, err
@@ -138,7 +138,7 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 			}
 		}
 		if !empty {
-			if err := pmdoc.RepeatedBlockID(tree.node, &pmdoc.Node{Type: "doc", Children: slices.Concat(tree.node.Children, with.Children)}, with); err != nil {
+			if err := valid.RepeatedBlockID(&pmdoc.Node{Type: "doc", Children: slices.Concat(tree.node.Children, with.Children)}, with); err != nil {
 				return nil, &ErrInvalidOp{Field: "markdown", Reason: err.Error()}
 			}
 		}
@@ -492,7 +492,7 @@ func intoBlock(op model.EditOp) (blockID string, inside bool, err error) {
 	return blockID, true, nil
 }
 
-func insertInto(tree *batchTree, op model.EditOp, blockID string, budget *pmdoc.WriteBudget, backs blockReadBacks, kept *pmdoc.WrittenReadBack) (*pmdoc.Node, error) {
+func insertInto(tree *batchTree, op model.EditOp, blockID string, budget *pmdoc.WriteBudget, backs *blockReadBacks, kept *pmdoc.WrittenReadBack) (*pmdoc.Node, error) {
 	valid, err := tree.validated("InsertInto")
 	if err != nil {
 		return nil, invalidSchemaOp("markdown", err)
@@ -507,7 +507,7 @@ func insertInto(tree *batchTree, op model.EditOp, blockID string, budget *pmdoc.
 	if err != nil {
 		return nil, invalidSchemaOp("markdown", blockNotFound(tree, op, "into", blockID, err))
 	}
-	if err := pmdoc.RepeatedBlockID(tree.node, out, with); err != nil {
+	if err := valid.RepeatedBlockID(out, with); err != nil {
 		return nil, &ErrInvalidOp{Field: "markdown", Reason: err.Error()}
 	}
 	if backs == nil {
@@ -987,7 +987,7 @@ func insertTarget(tree *batchTree, op model.EditOp, field, anchor string, occurr
 	return r, err
 }
 
-func refuseUnreadableReplacement(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string, backs blockReadBacks) error {
+func refuseUnreadableReplacement(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string, backs *blockReadBacks) error {
 	_, unreadable, err := replacementBroke(before.Node(), after, found, backs.replaced(before.Node(), after, found).read)
 	if err != nil || unreadable == nil {
 		return err
@@ -995,7 +995,7 @@ func refuseUnreadableReplacement(before pmdoc.ValidDocument, after *pmdoc.Node, 
 	return &ErrInvalidOp{Field: "with", Reason: unreadableReason(with, unreadable)}
 }
 
-func refuseReshapedReplacement(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string, backs blockReadBacks) error {
+func refuseReshapedReplacement(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string, backs *blockReadBacks) error {
 	_, reshaped, err := replacementBroke(before.Node(), after, found, backs.replaced(before.Node(), after, found).shape)
 	if err != nil || reshaped == nil {
 		return err
@@ -1009,6 +1009,9 @@ func refuseReshapedReplacement(before pmdoc.ValidDocument, after *pmdoc.Node, fo
 func refuseCodePipeInTableCell(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, field, opening, value, advice string) error {
 	beforeTree := before.Node()
 	first, last, lastAfter := found.first, found.last, found.lastAfter(after)
+	if gains, err := pmdoc.GainsTableCodePipe(beforeTree.Children[first:last+1], after.Children[first:lastAfter+1]); err != nil || !gains {
+		return err
+	}
 	var held map[string]int
 	for index := first; index <= last; index++ {
 		cells, err := pmdoc.TableCodePipes(beforeTree.Children[index])
@@ -1109,7 +1112,7 @@ func matchedText(at pmdoc.TextblockAt, r pmdoc.Range) string {
 	return matched.String()
 }
 
-func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, backs blockReadBacks, kept *pmdoc.WrittenReadBack) (*pmdoc.Node, error) {
+func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, backs *blockReadBacks, kept *pmdoc.WrittenReadBack) (*pmdoc.Node, error) {
 	if op.Find == "" {
 		return nil, invalidOp("find")
 	}
@@ -1189,7 +1192,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 	}
 	if blocks {
 		if backs != nil {
-			if err := refuseRepeatedWrittenBlockID(tree.node, next, with); err != nil {
+			if err := refuseRepeatedWrittenBlockID(valid, next, with); err != nil {
 				return nil, err
 			}
 		}
@@ -1388,8 +1391,8 @@ func holdsTextRun(node *pmdoc.Node) bool {
 	return held
 }
 
-func refuseRepeatedWrittenBlockID(before, spliced, fragment *pmdoc.Node) error {
-	if err := pmdoc.RepeatedBlockID(before, spliced, fragment); err != nil {
+func refuseRepeatedWrittenBlockID(before pmdoc.ValidDocument, spliced, fragment *pmdoc.Node) error {
+	if err := before.RepeatedBlockID(spliced, fragment); err != nil {
 		return &ErrInvalidOp{Field: "with", Reason: err.Error()}
 	}
 	return nil
@@ -1667,7 +1670,7 @@ func inlineAware(markdown, written string, edges textEdges, opensDocument bool, 
 	return tree, nil
 }
 
-func refuseCodeThatReshapesItsBlock(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, field, with string, backs blockReadBacks) error {
+func refuseCodeThatReshapesItsBlock(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, field, with string, backs *blockReadBacks) error {
 	_, reshaped, err := replacementBroke(before.Node(), after, found, backs.replaced(before.Node(), after, found).shape)
 	if err != nil || reshaped == nil {
 		return err

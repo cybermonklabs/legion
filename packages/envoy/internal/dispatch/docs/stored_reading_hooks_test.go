@@ -812,7 +812,7 @@ func requireStoredReadingsOfTheCorpusQuarter(t *testing.T, quarter int) {
 
 //nolint:paralleltest // it counts the read-backs of the whole process (pmdoc.CountReadBacksForTest) and sets pmdoc's block ID generator (pmdoc.SetBlockIDGenerator in installCounterIDs).
 func TestEditsAnswerAlikeWithAndWithoutTheStoredReading(t *testing.T) {
-	const seeds, edits = 10, 10
+	const seeds, edits = 16, 10
 	read := countWholeReads(t)
 	stored, spared := 0, 0
 	bothWays(t, func(t *testing.T, forgets bool) []closedAnswer {
