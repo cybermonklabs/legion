@@ -291,8 +291,9 @@ function recoverableWork(withIntervals: boolean) {
       FROM transcripts.loads WHERE host IN {hosts:Array(String)} AND loaded_at < ${observed}
       GROUP BY host
     ), member_batches AS (
-      SELECT DISTINCT host, session_id, batch FROM events.session_batches
+      SELECT host, session_id, batch FROM events.session_batches
       WHERE (host, session_id) IN ${pairs}
+      GROUP BY host, session_id, batch
     ), session_commits AS (
       SELECT b.host AS host, b.session_id AS session_id,
         groupArray((toInt64(l._block_number), l.loaded_at)) AS commits
