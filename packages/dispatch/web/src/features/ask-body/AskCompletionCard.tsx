@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 
 import type { Ask, AskAnswerWithTrees, AskEditWithTrees, AskWithTrees } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
+import { compareTimestamps } from "../../lib/timestamps";
 import {
   calloutSuccessBg,
   calloutSuccessBorder,
@@ -51,9 +52,8 @@ import { useQuestionHeading } from "./question-heading";
 export const ASK_CHANGE_ANSWER_SELECTOR = "[data-ask-change-answer]";
 
 export interface AnswerTakeBackControl {
-  readonly failure: string | null;
   readonly pending: boolean;
-  readonly press: () => void;
+  readonly press: React.MouseEventHandler<HTMLButtonElement>;
 }
 
 const TONES = {
@@ -145,7 +145,7 @@ export function AskEditHistory({
 function lastTakenBack(answers: readonly AskAnswerWithTrees[]): string | undefined {
   let last: string | undefined;
   for (const { withdrawn_at: at } of answers) {
-    if (at != null && (last === undefined || at > last)) last = at;
+    if (at != null && (last === undefined || compareTimestamps(at, last) > 0)) last = at;
   }
   return last;
 }
@@ -157,33 +157,36 @@ export function AskAnswerHistory({
   renderText,
 }: {
   answers: AskAnswerWithTrees[];
-  ask: Pick<Ask, "block_artifact" | "id" | "issue_key" | "question_document"> &
-    Partial<Pick<Ask, "state">>;
+  ask: Pick<Ask, "block_artifact" | "id" | "issue_key" | "question_document" | "state">;
   palette?: AskPalette;
   renderText: AskTextRenderer;
 }): ReactNode {
   const source = askTextSource(ask);
-  const open = ask.state === "open";
-  const earlier = open ? answers : answers.slice(0, -1);
-  const latest = answers.at(-1);
-  const takenBackAt = open ? lastTakenBack(answers) : undefined;
-  if (earlier.length === 0 || latest === undefined || (open && takenBackAt === undefined)) {
-    return null;
-  }
   const tones = TONES[palette];
+  const current = ask.state === "answered";
+  const earlier = current ? answers.slice(0, -1) : answers;
+  const head = current
+    ? {
+        at: answers.at(-1)?.at,
+        ink: tones.answeredInk,
+        quiet: tones.answeredQuiet,
+        words: ASK_RECORD_WORDS.changed,
+      }
+    : {
+        at: lastTakenBack(answers),
+        ink: tones.ink,
+        quiet: tones.quiet,
+        words: ASK_RECORD_WORDS.taken_back,
+      };
+  if (earlier.length === 0 || head.at === undefined) return null;
   return (
-    <div
-      className={`mt-2 text-xs ${open ? tones.quiet : tones.answeredQuiet}`}
-      data-testid="ask-answer-history"
-    >
+    <div className={`mt-2 text-xs ${head.quiet}`} data-testid="ask-answer-history">
       <p>
-        {`${open ? ASK_RECORD_WORDS.taken_back : ASK_RECORD_WORDS.changed} `}
-        <Timestamp at={takenBackAt ?? latest.at} />
+        {`${head.words} `}
+        <Timestamp at={head.at} />
       </p>
       <details className="mt-1">
-        <summary
-          className={`cursor-pointer font-medium underline ${open ? tones.ink : tones.answeredInk}`}
-        >
+        <summary className={`cursor-pointer font-medium underline ${head.ink}`}>
           {earlier.length === 1
             ? ASK_RECORD_WORDS.earlier_answer
             : `${ASK_RECORD_WORDS.earlier_answers.before} ${earlier.length} ${ASK_RECORD_WORDS.earlier_answers.after}`}
@@ -471,7 +474,12 @@ function AnsweredAsk({
           >
             <PaletteScope name={palette === "page" ? "page" : null}>
               {onChangeAnswer === undefined ? null : (
-                <Button data-ask-change-answer="" onClick={onChangeAnswer} variant="link">
+                <Button
+                  data-ask-change-answer=""
+                  onClick={onChangeAnswer}
+                  pending={takeBack?.pending}
+                  variant="link"
+                >
                   {ASK_RECORD_WORDS.change_answer}
                 </Button>
               )}
@@ -488,11 +496,6 @@ function AnsweredAsk({
             </PaletteScope>
           </div>
         )}
-        {takeBack?.failure == null ? null : (
-          <p className={`mt-2 text-sm ${tones.warning}`} role="alert">
-            {takeBack.failure}
-          </p>
-        )}
         {children}
       </div>
     </article>
@@ -501,6 +504,7 @@ function AnsweredAsk({
 
 function ResolvedAsk({
   agentNames,
+  answers,
   approvalState,
   ask,
   children,
@@ -512,7 +516,7 @@ function ResolvedAsk({
   palette,
   quoteRef,
   renderText,
-}: AskRecordProps & { ask: AskWithTrees }): ReactNode {
+}: AskRecordProps & { answers: AskAnswerWithTrees[]; ask: AskWithTrees }): ReactNode {
   const inBlock = frame === "block";
   const heading = useQuestionHeading(ask.id);
   const notchRoom = useNotchRoom(ask, inBlock);
@@ -572,6 +576,7 @@ function ResolvedAsk({
             renderText={renderText}
           />
         </RecordAskHeader>
+        <AskAnswerHistory answers={answers} ask={ask} palette={palette} renderText={renderText} />
         {children}
       </div>
     </article>
@@ -621,7 +626,7 @@ export function AskCompletionCard({
     renderText,
   };
   return ask.state === "resolved" ? (
-    <ResolvedAsk {...record} />
+    <ResolvedAsk {...record} answers={answers} />
   ) : (
     <AnsweredAsk
       {...record}

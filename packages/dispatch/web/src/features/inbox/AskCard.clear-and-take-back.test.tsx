@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { type RenderResult, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
@@ -9,8 +9,10 @@ import {
   answerIssueComments,
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import type { AskAnswer, CreateCommentInput } from "../../api/types";
+import type { Result } from "../../api/paths";
+import type { Ask, AskAnswer, AskRead, CreateCommentInput } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { SendStoppedError } from "../writes/keyed-write";
 import { AskCard } from "./AskCard";
 import {
   answeredAsk,
@@ -33,12 +35,32 @@ function radio(view: RenderResult, name: string): HTMLInputElement {
   return view.getByRole("radio", { name }) as HTMLInputElement;
 }
 
+type AskWriteV2 = Result<"/api/v2/asks/{id}/state", "put">;
+
+function askWritten(ask: Ask): AskWriteV2 {
+  return {
+    ...ask,
+    document: null,
+    issue: { assignee: "alice", key: "CORE-1", title: "Release planning" },
+    kind: "question",
+    last_reply: null,
+    opened_event_id: ask.opened_event_id ?? 1,
+    priority: null,
+    ref: "dispatch://CORE-1/ask/ask-1",
+    state: "open",
+    urgency: "med",
+    waiting_on: "human",
+  };
+}
+
 test("Clear selection shows once an option is picked, and clears it back to no choice", async () => {
   const user = userEvent.setup();
   const ask = openAsk();
   const { view } = renderCard(<AskCard ask={ask} initialThread={thread(ask)} />);
   try {
-    await view.findByRole("radio", { name: /Ship/ });
+    const option = await view.findByRole("radio", { name: /Ship/ });
+    const live = option.closest("fieldset")?.querySelector('[aria-live="polite"]');
+    expect(live).toBeEmptyDOMElement();
     expect(view.queryByRole("button", { name: "Clear selection" })).not.toBeInTheDocument();
 
     await user.click(radio(view, "Ship Go out today."));
@@ -50,7 +72,11 @@ test("Clear selection shows once an option is picked, and clears it back to no c
     expect(radio(view, "Hold Wait a week.").checked).toBe(false);
     expect(view.queryByRole("button", { name: "Clear selection" })).not.toBeInTheDocument();
     expect(radio(view, "Ship Go out today.")).toHaveFocus();
-    expect(view.getByText("Selection cleared.")).toBeTruthy();
+    expect(live).toHaveTextContent("Selection cleared.");
+    await user.click(option);
+    expect(live).toBeEmptyDOMElement();
+    await user.click(view.getByRole("button", { name: "Clear selection" }));
+    expect(live).toHaveTextContent("Selection cleared.");
     expect(view.getByRole("button", { name: "Ask back" })).toBeTruthy();
   } finally {
     view.unmount();
@@ -77,6 +103,24 @@ test("a multiple-choice ask draws no Clear selection, since each box unticks", a
   try {
     await user.click(await view.findByRole("checkbox", { name: /Ship/ }));
     expect(view.queryByRole("button", { name: "Clear selection" })).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("unticking Other on a multiple-choice ask keeps the words for Ask back", async () => {
+  const user = userEvent.setup();
+  const ask = openAsk({ multiple: true });
+  const { view } = renderCard(<AskCard ask={ask} initialThread={thread(ask)} />);
+  try {
+    const other = await view.findByRole("checkbox", { name: "Other" });
+    await user.click(other);
+    await user.type(view.getByRole("textbox", { name: "Your answer" }), "Can we wait?");
+    await user.click(other);
+
+    expect(other).not.toBeChecked();
+    expect(view.getByRole("textbox", { name: "Ask a question back" })).toHaveValue("Can we wait?");
+    expect(view.getByRole("button", { name: "Ask back" })).not.toHaveAttribute("aria-disabled");
   } finally {
     view.unmount();
   }
@@ -135,10 +179,10 @@ test("the answerer takes back an answer: the question opens with the answer's wo
   const sent: { body: unknown; id: string }[] = [];
   answerAskStates().mockImplementation(async (id, body) => {
     sent.push({ body, id });
-    return reopened as never;
+    return askWritten(reopened);
   });
   const reads = spyOn(api, "getAsk").mockResolvedValue(
-    thread(reopened, [{ ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" } as AskAnswer])
+    thread(reopened, [{ ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" }])
   );
   const { view } = renderCard(<AskCard ask={before} initialThread={thread(before)} />);
   try {
@@ -207,10 +251,267 @@ test("a refused take-back says why and leaves the recorded answer", async () => 
   }
 });
 
+test("a take-back refusal remains visible when the new thread removes the control", async () => {
+  const user = userEvent.setup();
+  const before = answeredAsk();
+  const now = answeredAsk({ answer: { ...firstAnswer, text: "Bob's answer", user: "bob" } });
+  const reads = spyOn(api, "getAsk").mockResolvedValue(thread(now));
+  answerAskStates().mockRejectedValue(
+    new ApiError(403, { code: "NOT_ANSWERER", error: "not the answerer" })
+  );
+  const { view } = renderCard(<AskCard ask={before} initialThread={thread(before)} />);
+  try {
+    await user.click(await view.findByRole("button", { name: "Take back answer" }));
+
+    await view.findByText("Bob's answer");
+    expect(view.queryByRole("button", { name: "Take back answer" })).not.toBeInTheDocument();
+    expect(view.getByRole("alert")).toHaveTextContent(
+      "Only the person who answered can take back this answer."
+    );
+  } finally {
+    view.unmount();
+    reads.mockRestore();
+  }
+});
+
+test("the reopened card marks the answer taken back while its thread refresh is pending", async () => {
+  const user = userEvent.setup();
+  const before = answeredAsk();
+  const reopened = answeredAsk({ answer: null, state: "open" });
+  const updated = thread(reopened, [{ ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" }]);
+  const refresh = Promise.withResolvers<AskRead>();
+  answerAskStates().mockResolvedValue(askWritten(reopened));
+  const { view } = renderCard(
+    <AskCard ask={before} getAskThread={() => refresh.promise} initialThread={thread(before)} />
+  );
+  try {
+    await user.click(await view.findByRole("button", { name: "Take back answer" }));
+    await view.findByRole("radio", { name: "Ship" });
+
+    const history = view.getByTestId("ask-answer-history");
+    expect(history).toHaveTextContent("Answer taken back");
+    await user.click(within(history).getByText("Show 1 earlier answer"));
+    expect(history.querySelector("[data-ask-answer-taken-back]")).toHaveTextContent("First note");
+    refresh.resolve(updated);
+    await waitFor(() =>
+      expect(history.querySelector("time")).toHaveAttribute("datetime", "2026-10-08T01:30:00Z")
+    );
+  } finally {
+    refresh.resolve(updated);
+    view.unmount();
+  }
+});
+
+test("a confirmed take-back restores the answer words after a lost response", async () => {
+  const user = userEvent.setup();
+  const before = answeredAsk();
+  const reopened = answeredAsk({ answer: null, state: "open" });
+  const withdrawn = { ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" };
+  answerAskStates().mockRejectedValue(new SendStoppedError());
+  const { queryClient, view } = renderCard(
+    <AskCard
+      ask={before}
+      getAskThread={async () => thread(reopened, [withdrawn])}
+      initialThread={thread(before)}
+    />
+  );
+  const ledgerKey = ["me", "answers"];
+  queryClient.setQueryData(ledgerKey, { rows: [] });
+  try {
+    await user.click(await view.findByRole("button", { name: "Take back answer" }));
+    await view.findByTestId("ask-answer-history");
+
+    expect(view.getByRole("textbox", { name: "Ask a question back" })).toHaveValue("First note");
+    expect(view.queryByRole("alert")).not.toBeInTheDocument();
+    expect(queryClient.getQueryState(ledgerKey)?.isInvalidated).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an answer made on this card stops drawing when another card takes it back", async () => {
+  const user = userEvent.setup();
+  const ask = answeredAsk({ answer: null, state: "open" });
+  const answered = answeredAsk();
+  answerAskAnswers().mockResolvedValue(answered);
+  const { queryClient, view } = renderCard(<AskCard ask={ask} initialThread={thread(ask)} />);
+  try {
+    await user.click(await view.findByRole("radio", { name: "Ship" }));
+    await user.click(view.getByRole("button", { name: "Answer" }));
+    await view.findByRole("button", { name: "Take back answer" });
+
+    act(() => {
+      queryClient.setQueryData(
+        ["ask-thread", ask.id],
+        thread(ask, [{ ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" }])
+      );
+    });
+
+    expect(await view.findByRole("radio", { name: "Ship" })).not.toBeChecked();
+    expect(view.getByRole("radio", { name: "Hold" })).not.toBeChecked();
+    expect(view.queryByRole("button", { name: "Take back answer" })).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a newer answer replaces the one this card sent and uses the new take-back timestamp", async () => {
+  const user = userEvent.setup();
+  const ask = answeredAsk({ answer: null, state: "open" });
+  const answered = answeredAsk();
+  const updatedAnswer: AskAnswer = {
+    ...firstAnswer,
+    at: "2026-10-08T01:00:00.001Z",
+    selected: ["Hold"],
+    text: "A later answer",
+  };
+  const updated = answeredAsk({ answer: updatedAnswer });
+  answerAskAnswers().mockResolvedValue(answered);
+  const states = answerAskStates().mockResolvedValue(askWritten(ask));
+  const { queryClient, view } = renderCard(
+    <AskCard ask={ask} getAskThread={async () => thread(ask)} initialThread={thread(ask)} />
+  );
+  try {
+    await user.click(await view.findByRole("radio", { name: "Ship" }));
+    await user.click(view.getByRole("button", { name: "Answer" }));
+    await view.findByRole("button", { name: "Take back answer" });
+
+    act(() => {
+      queryClient.setQueryData(
+        ["ask-thread", ask.id],
+        thread(updated, [firstAnswer, updatedAnswer])
+      );
+    });
+
+    await view.findByText("A later answer");
+    await user.click(view.getByRole("button", { name: "Take back answer" }));
+    await waitFor(() =>
+      expect(states).toHaveBeenCalledWith(
+        ask.id,
+        { expected_answer_at: updatedAnswer.at, state: "open" },
+        expect.anything()
+      )
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a late take-back keeps focus where the reader moved it", async () => {
+  const user = userEvent.setup();
+  const before = answeredAsk();
+  const reopened = answeredAsk({ answer: null, state: "open" });
+  const result = Promise.withResolvers<AskWriteV2>();
+  answerAskStates().mockReturnValue(result.promise);
+  const reads = spyOn(api, "getAsk").mockResolvedValue(
+    thread(reopened, [{ ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" }])
+  );
+  const { view } = renderCard(
+    <>
+      <button type="button">Elsewhere</button>
+      <AskCard ask={before} initialThread={thread(before)} />
+    </>
+  );
+  try {
+    await user.click(await view.findByRole("button", { name: "Take back answer" }));
+    const elsewhere = view.getByRole("button", { name: "Elsewhere" });
+    await user.click(elsewhere);
+    result.resolve(askWritten(reopened));
+
+    await view.findByRole("radio", { name: "Ship" });
+    expect(elsewhere).toHaveFocus();
+  } finally {
+    view.unmount();
+    reads.mockRestore();
+  }
+});
+
+test("a repeat press while taking back an answer sends one request", async () => {
+  const before = answeredAsk();
+  const reopened = answeredAsk({ answer: null, state: "open" });
+  const result = Promise.withResolvers<AskWriteV2>();
+  const states = answerAskStates().mockReturnValue(result.promise);
+  const reads = spyOn(api, "getAsk").mockResolvedValue(
+    thread(reopened, [{ ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" }])
+  );
+  const { view } = renderCard(<AskCard ask={before} initialThread={thread(before)} />);
+  try {
+    const takeBack = await view.findByRole("button", { name: "Take back answer" });
+    act(() => {
+      takeBack.click();
+      takeBack.click();
+    });
+    await view.findByRole("button", { name: /Taking back/ });
+    result.resolve(askWritten(reopened));
+
+    await view.findByRole("radio", { name: "Ship" });
+    expect(states).toHaveBeenCalledTimes(1);
+  } finally {
+    result.resolve(askWritten(reopened));
+    view.unmount();
+    reads.mockRestore();
+  }
+});
+
+test("Change answer is held while take-back is pending", async () => {
+  const user = userEvent.setup();
+  const before = answeredAsk();
+  const reopened = answeredAsk({ answer: null, state: "open" });
+  const answer = askWritten(reopened);
+  const result = Promise.withResolvers<AskWriteV2>();
+  answerAskStates().mockReturnValue(result.promise);
+  const { view } = renderCard(
+    <AskCard
+      ask={before}
+      getAskThread={async () =>
+        thread(reopened, [{ ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" }])
+      }
+      initialThread={thread(before)}
+    />
+  );
+  try {
+    await user.click(await view.findByRole("button", { name: "Take back answer" }));
+    await view.findByRole("button", { name: /Taking back/ });
+    const change = view.getByRole("button", { name: "Change answer" });
+    expect(change).toHaveAttribute("aria-disabled", "true");
+    await user.click(change);
+    result.resolve(answer);
+
+    expect(await view.findByRole("radio", { name: "Ship" })).not.toBeChecked();
+    expect(view.queryByRole("button", { name: "Save answer" })).not.toBeInTheDocument();
+  } finally {
+    result.resolve(answer);
+    view.unmount();
+  }
+});
+
+test("an acknowledged take-back keeps an old answered thread read from closing the form", async () => {
+  const user = userEvent.setup();
+  const before = answeredAsk();
+  const reopened = answeredAsk({ answer: null, state: "open" });
+  const reads = spyOn(api, "getAsk").mockResolvedValue(thread(before));
+  answerAskStates().mockResolvedValue(askWritten(reopened));
+  const { queryClient, view } = renderCard(<AskCard ask={before} initialThread={thread(before)} />);
+  try {
+    await user.click(await view.findByRole("button", { name: "Take back answer" }));
+    await waitFor(() => {
+      expect(reads).toHaveBeenCalled();
+      expect(queryClient.isFetching({ queryKey: ["ask-thread", before.id] })).toBe(0);
+      expect(queryClient.getQueryData<AskRead>(["ask-thread", before.id])).toEqual(thread(before));
+    });
+
+    expect(view.getByRole("radio", { name: "Ship" })).not.toBeChecked();
+    expect(view.getByRole("textbox", { name: "Ask a question back" })).toHaveValue("First note");
+  } finally {
+    view.unmount();
+    reads.mockRestore();
+  }
+});
+
 test("an open question shows an answer its answerer took back, marked taken back", async () => {
   const user = userEvent.setup();
   const ask = openAsk();
-  const withdrawn = { ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" } as AskAnswer;
+  const withdrawn: AskAnswer = { ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" };
   const { view } = renderCard(<AskCard ask={ask} initialThread={thread(ask, [withdrawn])} />);
   try {
     const history = await view.findByTestId("ask-answer-history");
@@ -233,7 +534,7 @@ test("an answered question marks an earlier answer that was taken back", async (
     user: "alice",
   };
   const ask = answeredAsk({ answer: second });
-  const withdrawn = { ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" } as AskAnswer;
+  const withdrawn: AskAnswer = { ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" };
   const { view } = renderCard(
     <AskCard ask={ask} initialThread={thread(ask, [withdrawn, second])} />
   );

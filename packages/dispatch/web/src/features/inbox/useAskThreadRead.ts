@@ -20,6 +20,17 @@ interface UseAskThreadReadOptions {
   readonly initialThreadUpdatedAt?: number;
 }
 
+export function threadWithAsk(current: AskRead, ask: Ask): AskRead {
+  return {
+    ...current,
+    ask: {
+      ...ask,
+      question_document:
+        ask.question_document === undefined ? current.ask.question_document : ask.question_document,
+    },
+  };
+}
+
 export function useAskThreadRead({
   ask,
   enabled = true,

@@ -1,0 +1,107 @@
+import { beforeAll, expect, spyOn, test } from "bun:test";
+import { waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
+import { answerAskStates } from "../../__tests__/send-answers";
+import { api } from "../../api/client";
+import type { Result } from "../../api/paths";
+import type { Ask } from "../../api/types";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { AskCard } from "./AskCard";
+import {
+  answeredAsk,
+  firstAnswer,
+  installAskCardApiMocks,
+  renderCard,
+  thread,
+} from "./ask-card-fixture";
+
+pressEachControlAtItsOwnPlace();
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+installAskCardApiMocks();
+
+function reopenedWrite(ask: Ask): Result<"/api/v2/asks/{id}/state", "put"> {
+  return {
+    ...ask,
+    document: null,
+    issue: { assignee: "alice", key: "CORE-1", title: "Release planning" },
+    kind: "question",
+    last_reply: null,
+    opened_event_id: ask.opened_event_id ?? 1,
+    priority: null,
+    ref: "dispatch://CORE-1/ask/ask-1",
+    state: "open",
+    urgency: "med",
+    waiting_on: "human",
+  };
+}
+
+test("the Change answer form offers Take back answer, which opens the ask again with the words kept", async () => {
+  const user = userEvent.setup();
+  const before = answeredAsk();
+  const reopened = answeredAsk({ answer: null, state: "open" });
+  const sent: { body: unknown; id: string }[] = [];
+  answerAskStates().mockImplementation(async (id, body) => {
+    sent.push({ body, id });
+    return reopenedWrite(reopened);
+  });
+  const reads = spyOn(api, "getAsk").mockResolvedValue(
+    thread(reopened, [{ ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" }])
+  );
+  let ended = 0;
+  const { view } = renderCard(
+    <AskCard
+      ask={before}
+      initialThread={thread(before)}
+      mode="change"
+      onChangeEnd={() => {
+        ended += 1;
+      }}
+    />
+  );
+  try {
+    await view.findByRole("button", { name: "Save answer" });
+    await user.click(view.getByRole("button", { name: "Take back answer" }));
+
+    await waitFor(() =>
+      expect(sent).toEqual([
+        { body: { expected_answer_at: firstAnswer.at, state: "open" }, id: "ask-1" },
+      ])
+    );
+    await waitFor(() => expect(ended).toBe(1));
+  } finally {
+    view.unmount();
+    reads.mockRestore();
+  }
+});
+
+test("the Change answer form draws no Clear selection: Take back answer is how an answer goes", async () => {
+  const before = answeredAsk();
+  const { view } = renderCard(
+    <AskCard ask={before} initialThread={thread(before)} mode="change" />
+  );
+  try {
+    await view.findByRole("button", { name: "Save answer" });
+    expect(view.queryByRole("button", { name: "Clear selection" })).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("someone else's answer opened for change offers no Take back answer", async () => {
+  const theirs = answeredAsk({ answer: { ...firstAnswer, user: "bob" } });
+  const { view } = renderCard(
+    <AskCard ask={theirs} initialThread={thread(theirs)} mode="change" />
+  );
+  try {
+    await waitFor(() => expect(view.container.textContent).not.toBe(""));
+    expect(view.queryByRole("button", { name: "Take back answer" })).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});

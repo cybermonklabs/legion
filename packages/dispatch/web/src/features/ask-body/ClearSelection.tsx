@@ -4,11 +4,11 @@ import { type MouseEvent, type ReactNode, useState } from "react";
 import { ASK_FORM_WORDS } from "./ask-body-words";
 import type { AskPalette, TextMarks } from "./ask-text";
 
-function focusFirstOption(button: HTMLElement): void {
-  button
-    .closest("fieldset")
-    ?.querySelector<HTMLInputElement>("input:not([disabled])")
-    ?.focus({ preventScroll: true });
+export function focusFirstOption(scope: ParentNode | null): boolean {
+  const first = scope?.querySelector<HTMLInputElement>("fieldset input:not([disabled])") ?? null;
+  if (first === null) return false;
+  first.focus({ preventScroll: true });
+  return true;
 }
 
 export function ClearSelection({
@@ -25,9 +25,9 @@ export function ClearSelection({
   readonly picked: boolean;
 }): ReactNode {
   const [cleared, setCleared] = useState(false);
+  if (picked && cleared) setCleared(false);
   const clear = (event: MouseEvent<HTMLButtonElement>) => {
-    if (held) return;
-    focusFirstOption(event.currentTarget);
+    focusFirstOption(event.currentTarget.closest("fieldset"));
     onClear();
     setCleared(true);
   };
@@ -36,12 +36,7 @@ export function ClearSelection({
       {picked ? (
         <div data-ask-clear-selection="">
           <PaletteScope name={palette === "page" ? "page" : null}>
-            <Button
-              aria-disabled={held || undefined}
-              onClick={clear}
-              variant="link"
-              {...marks?.pageChrome}
-            >
+            <Button onClick={clear} pending={held} variant="link" {...marks?.pageChrome}>
               {ASK_FORM_WORDS.clear_selection}
             </Button>
           </PaletteScope>

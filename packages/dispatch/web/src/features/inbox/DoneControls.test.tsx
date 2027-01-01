@@ -697,9 +697,9 @@ test.each<[string, Partial<MyAnswerRow>, string | undefined, boolean]>([
     false,
   ],
   [
-    "an answer taken back, then answered again",
+    "an answer taken back, then answered by someone else",
     { current: false, withdrawn_at: "2026-10-08T01:30:00Z" },
-    "Taken back: answer it again from the Inbox",
+    "Changed since",
     false,
   ],
 ])("%s: Change answer or its reason, and Agree", (_case, overrides, reason, agrees) => {

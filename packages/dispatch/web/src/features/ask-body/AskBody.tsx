@@ -108,10 +108,11 @@ import {
   ASK_FORM_WORDS,
   ASK_LINE_WORDS,
   ASK_MENU_WORDS,
+  ASK_RECORD_WORDS,
 } from "./ask-body-words";
 import type { AskPalette, AskTextRenderer, TextMarks } from "./ask-text";
 import { BlockQuestionSlot, useBlockQuestionPlacement } from "./block-question";
-import { ClearSelection } from "./ClearSelection";
+import { ClearSelection, focusFirstOption } from "./ClearSelection";
 import { EarlierApproval } from "./EarlierApproval";
 import { HeldFoot, ReplySent, useReplySent } from "./held-foot";
 import { useQuestionHeading } from "./question-heading";
@@ -371,6 +372,7 @@ export function AskBody({
     startChanging,
     submit,
     takeBack,
+    takeBackFailure,
     takeChangeFocus,
     takeChoiceFocus,
     takeFormRefusalFocus,
@@ -454,9 +456,7 @@ export function AskBody({
   }, [changing, formRef, takeChangeFocus]);
   useLayoutEffect(() => {
     if (form.completed !== null || root === null || !takeTakenBackFocus()) return;
-    const first = root?.querySelector<HTMLInputElement>("fieldset input:not([disabled])");
-    if (first == null) focusAnswerField(answerFieldRef.current?.textarea());
-    else first.focus({ preventScroll: true });
+    if (!focusFirstOption(root)) focusAnswerField(answerFieldRef.current?.textarea());
   });
   const tooltips = useTooltips();
   const focusedChoice = useRef<HTMLButtonElement | null>(null);
@@ -705,6 +705,24 @@ export function AskBody({
         >
           {ASK_FORM_WORDS.cancel}
         </button>
+        {takeBack === undefined ? null : (
+          <button
+            aria-disabled={refusing || takeBack.pending || undefined}
+            className={
+              tooltips
+                ? secondaryButton
+                : `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${ON_PAGE.action}`
+            }
+            data-ask-take-back=""
+            onClick={(event) => {
+              if (!refusing) takeBack.press(event);
+            }}
+            type="button"
+            {...marks?.pageChrome}
+          >
+            {takeBack.pending ? ASK_RECORD_WORDS.taking_back : ASK_RECORD_WORDS.take_back}
+          </button>
+        )}
       </div>
     ) : framed ? (
       <div
@@ -949,6 +967,7 @@ export function AskBody({
       rewrite={isApproval || completed !== null ? undefined : rewriting.badge}
     />
   ) : null;
+  const takeBackNotice = takeBackFailure === null ? null : <QueryError message={takeBackFailure} />;
   if (completed !== null) {
     return (
       <>
@@ -970,19 +989,12 @@ export function AskBody({
             palette={palette}
             quoteRef={quote?.record}
             renderText={renderText}
-            takeBack={
-              takeBack === undefined
-                ? undefined
-                : {
-                    failure: takeBack.failure?.message ?? null,
-                    pending: takeBack.pending,
-                    press: takeBack.press,
-                  }
-            }
+            takeBack={takeBack}
           >
             {documentPanel === undefined ? null : <div className="mt-4">{documentPanel}</div>}
           </AskCompletionCard>
         )}
+        {takeBackNotice}
         {unsentAnswer === "" ? null : (
           <UnsentBox
             className="mt-3"
@@ -1068,7 +1080,7 @@ export function AskBody({
             source={source}
           />
         )}
-        {displayedAsk.multiple ? null : (
+        {displayedAsk.multiple || changing ? null : (
           <ClearSelection
             held={refusing}
             marks={marks}
@@ -1312,12 +1324,15 @@ export function AskBody({
           {options}
         </div>
       )}
-      <AskAnswerHistory
-        answers={answers}
-        ask={displayedAsk}
-        palette={palette}
-        renderText={renderText}
-      />
+      {changing ? null : (
+        <AskAnswerHistory
+          answers={answers}
+          ask={displayedAsk}
+          palette={palette}
+          renderText={renderText}
+        />
+      )}
+      {takeBackNotice}
       {documentPanel === undefined ? null : (
         <div className="mt-4" data-ask-documents={framed ? "" : undefined}>
           {documentPanel}

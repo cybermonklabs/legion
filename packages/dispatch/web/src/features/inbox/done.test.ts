@@ -292,6 +292,21 @@ test.each([
     { ask_state: "resolved", current: false },
     "Closed, so it can't be changed",
   ],
+  [
+    "an answer taken back from a question now open",
+    { ask_state: "open", current: false, withdrawn_at: "2026-10-08T01:30:00Z" },
+    "Taken back: answer it again from the Inbox",
+  ],
+  [
+    "an answer taken back from a question someone else answered since",
+    { current: false, withdrawn_at: "2026-10-08T01:30:00Z" },
+    "Changed since",
+  ],
+  [
+    "an answer taken back from a question closed since",
+    { ask_state: "resolved", current: false, withdrawn_at: "2026-10-08T01:30:00Z" },
+    "Closed, so it can't be changed",
+  ],
 ] as const)("the reason %s offers no Change answer", (_case, overrides, reason) => {
   expect(unchangeableReason(answerEntry(overrides))).toBe(reason);
 });

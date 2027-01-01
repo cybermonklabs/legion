@@ -109,10 +109,9 @@ function takeBackReason(error: Error): string | undefined {
     case "NOT_ANSWERER":
       return "Only the person who answered can take back this answer.";
     case "ASK_RESOLVED":
-    case "ISSUE_CLOSED":
       return "This ask was closed, so its answer stands.";
-    case "ASK_NOT_ANSWERED":
-      return "This ask has no answer to take back.";
+    case "ISSUE_CLOSED":
+      return "This ask's issue is closed, so its answer stands.";
     default:
       return cardReason(error);
   }

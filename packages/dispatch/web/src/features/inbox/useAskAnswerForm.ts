@@ -41,6 +41,7 @@ import { ownWords } from "../../lib/own-words";
 import { appendToDraft, appendUploadText } from "../../lib/textarea-edit";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { type DraftUpload, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
+import type { AnswerTakeBackControl } from "../ask-body/AskCompletionCard";
 import { mayChangeAnswer } from "../ask-body/answer-change";
 import { ASK_APPROVAL_WORDS, ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import type { AskAnswered } from "../ask-body/ask-writes";
@@ -127,8 +128,8 @@ import {
   useAskSubmitGuard,
   useRefusedVersion,
 } from "./second-press";
-import { answerTakenBack, type TakeBack, useTakeBackAnswer } from "./take-back-answer";
-import { useAskThreadRead } from "./useAskThreadRead";
+import { answerTakenBack, useTakeBackAnswer } from "./take-back-answer";
+import { threadWithAsk, useAskThreadRead } from "./useAskThreadRead";
 import { editedAfter, heldForVersion, type VersionsRead } from "./version-hold";
 
 interface UseAskAnswerFormOptions {
@@ -232,7 +233,8 @@ export interface AskAnswerForm {
   readonly startChanging: () => void;
   readonly submit: (event: FormEvent<HTMLFormElement>, press?: Event) => void;
   readonly submitGuard: AskSubmitGuard;
-  readonly takeBack: TakeBack | undefined;
+  readonly takeBack: AnswerTakeBackControl | undefined;
+  readonly takeBackFailure: string | null;
   readonly takeChangeFocus: () => boolean;
   readonly takeChoiceFocus: () => boolean;
   readonly takeFormRefusalFocus: (root: Element | null, restoreDisabled: boolean) => boolean;
@@ -376,15 +378,19 @@ export function useAskAnswerForm({
     initialThreadUpdatedAt,
   });
   const threadAsk = threadQuery.data?.ask;
-  const [takenBackAt, setTakenBackAt] = useState<string | undefined>(undefined);
-  const propTakenBack = answerTakenBack(ask.answer, threadQuery.data?.answers, takenBackAt);
-  const displayedAsk =
+  const [takeBackAck, setTakeBackAck] = useState<{ id: string; at: string }>();
+  const takenBackAt = takeBackAck?.id === ask.id ? takeBackAck.at : undefined;
+  const answers = threadQuery.data?.answers ?? [];
+  const propTakenBack = answerTakenBack(ask.answer, answers, takenBackAt);
+  const drawnAsk =
     threadAsk !== undefined &&
     (threadAsk.state !== "open" || editedAfter(threadAsk.edited_at, ask.edited_at) || propTakenBack)
       ? threadAsk
-      : propTakenBack
-        ? { ...ask, answer: null, state: "open" }
-        : ask;
+      : ask;
+  const displayedAsk: AskWithTrees =
+    drawnAsk.state === "answered" && answerTakenBack(drawnAsk.answer, answers, takenBackAt)
+      ? { ...drawnAsk, answer: null, state: "open" }
+      : drawnAsk;
   const refusedVersion = useRefusedVersion(ask.id);
   const versionHold =
     refusedVersion !== undefined && refusedVersion === displayedAsk.edited_at
@@ -398,7 +404,6 @@ export function useAskAnswerForm({
     drawnVersions(displayedAsk.approval)
   );
   const edits = threadQuery.data?.edits ?? [];
-  const answers = threadQuery.data?.answers ?? [];
   const drawnFor = (press: AskPress) => press.ask.id === ask.id;
   const setAnswerTextOf = (askId: string, next: SetStateAction<string>) => {
     if (askId === ask.id) setAnswerText(next);
@@ -541,15 +546,8 @@ export function useAskAnswerForm({
             current === undefined
               ? undefined
               : {
-                  ...current,
+                  ...threadWithAsk(current, updatedAsk),
                   answers: [...(current.answers ?? []), changedAnswer],
-                  ask: {
-                    ...updatedAsk,
-                    question_document:
-                      updatedAsk.question_document === undefined
-                        ? current.ask.question_document
-                        : updatedAsk.question_document,
-                  },
                 }
           );
         }
@@ -680,7 +678,20 @@ export function useAskAnswerForm({
     if (!clearReplyDraft(ask.id, strandedReply)) return;
     setAnswerDraft(ask.id, (current) => withStrandedReply(current, strandedReply));
   }, [ask.id, strandedReply, strandedReplyKept]);
-  const recordedAsk = justAnswered ?? (displayedAsk.state === "open" ? null : displayedAsk);
+  const localAnswerWithdrawn = answerTakenBack(justAnswered?.answer ?? null, answers, takenBackAt);
+  const localAnswerReplaced =
+    justAnswered !== null &&
+    editedAfter(displayedAsk.answer?.at ?? null, justAnswered.answer?.at ?? null);
+  useLayoutEffect(() => {
+    if (!localAnswerWithdrawn && !localAnswerReplaced) return;
+    setJustAnswered(null);
+    if (localAnswerWithdrawn) {
+      setLandedOn(undefined);
+      setAnswerPick(ask.id, NO_PICK);
+    }
+  }, [ask.id, localAnswerReplaced, localAnswerWithdrawn]);
+  const visibleLocalAnswer = localAnswerWithdrawn || localAnswerReplaced ? null : justAnswered;
+  const recordedAsk = visibleLocalAnswer ?? (displayedAsk.state === "open" ? null : displayedAsk);
   const canChangeAnswer = recordedAsk !== null && mayChangeAnswer(recordedAsk, viewer);
   const takenBackFocus = useRef(false);
   const takeTakenBackFocus = useCallback(() => {
@@ -688,30 +699,42 @@ export function useAskAnswerForm({
     takenBackFocus.current = false;
     return owed;
   }, []);
-  const takeBack = useTakeBackAnswer({
+  const { control: takeBack, failure: takeBackFailure } = useTakeBackAnswer({
     answer: canChangeAnswer ? (recordedAsk?.answer ?? null) : null,
-    ask: displayedAsk,
-    onRefused: () => {
-      void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
-    },
-    onTakenBack: (taken) => {
-      setTakenBackAt(taken.at);
+    answers,
+    ask: recordedAsk ?? displayedAsk,
+    onTakenBack: ({ answer: taken, ask: from }, focus) => {
+      setAnswerPick(from.id, NO_PICK);
+      const text = taken.text ?? "";
+      if (text.trim() !== "") {
+        setAnswerDraft(from.id, (note) =>
+          note.trim() === text.trim() ? note : withStrandedReply(note, text)
+        );
+      }
+      if (from.id !== ask.id) return;
+      if (replacing.current?.at === taken.at) {
+        replacing.current = undefined;
+        changeFocus.current = undefined;
+        endChange(null);
+        setChanging(false);
+      }
+      takenBackFocus.current = focus;
+      setTakeBackAck({ at: taken.at, id: from.id });
       justAnsweredByReader.current = false;
       setJustAnswered(null);
       setLandedOn(undefined);
       mutation.reset();
-      setDraftPick(NO_PICK);
-      const text = taken.text ?? "";
-      if (text.trim() !== "") {
-        draftWords.set((note) =>
-          note.trim() === text.trim() ? note : withStrandedReply(note, text)
-        );
-      }
-      takenBackFocus.current = true;
     },
   });
   const startChanging = (takeFocus?: () => boolean) => {
-    if (!canChangeAnswer || recordedAsk?.answer === null || recordedAsk === null) return;
+    if (
+      !canChangeAnswer ||
+      recordedAsk?.answer === null ||
+      recordedAsk === null ||
+      takeBack?.pending === true
+    ) {
+      return;
+    }
     changeFocus.current = takeFocus;
     const current = recordedAsk.answer;
     const realSelected = (current.selected ?? []).filter((label) =>
@@ -883,10 +906,10 @@ export function useAskAnswerForm({
   const toggleOther = () => {
     setQuestionChoice(false);
     if (displayedAsk.multiple) {
-      const other = !otherSelected;
-      if (!other) resetTextareaHistory(answerFieldRef.current?.textarea() ?? null, "");
-      setOtherSelected(other);
-      if (!other) setAnswerText("");
+      if (otherSelected && words.read() === "") {
+        resetTextareaHistory(answerFieldRef.current?.textarea() ?? null, "");
+      }
+      setOtherSelected(!otherSelected);
       return;
     }
     setSelected([]);
@@ -1093,6 +1116,7 @@ export function useAskAnswerForm({
     submitGuard,
     submit,
     takeBack,
+    takeBackFailure,
     takeChangeFocus,
     takeChoiceFocus: choiceFocus.take,
     takeFormRefusalFocus: takeRefusalFocus,
