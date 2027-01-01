@@ -95,13 +95,14 @@ func agentStatesQuery(viewer, listed string) string {
 	),
 	pinned as materialized (select session_id from user_agent_pin where login = $1 and ` + agentAsked + `),
 	-- The replies of an agent without a mark are read from the person's own first posts, and those of an agent with one from
-	-- the mark on: without a start, the read is of every post that anybody exchanged with the agent.
+	-- the mark on: without a start, the read is of every post that anybody exchanged with the agent. An "in" or "not in" a list
+	-- that Postgres expects to be too long to hash goes through the whole list for each agent, hence "except" and in_cut.
 	unread_without_mark as materialized (` + unreadReplies(`
 			select reply.direct_session_id as session_id, reply.reply_to as root_id, reply.id, reply.author from comments reply
 			where reply.author->>'kind' = 'session' and reply.reply_to = any(array(
 				select root.id from comments root
 				where `+agentRoot+` and root.direct_session_id = any(array(
-					select session_id from written_to where session_id not in (select session_id from marked)))))`) + `
+					select session_id from written_to except select session_id from marked))))`) + `
 	),
 	first_post_without_mark as materialized (` + access.FirstPostsSQL(`select root_id from unread_without_mark`) + `),` + asked + `
 	counted_without_mark as materialized (
@@ -116,11 +117,11 @@ func agentStatesQuery(viewer, listed string) string {
 		select session_id, max(cleared_before) as cleared_before, max(read_through) as read_through, max(pinned_at) as pinned_at,
 		       greatest(max(cleared_before), max(read_through)) as at, session_id in (select session_id from written_to) as written_to
 		from (
-			select session_id, null::timestamptz as cleared_before, null::timestamptz as read_through, null::timestamptz as pinned_at from cut
-			union all ` + marksOfPage(`session_id, cleared_before, null, null from user_agent_state where login = $2`) + `
-			union all ` + marksOfPage(`session_id, null, read_through, null from user_agent_read where login = $1`) + `
-			union all ` + marksOfPage(`session_id, null, null, pinned_at from user_agent_pin where login = $1`) + `
-		) mark group by session_id having session_id in (select session_id from cut)
+			select session_id, null::timestamptz as cleared_before, null::timestamptz as read_through, null::timestamptz as pinned_at, true as in_cut from cut
+			union all ` + marksOfPage(`session_id, cleared_before, null, null, false from user_agent_state where login = $2`) + `
+			union all ` + marksOfPage(`session_id, null, read_through, null, false from user_agent_read where login = $1`) + `
+			union all ` + marksOfPage(`session_id, null, null, pinned_at, false from user_agent_pin where login = $1`) + `
+		) mark group by session_id having bool_or(in_cut)
 	),
 	unread_after_mark as materialized (` + unreadReplies(`
 			select page.session_id, reply.root_id, reply.id, reply.author from page cross join lateral (
