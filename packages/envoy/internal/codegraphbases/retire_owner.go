@@ -35,6 +35,7 @@ type retirementBackoff struct {
 	at      time.Time
 	wait    time.Duration
 	content [sha256.Size]byte
+	refused bool
 }
 
 var errRetirementDeferred = errors.New("retirement verification deferred")
@@ -275,7 +276,7 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 			return true
 		}
 	}
-	var sweepStart time.Time
+	var sweepStart, slotsBusyAt time.Time
 	for ctx.Err() == nil {
 		if err := checkOpenIndexEntry(unix.AT_FDCWD, queue, dir, unix.S_IFDIR); err != nil {
 			return err
@@ -341,6 +342,22 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 				delayed = false
 			}
 			mu.Unlock()
+			if delayed && delay.refused {
+				if !slotsBusyAt.IsZero() && poll.Now().Sub(slotsBusyAt) >= retirementPoll {
+					slotsBusyAt = time.Time{}
+				}
+				if slotsBusyAt.IsZero() {
+					if slot, err := tryRetirementWorker(dir, retirementCheckoutWorkers); err == nil {
+						unix.Close(slot)
+					} else if errors.Is(err, errLegacyBusy) {
+						slotsBusyAt = poll.Now()
+					}
+				}
+				if !slotsBusyAt.IsZero() {
+					probedInSweep[entry.name] = true
+					continue
+				}
+			}
 			if delayed && poll.Now().Before(delay.at) {
 				probedInSweep[entry.name] = true
 				continue
@@ -422,9 +439,12 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 						hold.watch(watch)
 						holds[entry.name] = hold
 					}
-					if skipped || refused || err != nil {
+					switch {
+					case refused && !skipped && err == nil:
+						backoff[entry.name] = retirementBackoff{content: record.content(), refused: true}
+					case skipped || refused || err != nil:
 						delete(backoff, entry.name)
-					} else {
+					default:
 						wait := retirementRetryBackoff
 						if previous := backoff[entry.name]; previous.wait != 0 {
 							wait = min(2*previous.wait, retirementRetryBackoffLimit)
