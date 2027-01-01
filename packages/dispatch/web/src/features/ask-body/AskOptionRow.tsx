@@ -14,7 +14,15 @@ import {
   textOptionDescription,
   textPrimaryOnSurface,
 } from "../../theme/classes";
-import { borderDefault, linkText, pageInkText, pageMutedText } from "../../theme/shell-classes";
+import {
+  borderDefault,
+  linkText,
+  pageInkText,
+  pageMutedText,
+  pageQuietText,
+  textMutedOnSurface,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
 import type { AskOptionDigit } from "../inbox/option-digits";
 import type { TextSource } from "../refs/text-references";
 import { ASK_RECORD_WORDS } from "./ask-body-words";
@@ -24,19 +32,24 @@ const ROW_SHAPE = "flex min-h-11 items-start gap-3 rounded-lg border px-3 py-3 t
 
 const BARE_ROW_SHAPE = "flex min-h-11 items-start gap-3 rounded-lg py-3 text-sm leading-5";
 
-const BARE_RECORD_SHAPE = "flex min-h-7 items-start gap-2 text-sm";
-
 const BARE_TONES = {
   main: {
     choice: `cursor-pointer ${surfaceMutedHoverBg}`,
     chosen: `cursor-pointer ${selectedCardBg}`,
-    tick: textPrimaryOnSurface,
   },
   page: {
     choice: `cursor-pointer ${pageRowHoverBg}`,
     chosen: `cursor-pointer ${pageMarkBg}`,
-    tick: pageInkText,
   },
+} as const;
+
+const SETTLED_TONES = {
+  main: {
+    chosen: textPrimaryOnSurface,
+    description: textMutedOnSurface,
+    label: textSecondaryOnSurface,
+  },
+  page: { chosen: pageInkText, description: pageQuietText, label: pageMutedText },
 } as const;
 
 const TONES = {
@@ -257,20 +270,48 @@ export function AskRecordRow({
     );
   }
   if (bare) {
+    const settled = SETTLED_TONES[palette];
+    const described = option.description !== undefined && option.description !== "";
     return (
-      <li className={BARE_RECORD_SHAPE} data-selected={selected}>
+      <li
+        className="col-span-full grid grid-cols-subgrid items-start text-sm"
+        data-selected={selected}
+      >
         {selected ? (
           <span
             aria-label={ASK_RECORD_WORDS.option_selected}
-            className={`flex h-5 w-5 shrink-0 items-center justify-center ${BARE_TONES[palette].tick}`}
+            className={`col-start-1 row-start-1 flex h-5 items-center ${settled.chosen}`}
             role="img"
           >
             <Icon name="check" />
           </span>
-        ) : (
-          <span aria-hidden className="w-5 shrink-0" />
-        )}
-        <OptionText option={option} palette={palette} renderText={renderText} source={source} />
+        ) : null}
+        <span
+          className={`col-start-2 row-start-1 min-w-0 font-medium wrap-break-word ${selected ? settled.chosen : settled.label} ${described ? "" : "-col-end-1"}`}
+          data-ask-option-label=""
+        >
+          {renderText({
+            markdown: option.label,
+            source,
+            surface: "ask-option-text",
+            tree: option.label_tree,
+            variant: "inline",
+          })}
+        </span>
+        {described ? (
+          <span
+            className={`col-start-2 row-start-2 min-w-0 wrap-break-word ${settled.description} @min-[36rem]/ask-options:col-start-3 @min-[36rem]/ask-options:row-start-1`}
+            data-ask-option-description=""
+          >
+            {renderText({
+              markdown: option.description ?? "",
+              source,
+              surface: "ask-option-text",
+              tree: option.description_tree,
+              variant: "inline",
+            })}
+          </span>
+        ) : null}
       </li>
     );
   }
