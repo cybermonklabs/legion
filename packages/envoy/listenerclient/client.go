@@ -79,17 +79,7 @@ func (e *UnreadError) Unwrap() error { return e.Err }
 // the answer into answer, unless that is nil. It returns the answer's status, with a *Refusal or an
 // *UnreadError too, and 0 when no answer came.
 func (c *Client) Call(ctx context.Context, method, path string, body, answer any) (int, error) {
-	return c.call(ctx, method, path, body, func(read []byte) error {
-		if answer == nil {
-			return nil
-		}
-		return decodeFirst(read, answer)
-	})
-}
-
-func (c *Client) call(ctx context.Context, method, path string, body any, decode func([]byte) error) (int, error) {
-	bare, _, _ := strings.Cut(path, "?")
-	route := method + " " + bare
+	route := routeOf(method, path)
 	var sent io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -117,13 +107,18 @@ func (c *Client) call(ctx context.Context, method, path string, body any, decode
 	if response.StatusCode/100 != 2 {
 		return response.StatusCode, &Refusal{Route: route, Status: response.StatusCode, Header: response.Header, Body: read}
 	}
-	if err == nil {
-		err = decode(read)
+	if err == nil && answer != nil {
+		err = json.NewDecoder(bytes.NewReader(read)).Decode(answer)
 	}
 	if err != nil {
 		return response.StatusCode, &UnreadError{Route: route, Err: err}
 	}
 	return response.StatusCode, nil
+}
+
+func routeOf(method, path string) string {
+	bare, _, _ := strings.Cut(path, "?")
+	return method + " " + bare
 }
 
 func (c *Client) read(body io.Reader) ([]byte, error) {
@@ -137,20 +132,13 @@ func (c *Client) read(body io.Reader) ([]byte, error) {
 	return read, err
 }
 
-func decodeFirst(read []byte, answer any) error {
-	return json.NewDecoder(bytes.NewReader(read)).Decode(answer)
-}
-
 func list[Row any](ctx context.Context, c *Client, path string) ([]Row, error) {
 	var rows []Row
-	_, err := c.call(ctx, http.MethodGet, path, nil, func(read []byte) error {
-		if !bytes.HasPrefix(bytes.TrimSpace(read), []byte("[")) {
-			return errors.New("it is not a JSON array")
-		}
-		return decodeFirst(read, &rows)
-	})
-	if err != nil {
+	if _, err := c.Call(ctx, http.MethodGet, path, nil, &rows); err != nil {
 		return nil, err
+	}
+	if rows == nil {
+		return nil, &UnreadError{Route: routeOf(http.MethodGet, path), Err: errors.New("it is null and not a list")}
 	}
 	return rows, nil
 }

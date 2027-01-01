@@ -22,7 +22,7 @@ const v1RoutesDir = "../../testdata/v1-routes"
 // pattern, so that two pull requests that delete different routes change different files.
 func TestTheServedV1RoutesAreTheListedOnes(t *testing.T) {
 	t.Parallel()
-	listed, served := listedV1Routes(t), servedV1Routes(t)
+	listed, served := listedRoutes(t, v1RoutesDir), servedRoutes(t, "/api/v1")
 	for _, name := range served {
 		switch file := url.PathEscape(name); {
 		case slices.Contains(routes.AwaitedAPIV1Routes, name):
@@ -38,11 +38,11 @@ func TestTheServedV1RoutesAreTheListedOnes(t *testing.T) {
 	}
 }
 
-func servedV1Routes(t *testing.T) []string {
+func servedRoutes(t *testing.T, root string) []string {
 	t.Helper()
 	served := []string{}
 	serve := func(method, pattern string) {
-		if pattern == "/api/v1" || strings.HasPrefix(pattern, "/api/v1/") {
+		if pattern == root || strings.HasPrefix(pattern, root+"/") {
 			served = append(served, strings.TrimSpace(method+" "+pattern))
 		}
 	}
@@ -55,9 +55,9 @@ func servedV1Routes(t *testing.T) []string {
 	return served
 }
 
-func listedV1Routes(t *testing.T) []string {
+func listedRoutes(t *testing.T, dir string) []string {
 	t.Helper()
-	files, err := os.ReadDir(v1RoutesDir)
+	files, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func listedV1Routes(t *testing.T) []string {
 	for index, file := range files {
 		name, err := url.PathUnescape(file.Name())
 		if err != nil || url.PathEscape(name) != file.Name() {
-			t.Errorf("testdata/v1-routes/%s is not the escaped name of a route, such as %s", file.Name(), url.PathEscape(http.MethodGet+" /api/v1/issues"))
+			t.Errorf("%s/%s is not the escaped name of a route, such as %s", dir, file.Name(), url.PathEscape(http.MethodGet+" /api/v1/issues"))
 		}
 		listed[index] = name
 	}

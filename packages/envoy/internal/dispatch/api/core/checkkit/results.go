@@ -33,6 +33,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/texttrees"
 )
@@ -194,6 +195,7 @@ func (s *Server) DiscoverIssueChecks(
 		if gate != nil {
 			reader.gateHeads = gate.Heads
 		}
+		ctx = store.WithBackgroundPass(ctx)
 		reader.Learn(ctx, checks)
 		if finishLearning != nil {
 			finishLearning()

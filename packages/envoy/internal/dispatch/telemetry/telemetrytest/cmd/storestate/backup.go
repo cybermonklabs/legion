@@ -5,9 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
-	"net/http/httptest"
-	"net/http/httputil"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -45,45 +42,12 @@ func (ids *fixtureIDs) pin(statement string) string {
 	return fmt.Sprintf("%s UUID '%s%012x'%s", head, fixtureIDPrefix, ids.next.Add(1), tail)
 }
 
-type fixtureTransport struct {
-	*http.Transport
-	ids fixtureIDs
-}
-
-func (t *fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.Method != http.MethodPost {
-		return t.Transport.RoundTrip(r)
-	}
-	data, err := io.ReadAll(r.Body)
-	if err != nil {
-		return nil, err
-	}
-	if err := r.Body.Close(); err != nil {
-		return nil, err
-	}
-	statement := t.ids.pin(string(data))
-	r = r.Clone(r.Context())
-	r.Body = io.NopCloser(strings.NewReader(statement))
-	r.ContentLength = int64(len(statement))
-	params := r.URL.Query()
-	params.Set("database_replicated_allow_explicit_uuid", "3")
-	r.URL.RawQuery = params.Encode()
-	return t.Transport.RoundTrip(r)
-}
-
 func fixtureEndpoint(endpoint string) (string, func(), error) {
-	target, err := url.Parse(endpoint)
-	if err != nil {
-		return "", nil, err
-	}
-	router := httputil.NewSingleHostReverseProxy(target)
-	transport := &fixtureTransport{Transport: http.DefaultTransport.(*http.Transport).Clone()}
-	router.Transport = transport
-	proxy := httptest.NewServer(router)
-	return proxy.URL, func() {
-		proxy.Close()
-		transport.CloseIdleConnections()
-	}, nil
+	var ids fixtureIDs
+	return telemetrytest.ProxyStatements(endpoint, func(_ context.Context, statement string, params url.Values) (string, telemetrytest.Settle) {
+		params.Set("database_replicated_allow_explicit_uuid", "3")
+		return ids.pin(statement), nil
+	})
 }
 
 func normalizeBackup(data []byte) ([]byte, error) {

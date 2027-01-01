@@ -14,7 +14,6 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
@@ -63,10 +62,10 @@ func publishedSender(t *testing.T, state *listenerDeps, source, target string) *
 	return published.Sender
 }
 
-func sessionRows(t *testing.T, registry *store.Registry, state *listenerDeps) map[string]listenerwire.SessionInfo {
+func sessionRows(t *testing.T, state *listenerDeps) map[string]listenerwire.SessionInfo {
 	t.Helper()
 	recorder := httptest.NewRecorder()
-	sessionsHandler(clock.Real(), registry, state.sessions, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+	sessionsHandler(state).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("GET /v1/sessions: status %d, body %s; want 200", recorder.Code, recorder.Body.String())
 	}
@@ -132,7 +131,7 @@ func TestARoleIsHeldByTheSessionItsClaimNamesWhateverTheRecordsTopics(t *testing
 	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, privateProjects: listedCopy()})
 	want := map[string][]string{stale: {}, holder: {"reviewer"}, bare: {"planner"}}
 
-	rows := sessionRows(t, registry, state)
+	rows := sessionRows(t, state)
 	if topics := rows[stale].Topics; !slices.Contains(topics, contracts.RoleTopicPrefix+"reviewer") {
 		t.Fatalf("%s's row has topics %v; the test needs its stale role topic there", stale, topics)
 	}
@@ -185,7 +184,7 @@ func TestAClaimsViewThatCannotAnswerIsTheBusNotAnsweringOnTheSessionRoutes(t *te
 		path    string
 		handler http.Handler
 	}{
-		{"/v1/sessions", sessionsHandler(clock.Real(), registry, sessions, nil, nil)},
+		{"/v1/sessions", sessionsHandler(state)},
 		{"/v1/registry/" + sender, sessionEntryHandler(state)},
 	} {
 		recorder := httptest.NewRecorder()
@@ -299,7 +298,7 @@ func TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes(t
 		path    string
 		handler http.Handler
 	}{
-		{"/v1/sessions", sessionsHandler(clock.Real(), registry, sessions, nil, nil)},
+		{"/v1/sessions", sessionsHandler(state)},
 		{"/v1/registry/" + holder, sessionEntryHandler(state)},
 	} {
 		recorder := httptest.NewRecorder()

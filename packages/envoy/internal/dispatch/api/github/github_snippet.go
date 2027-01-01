@@ -17,11 +17,10 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apirefusal"
+	dispatchgithub "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/github"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubauthority"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/issues"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/reponame"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 type gitHubSnippetQuery struct {
@@ -117,15 +116,14 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	reader, as, err := s.snippetReader(r, caller, human)
 	if err != nil {
 		warn("dispatch: the linked reader of a GitHub snippet could not be read, so it reads public source only", err)
-		reader, as = githubauthority.Reader{}, githubapp.Credential{}
+		reader, as = dispatchgithub.Reader{}, githubapp.Credential{}
 	}
-	backing := store.GitHubSnippets{Pool: pool}
-	authority, err := snippetAuthority(r.Context(), backing, repository, reader)
+	authority, err := snippetAuthority(r.Context(), pool, repository, reader)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if verdict, _ := githubauthority.Judge(authority.State); verdict == githubauthority.Deny {
+	if verdict, _ := dispatchgithub.Judge(authority.State); verdict == dispatchgithub.Deny {
 		core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 		return
 	}
@@ -140,7 +138,7 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 		core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 		return
 	}
-	var grant githubauthority.Grant
+	var grant dispatchgithub.Grant
 	for checks := 0; ; checks++ {
 		reader, err = s.currentSnippetReader(r.Context(), reader)
 		if err != nil {
@@ -148,17 +146,17 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 			core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return
 		}
-		authority, err = snippetAuthority(r.Context(), backing, repository, reader)
+		authority, err = snippetAuthority(r.Context(), pool, repository, reader)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		verdict, evidence := githubauthority.Judge(authority.State)
-		if verdict == githubauthority.Serve {
+		verdict, evidence := dispatchgithub.Judge(authority.State)
+		if verdict == dispatchgithub.Serve {
 			grant = evidence
 			break
 		}
-		if verdict == githubauthority.Deny || checks >= 2 {
+		if verdict == dispatchgithub.Deny || checks >= 2 {
 			core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return
 		}

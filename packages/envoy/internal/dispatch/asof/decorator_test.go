@@ -554,6 +554,9 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 		if _, err := traced.ImportSnapshotWithin(cancelled, time.Second, "00000003-00000001-1", "set local statement_timeout = 5000"); !refusedAtCut(err, "ImportSnapshot") {
 			t.Errorf("a snapshot at the cut that imports another's view with settings: %v, want it refused", err)
 		}
+		if _, err := traced.ImportSnapshotAtOnce(cancelled, ctx, "00000003-00000001-1"); !refusedAtCut(err, "ImportSnapshot") {
+			t.Errorf("a snapshot at the cut that imports another's view on a free connection: %v, want it refused", err)
+		}
 		snapshot, err := traced.ReadSnapshot(atCut, &pgx.Batch{})
 		if !refusedAtCut(err, "ReadSnapshot") {
 			t.Errorf("a snapshot at the cut: %v, want it refused", err)
@@ -636,6 +639,10 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			{"ImportSnapshot", func() error { _, err := traced.ImportSnapshot(held, "00000003-00000001-1"); return err }},
 			{"ImportSnapshotWithin", func() error {
 				_, err := traced.ImportSnapshotWithin(held, time.Second, "00000003-00000001-1", "")
+				return err
+			}},
+			{"ImportSnapshotAtOnce", func() error {
+				_, err := traced.ImportSnapshotAtOnce(held, ctx, "00000003-00000001-1")
 				return err
 			}},
 			{"CopyFrom", func() error {

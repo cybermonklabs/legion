@@ -59,6 +59,9 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if core.ViewerHidesRows(r.Context()) {
+		answer.TaskWorkflow.KeepStepsByWriter(core.RunSeen(r.Context()))
+	}
 	reader := core.IssueWriter{Actor: caller, Credential: caller.Credential, CallerProject: tie}
 	project := tie.Key()
 	seen := core.ReferenceSeen(r.Context())
@@ -141,10 +144,9 @@ func (s *Server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, personA
 }
 
 func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *taskTeam, personAllowed bool, lock func(context.Context, pgx.Tx, core.IssueWriter, string) error, run func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.mutateTeamTask(w, r, team, personAllowed, lock, run)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.mutateTeamTask(w, r, team, personAllowed, lock, run)
+	}) {
 		return
 	}
 	writer, err := s.RequestWriter(r, nil)

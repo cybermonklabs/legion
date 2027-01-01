@@ -317,7 +317,7 @@ COPY go.mod go.sum ./
 # Only packages/envoy/infra links Pulumi's modules, and this image holds no program built from it.
 # hadolint ignore=SC2046
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    sh /tmp/retry-fetch.sh go mod download $(awk '$2 ~ /^v[0-9]/ && $1 !~ /^github\.com\/pulumi\// { print $1 }' go.mod) \
+    sh /tmp/retry-fetch.sh go mod download $(awk '$1 != "//" && $2 ~ /^v[0-9]/ && $1 !~ /^github\.com\/pulumi\// { print $1 }' go.mod) \
     && find /gomodcache/cache/download \( -path '*/@v/list' -o -name '@latest' \) -delete \
     && rm -rf /gomodcache/cache/download/sumdb
 

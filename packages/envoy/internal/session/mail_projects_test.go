@@ -16,7 +16,7 @@ func TestOnlyATokenCheckMovesTheMailProjectTime(t *testing.T) {
 	ctx := testwait.Context(t)
 	const sessionID = "ses_mail_project_time"
 	checked := now.Now().Add(-time.Minute).UnixMilli()
-	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "listener", BrokerToken: true, Projects: []string{"PRIV"}, ProjectsCheckedAt: checked}, nil); err != nil {
+	if _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "listener", BrokerToken: true, Projects: []string{"PRIV"}, ProjectsCheckedAt: checked}, nil); err != nil {
 		t.Fatal(err)
 	}
 	read := func(want int64) {

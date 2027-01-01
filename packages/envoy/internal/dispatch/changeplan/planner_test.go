@@ -233,8 +233,10 @@ func TestAWordShapedLikeAKeyIsNotAlwaysAnIssue(t *testing.T) {
 		t.Fatalf("plan = %s, want %s", got, want)
 	}
 	source.yes = map[string]bool{"op:status": true, "key:DEMO-99": true}
-	if got, want := planned(t, source, Request{Words: "close DEMO-99", Project: "DEMO"}), "I cannot find DEMO-99. Which issue do you mean?"; got[0] != want {
-		t.Fatalf("answer = %q, want %q", got, want)
+	for _, words := range []string{"close DEMO-99", "close demo-0099"} {
+		if got, want := planned(t, source, Request{Words: words, Project: "DEMO"}), "I cannot find DEMO-99. Which issue do you mean?"; got[0] != want {
+			t.Fatalf("answer to %q = %q, want %q", words, got, want)
+		}
 	}
 }
 
@@ -531,15 +533,16 @@ func TestTypingUnblockTakesAWeakYes(t *testing.T) {
 func TestAWordIsALabelOnlyWhenTheProjectOrTheRequestSaysSo(t *testing.T) {
 	t.Parallel()
 	source := scripted{
-		issues:  map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO", Title: "Emoji reactions"}},
-		labels:  []string{"bug"},
-		yes:     map[string]bool{"op:label_add": true, "add:DEMO-1:P1": true, "add:DEMO-1:bug": true},
+		issues:  map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO", Title: "Emoji reactions"}, "DEMO-99": {Key: "DEMO-99", Project: "DEMO", Title: "Sound"}},
+		labels:  []string{"bug", "sev-0"},
+		yes:     map[string]bool{"op:label_add": true, "add:DEMO-1:P1": true, "add:DEMO-1:bug": true, "add:DEMO-99:sev-0": true},
 		choices: map[string]string{},
 	}
 	for words, want := range map[string][]string{
-		"make DEMO-1 P1":       {"I found nothing to change on DEMO-1. What should be different?"},
-		"DEMO-1 is a P1 bug":   {`{"issue":"DEMO-1","labels_add":["bug"]}`},
-		"label DEMO-1 with P1": {`{"issue":"DEMO-1","labels_add":["P1"]}`},
+		"make DEMO-1 P1":         {"I found nothing to change on DEMO-1. What should be different?"},
+		"DEMO-1 is a P1 bug":     {`{"issue":"DEMO-1","labels_add":["bug"]}`},
+		"label DEMO-1 with P1":   {`{"issue":"DEMO-1","labels_add":["P1"]}`},
+		"add sev-0 to demo-0099": {`{"issue":"DEMO-99","labels_add":["sev-0"]}`},
 	} {
 		if got := planned(t, source, Request{Words: words}); !slices.Equal(got, want) {
 			t.Errorf("%q plans %s, want %s", words, got, want)

@@ -32,7 +32,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/ghroute/ghroutetest"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/leakguard"
-	"github.com/cybermonklabs/legion/packages/daemon/internal/leakguard/leakguardtest"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testlog"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testport"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
@@ -437,7 +436,7 @@ func TestTheRelayKeepsSeparateTransportsForEachChildEnvironmentAndRoute(t *testi
 
 func TestEveryRelayEntryRejectsTheCallersTrustOverrides(t *testing.T) {
 	t.Parallel()
-	for _, entry := range []string{"caller", "shared visibility", "pre-push"} {
+	for _, entry := range []string{"caller", "shared visibility"} {
 		t.Run(entry, func(t *testing.T) {
 			t.Parallel()
 			env, proxy := ghRelayRig(t)
@@ -456,10 +455,6 @@ func TestEveryRelayEntryRejectsTheCallersTrustOverrides(t *testing.T) {
 			case "shared visibility":
 				env[leakguard.VisibilityReadVar] = "acme/widgets"
 				_ = ghRelayRun(t, env, leakguard.VisibilityReadArgs("acme/widgets")...)
-			case "pre-push":
-				dir, _, updates := aPushFixture(t, "a fixture commit")
-				env[leakguard.RulesFileVar] = leakguardtest.WriteRules(t, t.TempDir())
-				_ = ghRelayPrePushRun(t, dir, env, updates)
 			}
 			ghRelayRequireSocket(t, env)
 			if len(proxy.takeConnects()) == 0 {

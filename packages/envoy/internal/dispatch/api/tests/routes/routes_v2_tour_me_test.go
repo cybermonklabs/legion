@@ -91,6 +91,56 @@ func TestV2MarksAnswerWhatEachKindStores(t *testing.T) {
 	}
 }
 
+func TestAnAskMarkSnoozesUntilATimeWakesOnNullAndRefusesTheRest(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	alice, ask := testserver.TourPerson("alice"), tour.Ask(t, tour.Issue(t))
+	patch, get := tour.RequireMounted(t, http.MethodPatch, "/me/marks/{kind}/{id}"), tour.RequireMounted(t, http.MethodGet, "/me/marks/{kind}/{id}")
+	path := map[string]string{"kind": "ask", "id": ask}
+	until := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Second)
+	const (
+		required  = "snoozed_until is required: the time to snooze the ask until, or null to un-snooze it"
+		malformed = "snoozed_until must be an RFC3339 timestamp, or null to un-snooze the ask"
+	)
+	for _, row := range []struct {
+		name    string
+		body    map[string]any
+		refusal string
+		snoozed bool
+	}{
+		{name: "a time", body: map[string]any{"snoozed_until": until.Format(time.RFC3339)}, snoozed: true},
+		{name: "no snoozed_until", body: map[string]any{}, refusal: required, snoozed: true},
+		{name: "an empty text", body: map[string]any{"snoozed_until": ""}, refusal: malformed, snoozed: true},
+		{name: "a word", body: map[string]any{"snoozed_until": "tomorrow"}, refusal: malformed, snoozed: true},
+		{name: "a number", body: map[string]any{"snoozed_until": 5}, refusal: malformed, snoozed: true},
+		{name: "null", body: map[string]any{"snoozed_until": nil}},
+	} {
+		response := tour.Send(t, patch, testserver.TourRequest{Path: path, Body: row.body, As: alice}, "")
+		if row.refusal == "" && response.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s, want 200", row.name, response.Code, response.Body.String())
+		}
+		if row.refusal != "" {
+			if code, text := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != "SNOOZE_INPUT" || text != row.refusal {
+				t.Errorf("%s: %d %s, want 400 SNOOZE_INPUT %q", row.name, response.Code, response.Body.String(), row.refusal)
+			}
+		}
+		read := apitest.WantStatus(t, "the mark after "+row.name, tour.Send(t, get, testserver.TourRequest{Path: path, As: alice}, ""), http.StatusOK)
+		stored := apitest.DecodeBody[inbox.MarkV2ForTest](t, read).SnoozedUntil
+		if !row.snoozed {
+			if stored != nil {
+				t.Errorf("%s: the ask is snoozed until %s, want no snooze", row.name, *stored)
+			}
+			continue
+		}
+		if stored == nil {
+			t.Fatalf("%s: the ask has no snooze, want %s", row.name, until)
+		}
+		if at, err := time.Parse(time.RFC3339, *stored); err != nil || !at.Equal(until) {
+			t.Errorf("%s: the ask is snoozed until %s, want %s", row.name, *stored, until)
+		}
+	}
+}
+
 func TestV2BulkMarksWriteAllOrNothing(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)

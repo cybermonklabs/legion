@@ -6,6 +6,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
+	dispatchgithub "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/github"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githuboauth"
@@ -54,9 +55,9 @@ func NewGitHubDeps(input GitHubDepsInput, database *store.Store) (core.GithubDep
 	if err != nil {
 		return core.GithubDeps{}, err
 	}
-	var connections *store.GitHubConnections
+	var connections *dispatchgithub.Connections
 	if database != nil && !input.GitHubTokenKeys.Empty() {
-		connections = store.NewGitHubConnections(database.Pool, input.GitHubTokenKeys)
+		connections = dispatchgithub.NewConnections(database.Pool, input.GitHubTokenKeys)
 	}
 	return core.GithubDeps{GitHub: client, ResultsGitHub: resultsGitHub, GitHubConnections: connections, GitHubOAuth: input.GitHubOAuth}, nil
 }

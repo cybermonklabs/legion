@@ -31,7 +31,7 @@ func TestTheReceiverBoundsTheRequestFromItsFirstByte(t *testing.T) {
 		c.Clock = fake
 		c.GitHubBound = time.Hour
 	})
-	server.Ready(served.handler, served.receiver.RefusedByServer, func() bool { return true }, nil)
+	server.Ready(served.handler, served.receiver.RefusedByServer, nil)
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()

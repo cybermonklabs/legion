@@ -337,10 +337,10 @@ index 7303f19e64e93aaf3a3219420e73a823c5fbbab2..e8f9836324d7ac62fc7718849a407eb6
  // two are kept equal by the composed proof that drives a real Dispatch, not by the compiler.
  const StopReachedEventType = "issue.stopped"
 diff --git a/packages/daemon/internal/leakguard/prepush_kit_test.go b/packages/daemon/internal/leakguard/prepush_kit_test.go
-index 8cf854be7300874c5ab4a527482bedf1211b9097..27aaa05f196bc8636c3f3b0602f3d72a343dc35c 100644
+index 8e23504bb1ad2b07f62225f4428ae810c9556c37..b8d34402c488f324cc9b3fa568ac8433dd4b85b9 100644
 --- a/packages/daemon/internal/leakguard/prepush_kit_test.go
 +++ b/packages/daemon/internal/leakguard/prepush_kit_test.go
-@@ -261,7 +261,7 @@ func prepushFixture(t *testing.T) string {
+@@ -264,7 +264,7 @@ func prepushFixture(t *testing.T) string {
  		}
  		prepushExecutable.path = filepath.Join(leakguard.PrepushHarnessDir, "legion")
  		command := exec.CommandContext(t.Context(), "go", "build", "-tags", "legion_prepush_fixture",
@@ -466,7 +466,7 @@ index baac7b1d70e0eab3a20b3a4a39fd5a79c91098d4..e69eaf4c2fca3b36e9a862d1ccd09346
  			}
  			if !reflect.DeepEqual(result, Result{}) {
 diff --git a/packages/envoy/alerts/check/rules_test.go b/packages/envoy/alerts/check/rules_test.go
-index 5bae8c369e60ea52d6e057b9f00bd70f0c05ca68..3a58cbbb2559e10d6cbe9e5126484a5e4ddc4b02 100644
+index aa6b14b108df776dfb6c5b13cddf3c4915c1c55f..fc65d9c3058a8c99285bbd8a073eb4480e1e268f 100644
 --- a/packages/envoy/alerts/check/rules_test.go
 +++ b/packages/envoy/alerts/check/rules_test.go
 @@ -1,8 +1,7 @@
@@ -480,7 +480,7 @@ index 5bae8c369e60ea52d6e057b9f00bd70f0c05ca68..3a58cbbb2559e10d6cbe9e5126484a5e
  package check
  
  import (
-@@ -305,7 +304,7 @@ func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
+@@ -390,7 +389,7 @@ func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
  	}
  }
  
@@ -489,7 +489,7 @@ index 5bae8c369e60ea52d6e057b9f00bd70f0c05ca68..3a58cbbb2559e10d6cbe9e5126484a5e
  // .github/ci-tools.yaml installs: Prometheus tags its library v0.<minor+300>.<patch> for the
  // release v3.<minor>.<patch>, so the tests parse as the rule tests' promtool evaluates.
  func TestThePromQLParserIsTheReleaseOfThePromtoolRow(t *testing.T) {
-@@ -337,7 +336,7 @@ func TestThePromQLParserIsTheReleaseOfThePromtoolRow(t *testing.T) {
+@@ -422,7 +421,7 @@ func TestThePromQLParserIsTheReleaseOfThePromtoolRow(t *testing.T) {
  		t.Fatalf("%s is replaced by %s %s, which is no release's parser", prometheusModule, linked.Replace.Path, linked.Replace.Version)
  	}
  	if linked.Version != want {
@@ -573,7 +573,7 @@ index 85adc359b31429c4d561617a8c89296a4f2a4d0a..51905a7110fe5dc94595e801ff96e981
  
  type server struct{}
 diff --git a/packages/envoy/cmd/cipher-refgen/routes_test.go b/packages/envoy/cmd/cipher-refgen/routes_test.go
-index a5ce613cb1651ff4d25150bb2e897ee3c449b158..082dd4bfd4eb670cfdf4590a5a467660d5ec70c0 100644
+index f2f11288c341d6190d21293f3aae3faea1a4f8dd..1f0ab8c9970879449f64ce05867f4e737df40a4c 100644
 --- a/packages/envoy/cmd/cipher-refgen/routes_test.go
 +++ b/packages/envoy/cmd/cipher-refgen/routes_test.go
 @@ -22,7 +22,7 @@ import (
@@ -604,7 +604,7 @@ index a5ce613cb1651ff4d25150bb2e897ee3c449b158..082dd4bfd4eb670cfdf4590a5a467660
  type response = wire.Response
  
 diff --git a/packages/envoy/cmd/cipher-refgen/source.go b/packages/envoy/cmd/cipher-refgen/source.go
-index 4deb697ee8522c6359b8b20295b6116af2363bf6..ec475d480077ec0649782eb97d0c50a59b9504d5 100644
+index 870fa73baf5ce605bac0c19915c9a2e5f5dc5bc0..2178b90ef25ead94a19799cecb38488f51fd989a 100644
 --- a/packages/envoy/cmd/cipher-refgen/source.go
 +++ b/packages/envoy/cmd/cipher-refgen/source.go
 @@ -18,7 +18,7 @@ import (
@@ -673,7 +673,7 @@ index 6b1ce3a1279b296e91f2b6eb075e02d4da180f87..b5502a074150796bd75ed723150206b8
  }
  
 diff --git a/packages/envoy/cmd/dispatch/merge_bot_runtime_test.go b/packages/envoy/cmd/dispatch/merge_bot_runtime_test.go
-index 0e3ece0ca6bbb78fcf406015400312dd959f092a..c01d3189f5fb2a3ed0de1ec0f29e4e1445081c3b 100644
+index 3cd86551a82a405515854908d4d6643197380edd..c2b053abf714695ad54bc3782e2dc6919e961216 100644
 --- a/packages/envoy/cmd/dispatch/merge_bot_runtime_test.go
 +++ b/packages/envoy/cmd/dispatch/merge_bot_runtime_test.go
 @@ -149,9 +149,9 @@ var runtimeControls = map[string]runtimeControl{
@@ -690,7 +690,7 @@ index 0e3ece0ca6bbb78fcf406015400312dd959f092a..c01d3189f5fb2a3ed0de1ec0f29e4e14
  		staged, found, err := mergebotstore.New(s.Deps.Store.Pool).LastAuthoritativeStaging(ctx, "` + runtimeRepo + `")
  		if err != nil {
 diff --git a/packages/envoy/cmd/dispatch/v1_bytes_built_test.go b/packages/envoy/cmd/dispatch/v1_bytes_built_test.go
-index 81efc1f6c6d252f40a8e0b3a7d7228de710b8243..c9ce8fe68bd5ba4c8c1799b6984d4a47c24c1cf9 100644
+index abed30f7f5d66962ab8cca6c8ae6776e7269d7f1..ffb13d108174313e48d050b9f1aa61156ec5e59c 100644
 --- a/packages/envoy/cmd/dispatch/v1_bytes_built_test.go
 +++ b/packages/envoy/cmd/dispatch/v1_bytes_built_test.go
 @@ -46,7 +46,7 @@ func TestTheSharedV1ReadsAnswerTheBaseBytes(t *testing.T) {
@@ -699,14 +699,14 @@ index 81efc1f6c6d252f40a8e0b3a7d7228de710b8243..c9ce8fe68bd5ba4c8c1799b6984d4a47
  		t.Skip(v1CompareBaseServerEnv + " is unset: it must name an envoy-dispatch built at the base commit, as " +
 -			`b=$(mktemp -d) && git archive <base commit> packages/envoy | tar -x -C "$b" && go -C "$b/packages/envoy" build -tags testhooks -o "$b/envoy-dispatch" ./cmd/dispatch ` +
 +			`b=$(mktemp -d) && c=<base commit> && git archive $c packages/envoy $(git ls-tree --name-only --full-tree $c go.mod go.sum) | tar -x -C "$b" && go -C "$b/packages/envoy" build -tags testhooks -o "$b/envoy-dispatch" ./cmd/dispatch ` +
- 			"builds one; CI never sets it")
+ 			"builds one, and the base commit must be legion-envoy-v51.5.9 or later, since an earlier release reads tables that the head's migrations drop; CI never sets it")
  	}
  	dispatchSlots.reserve(t, 2)
 diff --git a/packages/envoy/cmd/envoy-probe/probe_process_test.go b/packages/envoy/cmd/envoy-probe/probe_process_test.go
-index dd7a61b37676961a3bfbedf103342f9d0c5f15c4..bae2c0d6ffe6029b422025edbe00f7fdd7586159 100644
+index 5217c888df6fbf9461ae18e80b27a850397a06db..c28d4d3f5e39c04f9c6732b6ca8a34688d264d15 100644
 --- a/packages/envoy/cmd/envoy-probe/probe_process_test.go
 +++ b/packages/envoy/cmd/envoy-probe/probe_process_test.go
-@@ -43,7 +43,7 @@ var servedSeriesFile = filepath.Join("testdata", "served-series.txt")
+@@ -44,7 +44,7 @@ var servedSeriesFile = filepath.Join("testdata", "served-series.txt")
  func TestTheProbeRegistersItsSessionAndClaimsItsRole(t *testing.T) {
  	t.Parallel()
  	s := startStack(t, "probe-registers")
@@ -715,7 +715,7 @@ index dd7a61b37676961a3bfbedf103342f9d0c5f15c4..bae2c0d6ffe6029b422025edbe00f7fd
  	p := startProbe(t, options)
  	ready := p.await(t, "that it is ready", func(l probeLine) bool { return l.Event == "ready" })
  	if ready.Session != options.session || ready.Sender != options.sender || ready.Role != options.role {
-@@ -109,7 +109,7 @@ func TestTheProbeRegistersItsSessionAndClaimsItsRole(t *testing.T) {
+@@ -110,7 +110,7 @@ func TestTheProbeRegistersItsSessionAndClaimsItsRole(t *testing.T) {
  func TestAProbeWhoseRoleClaimTheListenerLostClaimsItAgain(t *testing.T) {
  	t.Parallel()
  	s := startStack(t, "probe-claim-lost")
@@ -724,7 +724,7 @@ index dd7a61b37676961a3bfbedf103342f9d0c5f15c4..bae2c0d6ffe6029b422025edbe00f7fd
  	p := startProbe(t, options)
  	p.await(t, "that it is ready", func(l probeLine) bool { return l.Event == "ready" })
  	start := p.clock(t).Now
-@@ -529,13 +529,13 @@ func TestTheProbeServesEverySeriesOfItsList(t *testing.T) {
+@@ -528,13 +528,13 @@ func TestTheProbeServesEverySeriesOfItsList(t *testing.T) {
  }
  
  // A probe built with the maximum gauge's window at 10 s (-X
@@ -740,6 +740,35 @@ index dd7a61b37676961a3bfbedf103342f9d0c5f15c4..bae2c0d6ffe6029b422025edbe00f7fd
  	ordinary := startProbe(t, s.probeOn(t, probeBinary(t, true), "ses_probe_window_ordinary", true))
  	largest := series(probe.SendToReceiptMetric+"_max", probe.PathDirect)
  	for _, row := range []struct {
+diff --git a/packages/envoy/cmd/intake-receiver/dependencies_test.go b/packages/envoy/cmd/intake-receiver/dependencies_test.go
+index 89c0b2ffd887ee5600bbd1b3b28a4cdb8d1a220e..90d1814655bda742c97b43ee9e64e6afe8b67d36 100644
+--- a/packages/envoy/cmd/intake-receiver/dependencies_test.go
++++ b/packages/envoy/cmd/intake-receiver/dependencies_test.go
+@@ -32,18 +32,18 @@ func TestTheBuiltReceiverLinksOnlyItsCloudsAndWebhookDependencies(t *testing.T)
+ 	}
+ 	for _, required := range []string{
+ 		"main",
+-		"github.com/sjawhar/envoy/internal/intake/receiver",
++		"github.com/cybermonklabs/legion/packages/envoy/internal/intake/receiver",
+ 		"cloud.google.com/go/pubsub/v2/apiv1",
+ 		"github.com/aws/aws-sdk-go-v2/service/sqs",
+ 	} {
+ 		require.True(t, packages[required], "receiver binary is missing linked functions from %s", required)
+ 	}
+ 	for _, forbidden := range []string{
+-		"github.com/sjawhar/envoy/internal/cistore",
+-		"github.com/sjawhar/envoy/internal/bus",
+-		"github.com/sjawhar/envoy/internal/dispatch",
+-		"github.com/sjawhar/envoy/dispatchwire",
+-		"github.com/sjawhar/envoy/internal/githubapp",
++		"github.com/cybermonklabs/legion/packages/envoy/internal/cistore",
++		"github.com/cybermonklabs/legion/packages/envoy/internal/bus",
++		"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch",
++		"github.com/cybermonklabs/legion/packages/envoy/dispatchwire",
++		"github.com/cybermonklabs/legion/packages/envoy/internal/githubapp",
+ 		"github.com/google/go-github",
+ 		"github.com/shurcooL/githubv4",
+ 	} {
 diff --git a/packages/envoy/cmd/listener/relay_detach_wait_test.go b/packages/envoy/cmd/listener/relay_detach_wait_test.go
 index a8f381ffee8d03dd450d64c5b88fb6b0b5a00d92..9c376d8aac9a4142ebe12e0fdf823a2652dc9df2 100644
 --- a/packages/envoy/cmd/listener/relay_detach_wait_test.go
@@ -1053,10 +1082,10 @@ index 4442e9633aa045ff250faad3d8dfa9cb71163eb4..18b5d07f43ad81a309eb0995d1dea790
  	if overlay := os.Getenv("ENVOY_TEST_GO_OVERLAY"); overlay != "" {
  		args = append(args, "-overlay", overlay)
 diff --git a/packages/envoy/internal/contracts/generated.go b/packages/envoy/internal/contracts/generated.go
-index efed1b1e750a3ca5a8017510fb9a97c2a189c869..3797af50ccbe3ec012087571c5ee4dd5b80b3acb 100644
+index 7d7aa72585b6ac0082b3342352bb58fc1a781544..2ee4eb9f3ba74b04631d8853c0a5f575aff6f8d0 100644
 --- a/packages/envoy/internal/contracts/generated.go
 +++ b/packages/envoy/internal/contracts/generated.go
-@@ -598,7 +598,7 @@ const DispatchWithheldEvent = "event.withheld"
+@@ -601,7 +601,7 @@ const DispatchWithheldEvent = "event.withheld"
  // which are cievidence's (Conclusion.Ended), so its table stays the one list of them.
  // CheckCICasesNotEnded are the cases where the job has not ended at the head, or its end could not
  // be read. Generated from CHECK_CI_CASES_ENDED and CHECK_CI_CASES_NOT_ENDED in packages/contracts,
@@ -1065,7 +1094,7 @@ index efed1b1e750a3ca5a8017510fb9a97c2a189c869..3797af50ccbe3ec012087571c5ee4dd5
  // a case is of.
  const CheckCICaseJobRecorded = "job_recorded"
  
-@@ -672,7 +672,7 @@ const GitHubSnippetValidityMSHeader = "X-Dispatch-Snippet-Validity-Ms"
+@@ -675,7 +675,7 @@ const GitHubSnippetValidityMSHeader = "X-Dispatch-Snippet-Validity-Ms"
  // counted as Unicode code points, the rating's reason holds. Generated from
  // LEGION_PLAN_RATING_LEAST, LEGION_PLAN_RATING_MOST and LEGION_PLAN_REASON_MAX in
  // packages/contracts, so Dispatch's record of the retro and the Legion daemon's completion route,
@@ -1074,7 +1103,7 @@ index efed1b1e750a3ca5a8017510fb9a97c2a189c869..3797af50ccbe3ec012087571c5ee4dd5
  // and the plugins' tools hold one scale.
  const PlanRatingLeast = 1
  const PlanRatingMost = 5
-@@ -693,7 +693,7 @@ const HandoffPhasePattern = "^[a-z][a-z0-9-]{0,31}$"
+@@ -696,7 +696,7 @@ const HandoffPhasePattern = "^[a-z][a-z0-9-]{0,31}$"
  // and the merge, which no plan names, at the place 0. The results of a run that ended. The codes of
  // the step write's refusals that no retry changes. Generated from STEP_KINDS, STEP_RESULTS and the
  // STEP_*_CODE constants in packages/contracts: Dispatch's store and route use them, and the Legion
@@ -1083,7 +1112,7 @@ index efed1b1e750a3ca5a8017510fb9a97c2a189c869..3797af50ccbe3ec012087571c5ee4dd5
  const (
  	StepKindStep       = "step"
  	StepKindRetro      = "retro"
-@@ -726,7 +726,7 @@ const (
+@@ -729,7 +729,7 @@ const (
  // whose plan is the plan of another issue (a writer that is not the daemon's session is refused
  // StepWriterCode). Generated from PLAN_INPUT_CODE and PLAN_OTHER_ISSUE_CODE in packages/contracts:
  // Dispatch's plan route answers them, and the Legion daemon reads them through
@@ -1092,7 +1121,7 @@ index efed1b1e750a3ca5a8017510fb9a97c2a189c869..3797af50ccbe3ec012087571c5ee4dd5
  const (
  	PlanInputCode      = "PLAN_INPUT"
  	PlanOtherIssueCode = "PLAN_OTHER_ISSUE"
-@@ -735,7 +735,7 @@ const (
+@@ -738,7 +738,7 @@ const (
  // StepAgentTextPattern is the form of the agent, the session and the model a step record names:
  // printable ASCII with no space, from 1 to 128 characters. Generated from STEP_AGENT_TEXT_PATTERN in
  // packages/contracts: Dispatch's step write refuses text outside it, and the Legion daemon, through
@@ -1101,7 +1130,7 @@ index efed1b1e750a3ca5a8017510fb9a97c2a189c869..3797af50ccbe3ec012087571c5ee4dd5
  const StepAgentTextPattern = "^[!-~]{1,128}$"
  
  // StepAgentTextRule says StepAgentTextPattern's rule in words, which Dispatch's refusal gives.
-@@ -744,7 +744,7 @@ const StepAgentTextRule = "printable ASCII with no space, from 1 to 128 characte
+@@ -747,7 +747,7 @@ const StepAgentTextRule = "printable ASCII with no space, from 1 to 128 characte
  
  // StepAnswersMax is the most models a step record's answers names, each with its count of calls.
  // Generated from STEP_ANSWERS_MAX in packages/contracts: Dispatch's step write refuses more, and the
@@ -1110,7 +1139,7 @@ index efed1b1e750a3ca5a8017510fb9a97c2a189c869..3797af50ccbe3ec012087571c5ee4dd5
  const StepAnswersMax = 16
  
  // StepTaskPattern is the form of the id of a task a step record names, which is also the id of a
-@@ -752,7 +752,7 @@ const StepAnswersMax = 16
+@@ -755,7 +755,7 @@ const StepAnswersMax = 16
  // a digit, at most StepTaskMax bytes. StepTaskRule says it in words, which the refusal of either
  // side gives. Generated from STEP_TASK_PATTERN, STEP_TASK_MAX and STEP_TASK_RULE_WORDS in
  // packages/contracts: Dispatch's step write and plan write refuse a task outside it, and the
@@ -1146,10 +1175,10 @@ index 0cde1ef443dac52ae33e9675bd4cc8d019c83d02..7ded72e2eec225f2746028191024b7f5
  
  func waitsOnARefresh(parent uint64) bool {
 diff --git a/packages/envoy/internal/dispatch/asof/decorator_test.go b/packages/envoy/internal/dispatch/asof/decorator_test.go
-index 5449982bc0d934282ae77471ecacbb30def03571..ad4839b14e884ed3951c1be92002a0dcf6a259b5 100644
+index 804a1565c76f800feeac3dace8dac6894481ffca..c115733d8a55764a461bcaf948335e99b01da3f5 100644
 --- a/packages/envoy/internal/dispatch/asof/decorator_test.go
 +++ b/packages/envoy/internal/dispatch/asof/decorator_test.go
-@@ -724,8 +724,8 @@ var guardRowLogged atomic.Bool
+@@ -731,8 +731,8 @@ var guardRowLogged atomic.Bool
  const nestedAcquireLine = "dispatch: second pooled connection requested while one is held"
  
  const (
@@ -1200,10 +1229,10 @@ index 2278069daf5638a65816791982d40fc397bc9839..eda190be8283f475594523cae4387220
  	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
  }
 diff --git a/packages/envoy/internal/dispatch/pgchannels/calls_test.go b/packages/envoy/internal/dispatch/pgchannels/calls_test.go
-index 0a2edc687dee55000851e94a8437e1419e2f2825..125cda610ea09cc4a05ae36214e95cb5554b7449 100644
+index 87d4c7ec1a11414226c4f7e9db2a2bda126ddcad..d1a69b26f7dcb36cec5215b4e02d254297344c20 100644
 --- a/packages/envoy/internal/dispatch/pgchannels/calls_test.go
 +++ b/packages/envoy/internal/dispatch/pgchannels/calls_test.go
-@@ -285,7 +285,7 @@ func (p *goPackage) constant(file *ast.File, expression ast.Expr) (string, bool)
+@@ -308,7 +308,7 @@ func (p *goPackage) constant(file *ast.File, expression ast.Expr) (string, bool)
  		for _, imported := range file.Imports {
  			at, _ := strconv.Unquote(imported.Path.Value)
  			if imported.Name != nil && imported.Name.Name == from.Name || imported.Name == nil && path.Base(at) == from.Name {
@@ -1226,7 +1255,7 @@ index e258e8d524fa5ed2ebffb3a5de5175b8941fbe80..7d799d60f5b8ec2ac7ee8586b7a32c9a
  
  type Row struct {
 diff --git a/packages/envoy/internal/dispatch/specform/counted_work_test.go b/packages/envoy/internal/dispatch/specform/counted_work_test.go
-index 0b059d38f62e8235f25a61b0fb0cfe713900262e..1f53701d0d6d10e1e48c44ecf33e68c0b1a07a68 100644
+index 530f9e79cf97f8f8288f0ae419e392884bdff025..0b436a08c32592a8a6c480f55318b852f4f4fe6f 100644
 --- a/packages/envoy/internal/dispatch/specform/counted_work_test.go
 +++ b/packages/envoy/internal/dispatch/specform/counted_work_test.go
 @@ -96,7 +96,7 @@ func countedPackages(t *testing.T) []string {
@@ -1329,17 +1358,17 @@ index 2f287986d2e55f88b1feae1e0fa9341b067f2577..be8a09cd6093ec38f7d6828133bbbc97
  }
  
 diff --git a/packages/envoy/internal/dispatch/store/turn_watch.go b/packages/envoy/internal/dispatch/store/turn_watch.go
-index 3249f5647c5abdbc23444bfc722c45c2241e129e..4f9f5e8521957aed31ba14503e0335a6eb5b866c 100644
+index cbea0f48c919379d3933f5619b8ccaf8d6236cb2..adcd1ca74f0829c9380fbfeb32b9f34410735e4d 100644
 --- a/packages/envoy/internal/dispatch/store/turn_watch.go
 +++ b/packages/envoy/internal/dispatch/store/turn_watch.go
-@@ -208,7 +208,7 @@ func turnOpener() (opener string, test bool) {
+@@ -227,7 +227,7 @@ func turnOpener(passed *regexp.Regexp) (opener string, test bool) {
  	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers)])
  	for {
  		frame, more := frames.Next()
 -		name, ours := strings.CutPrefix(frame.Function, "github.com/sjawhar/envoy/")
 +		name, ours := strings.CutPrefix(frame.Function, "github.com/cybermonklabs/legion/packages/envoy/")
  		name = turnClosure.ReplaceAllString(name, "")
- 		if test := turnTestCode.MatchString(frame.File); test || ours && !turnFrames.MatchString(name) {
+ 		if test := turnTestCode.MatchString(frame.File); test || ours && !passed.MatchString(name) {
  			return name, test
 diff --git a/packages/envoy/internal/dispatch/workflowstore/write.go b/packages/envoy/internal/dispatch/workflowstore/write.go
 index 7f2a944f41afad3b53f9f7200f7cd097f3c25fbd..43dd3dd5631248c6d13aa8222236a0bfa0bca206 100644

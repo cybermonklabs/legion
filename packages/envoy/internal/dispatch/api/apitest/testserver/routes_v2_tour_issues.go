@@ -539,7 +539,17 @@ func (tour *RouteTour) Result(t *testing.T, issue apitest.TourIssue) string {
 
 func (tour *RouteTour) SubscribeToIssue(t *testing.T, key string) string {
 	t.Helper()
+	project, named := contracts.IssueProject(key)
+	if !named {
+		t.Fatalf("%s is no issue key", key)
+	}
+	return tour.subscriber(t, project, contracts.LegacyDispatchIssueSubject(key, ">"))
+}
+
+func (tour *RouteTour) subscriber(t *testing.T, project, topic string) string {
+	t.Helper()
 	session := "session-tour-subscriber-" + uuid.NewString()[:8]
-	tour.Set(t, sidebyside.State{Interests: &sidebyside.Interests{Session: session, Topics: []string{contracts.LegacyDispatchIssueSubject(key, ">")}}})
+	tour.Set(t, sidebyside.State{Interests: &sidebyside.Interests{Session: session, Topics: []string{topic}}})
+	apitest.SeedExec(t, tour.Database, "record "+session+" in "+project, `insert into session_projects (session_id, project_key) values ($1, $2)`, session, project)
 	return session
 }

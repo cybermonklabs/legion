@@ -121,6 +121,7 @@ go_test(
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/metrics/metricstest",
         "//packages/envoy/internal/roleservice/server",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",

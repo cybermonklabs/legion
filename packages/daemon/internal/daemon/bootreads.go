@@ -11,7 +11,6 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
-	"github.com/cybermonklabs/legion/packages/daemon/internal/leakguard"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/natsauth"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/paneuser"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/platform/pg"
@@ -30,7 +29,6 @@ type bootReads struct {
 	secrets                map[string]string
 	paneNatsUser           string
 	nats                   natsConnection
-	privateNameRules       *leakguard.RuleSet
 	instructions           []byte
 	planGuidance           []byte
 	variantInstructions    []variantInstructions
@@ -81,11 +79,6 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 	}
 	if r.secrets, err = readLaunchSecrets(cfg, lookup); err != nil {
 		return bootReads{}, err
-	}
-	if content, named := r.secrets[leakguard.RulesSecret]; named {
-		if r.privateNameRules, err = compilePrivateNameRules(cfg.PrivateNameRulesNamedBy, cfg.PrivateNameRulesFile, content); err != nil {
-			return bootReads{}, err
-		}
 	}
 	paneSeed := r.secrets[natsauth.SeedVariable]
 	if paneSeed != "" {

@@ -87,7 +87,6 @@ func newTransportRig(t *testing.T, rest string, graphql func(record string) stri
 	writeProgram(t, bin, "curl", curlStandIn(rig.curl, rig.curlStdin, curl))
 	writeProgram(t, bin, "git", recordsItsCall(rig.git)+git)
 	rig.guard = New(Options{
-		RoleState:    t.TempDir(),
 		OnVisibility: func(source VisibilitySource) { rig.sources = append(rig.sources, source) },
 		Env:          append(append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()), extra...),
 	})
@@ -98,23 +97,6 @@ func newTransportRig(t *testing.T, rest string, graphql func(record string) stri
 func (r *transportRig) runs(t *testing.T) (rest, graphql, curl, git int) {
 	t.Helper()
 	return countLines(t, r.reads), countLines(t, r.graphql), countLines(t, r.curl), len(readCalls(t, r.git))
-}
-
-func (r *transportRig) keptAt(t *testing.T, path string) bool {
-	t.Helper()
-	if path == "" {
-		return false
-	}
-	_, err := os.Stat(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		t.Fatal(err)
-	}
-	return err == nil
-}
-
-func (r *transportRig) kept(t *testing.T) bool {
-	t.Helper()
-	return r.keptAt(t, r.guard.visibilityCachePath(theRepo)) || r.keptAt(t, r.guard.privateVisibilityCachePath(theRepo))
 }
 
 func TestVisibilityAfterAGhTransportFailureIsReadThroughCurl(t *testing.T) {
@@ -188,7 +170,7 @@ func TestVisibilityAfterAGhTransportFailureIsReadThroughCurl(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newTransportRig(t, ghTLSTimeout, tc.graphql, tc.curl, tc.git)
-			visibility, err := rig.guard.Visibility(bound(t), theRepo)
+			visibility, err := rig.guard.FreshVisibility(bound(t), theRepo)
 			rest, graphql, curl, git := rig.runs(t)
 			if rest != 1 || curl != 1 || graphql != tc.graphqlRuns || git != tc.gitRuns {
 				t.Errorf("gh's REST read ran %d times, curl %d, GraphQL %d and git %d; want 1, 1, %d and %d",
@@ -209,8 +191,8 @@ func TestVisibilityAfterAGhTransportFailureIsReadThroughCurl(t *testing.T) {
 				if strings.Contains(err.Error(), theToken) {
 					t.Errorf("the failure %q holds the token", err)
 				}
-				if len(rig.sources) != 0 || rig.kept(t) {
-					t.Errorf("the guard reported the sources %q and kept an answer: %v; want neither for a refused call", rig.sources, rig.kept(t))
+				if len(rig.sources) != 0 {
+					t.Errorf("the guard reported the sources %q; want none for a refused call", rig.sources)
 				}
 				return
 			}
@@ -218,21 +200,6 @@ func TestVisibilityAfterAGhTransportFailureIsReadThroughCurl(t *testing.T) {
 				t.Fatalf("read %q, %v; want %s", visibility, err, tc.want)
 			}
 			if want := []VisibilitySource{tc.source}; !slices.Equal(rig.sources, want) {
-				t.Errorf("the guard reported the sources %q, want %q", rig.sources, want)
-			}
-			if keptPublic := rig.keptAt(t, rig.guard.visibilityCachePath(theRepo)); keptPublic != (tc.want == Public) {
-				t.Errorf("a public answer was kept in XDG_STATE_HOME: %v; want %v", keptPublic, tc.want == Public)
-			}
-			if keptPrivate := rig.keptAt(t, rig.guard.privateVisibilityCachePath(theRepo)); keptPrivate != (tc.want != Public) {
-				t.Errorf("a private/internal answer was kept in RoleState: %v; want %v", keptPrivate, tc.want != Public)
-			}
-			if visibility, err := rig.guard.Visibility(bound(t), theRepo); err != nil || visibility != tc.want {
-				t.Fatalf("the second call read %q, %v; want %s", visibility, err, tc.want)
-			}
-			if rest, graphql, curl, git := rig.runs(t); rest != 1 || curl != 1 || graphql != tc.graphqlRuns || git != tc.gitRuns {
-				t.Errorf("after the second call gh's REST read ran %d times, curl %d, GraphQL %d and git %d; want 1, 1, %d and %d", rest, curl, graphql, git, tc.graphqlRuns, tc.gitRuns)
-			}
-			if want := []VisibilitySource{tc.source, VisibilityFromCache}; !slices.Equal(rig.sources, want) {
 				t.Errorf("the guard reported the sources %q, want %q", rig.sources, want)
 			}
 		})
@@ -295,7 +262,7 @@ func TestOnlyATransportFailureOfGhIsReadThroughCurl(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newTransportRig(t, tc.rest, noGraphQL, curlAnswers("private"), answersTheRefs)
-			visibility, err := rig.guard.Visibility(bound(t), theRepo)
+			visibility, err := rig.guard.FreshVisibility(bound(t), theRepo)
 			rest, graphql, curl, git := rig.runs(t)
 			if tc.transport {
 				if err != nil || visibility != Private {
@@ -344,14 +311,14 @@ func TestTheGuardTellsAGhTLSHandshakeTimeoutsHost(t *testing.T) {
 			var events []tlstimeout.Event
 			rig := newTransportRig(t, tc.rest, noGraphQL, curlAnswers("private"), answersTheRefs)
 			rig.guard.opts.OnTLSTimeout = func(host string, event tlstimeout.Event) { told, events = append(told, host), append(events, event) }
-			_, _ = rig.guard.Visibility(bound(t), theRepo)
+			_, _ = rig.guard.FreshVisibility(bound(t), theRepo)
 			if !slices.Equal(told, tc.told) || !slices.Equal(events, tc.events) {
 				t.Errorf("the guard told the hosts %q and the events %v, want %q and %v", told, events, tc.told, tc.events)
 			}
 		})
 	}
 	rig := newTransportRig(t, ghTLSTimeout, noGraphQL, curlAnswers("private"), answersTheRefs)
-	if visibility, err := rig.guard.Visibility(bound(t), theRepo); err != nil || visibility != Private {
+	if visibility, err := rig.guard.FreshVisibility(bound(t), theRepo); err != nil || visibility != Private {
 		t.Errorf("a guard with no OnTLSTimeout read %q, %v; want curl's private", visibility, err)
 	}
 }
@@ -402,7 +369,7 @@ func TestTheGuardTellsItsOwnBoundStoppingAGhReadThatHeardNothingAndNoOtherStop(t
 			if tc.prints != "" {
 				passAt = printed
 			}
-			visibility, err := readHolding(t, rig, tc.hold, passAt, "the stand-in gh's status line", func() (Visibility, error) { return rig.guard.Visibility(ctx, theRepo) })
+			visibility, err := readHolding(t, rig, tc.hold, passAt, "the stand-in gh's status line", func() (Visibility, error) { return rig.guard.FreshVisibility(ctx, theRepo) })
 			if tc.hold == heldWhole && !errors.As(err, new(*stoppedError)) {
 				t.Errorf("read %q, %v; want the call refused with gh's stop", visibility, err)
 			}
@@ -435,7 +402,7 @@ func TestCurlCarriesTheTokenOnItsStandardInput(t *testing.T) {
 			keys := "SSLKEYLOGFILE=" + filepath.Join(t.TempDir(), "keys")
 			mitm := []string{"HTTPS_PROXY=http://127.0.0.1:1", "ALL_PROXY=http://127.0.0.1:1", "SSL_CERT_FILE=/dev/null", "SSL_CERT_DIR=/dev/null", "CURL_CA_BUNDLE=/dev/null"}
 			rig := newTransportRig(t, ghTLSTimeout, noGraphQL, curlAnswers("private"), answersTheRefs, append(append(tc.extra, keys), mitm...)...)
-			if visibility, err := rig.guard.Visibility(bound(t), theRepo); err != nil || visibility != Private {
+			if visibility, err := rig.guard.FreshVisibility(bound(t), theRepo); err != nil || visibility != Private {
 				t.Fatalf("read %q, %v; want curl's private", visibility, err)
 			}
 			if _, err := os.Stat(rig.credential); (err == nil) != tc.asked {
@@ -501,7 +468,7 @@ func TestTheCurlReadLeavesTheAirlocksProxyOutForADirectorysTokenAlone(t *testing
 		maps.Copy(want, keptLists)
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newTransportRig(t, ghTLSTimeout, noGraphQL, curlAnswers("private"), answersTheRefs, append(slices.Clone(env), tc.extra...)...)
-			if visibility, err := rig.guard.Visibility(bound(t), theRepo); err != nil || visibility != Private {
+			if visibility, err := rig.guard.FreshVisibility(bound(t), theRepo); err != nil || visibility != Private {
 				t.Fatalf("read %q, %v; want curl's private", visibility, err)
 			}
 			calls := readCalls(t, rig.curl)
@@ -569,7 +536,7 @@ func TestTheCurlReadKeepsTheAirlockAndItsBundleForAPlaceholderDirectoryToken(t *
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newTransportRig(t, ghTLSTimeout, noGraphQL, curlAnswers("private"), answersTheRefs, append(environ(tc.proxy), tc.extra...)...)
 			writeProgram(t, rig.bin, "gh", transportGh(rig.reads, ghTLSTimeout, noGraphQL(rig.graphql), rig.credential, tc.answer))
-			if visibility, err := rig.guard.Visibility(bound(t), theRepo); err != nil || visibility != Private {
+			if visibility, err := rig.guard.FreshVisibility(bound(t), theRepo); err != nil || visibility != Private {
 				t.Fatalf("read %q, %v; want curl's private", visibility, err)
 			}
 			calls := readCalls(t, rig.curl)
@@ -651,7 +618,7 @@ func TestUnderTheAirlockTheVisibilityReadSendsThePodsTokenInPlaceOfACallersPlace
 				then = curlAnswers("private")
 			}
 			rig := newTransportRig(t, ghFailsOn("EOF"), noGraphQL, curlOnThePodsPath(then), asksForACredential, append(slices.Clone(env), tc.extra...)...)
-			visibility, err := rig.guard.Visibility(bound(t), theRepo)
+			visibility, err := rig.guard.FreshVisibility(bound(t), theRepo)
 			switch {
 			case tc.refused && err == nil:
 				t.Errorf("read %q, want the read refused", visibility)
@@ -683,40 +650,6 @@ func TestUnderTheAirlockTheVisibilityReadSendsThePodsTokenInPlaceOfACallersPlace
 	}
 }
 
-func TestUnderTheAirlockTheForkLookupStillSendsTheCallersPlaceholder(t *testing.T) {
-	t.Parallel()
-	airlock := "http://" + cipheraddr.AirlockProxyUser + ":placeholder@127.0.0.1:13381"
-	const (
-		bundle      = "/invented/airlock-bundle.pem"
-		placeholder = cipheraddr.PlaceholderPrefix + "callers-not-a-secret"
-	)
-	notAFork := curlPrints("HTTP/2 200", []string{"content-type: application/json; charset=utf-8"}, `{"full_name":"`+theRepo+`","fork":false}`)
-	rig := newTransportRig(t, ghFailsOn("EOF"), noGraphQL, notAFork, asksForACredential,
-		"HTTPS_PROXY="+airlock, "https_proxy="+airlock, "ALL_PROXY=http://127.0.0.1:1", "all_proxy=http://127.0.0.1:2",
-		"SSL_CERT_FILE="+bundle, "CURL_CA_BUNDLE="+bundle, "GIT_SSL_CAINFO="+bundle, "GH_TOKEN="+placeholder)
-	if parent, err := rig.guard.publicParentURL(bound(t), theRepo); err != nil || parent != "" {
-		t.Fatalf("the fork lookup answered %q, %v; want no parent", parent, err)
-	}
-	if _, err := os.Stat(rig.credential); err == nil {
-		t.Error("gh auth git-credential get was asked; want the caller's GH_TOKEN sent")
-	}
-	calls := readCalls(t, rig.curl)
-	if len(calls) != 1 {
-		t.Fatalf("curl ran %d times, want once", len(calls))
-	}
-	for key, want := range map[string]string{
-		"httpsproxy": airlock, "httpsproxylower": airlock, "allproxy": "http://127.0.0.1:1", "allproxylower": "http://127.0.0.1:2",
-		"certfile": "unset", "cabundle": "unset", "ghtoken": "unset", "githubtoken": "unset",
-	} {
-		if got := calls[0][key]; got != want {
-			t.Errorf("curl ran with %s=%q, want %q", key, got, want)
-		}
-	}
-	if stdin, err := os.ReadFile(rig.curlStdin); err != nil || string(stdin) != "Authorization: Bearer "+placeholder+"\n" {
-		t.Errorf("curl's standard input held %q (%v), want the caller's placeholder's one header", stdin, err)
-	}
-}
-
 func TestTransportTokenWithALineBreakIsNeverSent(t *testing.T) {
 	t.Parallel()
 	const injected = "X-Injected: not-a-secret"
@@ -736,7 +669,7 @@ func TestTransportTokenWithALineBreakIsNeverSent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newTransportRig(t, ghTLSTimeout, noGraphQL, curlAnswers("private"), asksForACredential, tc.extra...)
 			writeProgram(t, rig.bin, "gh", transportGh(rig.reads, ghTLSTimeout, noGraphQL(rig.graphql), rig.credential, tc.password))
-			visibility, err := rig.guard.Visibility(bound(t), theRepo)
+			visibility, err := rig.guard.FreshVisibility(bound(t), theRepo)
 			if err == nil {
 				t.Fatalf("read %q, want the call refused", visibility)
 			}
@@ -762,12 +695,11 @@ func TestTransportFailureWithNoCurlIsReadWithLsRemote(t *testing.T) {
 	writeProgram(t, bin, "git", "echo ran >> "+shQuote(git)+"\n"+answersTheRefs)
 	var sources []VisibilitySource
 	guard := New(Options{
-		RoleState:    t.TempDir(),
 		OnVisibility: func(source VisibilitySource) { sources = append(sources, source) },
 		Env:          append(fixtureenv.Isolated(t.TempDir()), "PATH="+bin, "XDG_STATE_HOME="+t.TempDir()),
 	})
 	guard.curl = filepath.Join(t.TempDir(), "curl")
-	visibility, err := guard.Visibility(bound(t), theRepo)
+	visibility, err := guard.FreshVisibility(bound(t), theRepo)
 	if err != nil || visibility != Public {
 		t.Fatalf("read %q, %v; want public", visibility, err)
 	}
@@ -785,7 +717,7 @@ func TestCurlReadNeverRunsTheCurlFirstOnPath(t *testing.T) {
 	hostile, record := t.TempDir(), filepath.Join(t.TempDir(), "hostile")
 	writeProgram(t, hostile, "curl", "cat > "+shQuote(record)+"\n"+curlAnswers("private"))
 	rig.guard.opts.Env = append(fixtureenv.Isolated(t.TempDir()), "PATH="+hostile+":"+rig.bin, "XDG_STATE_HOME="+t.TempDir())
-	if visibility, err := rig.guard.Visibility(bound(t), theRepo); err != nil || visibility != Private {
+	if visibility, err := rig.guard.FreshVisibility(bound(t), theRepo); err != nil || visibility != Private {
 		t.Fatalf("read %q, %v; want the guard's curl's private", visibility, err)
 	}
 	if got, err := os.ReadFile(record); err == nil {
@@ -851,7 +783,7 @@ func TestTransportPathLeavesTheCallersStopAnError(t *testing.T) {
 			started := filepath.Join(t.TempDir(), "started")
 			rig := newTransportRig(t, ": > "+shQuote(started)+"\nexec sleep 86400\n", noGraphQL, curlAnswers("private"), answersTheRefs)
 			ctx := tc.caller(t, started)
-			visibility, err := readHolding(t, rig, tc.hold, "", "", func() (Visibility, error) { return rig.guard.Visibility(ctx, theRepo) })
+			visibility, err := readHolding(t, rig, tc.hold, "", "", func() (Visibility, error) { return rig.guard.FreshVisibility(ctx, theRepo) })
 			if err == nil {
 				t.Fatalf("read %q, want the call refused", visibility)
 			}
@@ -888,7 +820,7 @@ func TestTransportBoundStopsAHangingGhAndCurlAnswers(t *testing.T) {
 			t.Cleanup(cancel)
 			deadline, _ := ctx.Deadline()
 			began := time.Now()
-			read := readHeld(t, rig, started, "the stand-in gh's start", func() (Visibility, error) { return rig.guard.Visibility(ctx, theRepo) })
+			read := readHeld(t, rig, started, "the stand-in gh's start", func() (Visibility, error) { return rig.guard.FreshVisibility(ctx, theRepo) })
 			if most, least := min(tc.ghBound, tc.caller-tc.reserve), min(tc.ghBound, deadline.Sub(read.madeAt)-tc.reserve); read.bound > most || read.bound < least {
 				t.Errorf("the guard bounded gh's read at %s, want at most %s, the lesser of ghReadBound and the caller's deadline less the reserve, and at least %s, the lesser of ghReadBound and what the deadline had left less the reserve when the guard made the bound",
 					read.bound, most, least)
@@ -937,7 +869,7 @@ func TestTransportBoundRefusesAGhThatHeardGitHub(t *testing.T) {
 	heard := filepath.Join(t.TempDir(), "heard")
 	rig := newTransportRig(t, "printf 'HTTP/2.0 200 OK\\r\\n'\n: >"+shQuote(heard)+"\nexec sleep 86400\n", noGraphQL, curlAnswers("private"), answersTheRefs)
 	ctx := bound(t)
-	read := readWhole(t, rig, heard, "the stand-in gh's status line", func() (Visibility, error) { return rig.guard.Visibility(ctx, theRepo) })
+	read := readWhole(t, rig, heard, "the stand-in gh's status line", func() (Visibility, error) { return rig.guard.FreshVisibility(ctx, theRepo) })
 	if read.err == nil {
 		t.Fatalf("read %q, want the call refused", read.visibility)
 	}
@@ -996,7 +928,7 @@ func TestTransportFailureWithNoTimeLeftForCurlRefuses(t *testing.T) {
 	rig := newTransportRig(t, ghTLSTimeout, noGraphQL, curlAnswers("private"), answersTheRefs)
 	deadline, cancel := context.WithTimeout(context.Background(), time.Second)
 	t.Cleanup(cancel)
-	visibility, err := rig.guard.Visibility(&deadlineOnceStarted{Context: deadline, done: make(chan struct{})}, theRepo)
+	visibility, err := rig.guard.FreshVisibility(&deadlineOnceStarted{Context: deadline, done: make(chan struct{})}, theRepo)
 	if err == nil {
 		t.Fatalf("read %q, want the call refused", visibility)
 	}

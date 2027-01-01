@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"crypto/ecdsa"
+	"fmt"
 	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -144,6 +146,21 @@ func TestEachReaderIsWokenAfterTheCommitsItReadsWithNoNotification(t *testing.T)
 	receiveEach(t, readers.all(), "an event's commit")
 }
 
+func awaitQueueReadsAtALock(t *testing.T, database *store.Store, processes int) (connections []int32) {
+	t.Helper()
+	ctx := testwait.ReadingContext(t)
+	testwait.Until(t, "each process's read of the search queue to wait for its lock", func() (string, bool) {
+		if err := database.Pool.QueryRow(ctx, `
+			select coalesce(array_agg(pid order by pid), '{}') from pg_stat_activity
+			where datname = current_database() and wait_event_type = 'Lock'
+			  and query = 'select exists (select from public.search_items_queue)'`).Scan(&connections); err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%d of %d", len(connections), processes), len(connections) == processes
+	})
+	return connections
+}
+
 func TestALockedSearchQueueKeepsNoReaderOfTheEventLogAsleep(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -158,7 +175,11 @@ func TestALockedSearchQueueKeepsNoReaderOfTheEventLogAsleep(t *testing.T) {
 	if _, err := lock.Exec(ctx, `lock table search_items_queue in access exclusive mode`); err != nil {
 		t.Fatalf("lock the search queue: %v", err)
 	}
+	first := awaitQueueReadsAtALock(t, database, 1)
 	for range 5 {
+		if connection := awaitQueueReadsAtALock(t, database, 1); !slices.Equal(connection, first) {
+			t.Errorf("the read of the locked search queue runs on connection %v, want %v: a read that ran out of time ended its connection", connection, first)
+		}
 		for _, wake := range readers {
 			select {
 			case <-wake:

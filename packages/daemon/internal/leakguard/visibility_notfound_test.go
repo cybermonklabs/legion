@@ -15,16 +15,10 @@ func ghPrints(answer string) string {
 
 var curlServerError = curlPrints("HTTP/2 500", []string{"content-type: application/json; charset=utf-8"}, `{"message":"Server Error"}`)
 
-func notFoundWords(what string) string {
-	return what + ": GitHub answers 404 for " + theRepo + ", so the repository does not exist or this credential cannot read it"
-}
-
 const (
 	setupMarker   = "LEAK CHECK SETUP ERROR"
 	refusalMarker = "LEAK CHECK: refusing"
 )
-
-var patchCall = []string{"api", "-X", "PATCH", "repos/" + theRepo + "/pulls/1", "-f", "title=x"}
 
 func TestAVisibilityRead404IsToldAsNotFound(t *testing.T) {
 	t.Parallel()
@@ -38,32 +32,12 @@ func TestAVisibilityRead404IsToldAsNotFound(t *testing.T) {
 		curlRuns   int
 	}{
 		{
-			name: "a gh call", rest: ghNotFound, curl: curlAnswers("private"),
-			read: func(t *testing.T, guard *Guard) error {
-				_, err := guard.GhCall(bound(t), GhRequest{Args: patchCall, Repo: theRepo})
-				return err
-			},
-			target: new(*NotFound), words: notFoundWords(WhatGhCall),
-		},
-		{
-			name: "a push", rest: ghNotFound, curl: curlAnswers("private"),
-			read: func(t *testing.T, guard *Guard) error {
-				return guard.Push(bound(t), PushRequest{
-					Dir:     t.TempDir(),
-					Remote:  "origin",
-					URL:     theURL,
-					Updates: []Update{{LocalRef: "refs/heads/work", LocalSHA: noSHA, RemoteRef: "refs/heads/legion/" + leakguardtest.RulesHost, RemoteSHA: noSHA}},
-				})
-			},
-			target: new(*NotFound), words: notFoundWords(PushName("origin")),
-		},
-		{
 			name: "the curl read after gh could not reach GitHub", rest: ghTLSTimeout, curl: curlNotFound,
 			read: func(t *testing.T, guard *Guard) error {
-				_, err := guard.GhCall(bound(t), GhRequest{Args: patchCall, Repo: theRepo})
+				_, err := guard.FreshVisibility(bound(t), theRepo)
 				return err
 			},
-			target: new(*NotFound), words: notFoundWords(WhatGhCall), curlRuns: 1,
+			target: new(*notFoundError), curlRuns: 1,
 		},
 		{
 			name: "the shared check's own read", rest: ghNotFound, curl: curlAnswers("private"),
@@ -78,8 +52,7 @@ func TestAVisibilityRead404IsToldAsNotFound(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig := newTransportRig(t, tc.rest, noGraphQL, tc.curl, answersTheRefs,
-				CheckVar+"="+leakguardtest.Write(t, t.TempDir(), passes), RulesFileVar+"="+leakguardtest.WriteRules(t, t.TempDir()))
+			rig := newTransportRig(t, tc.rest, noGraphQL, tc.curl, answersTheRefs)
 			err := tc.read(t, rig.guard)
 			if err == nil {
 				t.Fatal("the write was cleared, want it refused")
@@ -105,8 +78,8 @@ func TestAVisibilityRead404IsToldAsNotFound(t *testing.T) {
 			if rest != 1 || graphql != 0 || curl != tc.curlRuns || git != 0 {
 				t.Errorf("gh's REST read ran %d times, GraphQL %d, curl %d and git %d; want 1, 0, %d and 0", rest, graphql, curl, git, tc.curlRuns)
 			}
-			if len(rig.sources) != 0 || rig.kept(t) {
-				t.Errorf("the guard reported the sources %q and kept an answer: %v; want neither for a refused read", rig.sources, rig.kept(t))
+			if len(rig.sources) != 0 {
+				t.Errorf("the guard reported the sources %q; want none for a refused read", rig.sources)
 			}
 		})
 	}
@@ -134,12 +107,12 @@ func TestAVisibilityRead500IsASetupFailure(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig := newTransportRig(t, tc.rest, noGraphQL, tc.curl, answersTheRefs,
-				CheckVar+"="+leakguardtest.Write(t, t.TempDir(), passes), RulesFileVar+"="+leakguardtest.WriteRules(t, t.TempDir()))
-			_, err := rig.guard.GhCall(bound(t), GhRequest{Args: patchCall, Repo: theRepo})
-			setupFailure(t, err)
-			wants := append([]string{"LEAK CHECK SETUP ERROR: the gh call: the visibility of " + theRepo + " could not be read"}, tc.says...)
-			for _, want := range wants {
+			rig := newTransportRig(t, tc.rest, noGraphQL, tc.curl, answersTheRefs)
+			_, err := rig.guard.FreshVisibility(bound(t), theRepo)
+			if err == nil {
+				t.Fatal("the read answered, want it refused")
+			}
+			for _, want := range tc.says {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("the setup failure %q does not say %q", err, want)
 				}

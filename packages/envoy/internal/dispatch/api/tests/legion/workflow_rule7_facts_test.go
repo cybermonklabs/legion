@@ -28,6 +28,7 @@ import (
 )
 
 func TestWorkflowSnapshotReadsIssueStatusLabelsRankAndActiveBlockers(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	key := rig.Issue.Key
 	blocker := testserver.NewRule7Issue(t, rig, "Actual blocker")
@@ -160,8 +161,10 @@ func TestACheckedAdmissionIsJudgedAsItsCall(t *testing.T) {
 }
 
 func TestCheckedAdmissionStatusWriteRefusesAReopenedBlockerAndReplaysItsReceipt(t *testing.T) {
+	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
+			t.Parallel()
 			checkAdmissionStatusReplay(t, version)
 		})
 	}
@@ -388,27 +391,29 @@ func TestWorkflowSnapshotRetainsRoleOfNeverLaunchedCancelledTask(t *testing.T) {
 }
 
 func TestWorkflowSnapshotKeepsTheSelectedCIFailureLogLink(t *testing.T) {
+	t.Parallel()
 	const firstURL = "https://github.com/acme/widgets/actions/runs/101/job/200"
 	const otherURL = "https://github.com/acme/widgets/actions/runs/102/job/201"
 	const firstJob = "Linux / verify (Go 1.27)"
 	const otherJob = "Linux / rerun"
-	jsonStringOrNull := func(value string) string {
-		t.Helper()
-		if value == "" {
-			return "null"
-		}
-		encoded, err := json.Marshal(value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(encoded)
-	}
 	for _, item := range []struct{ name, logURL, job string }{
 		{"selected job and URL", firstURL, firstJob},
 		{"selected job without a URL", "", firstJob},
 		{"unavailable job and URL", "", ""},
 	} {
 		t.Run(item.name, func(t *testing.T) {
+			t.Parallel()
+			jsonStringOrNull := func(value string) string {
+				t.Helper()
+				if value == "" {
+					return "null"
+				}
+				encoded, err := json.Marshal(value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(encoded)
+			}
 			f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask())
 			join := f.Take(t, "join", f.Team)
 			f.ReportJoin(t, join, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)

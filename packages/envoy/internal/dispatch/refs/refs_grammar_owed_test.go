@@ -220,7 +220,7 @@ func TestTheScopeDrainReadsASourceBeforeItLocksIt(t *testing.T) {
 	if err := edit.Rollback(ctx); err != nil {
 		t.Fatalf("release the owner lock: %v", err)
 	}
-	if indexed, err := ReindexScopeSource(ctx, database.Pool, database.Pool.Begin, "comment", citing, testOrigins); err != nil || !indexed {
+	if indexed, err := ReindexScopeSource(ctx, database.Pool, database.Pool.Begin, "comment", citing, testOrigins, ScopeChange{WholeBecause: "a test"}); err != nil || !indexed {
 		t.Fatalf("the scope drain of a comment that writes a `#id` = %v (%v), want it re-indexed", indexed, err)
 	}
 }
@@ -276,7 +276,7 @@ func TestTheScopeDrainReadsACitingSourceAgainUnderItsOwnerLock(t *testing.T) {
 func scopeDrainInBackground(ctx context.Context, database *store.Store, id string) <-chan drainAnswer {
 	drained := make(chan drainAnswer, 1)
 	go func() {
-		indexed, err := ReindexScopeSource(ctx, database.Pool, database.Pool.Begin, "comment", id, testOrigins)
+		indexed, err := ReindexScopeSource(ctx, database.Pool, database.Pool.Begin, "comment", id, testOrigins, ScopeChange{WholeBecause: "a test"})
 		drained <- drainAnswer{indexed: indexed, err: err}
 	}()
 	return drained

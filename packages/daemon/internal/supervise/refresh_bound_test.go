@@ -1235,7 +1235,7 @@ func TestRefreshBoundEachHeldCreditComesBack(t *testing.T) {
 		r.wantAllCreditsReturned("G4 after retry lifecycle check found cleanup reserved")
 	})
 
-	t.Run("G5_pause_gate_ends_held_lane_wake", func(t *testing.T) {
+	t.Run("G5_legacy_pause_stop_ends_held_lane_wake", func(t *testing.T) {
 		r := newBoundRig(t, 1, boundRigOptions{withPause: true})
 		u := r.machines[0]
 
@@ -1249,16 +1249,18 @@ func TestRefreshBoundEachHeldCreditComesBack(t *testing.T) {
 			t.Fatal("setup: G5 pauseGate did not arm TimerPause")
 		}
 
-		r.advance(0)
+		if err := u.Handle(r.h.ctx, pauseEnd(u.View().Token, 7)); err != nil {
+			t.Fatal(err)
+		}
 		if c := u.View().Claim; c.State != StateQueued || c.Locator != nil {
-			t.Fatalf("setup: G5 claim after pauseStopDue = %s with process %+v, want %s with none, its session ended",
+			t.Fatalf("setup: G5 claim after the earlier stop = %s with process %+v, want %s with none",
 				c.State, c.Locator, StateQueued)
 		}
 		if ws := readWake(u); ws.held {
 			t.Fatalf("setup: G5 wake = %+v still held after the pause's end of the claim, want none", ws)
 		}
 		r.h.wantStarts(u.View().Token, 0)
-		r.wantAllCreditsReturned("G5 after pauseStopDue ended the claim of a held lane wake")
+		r.wantAllCreditsReturned("G5 after the earlier stop ended the claim of a held lane wake")
 	})
 
 	t.Run("G6_end_of_session_cuts_pod_parked_lane_try", func(t *testing.T) {

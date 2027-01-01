@@ -12,7 +12,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 )
 
-var RoutePatchV1AsksId = core.DeclareRoute(core.RouteDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPatch,
 	Pattern: "/api/v1/asks/{id}",
 	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},

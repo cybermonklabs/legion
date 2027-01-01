@@ -55,8 +55,21 @@ index 087e523300718c5cd4351f66927377d8959c3fc1..6beb9d6ff099b47fac72d1d5826a8102
    CI runs the tests through Bazel; `README.md`, "Development", has the commands.
  
  - Deploys come only from `main`: a merge releases what it changed, and no long-lived deployment branch exists.
+diff --git a/CONTRIBUTING.md b/CONTRIBUTING.md
+index f629e45c1ed933cae8405abd2f8a565ad3595b18..b82b5f132eb9c3d7f210ab68fb0596e604e66856 100644
+--- a/CONTRIBUTING.md
++++ b/CONTRIBUTING.md
+@@ -51,7 +51,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
+   To rename or move one, add the new label beside the old one, then change the selector on `main`, then remove the old label.
+ 
+ - On a pull request, the selector also selects each small test of `packages/dispatch`, and each test that `GRAPH_TESTS` in the comparison base's `.github/scripts/ci-required.py` names, that reads a changed file in Bazel's graph of those tests' inputs at the comparison base, also where the path goes through targets of another repository.
+-  `GRAPH_TESTS` names `//packages/daemon/cmd/legiond:legiond_test`, which reads the daemon's `go.mod` and `go.sum` and builds the daemon's packages.
++  `GRAPH_TESTS` names `//packages/daemon/cmd/legiond:legiond_test`, which reads the root `go.mod` and `go.sum` and builds the daemon's packages.
+   An added file counts as a change to each target of its package, a changed, added or deleted `BUILD` file as a change to each target of the package that holds its directory before the change and of the one that holds it after, and a changelog entry as no change.
+   A changed `.bzl` file that a package of that graph loads selects every one of these tests, and so does a changed file that Bazel reads outside the packages of the graph: a module file, a Bazel or Go module file, a file that a module file or a module extension names, or a file that a repository rule read, except a Go file that only `@legion_vet_tags` read.
+   `GRAPH_GAPS` gives narrower rows for such files: the release pins in `packages/envoy/scripts/dispatch-build-pins.txt` select only the tests that read `//packages/envoy/scripts:dispatch_previous_release`, the release that they pin.
 diff --git a/README.md b/README.md
-index 0117efbd4ccad5a21e19eff21787ce4298ac032f..5c48bd67bd59b8ecdc5eabddf2dfba11909e7f7e 100644
+index 03a212326f1522101635cc90dbf9c8901ef0bbaf..b18fa539b26a5f7169704f22b4d93f5321617e37 100644
 --- a/README.md
 +++ b/README.md
 @@ -21,13 +21,13 @@
@@ -88,10 +101,10 @@ index 0117efbd4ccad5a21e19eff21787ce4298ac032f..5c48bd67bd59b8ecdc5eabddf2dfba11
  on ports no other role of the pod holds.
  That server must be 2.15.3 or later, and the daemon's `testnats` refuses an older one, naming the version its `/varz` reports:
 diff --git a/docs/kubernetes/anatomy-of-a-sandbox-pod.md b/docs/kubernetes/anatomy-of-a-sandbox-pod.md
-index 7b97bdfab337b4b3d67e3d22c735597cb7ab3b13..235cca3758b13e254a71282abfda4b2df37d11cd 100644
+index 300f9f28fbdc60190394092b61ff3c0592c7b6c6..2a8da84cdafefb9b108425b4c19133eaac254a0f 100644
 --- a/docs/kubernetes/anatomy-of-a-sandbox-pod.md
 +++ b/docs/kubernetes/anatomy-of-a-sandbox-pod.md
-@@ -624,7 +624,7 @@ It was proven live in an issue pod: two `go build ./...` at once against one emp
+@@ -618,7 +618,7 @@ It was proven live in an issue pod: two `go build ./...` at once against one emp
  — and the cache that race left rebuilt and tested clean.
  What those figures measure is one build:
  a cold `cd packages/daemon && go build ./...` into an empty pair
@@ -130,19 +143,19 @@ index c8d6741d34585125a5f14de7ef46cdec54d3bf5a..aea6bf93883a6865e8a02591e2135363
  The five client tools ([The tools a role's own work needs](the-tools-a-roles-own-work-needs.md#the-tools-a-roles-own-work-needs)) cost 7.9 MiB
  — not a slice of that 22-layer figure, but a difference measured like for like between a later pair of builds, this branch's head and the base it forks from:
 diff --git a/docs/kubernetes/worker-image.md b/docs/kubernetes/worker-image.md
-index f00c007c8d100cd3374dc27e4b83f40a0c4111b4..eab30ae9c307ad6a2ede3379fe67bd3338efb4be 100644
+index 9d47f25d8f6ac091fed8582969836c0e531350ea..e5db7c2f8a73d15465ab7439c6edf1add7b95a2a 100644
 --- a/docs/kubernetes/worker-image.md
 +++ b/docs/kubernetes/worker-image.md
-@@ -11,7 +11,7 @@ It carries:
-   Update both digest values when bumping `.omp-pin`.
-   A figure measured on that binary names its build: read the source at the fork tag `.omp-pin` names (`git ls-remote --tags https://github.com/cybermonklabs/oh-my-pi.git 'v<version>'`), and compare `sha256sum "$LEGION_OMP_PATH"` with the `bin/omp` of that release's linux-x64 archive, since a pod's binary can be another build and `--version` prints only the upstream version, the same for every fork release of that version.
+@@ -12,7 +12,7 @@ It carries:
+   A bump to a new upstream base needs more than that: see [Moving the pin to a new upstream base](#moving-the-pin-to-a-new-upstream-base).
+   A figure measured on that binary names its build: read the source at the fork tag `.omp-pin` names (`git ls-remote --tags https://github.com/cybermonklabs/oh-my-pi.git 'v<version>'`), and compare `sha256sum "$LEGION_OMP_PATH"` with the `bin/omp` of that release's linux-x64 archive, since a pod's binary can be another build and on the 18.18.6 line `--version` prints only the upstream version, the same for every fork release of it; a release on 19.9 prints its whole tag.
  
 -- `legion` (`packages/daemon`), compiled from the same commit at `go.work`'s Go version, static, at `/opt/legion/bin/legion` — the `legion` on `PATH` and the image's `ENTRYPOINT` — with the `agent-secrets` client beside it at `/opt/legion/bin/agent-secrets`.
 +- `legion` (`packages/daemon`), compiled from the same commit at the root `go.mod`'s Go version, static, at `/opt/legion/bin/legion` — the `legion` on `PATH` and the image's `ENTRYPOINT` — with the `agent-secrets` client beside it at `/opt/legion/bin/agent-secrets`.
    It links the commit it was built from: `docker run --rm ghcr.io/cybermonklabs/legion-worker@sha256:… version` prints `legion (devel) commit <sha>`.
    The image also carries `legiond` from the same commit at `/opt/legion/bin/legiond`, beside `legion`.
    It embeds Legion's role prompts under `packages/daemon/internal/prompts`.
-@@ -292,8 +292,8 @@ It carries:
+@@ -280,8 +280,8 @@ It carries:
  
  - a generic toolchain for the repositories the workers work, specific to none of them:
    `uv` and `uvx`; `node`, `npm`, `npx` and `corepack` from Node 24 LTS, with `pnpm`, `pnpx`, `yarn` and `yarnpkg` linked to corepack's shims (the links `corepack enable` would write, which uid 1000 cannot);
@@ -153,7 +166,7 @@ index f00c007c8d100cd3374dc27e4b83f40a0c4111b4..eab30ae9c307ad6a2ede3379fe67bd33
    the AWS CLI v2's `aws`;
    the Google Cloud SDK 594.0.0's `gcloud` and `bq` and its `gke-gcloud-auth-plugin`, the SDK at `/opt/google-cloud-sdk` with `gsutil` left inside it and off `PATH` (the name and SHA-256 of the plugin's archive are those of the SDK release's manifest, `https://dl.google.com/dl/cloudsdk/channels/rapid/components-v594.0.0.json`);
    azure-cli 2.93.0's `az`, a virtual environment at `/opt/azure-cli` on a CPython 3.13 that uv installs beside it, so the tree runs in any image that copies it whole;
-@@ -393,10 +393,10 @@ Two cases get Go's own default, cgo on: a scrubbed environment that also switche
+@@ -381,10 +381,10 @@ Two cases get Go's own default, cgo on: a scrubbed environment that also switche
  With `gcc` present both work: the switched toolchain's builds succeed, linked dynamically, and the reader's cgo processing runs.
  A deployment still pinning an older image digest has no `gcc` and needs zig as `CC` (`docs/solutions/testing/the-race-detector-runs-in-a-worker-pod-with-zig-as-the-c-compiler-and-a-library-callback-from-an-earlier-test-writes-your-log-sink-INFRA-182.md`).
  
@@ -167,7 +180,7 @@ index f00c007c8d100cd3374dc27e4b83f40a0c4111b4..eab30ae9c307ad6a2ede3379fe67bd33
  — to `/home/legion/go/pkg/mod/cache/download`, as the runtime user, its files 0644 in 0755 directories, so a role can add a module the cache does not hold.
  The extracted module trees are left out:
  `go` extracts what a build needs from the zips, and the whole module cache
-@@ -408,7 +408,7 @@ Such a file would name the versions of this image and no other, and a file proxy
+@@ -396,7 +396,7 @@ Such a file would name the versions of this image and no other, and a file proxy
  Without those files the file proxy answers a version query with a 404, and the query falls through to `proxy.golang.org`, while the `.info`, `.mod` and `.zip` of a pinned version still come from the cache.
  `go.env` is the place for it rather than the final stage's `ENV`, for the reason the cgo paragraph above gives in reverse:
  a variable the image's `ENV` sets is one `runtime.kubernetes.pod.env` may not set, while a `go.env` default leaves `GOPROXY` to an operator, a role, or one command, each of which outranks it through the process environment.
@@ -278,7 +291,7 @@ index 1bcd543e016e9a40f25083d3c20a6f5d96b448c3..726f3becf2d744d023e46ecaaacea305
  That option queries each named proxy repository's targets directly and matches repositories by complete apparent or mapped canonical name, so manifest edits inside or outside `//:go_work` (including the NATS fixture module) reach their actual proxy consumers without fanning out across sibling root repositories.
  Other external repositories keep their existing hashing.
 diff --git a/docs/testing/which-tests-a-ci-job-ran.md b/docs/testing/which-tests-a-ci-job-ran.md
-index ac7cd9fbc40a0414824760f0dc550da6b4e16a82..930ade376ca30d77159a5da317f93d282e16d253 100644
+index 0d52daac880373b58e99853e318745bfbf085b59..880b6b56564dcad2d8faccc2407d9410857b3e69 100644
 --- a/docs/testing/which-tests-a-ci-job-ran.md
 +++ b/docs/testing/which-tests-a-ci-job-ran.md
 @@ -1,6 +1,6 @@
@@ -368,7 +381,7 @@ index 0000000000000000000000000000000000000000..ed51f77023700b77d5825b75fc144e9b
 +custom:
 +    Issue: root-go-module
 diff --git a/packages/daemon/ARCHITECTURE.md b/packages/daemon/ARCHITECTURE.md
-index a4ecfbd403a66305a475ef29a345070432b6d7f1..83ece3c636f19cc16deb6ad6530f54ecc1acef99 100644
+index 5e4d86af8c2c923ab156ab04b0a8c7725cf2789f..4e03974b30403747c811bd85c3da8c230fa27bbe 100644
 --- a/packages/daemon/ARCHITECTURE.md
 +++ b/packages/daemon/ARCHITECTURE.md
 @@ -1,6 +1,6 @@
@@ -379,7 +392,7 @@ index a4ecfbd403a66305a475ef29a345070432b6d7f1..83ece3c636f19cc16deb6ad6530f54ec
  The daemon admits issues, reconciles their selected task plans and supervises their agents.
  Agents call its API through the Legion integration of their host: Oh My Pi, Claude Code, or Codex.
  Only a Codex implementer's bound parent thread can act on the daemon claim through its Legion tool.
-@@ -342,7 +342,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
+@@ -345,7 +345,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
    The state-contract exporter reflects the full state, observed state and state-lane message from their producer types, including their custom JSON representations.
    Dispatch selects its transport fields from those schemas without importing a daemon Go package.
  
@@ -388,7 +401,7 @@ index a4ecfbd403a66305a475ef29a345070432b6d7f1..83ece3c636f19cc16deb6ad6530f54ec
  
  - Durable notice and status-reason rows keep raw intent, their original row marker and their existing HTTP key.
    The reason of an ordinary status is a durable row of its own, so replacing a status assertion does not discard its reason.
-@@ -926,7 +926,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
+@@ -953,7 +953,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
  
  ## Build and deploy
  
@@ -397,7 +410,7 @@ index a4ecfbd403a66305a475ef29a345070432b6d7f1..83ece3c636f19cc16deb6ad6530f54ec
  `release.yaml` builds the worker image on a push to `main` or from a selected `source_commit` on manual dispatch from `main`.
  The same worker stages supply the distribution image's binaries, plugins, and runtimes for deployments that provide their own base.
  
-@@ -1007,5 +1007,5 @@ An issue's agents run as tmux panes on one host or in one Agent Sandbox pod per
+@@ -1034,5 +1034,5 @@ An issue's agents run as tmux panes on one host or in one Agent Sandbox pod per
  
  ## Component notes
  
@@ -405,10 +418,10 @@ index a4ecfbd403a66305a475ef29a345070432b6d7f1..83ece3c636f19cc16deb6ad6530f54ec
 +`.dispatch/architecture/daemon.md` at the repository root is this directory's note, with `scripts/e2e/`, the live proofs.
  `daemon-api.md`, `daemon-identity.md`, `daemon-state.md`, `daemon-supervision.md`, `daemon-workflow.md` and `workspace.md` beside it describe its parts.
 diff --git a/packages/daemon/internal/modelfake/testdata/captured/README.md b/packages/daemon/internal/modelfake/testdata/captured/README.md
-index e574c5f90230cb8d424b62f8a9d7948c0f787030..810d722819c0c93f029cc90f501ce426611ad4ec 100644
+index e352b8b7ab7a19898476a0420971cbf008edc9c5..ff3a7b12b1f2635b303ca5d9cdb0b66427be00d7 100644
 --- a/packages/daemon/internal/modelfake/testdata/captured/README.md
 +++ b/packages/daemon/internal/modelfake/testdata/captured/README.md
-@@ -105,7 +105,7 @@ No request carried a key, and no answer holds one.
+@@ -107,7 +107,7 @@ No request carried a key, and no answer holds one.
  ## Checking staged Responses streams
  
  Set `capture_dir` to the absolute path printed by the capture command.
@@ -517,7 +530,7 @@ index 0000000000000000000000000000000000000000..94f8fd851eb9abf3676ac91b9c546ae2
 +custom:
 +    Issue: root-go-module
 diff --git a/packages/envoy/AGENTS.md b/packages/envoy/AGENTS.md
-index 8dfdd812cda1257ed055b701eed52091d4c47452..63fd72fc859693b4b3ca0db1937de909732cf358 100644
+index 4aa083e215248a8c09e067ddef45177528042ed0..89b242875a15dbbb89a4fb1dca981cb10fac559c 100644
 --- a/packages/envoy/AGENTS.md
 +++ b/packages/envoy/AGENTS.md
 @@ -1,6 +1,6 @@
@@ -539,7 +552,7 @@ index 8dfdd812cda1257ed055b701eed52091d4c47452..63fd72fc859693b4b3ca0db1937de909
  - Without `DISPATCH_TEST_DATABASE_URL` for Dispatch or `BROKER_TEST_DATABASE_URL` for the broker, most Postgres-backed tests skip, and `go test` still prints `ok`.
    `scripts/database-skips.sh` fails a run on any skip.
 diff --git a/packages/envoy/ARCHITECTURE.md b/packages/envoy/ARCHITECTURE.md
-index 95b4bdcfac5502d0893e3d36eefa271233122384..1a19c71ec0fd0f5afcfcc84662095f96a2c6c626 100644
+index 00cd529ae9fa164c71bab7a7de7c418a73519aad..c395a1b25234ccdb4286547843607beccd605df0 100644
 --- a/packages/envoy/ARCHITECTURE.md
 +++ b/packages/envoy/ARCHITECTURE.md
 @@ -1,12 +1,12 @@
@@ -557,7 +570,7 @@ index 95b4bdcfac5502d0893e3d36eefa271233122384..1a19c71ec0fd0f5afcfcc84662095f96
  
  - The listener (`cmd/listener`) takes webhooks in, routes events over NATS JetStream and delivers them to sessions.
    Its durable state lives in NATS JetStream, in key-value buckets and the notification stream; the process keeps copies and short-lived records that a restart may lose.
-@@ -158,7 +158,7 @@ The four share one module, which pins their dependency versions, and one image;
+@@ -234,7 +234,7 @@ The four share one module, which pins their dependency versions, and one image;
  
  - `eventline` holds the form and the writer of the traffic measurement's event lines: one structured line on standard error for each event that the measurement counts.
    The lines of a process are numbered in one sequence, so a lost line shows as a gap, and a write never waits for standard error.
@@ -566,7 +579,7 @@ index 95b4bdcfac5502d0893e3d36eefa271233122384..1a19c71ec0fd0f5afcfcc84662095f96
    The measurement's query files, which read those lines, are in `docs/queries/`.
  
  - Project and issue key grammar is authored in the TypeScript contracts and generated into the import-free `internal/contracts/keyshape` leaf.
-@@ -1801,7 +1801,7 @@ The four share one module, which pins their dependency versions, and one image;
+@@ -1943,7 +1943,7 @@ The four share one module, which pins their dependency versions, and one image;
  
  - The [infrastructure component](infra/ARCHITECTURE.md#nats-authorization) owns the hub's authorization assembly and the checks on static users.
  
@@ -575,16 +588,16 @@ index 95b4bdcfac5502d0893e3d36eefa271233122384..1a19c71ec0fd0f5afcfcc84662095f96
  
  The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the separately released Pulumi components, their dependency rules and the `envoy-infra` command.
  
-@@ -3000,7 +3000,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
+@@ -3254,7 +3254,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
    It stores the ids of a kept message's letter and of a pending hand-over's notice before the first publish, so that a repeat, also by another listener or once the lane changed, is the same message.
    `cmd/listener/notice_lane.go` has the lanes, `bus.NoticeIdentity` and `native.NoticeKeptMessageID` the ids, and `internal/rolenotice` the sizes.
  
 -- The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` and `eventline` do.
 +- The daemon lies outside `packages/envoy`, so it cannot import `internal/`; a package it needs sits outside `internal/`, as `listenerwire` and `eventline` do.
    Every Go client of the listener's `/v1` API uses the bodies in `listenerwire`, and Dispatch and its load test call the listener through `listenerclient`.
+   Two parts of the load test do not: `loadtest/rosterfront.go` is a proxy that passes a caller's request on, and the load test's shell scripts call it with `curl`.
    Nearly every package imports `listenerwire` and few call the listener, so the client stands apart: a change of it builds and tests its callers alone.
-   The listener, Dispatch, the webhook intake receiver, the role service and the daemon write their lines through `eventline`.
-@@ -3276,7 +3276,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
+@@ -3537,7 +3537,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
    `deadcode` reads each package of the server that a program of `_PROGRAMS` (`checks/dead-code/BUILD.bazel`) imports, and names each function there that none of those programs can reach.
    It does not find a package that none of them imports.
    It also does not find an exported method of a type whose values go into an interface, since reflection could call that method.
@@ -593,7 +606,7 @@ index 95b4bdcfac5502d0893e3d36eefa271233122384..1a19c71ec0fd0f5afcfcc84662095f96
    A new program that imports the server goes into that list, unless the import rule's `exclude` in `checks/subject-order/depguard.yml` names it.
    golangci-lint's `unused` reads each package of the server alone and names what the package itself never uses, such as an unexported constant, field or function.
    Both leave out generated files.
-@@ -3495,7 +3495,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
+@@ -3756,7 +3756,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
    The rule lives in `natsversion`, a root package, so the daemon's module can read it too.
  
  - One value stamps nats-server's `gitCommit` in every Go binary and test that links the nats-server `go.mod` names: `NATS_SERVER_GIT_COMMIT` in `bazel/go/nats_server_stamp.bzl`, which Bazel's build of the server takes through `//patches:nats-server-stamp.patch` and a build outside Bazel through `scripts/nats-server-stamp.sh`.
@@ -602,7 +615,7 @@ index 95b4bdcfac5502d0893e3d36eefa271233122384..1a19c71ec0fd0f5afcfcc84662095f96
    The value moves with the linked source in the same pull request, and `internal/testnats`'s `testnats_bazel_test` holds the server every `//bazel/nats` service runs to that commit and release.
    A hooked build of `scripts/forced-order.sh` links a patched copy of the server and takes no stamp.
    `scripts/nats-server-stamp.sh` prints, one a line, the go flags of the stamp rule: `-buildvcs=false`, and an `-ldflags` whose `-X` sets nats-server's `gitCommit` to `NATS_SERVER_GIT_COMMIT`.
-@@ -3772,7 +3772,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
+@@ -4045,7 +4045,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
  
  ## Component notes
  
@@ -612,7 +625,7 @@ index 95b4bdcfac5502d0893e3d36eefa271233122384..1a19c71ec0fd0f5afcfcc84662095f96
  - `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-role-service.md`, `envoy-read-service.md`, `envoy-intake.md`, `envoy-eventline.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the role service, the read service, the webhook intake receiver, the event lines and their query files, the MCP bridge and the contracts.
  
 diff --git a/packages/envoy/README.md b/packages/envoy/README.md
-index 69823b0da6d134dffc7c1aa15e632b3dc06ab57b..00c8e335e5ddecd0a3e1402655bdef0d910e502c 100644
+index 9690874effff8ef748a2b8e4ff3e1c294ea99492..8103057863f904dea1acb63c1c005941564efa34 100644
 --- a/packages/envoy/README.md
 +++ b/packages/envoy/README.md
 @@ -1,7 +1,7 @@
@@ -648,10 +661,10 @@ index 69823b0da6d134dffc7c1aa15e632b3dc06ab57b..00c8e335e5ddecd0a3e1402655bdef0d
  The Postgres-backed tests read `DISPATCH_TEST_DATABASE_URL` (Dispatch) and `BROKER_TEST_DATABASE_URL` (the secrets broker).
  Without them most of those tests skip, and `go test` still prints `ok`.
 diff --git a/packages/envoy/alerts/README.md b/packages/envoy/alerts/README.md
-index e4c191c023d46dda90e18375770c374ef5788390..a5d7e6d9b0ad91d4f922228abe27955655733f36 100644
+index 9ed0480ccac4926083feba6cf2602317a3ccab15..bfebb00120e9b0c5688a51461a2893403a262395 100644
 --- a/packages/envoy/alerts/README.md
 +++ b/packages/envoy/alerts/README.md
-@@ -333,10 +333,9 @@ The pin lives in two places that move together: the `promtool` row of `.github/c
+@@ -334,10 +334,9 @@ The pin lives in two places that move together: the `promtool` row of `.github/c
  The rules test refuses a promtool that answers another version than `test-rules.sh`'s `PROMTOOL_VERSION=`, so a row at another version fails it in CI.
  The expression test parses with the PromQL parser of the same release (below), and `TestThePromQLParserIsTheReleaseOfThePromtoolRow` holds the parser's module version at `v0.<minor+300>.<patch>` of the row's version, `v0.316.0` for `v3.16.0`.
  
@@ -661,10 +674,10 @@ index e4c191c023d46dda90e18375770c374ef5788390..a5d7e6d9b0ad91d4f922228abe279556
 -`check/` is a Go module of its own, `github.com/cybermonklabs/legion/packages/envoy/alerts/check`, with its own `go.mod` and `go.sum`.
 -Its tests read the rules file and render it afresh with `alertrules`, so they hold the source and not only the committed render, and parse each rendered expression with `github.com/prometheus/prometheus/promql/parser` at `v0.316.0`.
 +The tests of `check/` read the rules file and render it afresh with `alertrules`, so they hold the source and not only the committed render, and parse each rendered expression with `github.com/prometheus/prometheus/promql/parser` at `v0.316.0`.
- They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the series that the listener, the probe, the read service and the waiting-items collector serve, with the read service's outcomes, by their paths in the tree: `testdata/served-series.txt` of `cmd/listener`, `cmd/envoy-probe`, `cmd/catchup` and `infra/waitingmetrics`, which `TestTheListenerServesEverySeriesOfItsList`, `TestTheProbeServesEverySeriesOfItsList`, `TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops` and `TestWaitingItemsCollectorAlertInputsAreCurrent` write under `-update`.
- 
- - `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter`: each sample name an expression selects is served by the listener, the probe, the read service or the waiting-items collector, or is `kube_deployment_spec_replicas`, and the test names each one it misses; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name.
-@@ -350,27 +349,23 @@ They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the s
+ They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the series that the listener, the probe, the read service and the waiting-items collector serve, by their paths in the tree: `testdata/served-series.txt` of `cmd/listener`, `cmd/envoy-probe`, `cmd/catchup` and `infra/waitingmetrics`.
+ `TestTheListenerServesEverySeriesOfItsList`, `TestTheProbeServesEverySeriesOfItsList` and `TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops` write the first three under `-update` from the program's own `/metrics`: each `# TYPE` line, and the name and labels of each sample that carries labels.
+ `TestWaitingItemsCollectorAlertInputsAreCurrent` writes the fourth under `-update`: each `# TYPE` line alone.
+@@ -357,27 +356,23 @@ They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the s
  
  - `TestThePromQLParserIsTheReleaseOfThePromtoolRow`: the parser the test binary links is the release of the promtool row's version.
  
@@ -701,10 +714,10 @@ index e4c191c023d46dda90e18375770c374ef5788390..a5d7e6d9b0ad91d4f922228abe279556
  The shell test reads the rule files and served-series lists from its Bazel inputs; it does not invoke Go or fetch tools.
  `//packages/envoy/alertrules:alertrules_test` checks that the committed render is current whenever either rule file or the renderer changes.
 diff --git a/packages/envoy/cmd/listener/README.md b/packages/envoy/cmd/listener/README.md
-index e5d8dcbdbed8aa0436744af87b61cb6987dedbae..15d2ebc0f89a64ecfa70b3e12d2fa38360feb405 100644
+index 044cbaa82a86a627c76bd493372a3fcf965103c2..47964a5d5f98f35e94563a9a51ac69652fa1e5f1 100644
 --- a/packages/envoy/cmd/listener/README.md
 +++ b/packages/envoy/cmd/listener/README.md
-@@ -191,7 +191,7 @@ the server counts the write undelivered (`server/stream.go` `internalLoop`, `con
+@@ -199,7 +199,7 @@ the server counts the write undelivered (`server/stream.go` `internalLoop`, `con
  `hasMaxDeliveries` (`:1738-1765`) then drops the message at the ack wait, with no redelivery and no advisory, so no settle hold, hand-back or retry brings it back.
  Without a limit the message comes back all the same.
  v2.15.0 fixed that subtraction (v2.15.1 `server/consumer.go:4866-4883`), where such a message comes back one ack wait (6 s) later like every other outstanding message.
@@ -785,10 +798,10 @@ index 847e9c0fd4bd32f50093c35810023c3ffc3da34d..9a7658d77468b9860acd9fbc5feaad3c
  - `aws-provider/` builds the corrected Pulumi AWS provider from pinned upstream sources.
    The infrastructure release workflow publishes its platform archives and corresponding source with checksums and provenance under `envoy-infra-aws-v<version>`, separately from the component.
 diff --git a/packages/envoy/infra/docs/nats-hub.md b/packages/envoy/infra/docs/nats-hub.md
-index 4e692c4454c584e20afb6e32687f8c2a076117ac..f47af78139e073774bc84b22a132e223f5d10fc2 100644
+index 389d2267c6ba6851104576e09b555d86f55a64ea..48786c86eec43a2829d7308f51d0fde7da521468 100644
 --- a/packages/envoy/infra/docs/nats-hub.md
 +++ b/packages/envoy/infra/docs/nats-hub.md
-@@ -1895,10 +1895,10 @@ this test decides is checked by a reviewer.
+@@ -1897,10 +1897,10 @@ this test decides is checked by a reviewer.
    run the nats-server release that production runs, a listed patched build counting as its base
    release, so a cybermonklabs/legion pull request moves the module to that release first, back as
    well as forward.
@@ -803,7 +816,7 @@ index 4e692c4454c584e20afb6e32687f8c2a076117ac..f47af78139e073774bc84b22a132e223
    No test holds `testnats.Image` to the module's release, so the moving pull request's reviewer checks that one.
    The fault cases need no edit for the release: their backstop
    holds the first build's servers to the release the head's files link, the cut's `VERSION` under a
-@@ -1907,7 +1907,7 @@ this test decides is checked by a reviewer.
+@@ -1909,7 +1909,7 @@ this test decides is checked by a reviewer.
    (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`) and updates the fault cases'
    expected outcomes, dropping the earlier declarations on the run that links the release, while
    build (2)'s run (below) keeps them until its window ends.
@@ -835,7 +848,7 @@ index 35ce7bf5df3b905fda60271f95a8587ae2a75265..feef376a5a18c6fe273c1d89935d1d37
  `prerequisites` refuses, by name, a host where `legion-testpg check` finds no PostgreSQL server, no `en_US.UTF-8` locale, no pgvector or no pg_textsearch.
  Without `PGBIN`, `legion-testpg` looks under `/usr/lib/postgresql`, where a Legion pod has PostgreSQL.
 diff --git a/scripts/e2e/docs/daemon-dispatch-skew.md b/scripts/e2e/docs/daemon-dispatch-skew.md
-index 0adf81472cfdb10b27943bf679ffb39a9ddbbb8b..55206329ab679e751f43742752be859d4b475760 100644
+index ba5c20a1bf839c67f6d5224ce0ab4caeb12b07eb..0a24b040e1fbc2e8349a2d4a71788b8be06e3595 100644
 --- a/scripts/e2e/docs/daemon-dispatch-skew.md
 +++ b/scripts/e2e/docs/daemon-dispatch-skew.md
 @@ -24,7 +24,7 @@ The script makes a git worktree of each commit in a `mktemp -d` directory.
@@ -848,7 +861,7 @@ index 0adf81472cfdb10b27943bf679ffb39a9ddbbb8b..55206329ab679e751f43742752be859d
  It needs git, go, python3, psql, curl, tar, sha256sum and a Docker that shares this machine's network, such as a rootful Docker on this Linux machine.
  It starts its own PostgreSQL from the pinned pgvector-textsearch image with `--cpus 2 --memory 2g`, its data directory on tmpfs and a 1 GiB `/dev/shm`, as [the overview](overview.md#running-the-proofs) gives every scratch Postgres.
 diff --git a/scripts/e2e/docs/dispatch-github-verified.md b/scripts/e2e/docs/dispatch-github-verified.md
-index 91757d7b65841a1f49f1b903f18be9359ae495aa..f714a78372bc05fea47e47a1d26dec42ef114ec5 100644
+index 48ebb6bc28ced2b1ef7608a00938100bfd1b149c..90660d9621769efd7d05b1f1d5b2db19250ee499 100644
 --- a/scripts/e2e/docs/dispatch-github-verified.md
 +++ b/scripts/e2e/docs/dispatch-github-verified.md
 @@ -21,7 +21,7 @@ Needs:
@@ -1011,7 +1024,7 @@ index f916498cf8be219d3759d06be55bf11809179e90..32259f6355b6c6c5811e6fe3a2d61a56
    `require_postgres` refuses, by name, a `work` that is no absolute path of letters, digits, `/`, `.`, `_` and `-` alone, since the socket's directory is part of each PostgreSQL URL, and a machine where `legion-testpg check` finds no server, no `en_US.UTF-8` locale, no pgvector or no pg_textsearch;
    [`lib/workflow.sh`](./workflow.md#libworkflowsh)'s `db_value` reads the daemon's database there with `psql`
 diff --git a/scripts/e2e/docs/multi-task-release.md b/scripts/e2e/docs/multi-task-release.md
-index 52a5978d20c6b6595d0d8eceb5443a92567cba8f..b66f8124fc14d7ff4d1276623adb1938f526ea5e 100644
+index f563dc646cb0eca543606cb106049db64ace419e..a01f8a44090e1134bfda4243dc7108c59c94142c 100644
 --- a/scripts/e2e/docs/multi-task-release.md
 +++ b/scripts/e2e/docs/multi-task-release.md
 @@ -29,7 +29,7 @@ That document says what each of those inputs means, and this run reads them the
@@ -1050,7 +1063,7 @@ index b831b41e63a705b5efbc46cfb09cb01e83cfc69e..6fdf920637c106eb241bf23d1f2d6580
  
  - Install the requested commit's Playwright Chromium and its operating-system libraries before the run.
 diff --git a/tests/models/README.md b/tests/models/README.md
-index d85487e8712f7ecc4401c22a7da8a4c9175359f1..32137f9a47bebdb5b7a1b18e5aaed13926fe42ba 100644
+index d81f562f59694734fe0a2a7dead1752b90742f76..f97e42a4cd0f1af78da5f62f5b613c5af56927bc 100644
 --- a/tests/models/README.md
 +++ b/tests/models/README.md
 @@ -122,7 +122,7 @@ The rule searches the orders in which requests that are ready at the same instan

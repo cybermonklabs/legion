@@ -20,6 +20,7 @@ import (
 )
 
 func TestTaskCIFailuresShareTheActiveJoinFix(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	const repo, number = "acme/widgets", 70
 	rig.ServeTaskPullIdentity(repo, number)

@@ -1201,14 +1201,15 @@ func issueOpenAsksOf(listed []asks.Shown, reader *texttrees.Reader) []IssueOpenA
 
 func issueRowReadForm(ctx context.Context, key string, progress bool) (issuekit.IssueRowForm, []any) {
 	form, arguments := issuekit.IssueRowFormAt(ctx, progress), []any{key}
+	if core.JudgeCalls(ctx) {
+		form.Eligibility = false
+	}
 	if viewer, held := core.ViewerFrom(ctx); held && !access.SeesEveryRow(viewer) {
 		form.Visible = true
 		arguments = append(arguments, access.VisibilityArgument(viewer))
 	}
 	return form, arguments
 }
-
-var issueBlocksStatement = issueBlocksSelect(`issue_links where target_key = $1 and kind = 'blocked_by'`)
 
 var issueBlocksStatementAtCut = issueBlocksSelect(issuekit.IssueCandidates(asof.IssuesNamingBlocker(`$1`)) + `
 		cross join lateral (

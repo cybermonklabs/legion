@@ -31,11 +31,13 @@ func (s *Server) RelatedOtherProjects(
 	if leg != nil {
 		leg.reading.Store(true)
 	}
-	if err := s.Hooks.BeforeCrossProjectReadForAPI(ctx); err != nil {
-		return nil, err
+	var fill core.FillState
+	var tx pgx.Tx
+	err := s.Hooks.BeforeCrossProjectReadForAPI(ctx)
+	if err == nil {
+		fill = s.meaningVectorArmsFill(ctx, s.Deps.Store.Pool, false)
+		tx, err = s.BeginMeaningScan(ctx)
 	}
-	fill := s.meaningVectorArmsFill(ctx, s.Deps.Store.Pool, false)
-	tx, err := s.BeginMeaningScan(ctx)
 	if err != nil {
 		return nil, err
 	}

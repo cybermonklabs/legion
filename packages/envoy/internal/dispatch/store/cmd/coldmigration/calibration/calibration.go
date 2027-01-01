@@ -1,8 +1,8 @@
 // Package calibration is the recorded calibration of a cold migration of Dispatch's migration set:
-// what coldmigration measured once on a CI runner, and the counts of shared-buffer blocks that a
-// cold migration may take for a time. calibration.json holds the calibration in force, which names
-// the newest baseline of the set that it measured. coldmigration writes a record (--calibrate),
-// baseline cut puts it in place, and coldmigration_test takes its bound from it.
+// what coldmigration measured in a CI job, and the counts of shared-buffer
+// blocks that a cold migration may take for a time. calibration.json holds the calibration in force,
+// which names the newest baseline of the set that it measured. coldmigration writes a record
+// (--calibrate), baseline cut puts it in place, and coldmigration_test takes its bound from it.
 package calibration
 
 import (
@@ -39,31 +39,52 @@ type Migration struct {
 	Blocks int64         `json:"blocks"`
 }
 
+var reference = Migration{Files: 1223, Time: 26_654_960_141, Blocks: 1_241_008}
+
+const ciOverReference = 1.28
+
+func (m Migration) perBlock() float64 {
+	return m.Time.Seconds() / float64(m.Blocks)
+}
+
 // Record is one calibration. Set is the migration of the set as built, from its newest baseline.
 // Replay is the migration of every file of the set but the baselines, and Newest the part of Replay
-// that the newest files took, whose blocks can cost more time than those of the whole. Runner is the
-// class of the CI runner, and Race whether the measured binary was built with the race detector:
-// a faster machine or build would raise the bound.
+// that the newest files took, whose blocks can cost more time than those of the whole. Race is
+// whether the measured binary was built with the race detector: a build without it would raise the
+// bound. Runner, the class of the machine that ran the measurement, Processor and Load, its load
+// average before the measurement, tell a reader where it ran, and no program compares them.
 type Record struct {
-	Baseline string    `json:"baseline"`
-	Commit   string    `json:"commit"`
-	Job      string    `json:"job"`
-	Runner   string    `json:"runner"`
-	Race     bool      `json:"race"`
-	Set      Migration `json:"set"`
-	Replay   Migration `json:"replay"`
-	Newest   Migration `json:"newest"`
+	Baseline  string    `json:"baseline"`
+	Commit    string    `json:"commit"`
+	Job       string    `json:"job"`
+	Runner    string    `json:"runner"`
+	Processor string    `json:"processor,omitempty"`
+	Load      string    `json:"load,omitempty"`
+	Race      bool      `json:"race"`
+	Set       Migration `json:"set"`
+	Replay    Migration `json:"replay"`
+	Newest    Migration `json:"newest"`
 }
 
 // Cost is the seconds that a block added to the set takes: the dearer of the two replays' averages.
 func (r Record) Cost() float64 {
-	return max(r.Replay.Time.Seconds()/float64(r.Replay.Blocks), r.Newest.Time.Seconds()/float64(r.Newest.Blocks))
+	return max(r.Replay.perBlock(), r.Newest.perBlock())
 }
 
-// Figure is the count of blocks at which a cold migration takes the given seconds.
+// LoadFactor is how many times longer a block of the replay takes in ci than it took on the machine of
+// this record, and never less than 1. 95 of 100 runs in ci take at most ciOverReference times as long
+// as the machine of the reference. The other work on a machine makes each block slower, so the figures
+// of a quiet machine would allow a cold migration that takes too long on a busy one. The replay runs no
+// baseline, so a new baseline leaves its time for a block as it is.
+func (r Record) LoadFactor() float64 {
+	return max(1, ciOverReference*reference.perBlock()/r.Replay.perBlock())
+}
+
+// Figure is the count of blocks at which a cold migration takes the given seconds in ci.
 func (r Record) Figure(seconds float64) int64 {
-	blocks, took := float64(r.Set.Blocks), r.Set.Time.Seconds()
-	return int64(math.Floor(min(blocks*seconds/took, blocks+(seconds-took)/r.Cost())))
+	load := r.LoadFactor()
+	blocks, took := float64(r.Set.Blocks), r.Set.Time.Seconds()*load
+	return int64(math.Floor(min(blocks*seconds/took, blocks+(seconds-took)/(r.Cost()*load))))
 }
 
 // Bound is the most blocks that a cold migration of the set may take: the 20 s figure, rounded down

@@ -26,7 +26,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/sqlstate"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
@@ -228,7 +227,7 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		}
 		requireCounted(t, database, keys[0], 1, 2, 1)
 		records := rig.requireEndedInTime(t, "a publish parked past the transaction bound")
-		rig.requireEndedByTheServer(t, records, 0, sqlstate.TransactionTimeout)
+		rig.requireEndedByTheServer(t, records, 0, store.TransactionTimeout)
 	})
 }
 

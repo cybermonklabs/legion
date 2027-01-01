@@ -52,9 +52,9 @@ func hearHeldRoles(t *testing.T, uri string) <-chan string {
 	return heard
 }
 
-func connectHeldRoles(t *testing.T, hold *testnats.HandshakeHold) *RoleServiceRequester {
+func connectHeldRoles(t *testing.T, hold *testnats.HandshakeHold) *EndpointRequester {
 	t.Helper()
-	requester, err := ConnectRoleServiceRequester(t.Name(), []string{hold.URL()}, func(string) (string, bool) { return "", false }, "_INBOX_held", heldRoleEndpoint)
+	requester, err := ConnectEndpointRequester(t.Name(), []string{hold.URL()}, func(string) (string, bool) { return "", false }, "_INBOX_held")
 	if err != nil {
 		t.Fatalf("connect the requester: %v", err)
 	}
@@ -66,7 +66,7 @@ func connectHeldRoles(t *testing.T, hold *testnats.HandshakeHold) *RoleServiceRe
 	return requester
 }
 
-func confirmedHeldRoles(t *testing.T, hold *testnats.HandshakeHold) *RoleServiceRequester {
+func confirmedHeldRoles(t *testing.T, hold *testnats.HandshakeHold) *EndpointRequester {
 	t.Helper()
 	requester := connectHeldRoles(t, hold)
 	if err := requester.AwaitReplies(testwait.Context(t)); err != nil {
@@ -78,7 +78,7 @@ func confirmedHeldRoles(t *testing.T, hold *testnats.HandshakeHold) *RoleService
 	return requester
 }
 
-func awaitProbed(t *testing.T, requester *RoleServiceRequester) connWatch {
+func awaitProbed(t *testing.T, requester *EndpointRequester) connWatch {
 	t.Helper()
 	return testwait.Until(t, "the requester to have probed its current connection", func() (connWatch, bool) {
 		probed := requester.readReplies().probed
@@ -86,7 +86,7 @@ func awaitProbed(t *testing.T, requester *RoleServiceRequester) connWatch {
 	})
 }
 
-func requireRoleRequestsEnded(t *testing.T, requester *RoleServiceRequester) {
+func requireRoleRequestsEnded(t *testing.T, requester *EndpointRequester) {
 	t.Helper()
 	untilSubscriptions(t, requester.readReplies().probed.conn, 0, "the requests that had ended to leave no subscription")
 	testwait.Eventually(t, "the requests that had ended to leave no goroutine", func() bool {
@@ -94,9 +94,9 @@ func requireRoleRequestsEnded(t *testing.T, requester *RoleServiceRequester) {
 	})
 }
 
-func requireRoleAnswer(t *testing.T, requester *RoleServiceRequester, heard <-chan string, body string) {
+func requireRoleAnswer(t *testing.T, requester *EndpointRequester, heard <-chan string, body string) {
 	t.Helper()
-	_, answer, err := requester.Request(testwait.Context(t), []byte(body), nil)
+	_, answer, err := requester.Request(testwait.Context(t), heldRoleEndpoint, []byte(body), nil)
 	if err != nil || string(answer.Data) != "answer" {
 		t.Fatalf("the request %q answered %v, %v; want an answer", body, answer, err)
 	}
@@ -123,14 +123,14 @@ func TestARoleRequestEndsAtItsDeadlineDuringAHeldHandshake(t *testing.T) {
 			hold.Hold()
 			_ = conn.ForceReconnect()
 			hold.AwaitAttempt(t, conn, before)
-		}}, []byte("silence"), nil)
+		}}, heldRoleEndpoint, []byte("silence"), nil)
 		return err
 	})
 	testnats.RequireLockHeld(t, conn)
 	releaseUntilConnected(t, hold, conn)
 	requireRoleRequestsEnded(t, requester)
 	const fence = "after the held sends"
-	if _, _, err := requester.Request(testwait.Context(t), []byte(fence), nil); err != nil {
+	if _, _, err := requester.Request(testwait.Context(t), heldRoleEndpoint, []byte(fence), nil); err != nil {
 		t.Fatalf("the request after the held sends: %v", err)
 	}
 	for testwait.Receive(t, "the role service to hear the request after the held sends", heard) != fence {
@@ -142,7 +142,7 @@ func TestARoleRequestEndsAtItsDeadlineDuringAHeldHandshake(t *testing.T) {
 		calls[i] = func() error {
 			ctx, cancel := context.WithTimeout(context.Background(), heldBound)
 			defer cancel()
-			_, _, err := requester.Request(ctx, []byte("during the handshake"), nil)
+			_, _, err := requester.Request(ctx, heldRoleEndpoint, []byte("during the handshake"), nil)
 			return err
 		}
 	}
@@ -176,7 +176,7 @@ func TestARoleRequestWhoseWriteStallsEndsAtItsDeadlineAsMaybeSent(t *testing.T) 
 	answer := testnats.AnswersWithin(t, heldBound+heldMargin, "a request whose write stalls", func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), heldBound)
 		defer cancel()
-		_, _, err := requester.Request(ctx, body, nil)
+		_, _, err := requester.Request(ctx, heldRoleEndpoint, body, nil)
 		return err
 	})[0]
 	testnats.RequireLockHeld(t, conn)
@@ -188,6 +188,51 @@ func TestARoleRequestWhoseWriteStallsEndsAtItsDeadlineAsMaybeSent(t *testing.T) 
 	}
 	requireRoleRequestsEnded(t, requester)
 	requireRoleAnswer(t, requester, heard, "after the thaw")
+}
+
+// A write of another request can hold nats.go's connection lock for up to roleWriteDeadline.
+//
+//nolint:paralleltest // the answer has a wall-clock bound, heldMargin.
+func TestARoleRequestReturnsItsAnswerWhileAnotherWriteHoldsTheConnection(t *testing.T) {
+	uri := testnats.URL(t)
+	service := testnats.Connect(t, uri)
+	asked := make(chan *nats.Msg, 1)
+	if _, err := service.ChanSubscribe(heldRoleEndpoint, asked); err != nil {
+		t.Fatalf("subscribe the role service: %v", err)
+	}
+	if err := service.Flush(); err != nil {
+		t.Fatalf("flush the role service's subscription: %v", err)
+	}
+	hold := testnats.StartHandshakeHold(t, uri)
+	requester := confirmedHeldRoles(t, hold)
+	conn := requester.readReplies().probed.conn
+	answered := make(chan error, 1)
+	go func() {
+		_, _, err := requester.Request(testwait.Context(t), heldRoleEndpoint, []byte("ask"), nil)
+		answered <- err
+	}()
+	request := testwait.Receive(t, "the role service to hear the request", asked)
+	testwait.Eventually(t, "the request's publish to be confirmed", func() bool {
+		requester.sends.mu.Lock()
+		defer requester.sends.mu.Unlock()
+		return requester.sends.begun == 1 && requester.sends.onTheWay == 0
+	})
+	release := hold.HoldWriteLockUnfrozen(t, conn)
+	if err := request.Respond([]byte("answer")); err != nil {
+		t.Fatalf("answer the request: %v", err)
+	}
+	guard := time.NewTimer(heldMargin)
+	defer guard.Stop()
+	select {
+	case err := <-answered:
+		if err != nil {
+			t.Fatalf("the answered request ended with %v", err)
+		}
+	case <-guard.C:
+		t.Fatalf("the request held its answer back for %s while another write held the connection", heldMargin)
+	}
+	release()
+	requireRoleRequestsEnded(t, requester)
 }
 
 func TestAStalledWriteEndsARoleRequestAsLostAtTheWriteDeadline(t *testing.T) {
@@ -205,7 +250,7 @@ func TestAStalledWriteEndsARoleRequestAsLostAtTheWriteDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*guard)
 	defer cancel()
 	began := time.Now()
-	_, _, err := requester.Request(ctx, bytes.Repeat([]byte("s"), int(conn.MaxPayload())), nil)
+	_, _, err := requester.Request(ctx, heldRoleEndpoint, bytes.Repeat([]byte("s"), int(conn.MaxPayload())), nil)
 	if took := time.Since(began); took > guard {
 		t.Errorf("the request ended after %s, want it ended at the write deadline of %s", took, roleWriteDeadline)
 	}
@@ -339,7 +384,7 @@ func TestARoleRequestThatMeetsAReconnectWaitsForTheNewProbe(t *testing.T) {
 			}
 			untilReconnected(t, probed.conn)
 			testwait.Eventually(t, "the probed connection's life to end", func() bool { return !lifeCurrent(probed.life) })
-		}}, []byte(body), nil)
+		}}, heldRoleEndpoint, []byte(body), nil)
 		cancel()
 		if err != nil || string(answer.Data) != "answer" {
 			t.Fatalf("the request %q answered %v, %v: it went out before the new connection's probe", body, answer, err)
@@ -352,7 +397,7 @@ func TestARoleRequestThatMeetsAReconnectWaitsForTheNewProbe(t *testing.T) {
 
 //nolint:paralleltest // each waiting call has a wall-clock bound, heldMargin.
 func TestCloseEndsEachWaitingRoleCallBeforeItHasNATSLock(t *testing.T) {
-	endWithClose := func(t *testing.T, requester *RoleServiceRequester, release func(), answers <-chan error, calls int) {
+	endWithClose := func(t *testing.T, requester *EndpointRequester, release func(), answers <-chan error, calls int) {
 		t.Helper()
 		closed := make(chan struct{})
 		go func() {
@@ -385,7 +430,7 @@ func TestCloseEndsEachWaitingRoleCallBeforeItHasNATSLock(t *testing.T) {
 		answers := make(chan error, 2)
 		go func() { answers <- requester.AwaitReplies(testwait.Context(t)) }()
 		go func() {
-			_, _, err := requester.Request(testwait.Context(t), []byte("silence"), nil)
+			_, _, err := requester.Request(testwait.Context(t), heldRoleEndpoint, []byte("silence"), nil)
 			answers <- err
 		}()
 		endWithClose(t, requester, hold.Release, answers, 2)
@@ -397,7 +442,7 @@ func TestCloseEndsEachWaitingRoleCallBeforeItHasNATSLock(t *testing.T) {
 		requester := confirmedHeldRoles(t, hold)
 		answers := make(chan error, 1)
 		go func() {
-			_, _, err := requester.Request(testwait.Context(t), []byte("silence"), nil)
+			_, _, err := requester.Request(testwait.Context(t), heldRoleEndpoint, []byte("silence"), nil)
 			answers <- err
 		}()
 		testwait.Receive(t, "the role service to hear the request", heard)

@@ -7,7 +7,6 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
-	"github.com/cybermonklabs/legion/packages/daemon/internal/leakguard"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/natsauth"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/sandbox"
@@ -29,11 +28,6 @@ func launchSecrets(cfg config.Config, lookup func(string) (string, bool)) []laun
 	if cfg.GitOrigin.CAFile != "" {
 		secrets = append(secrets, launchSecret{workspace.GitOriginCASecret, func() (string, error) {
 			return readGitOriginCA(cfg.GitOrigin.CAFile)
-		}})
-	}
-	if cfg.PrivateNameRulesFile != "" {
-		secrets = append(secrets, launchSecret{leakguard.RulesSecret, func() (string, error) {
-			return readPrivateNameRulesFile(cfg.PrivateNameRulesNamedBy, cfg.PrivateNameRulesFile)
 		}})
 	}
 	if natsauth.Configured(cfg.NatsNkeySeedFile, lookup) {

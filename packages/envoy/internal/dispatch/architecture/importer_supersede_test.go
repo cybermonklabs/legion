@@ -19,6 +19,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubreads"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
@@ -153,9 +154,7 @@ func TestAHeldGitHubRateLimitEmitsOneSyncFailedEvent(t *testing.T) {
 	if !errors.As(err, &limited) || !limited.Held {
 		t.Fatalf("first sync: err = %v, want the held rate limit", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `update github_rate_limits set until = until - interval '1 minute'`); err != nil {
-		t.Fatalf("pass a minute on the recorded limit: %v", err)
-	}
+	ratelimittest.ShortenLimits(t, database, time.Minute)
 	second, err := importer.Sync(ctx, "CORE", archRepo)
 	if !errors.As(err, &limited) || !limited.Held {
 		t.Fatalf("second sync: err = %v, want the held rate limit", err)

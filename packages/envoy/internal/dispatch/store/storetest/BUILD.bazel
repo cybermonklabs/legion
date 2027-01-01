@@ -73,6 +73,7 @@ go_library(
         "write_oracle_testhooks.go",
     ],
     embedsrcs = [
+        "outside_fence.txt",
         "outside_turn.txt",
         "testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",
     ],
@@ -148,7 +149,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",

@@ -275,7 +275,7 @@ func TestAMessageDeleteStopsAfterFiveDeadlocks(t *testing.T) {
 		for _, fault := range []struct {
 			state string
 			tries int64
-		}{{"40P01", 5}, {"40001", 1}} {
+		}{{pgerrcode.DeadlockDetected, 5}, {pgerrcode.SerializationFailure, 1}} {
 			t.Run(version+"/"+fault.state, func(t *testing.T) {
 				t.Parallel()
 				handler, database := testserver.NewTestHandlerWithStore(t)

@@ -92,33 +92,6 @@ func planWithProber(model string, block bool) string {
 	return ":::plan_role{#prober type=\"testing\" model=\"" + model + "\"}\n" + planProberPrompt + "\n:::\n\n" + text
 }
 
-type servedBlockSchema struct {
-	Version int `json:"version"`
-	Types   []struct {
-		Name           string `json:"name"`
-		CreatableSince int    `json:"creatable_since"`
-	} `json:"types"`
-}
-
-func (r *planRolesRig) requirePlanRoleCreatable() {
-	t := r.t
-	t.Helper()
-	var served servedBlockSchema
-	if err := r.personRead("/api/v1/schema/blocks", &served); err != nil {
-		t.Fatalf("read Dispatch's served block schema: %v", err)
-	}
-	for _, typ := range served.Types {
-		if typ.Name != "plan_role" {
-			continue
-		}
-		if creatable := max(typ.CreatableSince, 1); creatable > served.Version {
-			t.Fatalf("Dispatch serves a schema at version %d that creates plan_role only from version %d", served.Version, creatable)
-		}
-		return
-	}
-	t.Fatalf("Dispatch serves a schema at version %d that declares no plan_role", served.Version)
-}
-
 func markBuiltinRoleParts(t *testing.T, stateDir string) map[stepplan.Type]string {
 	t.Helper()
 	roles := stepplan.BuiltinRoles()

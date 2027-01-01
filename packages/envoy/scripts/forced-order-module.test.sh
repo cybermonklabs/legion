@@ -35,8 +35,8 @@ with ZipFile(sys.argv[2], "w", compression=ZIP_STORED) as archive:
             archive.write(path, "github.com/nats-io/nats-server/v2@v2.15.4/" + path.relative_to(source).as_posix())
 PY
 
-case_module() (
-  local gowork=$1 repo=$work/$1 envoy module_file expected_import before sum_before
+fixture_module() {
+  local gowork=$1
   envoy=$repo/packages/envoy
   mkdir -p "$envoy/scripts" "$envoy/fixture" "$envoy/internal/testnats/testdata/hooked/v2.15.4"
   cp "$here"/{forced-order.sh,go-test-report.sh} "$envoy/scripts/"
@@ -69,6 +69,11 @@ func TestForcedOrderMetadata(t *testing.T) {
 EOF
   go -C "$envoy" mod tidy
   [[ $(go -C "$envoy" env GOMOD) == "$module_file" ]] || fail "$gowork selected the wrong fixture module"
+}
+
+case_module() (
+  local gowork=$1 repo=$work/$1 envoy module_file expected_import before sum_before
+  fixture_module "$gowork"
   before=$(sha256sum <"$module_file")
   sum_before=$(sha256sum <"${module_file%.mod}.sum")
   if [[ $gowork == unset ]]; then unset GOWORK; fi
@@ -86,9 +91,90 @@ EOF
   [[ ! -e $repo/replaced/manifest ]] || fail "$gowork built test binaries after refusing a replacement"
 )
 
+results=0
+want() {
+  local name=$1 expect=$2 status=$3 log=$4
+  if [[ $status == "$expect" ]]; then
+    echo "PASS $name: exit $status"
+  else
+    echo "FAIL $name: exit $status, want $expect"
+    sed 's/^/    /' "$log"
+    results=1
+  fi
+}
+
+run_runner() {
+  local name=$1 expect=$2 status=0
+  shift 2
+  mkdir -p "$repo/srcdir" "$repo/$name.tmp"
+  [[ -e $repo/srcdir/_main ]] || ln -s "$repo" "$repo/srcdir/_main"
+  env -u TEST_UNDECLARED_OUTPUTS_DIR -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX -u GO_TEST_TIMEOUT -u XML_OUTPUT_FILE \
+    -u FORCED_ORDER_CASE -u FORCED_ORDER_COUNT TEST_SRCDIR="$repo/srcdir" TEST_TMPDIR="$repo/$name.tmp" "$@" \
+    bash "$envoy/scripts/forced-order-run.sh" packages/envoy github.com/cybermonklabs/legion/packages/envoy binaries binaries/test2json ./fixture \
+    >"$repo/$name.log" 2>&1 || status=$?
+  want "runner $name" "$expect" "$status" "$repo/$name.log"
+}
+
+run_script() {
+  local name=$1 expect=$2 status=0
+  shift 2
+  bash "$envoy/scripts/forced-order.sh" -C "$envoy" -binaries "$repo/binaries" "$@" ./fixture >"$repo/$name.log" 2>&1 ||
+    status=$?
+  want "forced-order.sh $name" "$expect" "$status" "$repo/$name.log"
+}
+
+case_selection() (
+  local repo=$work/selection envoy module_file expected_import status=0
+  fixture_module off
+  cp "$here/forced-order-run.sh" "$envoy/scripts/"
+  cat >"$envoy/fixture/selection_test.go" <<'EOF'
+package fixture
+
+import "testing"
+
+var runs int
+
+func TestForcedOrderTwo(t *testing.T) {
+	runs++
+	t.Run("forced", func(t *testing.T) {
+		if runs == 4 {
+			t.Skip("the fourth run skips forced")
+		}
+	})
+	t.Run("forced_old", func(t *testing.T) {
+		if runs != 1 {
+			t.Skip("only the first run runs forced_old")
+		}
+	})
+	t.Run("natural", func(t *testing.T) {})
+	t.Run("deep", func(t *testing.T) {
+		t.Run("leaf", func(t *testing.T) {})
+	})
+}
+
+func TestPlain(t *testing.T) {}
+EOF
+  bash "$envoy/scripts/forced-order.sh" -C "$envoy" -norace -build-only "$repo/binaries" ./fixture >"$repo/build.log" 2>&1 ||
+    { status=$?; cat "$repo/build.log"; fail "build-only: exit $status"; }
+  run_runner a-test-three-times 0 FORCED_ORDER_CASE=TestForcedOrderTwo FORCED_ORDER_COUNT=3
+  run_runner a-subtest-three-times 0 FORCED_ORDER_CASE=TestForcedOrderTwo/natural FORCED_ORDER_COUNT=3
+  run_runner a-two-level-subtest-twice 0 FORCED_ORDER_CASE=TestForcedOrderTwo/deep/leaf FORCED_ORDER_COUNT=2
+  run_runner a-subtest-whose-name-starts-a-longer-name 0 FORCED_ORDER_CASE=TestForcedOrderTwo/forced FORCED_ORDER_COUNT=3
+  if grep -q 'TestForcedOrderTwo/forced_old' "$repo/a-subtest-whose-name-starts-a-longer-name.log"; then
+    echo "FAIL runner a-subtest-whose-name-starts-a-longer-name: the run also ran TestForcedOrderTwo/forced_old"
+    results=1
+  fi
+  run_runner a-subtest-that-passed-3-of-4-times-beside-a-longer-name 1 FORCED_ORDER_CASE=TestForcedOrderTwo/forced FORCED_ORDER_COUNT=4
+  run_runner a-choice-between-test-paths 2 'FORCED_ORDER_CASE=TestForcedOrderTwo/^forced$|^natural$' FORCED_ORDER_COUNT=2
+  run_runner a-path-that-names-no-subtest 1 FORCED_ORDER_CASE=TestForcedOrderTwo/deep/none
+  run_script a-run-pattern-under-a-subtest-that-matches-nothing 2 -run '^TestForcedOrderTwo$/^deep$/^none$' -count 2
+  run_script a-run-pattern-that-also-chooses-another-test 2 -run '^TestForcedOrderTwo$/^natural$|^TestPlain$'
+  exit "$results"
+)
+
 failed=0
 case ${1:-all} in
-  all | off | unset) ;;
+  all | off | unset | selection) ;;
   *) fail "unknown case: $1" ;;
 esac
 for gowork in off unset; do
@@ -105,6 +191,19 @@ for gowork in off unset; do
     printf 'PASS: %s builds and runs hooked binaries without changing source metadata\n' "GOWORK $gowork"
   fi
 done
+if [[ ${1:-all} == all || $1 == selection ]]; then
+  set +e
+  (set -e; case_selection) >"$work/output" 2>&1
+  status=$?
+  set -e
+  if ((status)); then
+    printf 'FAIL: forced-order case selection (exit %s)\n' "$status" >&2
+    cat "$work/output" >&2
+    failed=1
+  else
+    grep -E '^PASS ' "$work/output"
+  fi
+fi
 mkdir -p "$work/missing/packages/envoy"
 if bash "$here/forced-order.sh" -C "$work/missing/packages/envoy" -norace -build-only "$work/missing/binaries" ./fixture >"$work/missing.log" 2>&1; then
   fail 'forced-order accepted a directory with no module'

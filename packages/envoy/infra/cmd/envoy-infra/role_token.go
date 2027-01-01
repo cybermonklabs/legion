@@ -20,6 +20,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
 
+	"github.com/cybermonklabs/legion/packages/envoy/awsbody"
 	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 )
@@ -175,6 +176,7 @@ func loadRoleTokenConfig(ctx context.Context, endpointTimeout time.Duration) (aw
 // roleTokenClient is the STS client the command calls. It retries nothing itself.
 func roleTokenClient(cfg aws.Config) *sts.Client {
 	return sts.NewFromConfig(cfg, func(options *sts.Options) {
+		options.HTTPClient = awsbody.Client(options.HTTPClient)
 		options.Retryer = aws.NopRetryer{}
 	})
 }

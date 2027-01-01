@@ -18,7 +18,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/sqlstate"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
@@ -192,7 +191,7 @@ func requireRemovalLockTimeoutRefusal(t *testing.T, events []apitest.StatementTr
 		case event.Sql == deleteArtifact:
 			state := store.ReadSQLState(event.Err)
 			if !bounded || !(errors.Is(event.Err, context.DeadlineExceeded) ||
-				state.Is(sqlstate.TransactionTimeout) || state.Is(pgerrcode.QueryCanceled) || state.Is(pgerrcode.LockNotAvailable)) {
+				state.Is(store.TransactionTimeout) || state.Is(pgerrcode.QueryCanceled) || state.Is(pgerrcode.LockNotAvailable)) {
 				t.Fatalf("the removal's DELETE did not stop at the transaction bound (bound set: %t): %v", bounded, event.Err)
 			}
 			refusals++

@@ -128,7 +128,7 @@ func TestAChunkMarkerPurgeLostWithItsConnectionKeepsItsMarkersForTheNextPass(t *
 	if replaced == 0 {
 		t.Fatal("the first record was stored with no chunk, so its rewrite replaced none")
 	}
-	if err := r.known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: kvchunktest.Topics("second", 400)}, nil); err != nil {
+	if err := register(t, r.known, KnownSession{SessionID: sessionID, Topics: kvchunktest.Topics("second", 400)}); err != nil {
 		t.Fatalf("record the second record: %v", err)
 	}
 	testwait.Until(t, "the store to be delivered the marker of every replaced chunk", func() (int, bool) {

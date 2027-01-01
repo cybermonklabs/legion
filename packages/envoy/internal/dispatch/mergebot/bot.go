@@ -11,6 +11,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/google/uuid"
 )
 
@@ -280,6 +281,7 @@ func (b *Bot) Run(ctx context.Context) {
 // Stage and land also advance staging work; only land advances tested-tree checks.
 func (b *Bot) Step(ctx context.Context) {
 	b.init()
+	ctx = store.WithBackgroundPass(ctx)
 	b.step.Lock()
 	defer b.step.Unlock()
 	b.mu.Lock()

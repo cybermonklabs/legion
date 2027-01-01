@@ -125,7 +125,7 @@ func (s *IssueTreeTextSource) blockTree(ctx context.Context, node *displaymodel.
 		if err != nil {
 			return nil, false, err
 		}
-		called, placed, err := graphkit.DocumentFootnoteContext(stored, map[int]graphkit.DrawnText{
+		called, placed, err := graphkit.DocumentFootnoteContext(ctx, stored, map[int]graphkit.DrawnText{
 			0: {Block: block, Text: node.Text, Ambiguous: placement.Ambiguous, Unplaced: placement.Unplaced},
 		}, true)
 		if err != nil {

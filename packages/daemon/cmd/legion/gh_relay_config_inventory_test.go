@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/leakguard"
-	"github.com/cybermonklabs/legion/packages/daemon/internal/leakguard/leakguardtest"
 	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 )
 
@@ -32,7 +31,6 @@ func TestEveryReaderOfGHConfigDirInGhsTreeFindsTheRoutedDirectory(t *testing.T) 
 		"credential forkReadToken reads the bundle token",
 		"credential forkReads line names the bundle owner",
 		"ghUnsetRefusal accepts the inherited directory",
-		"pre-push ghRunnable validates the routed directory",
 		"shared check ghRunnable validates the routed directory",
 		"caller GH_TOKEN visibility child keeps the routed directory",
 		"guardReads line names the routed owner",
@@ -79,12 +77,6 @@ func TestEveryReaderOfGHConfigDirInGhsTreeFindsTheRoutedDirectory(t *testing.T) 
 				_, wait := ghShim(t, t.TempDir(), "", env, forkRequest("outside-author/sample-project.git"), "auth", "git-credential", "get")
 				run = wait()
 				wantAuth = "Bearer ghs_acme_write"
-			case strings.HasPrefix(reader, "pre-push"):
-				dir, _, line := aPushFixture(t, "a fixture commit")
-				env[leakguard.RulesFileVar] = leakguardtest.WriteRules(t, t.TempDir())
-				env[testCurlEnv] = ghRelayCurlProgram(t, proxy)
-				env["PATH"] = gitWithNoAdvertisedTips(t) + ":" + ghWrapperDir(t) + ":" + os.Getenv("PATH")
-				run = ghRelayPrePushRun(t, dir, env, line)
 			default:
 				run = ghRelayRun(t, env, args...)
 			}

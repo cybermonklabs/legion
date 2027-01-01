@@ -493,6 +493,9 @@ func Summarize(r Result) string {
 		swap := "unread"
 		if l.SwapTotal != nil {
 			swap = fmt.Sprintf("%d MiB", *l.SwapTotal>>20)
+			if used := l.After.MemorySwapPeak; used != nil && *l.SwapTotal > 0 {
+				swap += fmt.Sprintf(" (at most %d bytes used)", *used)
+			}
 		}
 		line("bound: cpu.max %s, memory.max %s, memory.swap.max %q, host swap %s; %.2f cores on average, memory.peak %d MiB, throttled %d of %d periods",
 			l.Before.CPUMax, l.Before.MemoryMax, l.Before.MemorySwapMax, swap, l.CoresUsed(), l.After.MemoryPeak>>20,

@@ -11,6 +11,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embedqueue"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/github"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubreads"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingrun"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion"
@@ -21,7 +22,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/processes"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/startup"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/upkeep"
 )
 
@@ -69,7 +69,7 @@ func (state *startupState) configureWakes() {
 	}
 	if appCfg != nil {
 		gitHubReadsWake = wakeFor(jobGitHubReadsCopy, githubreads.Channel)
-		gitHubAuthorityWake = wakeFor(jobGitHubSnippetEvictions, store.GitHubAuthorityChannel)
+		gitHubAuthorityWake = wakeFor(jobGitHubSnippetEvictions, github.AuthorityChannel)
 	}
 	if state.boot.ClickHouse.Enabled() {
 		eventStoreWake = wakeFor(jobEventStoreMigrations, events.EventsChannel)

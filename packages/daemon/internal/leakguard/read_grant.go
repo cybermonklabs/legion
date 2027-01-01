@@ -3,6 +3,7 @@ package leakguard
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/lookpath"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
 )
 
 const ReadGrantTargetVar = "LEAK_CHECK_READ_TARGET"
@@ -78,4 +80,17 @@ func withoutBrokerLines(printed string) string {
 		}
 	}
 	return kept.String()
+}
+
+func (g *Guard) noteLine(ctx context.Context, req PushRequest, message string, why error) {
+	if ctx.Err() != nil {
+		return
+	}
+	stderr := g.opts.Stderr
+	if stderr == nil {
+		stderr = os.Stderr
+	}
+	line := "legion leak-check: " + PushName(redact.URLCredentials(req.Remote)) + ": " + message + ": " + gitSaid(why.Error())
+	line = strings.ReplaceAll(oneLine.Replace(line), "LEAK CHECK", "leak check")
+	fmt.Fprintln(stderr, line)
 }

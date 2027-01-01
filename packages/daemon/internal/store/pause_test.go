@@ -150,6 +150,11 @@ func TestAPauseStopsEveryLiveRoleAndRefusesASecond(t *testing.T) {
 	if got := pauseCount(t, st, `select count(*) from outbox where kind = 'controller_notice'`); got != 0 {
 		t.Fatalf("controller notices after the pause = %d, want none: a pause tells the controller nothing", got)
 	}
+	// pausedAt lies long behind the database's clock: each stop row the pause queued is due at the
+	// pause's moment, by the daemon's clock its outbox reads due rows by, and not at the database's now().
+	if got := pauseCount(t, st, `select count(*) from outbox where kind = 'supervise' and next_at <> $1`, pausedAt); got != 0 {
+		t.Fatalf("%d stop rows the pause queued are due at another moment than the pause's %s, want none", got, pausedAt)
+	}
 	if got := pauseCount(t, st, `select count(*) from outbox where issue like 'INFRA-%'`); got != 0 {
 		t.Fatalf("rows of another project = %d, want none: its claims are not this project's", got)
 	}

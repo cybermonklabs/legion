@@ -102,6 +102,7 @@ func stores() []store {
 	bucket(bus.RefusalsBucket, StoreAccount, todaysCalls)
 	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
 	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
+	bucket(topology.WebhookHandledBucket, StoreAccount, noCalls)
 	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
 	bucket(native.TransfersBucket, StoreAccount, noCalls)
 	bucket(native.FanoutBucket, StoreAccount, flowReplies)
@@ -298,6 +299,12 @@ func declare(step Step, in Inputs) (Layout, error) {
 	}
 	for _, advisory := range natsgrant.CICopyAdvisories() {
 		b.stream(holder(topology.CICopiesStream), ClientsAccount, advisory)
+	}
+	for _, subject := range natsgrant.WebhookHandledCalls() {
+		if step == StepFirstHold && strings.HasPrefix(subject, jsAPI) {
+			continue
+		}
+		b.service(holder(kvStream+topology.WebhookHandledBucket), ClientsAccount, subject, Response{})
 	}
 	for _, bucket := range clientsKeyWrites() {
 		b.service(holder(kvStream+bucket), ClientsAccount, kvKeys+bucket+".>", Response{})

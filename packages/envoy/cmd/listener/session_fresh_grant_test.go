@@ -10,6 +10,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/refusal"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
@@ -61,9 +62,9 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 	})
 	t.Run("a refused read", func(t *testing.T) {
 		t.Setenv("NATS_NKEY_SEED", seed)
-		refusal, _ := register(t, "ses_refused_read")
-		if refusal == nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != refusedNoGrant {
-			t.Fatalf("a registration whose user may not read the bucket answered %+v, want 503 %s", refusal, refusedNoGrant)
+		refused, _ := register(t, "ses_refused_read")
+		if refused == nil || refused.status != http.StatusServiceUnavailable || refused.Reason != refusal.NoGrant {
+			t.Fatalf("a registration whose user may not read the bucket answered %+v, want 503 %s", refused, refusal.NoGrant)
 		}
 	})
 }

@@ -308,13 +308,16 @@ func RunReplica(ctx context.Context, cfg ReplicaConfig) (ReplicaRun, error) {
 	run.Seconds = time.Since(started).Seconds()
 	closing, stop := context.WithTimeout(ctx, 30*time.Second)
 	defer stop()
-	if err := writer.Close(closing); err != nil {
-		return run, fmt.Errorf("close the copy writer: %w", err)
+	closeErr := writer.Close(closing)
+	for _, s := range runs {
+		run.Slices = append(run.Slices, s.report())
+	}
+	if closeErr != nil {
+		return run, fmt.Errorf("close the copy writer: %w", closeErr)
 	}
 	run.TimesFrom, run.LogTimes = cfg.TimesFrom, times.stored
 	run.Writes = mail.writes
 	for _, s := range runs {
-		run.Slices = append(run.Slices, s.report())
 		run.RowWrites = append(run.RowWrites, s.rows.written()...)
 	}
 	if cause := context.Cause(runCtx); errors.Is(cause, errKept) {

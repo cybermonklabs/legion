@@ -14,6 +14,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/refusal"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
@@ -301,7 +302,7 @@ func registerOverAnOldEnd(t *testing.T, settle func(copies *testnats.ThreeCopies
 
 	for _, answered := range []time.Duration{0, testnats.PastServerClocks} {
 		copies.NameEnd(last-2, answered)
-		rig.refusedSubscribe(t, registration).requireRefused(t, http.StatusServiceUnavailable, string(refusedConsumerError))
+		rig.refusedSubscribe(t, registration).requireRefused(t, http.StatusServiceUnavailable, refusal.ConsumerError.String())
 		rig.requireNothingWritten(t, sessionID)
 		if info, err := rig.consumers.Info(testwait.Context(t), sessionID); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
 			t.Fatalf("the refused registration left the consumer %+v, %v; want none", info, err)

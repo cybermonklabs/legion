@@ -13,6 +13,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
@@ -191,7 +192,7 @@ func TestALocallyRefusedReplacementKeepsTheConfirmedRun(t *testing.T) {
 		t.Fatalf("locally held replacement reached GitHub: %d -> %d", before, got)
 	}
 	requirePublicationAttempts(t, h, before)
-	publicationSQL(t, h, `delete from github_rate_limits`)
+	ratelimittest.ClearLimits(t, h.Store)
 	h.Settle(2, x.q)
 	h.Pass()
 	latest := requireLatestPublication(t, h, x.p, "failure", "Held by #2")

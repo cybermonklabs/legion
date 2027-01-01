@@ -19,7 +19,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
@@ -71,9 +70,8 @@ func (r *forcedWalkTracer) end(at int, err error) {
 	r.sent[at].ended = time.Now()
 	if err != nil {
 		r.sent[at].state = "error"
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) {
-			r.sent[at].state = pgErr.Code
+		if refused := store.ReadSQLState(err).PgError(); refused != nil {
+			r.sent[at].state = refused.Code
 		}
 	}
 }

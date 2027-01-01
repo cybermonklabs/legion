@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-export const GO_MOD = ["module github.com/sjawhar/envoy", "", "go 1.27.3"];
+export const GO_MOD = ["module github.com/cybermonklabs/legion/packages/envoy", "", "go 1.27.3"];
 
 export function plantedEnvoyModule(
   files: Readonly<Record<string, readonly string[]>>,

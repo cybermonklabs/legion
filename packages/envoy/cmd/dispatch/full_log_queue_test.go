@@ -102,7 +102,7 @@ func TestAFullLogQueueHoldsNoRequest(t *testing.T) {
 		if err != nil {
 			return 0, err
 		}
-		defer response.Body.Close()
+		defer func() { _ = response.Body.Close() }()
 		_, err = io.Copy(io.Discard, response.Body)
 		return response.StatusCode, err
 	}

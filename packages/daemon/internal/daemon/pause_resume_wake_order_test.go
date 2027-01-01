@@ -736,11 +736,11 @@ func newParkedPauseWakeWithStore(t *testing.T, configure func(*pauseRig, *superv
 	})
 	go func() {
 		defer close(timerDone)
-		clock.advance(0)
+		_ = machine.Handle(r.ctx, supervise.RequestEnd{Claim: worker.Token, Pause: held.ID, Reason: "legacy Pause already asked for the stop"})
 	}()
-	testwait.ReceiveWithin(t, pauseWakeWait, "the stop write after the pause timer read that the pause still held", pauseWakeWaitWhy, atStopWrite)
-	if ev, ok := machine.Deciding().(supervise.Timer); !ok || ev.Kind != supervise.TimerPause {
-		t.Fatalf("the held stop write came from %T (%v), want the pause timer", machine.Deciding(), machine.Deciding())
+	testwait.ReceiveWithin(t, pauseWakeWait, "the historical stop to reach its durable write", pauseWakeWaitWhy, atStopWrite)
+	if ev, ok := machine.Deciding().(supervise.RequestEnd); !ok || ev.Pause != held.ID {
+		t.Fatalf("the held stop write came from %T (%v), want the historical stop for pause %d", machine.Deciding(), machine.Deciding(), held.ID)
 	}
 	return parkedPauseWake{
 		rig: r, sup: sup, rt: rt, held: held, worker: worker, machine: machine,

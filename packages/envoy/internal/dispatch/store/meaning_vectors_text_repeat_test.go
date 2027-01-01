@@ -431,7 +431,7 @@ func TestTheFirstMarkingRunsARangeAgainAfterADeadlock(t *testing.T) {
 	execFixture(t, ctx, db, "end the first mark with a deadlock", `create sequence repeat_marks;
 		create function deadlock_first_mark() returns trigger language plpgsql as $$
 		begin
-		  if nextval('repeat_marks') = 1 then raise exception 'deadlock detected' using errcode = '40P01'; end if;
+		  if nextval('repeat_marks') = 1 then raise exception 'deadlock detected' using errcode = 'deadlock_detected'; end if;
 		  return new;
 		end $$;
 		create trigger deadlock_first_mark before update of text_repeat on meaning_vectors for each row execute function deadlock_first_mark()`)

@@ -10,7 +10,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 )
 
-var RoutePostV1IssuesKeyAsks = core.DeclareRoute(core.RouteDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues/{key}/asks",
 	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},

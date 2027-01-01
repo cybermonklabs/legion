@@ -30,23 +30,20 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
 	command "github.com/cybermonklabs/legion/packages/envoy/infra/topology"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testport"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/natscred"
 	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
-	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
 	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 	"github.com/cybermonklabs/legion/packages/envoy/topology"
 )
 
 var (
-	serverPath   = flag.String("nats-server", "", "Bazel data path of nats-server 2.15.4")
-	infraPath    = flag.String("envoy-infra", "", "Bazel data path of envoy-infra")
-	calloutPath  = flag.String("calloutd", "", "Bazel data path of calloutd")
-	receiverPath = flag.String("envoy-intake-receiver", "", "Bazel data path of envoy-intake-receiver")
+	serverPath  = flag.String("nats-server", "", "Bazel data path of nats-server 2.15.4")
+	infraPath   = flag.String("envoy-infra", "", "Bazel data path of envoy-infra")
+	calloutPath = flag.String("calloutd", "", "Bazel data path of calloutd")
 )
 
 type binaries struct{ server, infra, callout string }
@@ -718,10 +715,37 @@ func (p *probe) refused(t *testing.T, subject string, value any) {
 	}
 }
 
-func webhookCreates() bool {
-	grant := natsgrant.WebhookListener(webhookHost, natslayout.StoreAccountWords())
-	admits := func(pattern string) bool { return bus.SubjectContains(pattern, createSubject) }
-	return slices.ContainsFunc(grant.Publish, admits) && !slices.ContainsFunc(grant.PublishDeny, admits)
+func (p *probe) streamNames(t *testing.T) []string {
+	t.Helper()
+	var inventory struct {
+		Total   int      `json:"total"`
+		Streams []string `json:"streams"`
+	}
+	p.api(t, jsAPI+"STREAM.NAMES", nil, &inventory)
+	require.Len(t, inventory.Streams, inventory.Total)
+	return inventory.Streams
+}
+
+var defaultDurables = map[string][]string{
+	"ENVOY_CI_EVENTS":   {"clickhouse-ci"},
+	"ENVOY_CI_COPIES":   {"dispatch-ci"},
+	"ENVOY_CI_RECEIPTS": {"dispatch-ci-receipts"},
+	intakeStream:        {githubDurable, slackDurable},
+}
+
+func (h *hub) settle(t *testing.T) {
+	t.Helper()
+	admin := h.open(t, user("admin"))
+	js, err := admin.conn.JetStream()
+	require.NoError(t, err)
+	names := admin.streamNames(t)
+	require.NotEmpty(t, names, "apply left no streams to settle")
+	for _, name := range names {
+		testnats.AwaitStreamCopies(t, js, name, len(h.members))
+		for _, durable := range defaultDurables[name] {
+			testnats.AwaitConsumerCopies(t, js, name, durable, len(h.members))
+		}
+	}
 }
 
 func cleanEnvironment() []string {

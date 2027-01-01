@@ -29,7 +29,8 @@ var (
 // AgentRuns decides what the launcher of an agent program asks. TurnEnded returns nil only after the
 // end is saved, because the launcher then forgets it. SendReport sends a report that an agent saved,
 // and returns an error while there is no final answer to it. AgentStateTold runs in the reader of the
-// launcher's connection, so it must not wait for anything.
+// launcher's connection, so it must not wait for anything. Its child has the generation 0 when the
+// launcher holds no agent.
 type AgentRuns interface {
 	Ordered(ctx context.Context, token claim.Token, podUID string, generation uint64, conversation string) error
 	StartTask(ctx context.Context, token claim.Token, podUID string, ask shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer
@@ -42,10 +43,11 @@ func (s *Session) agentStateTold(state shimwire.LauncherState) {
 	if len(s.agentPrograms) == 0 || s.owner.AgentRuns == nil {
 		return
 	}
-	if state.Child == nil {
-		return
+	var child shimwire.LauncherChild
+	if state.Child != nil {
+		child = *state.Child
 	}
-	s.owner.AgentRuns.AgentStateTold(s.Token, s.PodUID, s.sequence, *state.Child)
+	s.owner.AgentRuns.AgentStateTold(s.Token, s.PodUID, s.sequence, child)
 }
 
 func (s *Session) startTask(ctx context.Context, ask shimwire.LauncherStartTask) {

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  More of the work that Dispatch repeats by itself waits for a busy issue or document without a database connection: the settling of check states, the sweep of deliveries that cannot be sent, the repair of the asks of closed issues, the notices of people's edits, and the notices of tester reports that still wait for a decision let the writes go first. The outcome of a send takes its place among the writes. A pass over several issues or documents lets the writes go first for 5 s in all, not at each of them.
+time: 2026-12-29T18:05:16Z
+custom:
+  Issue: INFRA-7423

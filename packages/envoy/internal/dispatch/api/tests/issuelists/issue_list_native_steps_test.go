@@ -601,7 +601,7 @@ func TestIssueListsExcludePrivatePositionalStepsBeforeCounting(t *testing.T) {
 	const positionalSession = "private-positional-worker"
 	rig.Confirm(t, run, team, rig.Worker(t, nativeSession))
 	apitest.CreateTestProject(t, rig.Handler, "HID")
-	publicSibling, privateSibling := uuid.NewString(), uuid.NewString()
+	publicSibling, privateSibling, privateMerge := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	for _, step := range []struct{ id, session string }{
 		{run, positionalSession},
 		{publicSibling, "public-positional-worker"},
@@ -612,9 +612,18 @@ func TestIssueListsExcludePrivatePositionalStepsBeforeCounting(t *testing.T) {
 			"started_at": apitest.StepStart, "session": step.session,
 		}), http.StatusOK)
 	}
-	apitest.SeedExec(t, rig.Database, "retain both positional records made by the foreign daemon",
-		`update workflow_nodes set made_by = '{"kind":"session","id":"legion-daemon:HID"}' where kind = 'step' and id = any($1)`,
-		[]string{run, privateSibling})
+	apitest.WantStatus(t, "store a merge", rig.Call(t, http.MethodPut, "/steps/"+privateMerge, rig.Daemon, map[string]any{
+		"task": "work", "step": 0, "kind": "merge", "role": "merger", "generation": 1,
+		"started_at": apitest.StepStart, "session": "private-merger", "repo": "acme/widgets", "pull_request": 12,
+	}), http.StatusOK)
+	for id, maker := range map[string]string{
+		run:            `{"kind": "session", "id": "legion-daemon:HID"}`,
+		privateSibling: `{"kind": "session", "id": "worker", "project": "HID"}`,
+		privateMerge:   `{"kind": "session", "id": "helper", "act": {"session": "legion-daemon:HID"}}`,
+	} {
+		apitest.SeedExec(t, rig.Database, "a positional record made by an agent of the foreign project",
+			`update workflow_nodes set made_by = $2::text::jsonb where kind = 'step' and id = $1`, id, maker)
+	}
 
 	check := func(login, path string, wantCount int, wantSessions map[string]string) {
 		t.Helper()
@@ -637,16 +646,30 @@ func TestIssueListsExcludePrivatePositionalStepsBeforeCounting(t *testing.T) {
 				t.Errorf("%s %s returned run %s with session %q, want %q", login, path, record.ID, record.Session, want)
 			}
 		}
+		own := "/api/v2/issues/" + rig.Issue.Key
+		steps := apitest.DecodeBody[nativeParityStepPage](t, apitest.WantStatus(t, login+" "+own+"/steps",
+			apitest.DispatchRequest(t, rig.Handler, http.MethodGet, own+"/steps?limit=200", nil, login), http.StatusOK))
+		if steps.Total != wantCount || !slices.Equal(rawTexts(steps.Items), rawTexts(*row.Steps)) {
+			t.Errorf("%s reads the steps of the issue as %s of %d, want the runs of %s: %s", login, steps.Items, steps.Total, path, *row.Steps)
+		}
+		evidence := apitest.DecodeBody[struct {
+			BlockerEvidence struct {
+				Merges []json.RawMessage `json:"merges"`
+			} `json:"blocker_evidence"`
+		}](t, apitest.WantStatus(t, login+" "+own, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, own+"?include=blocker_evidence", nil, login), http.StatusOK))
+		if _, seen := wantSessions[privateMerge]; (len(evidence.BlockerEvidence.Merges) == 1) != seen {
+			t.Errorf("%s reads the merges %s of the issue, want the private one shown: %t", login, evidence.BlockerEvidence.Merges, seen)
+		}
 	}
 	paths := []string{"/api/v2/issues", "/api/v2/projects/" + core.LegionProjectOfForTest(rig.Issue.Key) + "/issues"}
-	all := map[string]string{run: positionalSession, publicSibling: "public-positional-worker", privateSibling: "private-positional-sibling"}
+	all := map[string]string{run: positionalSession, publicSibling: "public-positional-worker", privateSibling: "private-positional-sibling", privateMerge: "private-merger"}
 	for _, path := range paths {
-		check("bob", path, 3, all)
+		check("bob", path, 4, all)
 	}
 	apitest.SeedExec(t, rig.Database, "make the foreign project's records private",
 		`update projects set visibility = 'private' where key = 'HID'`)
 	for _, path := range paths {
-		check("alice", path, 3, all)
+		check("alice", path, 4, all)
 		check("bob", path, 2, map[string]string{run: nativeSession, publicSibling: "public-positional-worker"})
 	}
 }

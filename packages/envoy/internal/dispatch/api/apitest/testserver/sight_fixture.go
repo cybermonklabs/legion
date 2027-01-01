@@ -44,6 +44,7 @@ type SightFixture struct {
 	RoleHolders               sync.Map
 	Typed                     []string
 	nobodys, nobodysEach      *strings.Replacer
+	nobodysAgents             int
 	HiddenNoLonger            func(t *testing.T)
 	kinds                     map[string][]string
 }

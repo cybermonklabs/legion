@@ -227,7 +227,6 @@ var refusalRows = []refusalRow{
 	{name: "a role message a project's pause still owes its role", kind: record.OutboxKindRoleMessage, queue: queuePauseHeldRoleMessage, ends: []listenerAnswer{refusedCapability, refusedDenied}},
 	{name: "a merge-conflict notice", kind: record.OutboxKindRoleMessage, queue: queueConflictNotice, heldMessage: true},
 	{name: "an update round's ask", kind: record.OutboxKindUpdateAsk, queue: queueUpdateAsk, ends: []listenerAnswer{refusedUnclaimed, refusedGone}},
-	{name: "the ask of the project release this process runs", kind: record.OutboxKindUpdateAsk, queue: queueReleaseAsk},
 }
 
 func queueConflictNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
@@ -265,22 +264,6 @@ func queueClosedChildNotice(t *testing.T, listener *listenerStandIn) (*outbox, i
 	topic := architectTopic(t, closedReholdRoot)
 	listener.holds(strings.TrimPrefix(topic, notify.RoleTopicPrefix), "ses_live")
 	return r.runner, r.noticeRowID(t), topic
-}
-
-func queueReleaseAsk(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	runner, sup, pool := hookRunner(t, listener.publisher)
-	const release = 7
-	runner.release = releasedMark(t)
-	runner.release.recorded(releaseAskHook{id: release, bound: time.Now().Add(time.Hour), reached: func(claim.Token) {}})
-	tester := mustClaimToken(t, "LEGION-208", claim.RoleTester)
-	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: tester, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: claim.RoleTester, State: supervise.StateQueued}); err != nil {
-		t.Fatalf("create the tester's claim: %v", err)
-	}
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.UpdateAsk{Role: claim.RoleTester, Claim: tester,
-		Round: projectReleaseRound(release), Pod: askedPod, Text: askedText}, time.Now().Add(-time.Minute)))
-	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(tester)
 }
 
 func runRowAt(t *testing.T, runner *outbox, id int64, after time.Duration) {

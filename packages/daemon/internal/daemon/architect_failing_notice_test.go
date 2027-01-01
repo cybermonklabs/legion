@@ -116,26 +116,83 @@ func TestEachCrossingOfAnArchitectsFailedLaunchesQueuesItsOwnNotice(t *testing.T
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
 	w := &workflowRuntime{log: quietLogger(), pool: pool, records: records, limits: supervise.Limits{LaunchFailures: 3}}
-	c := supervise.Claim{Token: mustClaimToken(t, "LEGION-1", claim.RoleArchitect), Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
-		Role: claim.RoleArchitect, State: supervise.StateLaunching, Budgets: supervise.Budgets{LaunchFailures: 3}, LastStartFailure: "pane launch failed"}
-	rowsReach := func(want int) {
-		t.Helper()
-		for deadline := time.Now().Add(10 * time.Second); outboxRows(t, pool) < want; {
-			if time.Now().After(deadline) {
-				t.Fatalf("%d rows queued, want %d", outboxRows(t, pool), want)
-			}
-			time.Sleep(20 * time.Millisecond)
+	st := outboxTreeStore(t, pool, "LEGION-1")
+	st.PublishArchitectFailures(w.limits.LaunchFailures, w.queueArchitectFailure)
+	c := failingArchitect(t, "LEGION-1", 0)
+	c, err := st.AdmitClaim(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct{ failures, notices int }{{2, 0}, {3, 1}, {3, 1}, {5, 1}, {6, 2}, {0, 2}, {3, 3}} {
+		c.Budgets.LaunchFailures = step.failures
+		if _, err := st.PutClaim(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+		if got := outboxRows(t, pool); got != step.notices {
+			t.Fatalf("claim written with %d failures: %d notice rows, want %d", step.failures, got, step.notices)
 		}
 	}
-	w.architectLaunchesFailing(c)
-	rowsReach(1)
-	w.architectLaunchesFailing(c)
-	c.Budgets.LaunchFailures = 6
-	w.architectLaunchesFailing(c)
-	rowsReach(2)
-	time.Sleep(500 * time.Millisecond)
-	if got := outboxRows(t, pool); got != 2 {
-		t.Fatalf("%d rows queued, want two: one for the crossing at three failed launches, none for its repeat, and one for six", got)
+}
+
+func TestAnArchitectsFailureNoticeCommitsWithTheClaimAtTheCrossing(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	noticeTree(t, pool, records, false)
+	const issue = "LEGION-1"
+	st := outboxTreeStore(t, pool, issue)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	onTheClaimsStore(sup, st, false)
+	w := &workflowRuntime{log: quietLogger(), pool: pool, records: records, limits: supervise.Limits{LaunchFailures: 3}}
+	sup.deps.Limits.LaunchFailures = w.limits.LaunchFailures
+	st.PublishArchitectFailures(w.limits.LaunchFailures, w.queueArchitectFailure)
+	sup.deps.ExitAwaits = func(context.Context, supervise.Claim) (bool, error) { return false, nil }
+	token := mustClaimToken(t, issue, claim.RoleArchitect)
+	c := supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleArchitect,
+		State: supervise.StateReady, Generation: 3, Budgets: supervise.Budgets{LaunchFailures: 2},
+		LastStartFailure: supervise.UnproductiveExit, Locator: pluginTestLocator(token)}
+	c, err := st.AdmitClaim(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sup.restore(ctx, []supervise.Claim{c}); err != nil {
+		t.Fatal(err)
+	}
+	m, ok := sup.Machine(token)
+	if !ok {
+		t.Fatal("supervisor did not restore the architect")
+	}
+	if _, err := pool.Exec(ctx, `alter table outbox add constraint refuse_failure_notice check (payload->'failure' is null)`); err != nil {
+		t.Fatal(err)
+	}
+	exit := supervise.RequestExit{Claim: token, Generation: 3, Reason: "done"}
+	if err := m.Handle(ctx, exit); err == nil {
+		t.Fatal("the claim write committed despite the database refusing the notice at its crossing")
+	}
+	held, found, err := st.ReadClaim(ctx, token)
+	if err != nil || !found || held.Budgets.LaunchFailures != 2 || outboxRows(t, pool) != 0 {
+		t.Fatalf("refused crossing left %d failed launches (found %t, err %v), want two and no notice",
+			held.Budgets.LaunchFailures, found, err)
+	}
+	if _, err := pool.Exec(ctx, `alter table outbox drop constraint refuse_failure_notice`); err != nil {
+		t.Fatal(err)
+	}
+	c.State, c.Locator, c.Budgets.LaunchFailures = supervise.StateQueued, nil, 3
+	if _, err := st.PutClaim(ctx, c); err != nil {
+		t.Fatalf("retry the claim write: %v", err)
+	}
+	if got := outboxRows(t, pool); got != 1 {
+		t.Fatalf("the committed crossing queued %d notices, want one", got)
+	}
+	if _, err := pool.Exec(ctx, `delete from outbox where kind = 'notice'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if got := outboxRows(t, pool); got != 0 {
+		t.Fatalf("repeating the already committed crossing queued %d notices after delivery, want zero", got)
 	}
 }
 

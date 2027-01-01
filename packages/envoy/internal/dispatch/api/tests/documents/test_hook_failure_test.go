@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/persistence"
 
@@ -32,7 +33,7 @@ func (s *failingHookLoad) Load(ctx context.Context, room string) (persistence.Lo
 	if room != failingHookDocument {
 		return s.VersionedStore.Load(ctx, room)
 	}
-	return persistence.LoadResult{}, &pgconn.PgError{Code: "XX000", Message: *s.failure.Load()}
+	return persistence.LoadResult{}, &pgconn.PgError{Code: pgerrcode.InternalError, Message: *s.failure.Load()}
 }
 
 // A test hook whose read of the document store fails answers one body whatever the store's error

@@ -25,6 +25,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/listenertest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/refusal"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
@@ -316,7 +317,7 @@ func (s *serverChangeSoak) postListenerUntilAccepted(t *testing.T, what, path st
 		if err == nil && status == http.StatusOK {
 			return
 		}
-		if !(err == nil && status == http.StatusServiceUnavailable && strings.Contains(string(answer), `"reason":"`+string(refusedConsumerError)+`"`)) {
+		if !(err == nil && status == http.StatusServiceUnavailable && strings.Contains(string(answer), `"reason":"`+refusal.ConsumerError.String()+`"`)) {
 			t.Fatalf("%s: status %d: %s %v", path, status, answer, err)
 		}
 		if time.Now().Add(serverChangeReconnectWait).After(deadline) {

@@ -225,11 +225,8 @@ func (socket *LiveSocket) Write(ctx context.Context, lifetime <-chan struct{}, p
 			return
 		case <-socket.Full:
 			continue
-		case <-socket.Shut.asked():
-			socket.Shut.afterAsked(socket)
-			return
 		case <-aged:
-			socket.close(contracts.LiveSocketMaxAgeClose, liveSocketMaxAgeReason)
+			socket.close(socket.Shut.AroundAge(contracts.LiveSocketMaxAgeClose, liveSocketMaxAgeReason))
 			return
 		case <-lifetime:
 			socket.close(gws.CloseServiceRestart, "")

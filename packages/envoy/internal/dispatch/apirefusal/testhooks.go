@@ -36,8 +36,11 @@ func WithViolationReport(ctx context.Context, report func(Violation)) context.Co
 	return context.WithValue(ctx, violationReportKey{}, report)
 }
 
-func (h PolicyHooks) beforeUndeclaredLog(r *http.Request, route string, scope Scope, code apicode.Code) (taken bool) {
-	return h.report(r, Violation{Route: route, Scope: scope, Code: code, Detail: "the code is not declared by its route"})
+func (h PolicyHooks) aroundUndeclaredLog(r *http.Request, route string, scope Scope, code apicode.Code, log func()) func() {
+	if h.report(r, Violation{Route: route, Scope: scope, Code: code, Detail: "the code is not declared by its route"}) {
+		return func() {}
+	}
+	return log
 }
 
 func (h PolicyHooks) afterUnsentBody(r *http.Request, route string, scope Scope, code apicode.Code, problem string) {

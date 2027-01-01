@@ -50,7 +50,7 @@ func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 	token := mustClaimToken(t, child.Key, claim.RolePlanner)
 	rt.sandboxName = sandbox.SandboxName(token)
 	stored := supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: child.Key,
-		Role: claim.RolePlanner, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
+		Role: claim.RolePlanner, Generation: 1, ServingGeneration: 1,
 		State: supervise.StateIdle, Session: "ses-planner", SessionFile: "/tmp/planner.jsonl",
 		PluginContract: api.DaemonAPIVersion()}
 	if parked {

@@ -9,7 +9,7 @@ RUN go-third-party-notices.sh --install
 COPY go.mod go.sum ./
 # Only packages/envoy/infra links Pulumi's modules, and this image holds no program built from it.
 # hadolint ignore=SC2046
-RUN go mod download $(awk '$2 ~ /^v[0-9]/ && $1 !~ /^github\.com\/pulumi\// { print $1 }' go.mod)
+RUN go mod download $(awk '$1 != "//" && $2 ~ /^v[0-9]/ && $1 !~ /^github\.com\/pulumi\// { print $1 }' go.mod)
 COPY packages/daemon packages/daemon
 COPY packages/envoy packages/envoy
 WORKDIR /src/packages/daemon

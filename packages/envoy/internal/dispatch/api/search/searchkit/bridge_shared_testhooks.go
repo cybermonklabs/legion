@@ -157,7 +157,9 @@ const SearchMeaningFloorForTest = searchMeaningFloor
 
 var SearchMeaningQueryArgumentsForTest = searchMeaningQueryArguments
 
-var SearchMeaningRankedPageForTest = searchMeaningRankedPage
+func SearchMeaningRankedPageForTest(keywordLegs, fused, exclude, texts, shown string, seen int, kinds SearchKinds) string {
+	return searchMeaningRankedPage(keywordLegs, fused, exclude, texts, shown, seen, kinds, searchRankedLegs, "kinds")
+}
 
 var SearchMeaningScanForTest = &searchMeaningScan
 

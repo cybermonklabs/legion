@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -258,13 +259,32 @@ func MessageReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, c
 		return nil, err
 	}
 	const visibility = `(select arg from quoted_visibility)`
-	rows, err := q.Query(ctx, `with quoted_visibility as materialized (select `+access.ResolveArgumentSQL("$3")+` as arg)`+blocks+`
-		  and (not `+access.ViewerFlag(visibility, "private")+` or `+access.MessageClause("post", visibility)+`)`, replyIDs, VisibilityArg(who), credential)
+	rows, err := q.Query(ctx, `with quoted_visibility as materialized (select `+access.ResolveArgumentSQL("$3")+` as arg)
+		select named.*, quoted_visibility.arg from quoted_visibility left join (`+blocks+`
+		  and (not `+access.ViewerFlag(visibility, "private")+` or `+access.MessageClause("post", visibility)+`)) named on true`, replyIDs, VisibilityArg(who), credential)
 	if err != nil {
 		return nil, fmt.Errorf("read the blocks message replies name: %w", err)
 	}
 	defer rows.Close()
-	return scanReplyBlocks(rows, ItemMessage, nil)
+	named := make(map[string]*model.ReplyBlock)
+	var reader []byte
+	for rows.Next() {
+		if rows.RawValues()[0] == nil {
+			if err := rows.Scan(append(make([]any, len(rows.FieldDescriptions())-1), &reader)...); err != nil {
+				return nil, fmt.Errorf("scan the reader of the blocks that message replies name: %w", err)
+			}
+			continue
+		}
+		replyID, block, err := ScanReplyBlock(rows, ItemMessage, nil, &reader)
+		if err != nil {
+			return nil, err
+		}
+		named[replyID] = block
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the blocks message replies name: %w", err)
+	}
+	return named, access.KeepArgument(ctx, reader)
 }
 
 func scanReplyBlocks(rows pgx.Rows, kind ItemKind, seesStatusProject func(string) bool) (map[string]*model.ReplyBlock, error) {
@@ -315,14 +335,15 @@ func ReplyBlocksStatement(kind ItemKind) (string, error) {
 		  and ` + VisibleKind(string(kind), "b."+tables.item+"::text", "$2"), nil
 }
 
-// ScanReplyBlock reads one row of ReplyBlocksStatement(kind): the reply's id and the block it names.
-func ScanReplyBlock(row pgx.Row, kind ItemKind, seesStatusProject func(string) bool) (string, *model.ReplyBlock, error) {
+// ScanReplyBlock reads one row of ReplyBlocksStatement(kind): the reply's id and the block it names, and into extra the columns
+// after them.
+func ScanReplyBlock(row pgx.Row, kind ItemKind, seesStatusProject func(string) bool, extra ...any) (string, *model.ReplyBlock, error) {
 	var replyID, itemID, project, slug string
 	var issueKey, quote, generatedBody *string
 	var occurrence *int
 	var marks postMarks
 	block := model.ReplyBlock{}
-	if err := row.Scan(append([]any{&replyID, &block.Node, &block.BlockID, &block.Text, &block.Removed, &itemID, &issueKey, &project, &slug, &quote, &occurrence, &generatedBody}, marks.targets()...)...); err != nil {
+	if err := row.Scan(slices.Concat([]any{&replyID, &block.Node, &block.BlockID, &block.Text, &block.Removed, &itemID, &issueKey, &project, &slug, &quote, &occurrence, &generatedBody}, marks.targets(), extra)...); err != nil {
 		return "", nil, fmt.Errorf("scan the block a %s reply names: %w", kind, err)
 	}
 	var err error

@@ -44,12 +44,12 @@ func newIDPrefixFixture(t *testing.T) idPrefixFixture {
 	for nth, id := range []string{apitest.ChosenID("c0000001", 1), apitest.ChosenID("c0000002", 1), apitest.ChosenID("c0000002", 2)} {
 		apitest.SeedExec(t, database, "a comment", `
 			insert into comments (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)
-		`, id, issue.Key, apitest.IdPrefixAuthor, fmt.Sprintf("A remark %d.", nth))
+		`, id, issue.Key, apitest.IdPrefixAuthor, fmt.Sprintf("A remark <!-- aside --> %d.", nth))
 	}
 	for nth, id := range []string{apitest.ChosenID("d0000001", 1), apitest.ChosenID("d0000002", 1), apitest.ChosenID("d0000002", 2)} {
 		apitest.SeedExec(t, database, "a message", `
 			insert into messages (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)
-		`, id, issue.Key, apitest.IdPrefixAuthor, fmt.Sprintf("A note %d.", nth))
+		`, id, issue.Key, apitest.IdPrefixAuthor, fmt.Sprintf("A note <!-- aside --> %d.", nth))
 	}
 	for nth, id := range []string{apitest.ChosenID("f0000001", 1), apitest.ChosenID("f0000002", 1), apitest.ChosenID("f0000002", 2)} {
 		slug := fmt.Sprintf("notes-%d-md", nth)
@@ -311,7 +311,7 @@ func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T)
 		{
 			kind:       "comment",
 			ids:        [2]string{apitest.ChosenID("c0000002", 1), apitest.ChosenID("c0000002", 2)},
-			firstLines: [2]string{"A remark 1.", "A remark 2."},
+			firstLines: [2]string{"A remark <!-- aside --> 1.", "A remark <!-- aside --> 2."},
 			paths: []string{
 				"/api/v1/comments/c0000002",
 				"/api/v1/comments/c0000002/blocks",
@@ -330,7 +330,7 @@ func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T)
 		{
 			kind:       "message",
 			ids:        [2]string{apitest.ChosenID("d0000002", 1), apitest.ChosenID("d0000002", 2)},
-			firstLines: [2]string{"A note 1.", "A note 2."},
+			firstLines: [2]string{"A note <!-- aside --> 1.", "A note <!-- aside --> 2."},
 			paths: []string{
 				"/api/v1/messages/d0000002",
 				"/api/v1/messages/d0000002/blocks",

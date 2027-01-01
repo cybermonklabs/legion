@@ -551,8 +551,9 @@ func TestARoleClientDialsAgainAfterItsConnectionIsClosedForGood(t *testing.T) {
 func TestARefusedSendIsTakenForNoOtherRequest(t *testing.T) {
 	t.Parallel()
 	const refused = "-ERR 'Permissions Violation for Publish to \"" + rolesSend + "\"'\r\n"
-	unanswered := make(chan string, 2)
-	pings, read, withheld := 0, 0, false
+	const besideIt = "-ERR 'Permissions Violation for Publish to \"example.beside\"'\r\n"
+	unanswered := make(chan string, 3)
+	pings, read, withheld, late := 0, 0, false, ""
 	roles := connectRoles(t, scriptedNATS(t, func(seen natsTraffic) (string, bool) {
 		pings++
 		if len(seen.published) == read && withheld {
@@ -567,7 +568,12 @@ func TestARefusedSendIsTakenForNoOtherRequest(t *testing.T) {
 				unanswered <- request.body
 				return "", false
 			case "taken":
-				answer = fmt.Sprintf("MSG %s %s 5\r\ntaken\r\n", request.reply, request.sid)
+				answer = late + fmt.Sprintf("MSG %s %s 5\r\ntaken\r\n", request.reply, request.sid)
+				late = ""
+			case "taken beside two refusals":
+				late = fmt.Sprintf("MSG %s %s 5\r\ntaken\r\n", request.reply, request.sid)
+				unanswered <- request.body
+				return refused + besideIt + "PONG\r\n", false
 			}
 			refusal = refused
 		}
@@ -616,6 +622,15 @@ func TestARefusedSendIsTakenForNoOtherRequest(t *testing.T) {
 		requireTaken("after a refused one had returned")
 		untilRefusedAlone()
 	}
+
+	const body = "taken beside two refusals"
+	results := make(chan rolesResult, 1)
+	go askRoles(ctx, roles, body, results)
+	require.Equal(t, body, testwait.Receive(t, "the server to read "+body, unanswered))
+	requireTaken("after one that has no answer yet")
+	result := testwait.Receive(t, "the earlier request to end", results)
+	require.NoError(t, result.err, "a request whose subject was refused before another subject was, and which the service took")
+	require.Equal(t, "taken", string(result.answer.Body))
 }
 
 func TestARefusedSendRightIsNamedBesideADeadline(t *testing.T) {

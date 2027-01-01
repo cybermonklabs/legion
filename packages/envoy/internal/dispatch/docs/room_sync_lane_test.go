@@ -148,8 +148,16 @@ func TestAnAwarenessPayloadPastItsLaneIsDroppedAndCounted(t *testing.T) {
 	testcleanup.Add(t, release)
 	send := func(count int) {
 		t.Helper()
+		payloads := make([]string, count)
+		for n := range payloads {
+			sealed, err := postgresAwareness(testRoomSeal, "{}", service.clock.Now())
+			if err != nil {
+				t.Fatalf("seal payload %d: %v", n, err)
+			}
+			payloads[n] = sealed
+		}
 		if _, err := database.Pool.Exec(testwait.Context(t),
-			`select pg_notify($1, n::text) from generate_series(1, $2::int) n`, documentAwarenessChannel, count); err != nil {
+			`select pg_notify($1, payload) from unnest($2::text[]) payload`, documentAwarenessChannel, payloads); err != nil {
 			t.Fatalf("notify %s %d times: %v", documentAwarenessChannel, count, err)
 		}
 	}
@@ -271,10 +279,11 @@ func TestRoomSyncHearsPostgresWhenTheRoomBusRefusesIt(t *testing.T) {
 	listening, _ := startRoomSync(t, newListenerHub(service), rs)
 	testwait.Receive(t, "the room sync's listener hub to listen", listening)
 	testwait.Receive(t, "the room bus to refuse room sync's subscription", bus.refused)
-	if err := service.notifyPostgresAwareness(testwait.Context(t), "sent on PostgreSQL"); err != nil {
+	const sent = `{"s":"a-process","r":"sent on PostgreSQL"}`
+	if err := service.notifyPostgresAwareness(testwait.Context(t), sent); err != nil {
 		t.Fatalf("send awareness on PostgreSQL: %v", err)
 	}
-	if got := testwait.Receive(t, "room sync to hear PostgreSQL with the bus refused", heard); got != "sent on PostgreSQL" {
+	if got := testwait.Receive(t, "room sync to hear PostgreSQL with the bus refused", heard); got != sent {
 		t.Fatalf("room sync heard %q, want what was sent", got)
 	}
 }

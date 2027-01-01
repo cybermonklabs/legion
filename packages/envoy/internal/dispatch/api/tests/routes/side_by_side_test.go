@@ -31,6 +31,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/documents"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apptest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/github"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/identity"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/sidebyside"
@@ -376,7 +377,7 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 	return world
 }
 
-func sideBySideTokenKey() []byte { return apitest.TestSigningKey.Derive(store.GitHubTokenKeyInfo)[0] }
+func sideBySideTokenKey() []byte { return apitest.TestSigningKey.Derive(github.TokenKeyInfo)[0] }
 
 func openSideBySideRooms(t *testing.T, served *api.ServerForTest) []string {
 	t.Helper()

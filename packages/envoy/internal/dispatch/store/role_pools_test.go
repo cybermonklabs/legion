@@ -97,11 +97,11 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 	}{
 		{roles.Of(roles.API), 77, 0},
 		{roles.Of(roles.Rooms), 70, 0},
-		{roles.Of(roles.Worker), 140, 50},
+		{roles.Of(roles.Worker), 142, 52},
 		{roles.Of(roles.API, roles.Rooms), 77, 0},
-		{roles.Of(roles.API, roles.Worker), 141, 50},
-		{roles.Of(roles.Rooms, roles.Worker), 140, 50},
-		{roles.All, 141, 50},
+		{roles.Of(roles.API, roles.Worker), 143, 52},
+		{roles.Of(roles.Rooms, roles.Worker), 142, 52},
+		{roles.All, 143, 52},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			if got := LeaseCallersFor(tc.set); got != tc.leaseCallers {
@@ -152,8 +152,8 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 // DISPATCH_POOL_SIZE_SHARED counts the background index builds' pool where the roles include
 // worker, whether it is set or left at its default of sharedPoolSize in every role set: the shared
 // pool and that pool hold together the size the setting gives, so a worker process that sets 16
-// opens 108 connections. The control is a rule that keeps a set size as set, under which that
-// process opens the six beside it, 114.
+// opens 110 connections. The control is a rule that keeps a set size as set, under which that
+// process opens the six beside it, 116.
 func TestAWorkerProcessGivesTheBackgroundIndexBuildsPoolOutOfItsSharedSize(t *testing.T) {
 	t.Parallel()
 	for set := roles.Set(1); set <= roles.All; set++ {
@@ -180,8 +180,8 @@ func TestAWorkerProcessGivesTheBackgroundIndexBuildsPoolOutOfItsSharedSize(t *te
 			})
 		}
 	}
-	if got := ConnectionsFor(roles.Of(roles.Worker), PoolSizes{Shared: new(16)}); got != 108 {
-		t.Errorf("a worker process with DISPATCH_POOL_SIZE_SHARED=16 opens %d connections, want 108", got)
+	if got := ConnectionsFor(roles.Of(roles.Worker), PoolSizes{Shared: new(16)}); got != 110 {
+		t.Errorf("a worker process with DISPATCH_POOL_SIZE_SHARED=16 opens %d connections, want 110", got)
 	}
 }
 

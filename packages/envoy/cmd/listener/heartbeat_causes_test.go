@@ -20,6 +20,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/refusal"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
@@ -839,7 +840,7 @@ func TestAHeartbeatPastTheTrustFollowsTheErrorThatTheHubAnswers(t *testing.T) {
 		{
 			"ARefusalTakesTheFullPath",
 			&jetstream.APIError{Code: http.StatusInternalServerError, Description: "a consumer read the row planted the server to refuse"},
-			causeWant{path: causeFull, status: http.StatusServiceUnavailable, reason: string(refusedConsumerError)},
+			causeWant{path: causeFull, status: http.StatusServiceUnavailable, reason: refusal.ConsumerError.String()},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -882,12 +883,28 @@ func TestATaskWithoutTheDurableBindingRunsTheFullPath(t *testing.T) {
 
 func TestAConsumerARestartRecreatedIsAnsweredAtItsNewStart(t *testing.T) {
 	t.Parallel()
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the stream read after its create refused: %t", refused), func(t *testing.T) {
+			t.Parallel()
+			testAConsumerARestartRecreatedIsAnsweredAtItsNewStart(t, refused)
+		})
+	}
+}
+
+func testAConsumerARestartRecreatedIsAnsweredAtItsNewStart(t *testing.T, refused bool) {
+	url := testnats.URL(t)
+	stall := startSubjectStallRelay(t, url)
 	relayClock := clocktest.New(time.Now())
-	c := newHeartbeatCase(t, causeRigConfig{relayClock: relayClock})
+	c := newCauseCaseOn(t, url, causeRigConfig{relayClock: relayClock, clientURL: stall.relayed}, heartbeatWireSubject)
 	s := newCauseSession(t, "restart_start", "notifications.team.restart-start")
 	c.keep(t, s)
 	old := c.a.startSeq(t, s.id)
-	c.recreateAtFloor(t, s, relayClock)
+	var recreated []func()
+	if refused {
+		refuse := refuseStreamReadAfterCreate(t, stall, c.a.deps.consumers.consumers, testnats.Connect(t, url))
+		recreated = append(recreated, refuse)
+	}
+	c.recreateAtFloor(t, s, relayClock, recreated...)
 	start := c.a.startSeq(t, s.id)
 	if start <= old {
 		t.Fatalf("the plant did not take: the restart left the consumer of %s at %d, want a start past %d", s.id, start, old)

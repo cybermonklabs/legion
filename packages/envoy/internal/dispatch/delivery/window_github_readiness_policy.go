@@ -237,11 +237,13 @@ func (r *WindowReconcile) verifyReadinessPolicies(ctx context.Context, repo wind
 		if p.ID > 0 && p.Action != "deleted" && p.Rules == nil && !p.UpdatedAt.IsZero() {
 			token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
 			if err != nil {
-				return err
+				return windowReadFailure{err}
 			}
 			snapshot, err := r.github.BranchRuleset(ctx, token, repo.owner, repo.name, p.ID)
-			if err == nil && !snapshot.UpdatedAt.Before(p.UpdatedAt) &&
-				(windowReadinessPolicy{BranchRulesetSnapshot: snapshot}).matches(rules.branch, actual) {
+			if err != nil {
+				return windowReadFailure{err}
+			}
+			if !snapshot.UpdatedAt.Before(p.UpdatedAt) && (windowReadinessPolicy{BranchRulesetSnapshot: snapshot}).matches(rules.branch, actual) {
 				continue
 			}
 		}

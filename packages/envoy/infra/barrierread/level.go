@@ -41,10 +41,9 @@ type OldClient struct {
 
 // OldClients are the clients of reading that a login service below level may have signed in, and that
 // can still publish: each open one, and each one that ended so recently that its server may still take
-// what it sent (census.EndedClientLookback). ClickHouse's reader and catch-up's store do not count. The
-// reader's grant publishes on no protected family of another writer. The store's reaches such a family
-// only in the presence bucket, whose keys the store itself writes. It judges the servers that reading
-// holds, and none is no proof: Read also asks that each declared server is among them.
+// what it sent (census.EndedClientLookback). ClickHouse's reader does not count, since its grant
+// publishes on no protected family of another writer. It judges the servers that reading holds, and
+// none is no proof: Read also asks that each declared server is among them.
 func OldClients(reading census.Reading, level int) []OldClient {
 	return currentJudge().oldClients(reading, level)
 }
@@ -58,7 +57,7 @@ func (j judge) oldClients(reading census.Reading, level int) []OldClient {
 		}
 		lookback := census.EndedClientLookback(j.rule, natsversion.HubBuild{Version: s.VarzAfter.Version, GitCommit: s.VarzAfter.GitCommit})
 		for _, clients := range s.Login.Clients {
-			if clients.Kind == natsgrant.KindClickHouse || clients.Kind == natsgrant.KindCatchupStore {
+			if clients.Kind == natsgrant.KindClickHouse {
 				continue
 			}
 			if clients.Level != nil && *clients.Level >= level {

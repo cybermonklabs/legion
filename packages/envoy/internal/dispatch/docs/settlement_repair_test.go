@@ -762,6 +762,42 @@ func TestASettlementLeavesANewQuestionItsAuthorWhereItsRepairsAreRefused(t *test
 	}
 }
 
+func TestAQuestionWhoseIDWasReplacedIsItsTypistsWhenAnotherProcessMakesTheRepairsThatDidNotFit(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	bob, alice := model.Actor{Kind: "user", ID: "bob-on-task-a"}, model.Actor{Kind: "user", ID: "alice-on-task-a"}
+	const question = "Which region goes last?"
+	editAsBrowserPeer(t, pair.taskA, pair.artifactID, 1, alice, func(tree *pmdoc.Node) *pmdoc.Node {
+		tree = appendBlocks(t, limitedAsk+askingFor(question))(tree)
+		emptyMalformedOption(tree)
+		tree.Children[len(tree.Children)-1].SetID(tree.Children[0].ID())
+		return tree
+	})
+	waitForLandedAppends(t, pair.taskA, pair.artifactID)
+	unlimited := pair.taskA.roomItemLimit
+	pair.taskA.afterSettleItemsCounted = func() { pair.taskA.roomItemLimit = 1 }
+
+	settleCurrentGeneration(t, pair.taskA, pair.artifactID)
+	pair.taskA.afterSettleItemsCounted, pair.taskA.roomItemLimit = nil, unlimited
+	if asked := asksOn(t, pair.taskA, pair.artifactID); asked != 0 {
+		t.Fatalf("the settlement with no room for its repairs opened %d questions, want none", asked)
+	}
+	stored, err := treeOf(loadDocument(t, NewPgVersioned(pair.database), pair.artifactID).Doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if missing := pmdoc.BlockIDRepairCount(stored); missing != 0 {
+		t.Fatalf("after that settlement %d stored blocks need an id, want none", missing)
+	}
+	editAsBrowserPeer(t, pair.taskA, pair.artifactID, 2, bob, appendBlocks(t, "Bob's later line.\n"))
+	waitForLandedAppends(t, pair.taskA, pair.artifactID)
+
+	settleCurrentGeneration(t, pair.taskB, pair.artifactID)
+	if author := askAuthorByQuestion(t, pair.taskB, pair.artifactID, question); author != alice {
+		t.Errorf("the question is by %+v, want alice, who typed it", author)
+	}
+}
+
 func TestASettlementWhoseContextEndsAfterItsCountLeavesTheRoomOpen(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

@@ -394,26 +394,30 @@ func TestAReadHasAllOfWhatTheLookupOfItsProjectsShareLeft(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestABroadenedReadPastItsBoundFailsTheSearch(t *testing.T) {
 	t.Parallel()
-	w := newFallbackWorld(t, testserver.TestServerOptions{})
+	recorder := &storetest.StatementRecorder{}
+	cut := &secondReadCut{StatementRecorder: recorder}
+	w := newFallbackWorldTraced(t, testserver.TestServerOptions{Tracer: cut}, recorder)
 	ctx := t.Context()
 	apitest.CreateSearchIssue(t, w.handler, "FALL", "Keeper ledger", strings.Repeat("The lighthouse keeper logs the tide at dawn. ", 4000))
 	apitest.DrainSearchItems(t, ctx, w.database)
 	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: fallbackParagraph(fallbackAbsentPhrase), Limit: searchkit.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
 	for _, row := range []struct {
 		name      string
-		bound     time.Duration
+		cut       bool
 		broadened bool
 	}{
-		{"within its bound", time.Minute, true},
-		{"past its bound", time.Millisecond, false},
+		{"within its bound", false, true},
+		{"past its bound", true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			cut.on.Store(row.cut)
+			cut.reads.Store(0)
 			tx, err := api.ServerBeginKeywordReadForTest(w.served, ctx, parameters, time.Minute)
 			if err != nil {
 				t.Fatalf("begin the search's transaction: %v", err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			read, err := searchkit.ReadBM25ForTest(ctx, tx, parameters, row.bound)
+			read, err := searchkit.ReadBM25ForTest(ctx, tx, parameters, time.Minute)
 			if !row.broadened {
 				if !searchkit.SearchStatementEnded(err) {
 					t.Fatalf("the read answered %v, error %v; want the error of a statement that ran out of time", searchkit.SearchBM25ReadIdsForTest(&read), err)
@@ -428,6 +432,19 @@ func TestABroadenedReadPastItsBoundFailsTheSearch(t *testing.T) {
 			}
 		})
 	}
+}
+
+type secondReadCut struct {
+	*storetest.StatementRecorder
+	on    atomic.Bool
+	reads atomic.Int64
+}
+
+func (c *secondReadCut) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, searchBM25ReadMark) && c.reads.Add(1) == 2 && c.on.Load() {
+		_, _ = conn.PgConn().Exec(ctx, "set local statement_timeout = '1ms'").ReadAll()
+	}
+	return c.StatementRecorder.TraceQueryStart(ctx, conn, data)
 }
 
 type slowBroadenedSearch struct {

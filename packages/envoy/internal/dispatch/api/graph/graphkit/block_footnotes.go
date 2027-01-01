@@ -73,9 +73,6 @@ func CalledFootnotes[K comparable](ctx context.Context, s *core.Server, keys []K
 		}
 		budget.read++
 		stored, err := Of(s).DocumentVersionAt(ctx, artifactID, version)
-		if errors.Is(err, docs.ErrSchemaChangedDuringRead) {
-			return nil, nil, err
-		}
 		if err != nil {
 			slog.Warn("dispatch: read a document's footnote definitions and nested blocks for its blocks' trees", "artifact", artifactID, "error", docs.LoggedError(err))
 			continue
@@ -84,7 +81,7 @@ func CalledFootnotes[K comparable](ctx context.Context, s *core.Server, keys []K
 			slog.Warn("dispatch: parse a document's footnote definitions for its blocks' trees", "artifact", artifactID, "error", docs.LoggedError(err))
 			continue
 		}
-		parse, err := footnoteParseOf(stored.Text, artifactID, version != 0 || len(ranged[artifactID]) > 0)
+		parse, err := footnoteParseOf(ctx, stored.Text, artifactID, version != 0 || len(ranged[artifactID]) > 0)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -106,11 +103,11 @@ func (s *Server) DocumentVersionAt(ctx context.Context, artifactID string, versi
 	return core.DocumentVersionIn(ctx, s.Deps.Store.Pool, artifactID, version)
 }
 
-func DocumentFootnoteContext[K comparable](stored versions.Stored, texts map[K]DrawnText, ranged bool) (map[K]core.BlockTreeSource, map[K]string, error) {
+func DocumentFootnoteContext[K comparable](ctx context.Context, stored versions.Stored, texts map[K]DrawnText, ranged bool) (map[K]core.BlockTreeSource, map[K]string, error) {
 	if err := stored.Admit(); err != nil {
 		return nil, nil, err
 	}
-	parse, err := readFootnoteParse(stored.Text, ranged, true)
+	parse, err := readFootnoteParse(ctx, stored.Text, ranged, true)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -173,9 +170,9 @@ type footnoteParse struct {
 	Nested  [][2]int            `json:"nested,omitempty"`
 }
 
-func footnoteParseOf(markdown, artifactID string, ranged bool) (footnoteParse, error) {
-	parse, err := readFootnoteParse(markdown, ranged, false)
-	if errors.Is(err, docs.ErrSchemaChangedDuringRead) {
+func footnoteParseOf(ctx context.Context, markdown, artifactID string, ranged bool) (footnoteParse, error) {
+	parse, err := readFootnoteParse(ctx, markdown, ranged, false)
+	if ended := ctx.Err(); ended != nil && errors.Is(err, ended) {
 		return footnoteParse{}, err
 	}
 	if err != nil {
@@ -184,13 +181,10 @@ func footnoteParseOf(markdown, artifactID string, ranged bool) (footnoteParse, e
 	return parse, nil
 }
 
-func readFootnoteParse(markdown string, ranged, strict bool) (footnoteParse, error) {
-	parse, _, err := pmdoc.UnderOneSchema(func(schema pmdoc.Schema) (footnoteParse, error) {
+func readFootnoteParse(ctx context.Context, markdown string, ranged, strict bool) (footnoteParse, error) {
+	parse, _, err := pmdoc.UnderOneSchema(ctx, func(schema pmdoc.Schema) (footnoteParse, error) {
 		return footnoteParseUnder(markdown, ranged, strict, schema)
 	})
-	if errors.Is(err, pmdoc.ErrSchemaChangedTwice) {
-		return footnoteParse{}, docs.ErrSchemaChangedDuringRead
-	}
 	return parse, err
 }
 

@@ -29,18 +29,23 @@ import (
 
 func TestEveryApprovalRouteRefusesABreakOfTheForm(t *testing.T) {
 	t.Parallel()
-	tree := testserver.NewSpecFormTree(t, testserver.TestServerOptions{SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now())})
 	for _, fault := range append(slices.Clone(testserver.FormFaults), procedureFaults...) {
-		t.Run(fault.Name, func(t *testing.T) { requireEveryApprovalRouteRefuses(t, tree, fault) })
+		t.Run(fault.Name, func(t *testing.T) {
+			t.Parallel()
+			requireEveryApprovalRouteRefuses(t, newRootedFormTree(t), fault)
+		})
 	}
 	fault := testserver.FormFaults[0]
 	t.Run("path 6 control: the issue stays outside the root", func(t *testing.T) {
+		t.Parallel()
+		tree := newRootedFormTree(t)
 		outside := apitest.CreateFormIssue(t, tree.Handler, tree.Outside, "Reopened outside the root", fault.Document(fault.Broken))
 		request := testserver.RequireFormRequestOpened(t, apitest.RequestFormApproval(t, tree.Handler, outside.PrimaryArtifactID, nil)).Ask.ID
 		seq := testserver.ReopenFormIssue(t, tree, outside.Key)
 		requireRestoredOpen(t, tree, outside.Key, seq, request)
 	})
 	t.Run("path 6 control: the server names no root", func(t *testing.T) {
+		t.Parallel()
 		unnamed := testserver.NewSpecFormTree(t, testserver.TestServerOptions{DocumentClock: clocktest.New(time.Now())})
 		issue := apitest.CreateFormIssue(t, unnamed.Handler, unnamed.Outside, "Reopened with no root named", fault.Document(fault.Broken))
 		request := testserver.RequireFormRequestOpened(t, apitest.RequestFormApproval(t, unnamed.Handler, issue.PrimaryArtifactID, nil)).Ask.ID
@@ -48,6 +53,14 @@ func TestEveryApprovalRouteRefusesABreakOfTheForm(t *testing.T) {
 		seq := testserver.ReopenFormIssue(t, unnamed, issue.Key)
 		requireRestoredOpen(t, unnamed, issue.Key, seq, request)
 	})
+}
+
+func newRootedFormTree(t *testing.T) testserver.SpecFormTree {
+	t.Helper()
+	return clonedSpecFormTree(t, specFormTreeTemplate, testserver.TestServerOptions{
+		SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now()),
+		DocsTestOptions: apitest.DocsTestOptions{LeavesOwedSettlements: true},
+	}, nil)
 }
 
 func requireEveryApprovalRouteRefuses(t *testing.T, tree testserver.SpecFormTree, fault testserver.FormFault) {

@@ -76,18 +76,18 @@ func requireNoRouteOrCommandWritesAType(t *testing.T) {
 	if len(tableV2.Items) == 0 {
 		t.Fatal("the /api/v2 route index lists no route, so its check below reads nothing")
 	}
-	for _, route := range tableV2.Items {
+	for _, route := range table.Routes {
 		if namesAType(route.Path) && route.Method != "GET" {
 			t.Errorf("%s %s addresses a type node and writes; no route creates, retitles or deletes one", route.Method, route.Path)
 		}
 	}
 	schemaRoutes := 0
-	for _, route := range table.Routes {
+	for _, route := range tableV2.Items {
 		names := namesAType(route.Path)
 		if names && route.Method != "GET" {
 			t.Errorf("%s %s addresses a type node and writes; no route creates, retitles or deletes one", route.Method, route.Path)
 		}
-		if route.Path == "/api/v1/schema/blocks" {
+		if route.Path == "/api/v2/block-schema" {
 			schemaRoutes++
 			if route.Method != "GET" || route.Auth != "public" {
 				t.Errorf("the block schema route is %s %s (%s), want a public GET", route.Method, route.Path, route.Auth)
@@ -95,7 +95,7 @@ func requireNoRouteOrCommandWritesAType(t *testing.T) {
 		}
 	}
 	if schemaRoutes != 1 {
-		t.Errorf("the route table holds %d rows for /api/v1/schema/blocks, want exactly the one that serves it", schemaRoutes)
+		t.Errorf("the route table holds %d rows for /api/v2/block-schema, want exactly the one that serves it", schemaRoutes)
 	}
 	for _, command := range subcommands {
 		if namesAType(command.name) {

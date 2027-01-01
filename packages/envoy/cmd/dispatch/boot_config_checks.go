@@ -1,7 +1,15 @@
 package main
 
+import (
+	"time"
+
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+)
+
 type checksBootConfig struct {
 	VerdictAppID              string
+	CIReconcileInterval       time.Duration
+	CIReconcilePassDeadline   clock.Deadline
 	ForwardMergeManualResults bool
 }
 

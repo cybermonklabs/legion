@@ -32,7 +32,7 @@ import (
 func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 	t.Parallel()
 	steps := keptPropertyEnv(t, "LEGION_NEWS_MODEL_STEPS", 40)
-	seeds := []int64{newsModelCISeed, newsModelReplacementSeed}
+	seeds := []int64{newsModelCISeed, newsModelReplacementSeed, newsModelReadmissionSeed}
 	if named := os.Getenv("LEGION_NEWS_MODEL_SEED"); named != "" {
 		seed, err := strconv.ParseInt(named, 10, 64)
 		if err != nil {
@@ -88,9 +88,24 @@ func TestTheBoundOfAConfirmationARestartLeftInDoubtSendsTheReviewerItsTaskAgain(
 	m.quiesce()
 }
 
+func TestTheModelsReadmissionRelaunchesAnIdleReviewerThroughItsTaskLaunch(t *testing.T) {
+	t.Parallel()
+	m := newNewsModel(t, 0)
+	holdWorkerLaunches(t, m.r.ctx, m.r.pool, nil)
+	if held := m.reviewer.machine.Claim(); held.State == supervise.StateWorking || held.Pending != nil {
+		m.fail("the reviewer is %s holding %+v before the re-admission, want it holding nothing: the case's own premise", held.State, held.Pending)
+	}
+	m.readmit()
+}
+
 const newsModelCISeed = 35
 
 const newsModelReplacementSeed = 5
+
+// newsModelReadmissionSeed re-admits the tree while the reviewer holds the task of its entry untaken, then
+// approves newer versions: the reviewer's step runs on through a task launch, and the news reaches it only
+// once that launch takes the step's entry.
+const newsModelReadmissionSeed = 2
 
 var errModelWrite = errors.New("the claim store refused this write")
 
@@ -476,6 +491,13 @@ type newsModel struct {
 	ambiguity                   newsModelAmbiguity
 	superseding                 string
 	entryStarts                 bool
+	readsMu                     sync.Mutex
+	reads                       map[string]int
+	relaunches                  int64
+	// launchOwed says that the last read of the child's tasks left the reviewer's claim without the launch's
+	// delivery: it held the task of its entry, or the claim store refused the delivery's write after Dispatch
+	// confirmed the launch. The daemon's read of the tasks once the reviewer holds nothing starts it again.
+	launchOwed bool
 }
 
 type newsModelStored struct {
@@ -542,7 +564,9 @@ func newNewsModel(t *testing.T, seed int64) *newsModel {
 		claim.Agent(claim.RoleTester))
 	root := newNewsModelRow("root's architect", pathRoot, record.AudienceArchitect, "")
 	m := &newsModel{t: t, seed: seed, rng: rand.New(rand.NewPCG(uint64(seed), uint64(seed))), r: r, clock: &heldClock{},
-		latest: 4, decisionOnly: map[int]bool{}, childGen: 1, rootGen: 1, child: child, root: root, ran: map[string]int{}, kinds: map[string]bool{}}
+		latest: 4, decisionOnly: map[int]bool{}, childGen: 1, rootGen: 1, child: child, root: root, ran: map[string]int{}, kinds: map[string]bool{},
+		reads: map[string]int{}}
+	r.admission.UseTaskReader(m.taskRead)
 	m.reviewer = child.agent(t, "reviewer", claim.RoleReviewer)
 	m.tester = child.agent(t, "tester", claim.RoleTester)
 	m.architect = root.agent(t, "root's architect", claim.RoleArchitect)
@@ -551,6 +575,9 @@ func newNewsModel(t *testing.T, seed int64) *newsModel {
 	r.client.answer = m.answer
 	r.client.before = func(_ string, version int) (int, error) { return version - 1, nil }
 	r.runner.githubAPI = newBranchGitHub(t, r.rt, branchExists).url
+	for _, a := range []*newsModelAgent{m.reviewer, m.tester} {
+		r.rt.ScriptPodRepository(a.token, "example/widgets")
+	}
 	m.reviewer.machine, m.reviewer.conn, _ = r.reviewerBetweenTurns(pathChild)
 	m.reviewer.seen = len(m.reviewer.conn.Prompts())
 	m.claims.drain()
@@ -832,6 +859,11 @@ func (m *newsModel) quiesce() {
 			m.do("sweep")
 			m.do("reconcile")
 			m.do("starts")
+			// The daemon reads an issue's tasks again whenever a worker of it reports idle (taskClaimObservation).
+			if child := readIssue(m.t, m.r.pool, pathChild); m.launchOwed && rev.machine.Claim().Pending == nil && child != nil && len(child.Running) > 0 {
+				m.trace = append(m.trace, "the reviewer holds nothing: the child's tasks are read again")
+				m.relaunch(child.Running[0])
+			}
 		}
 		m.observe()
 		m.check()

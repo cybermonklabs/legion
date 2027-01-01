@@ -30,13 +30,14 @@ const searchItemsQueueRowIsNotBeside = `not exists (
 	     where beside.kind = q.kind and beside.id = q.item_id)`
 
 const searchItemsQueuedQuery = `
-	select coalesce(max(q.id), 0), count(*) from search_items_queue q
+	select count(*), coalesce(bit_xor(hashint8extended(q.id, 0)), 0) from search_items_queue q
 	 where ` + searchItemsQueueRowIsNotBeside
 
-// SearchItemsQueue is what one read of the search items queue found: the id of its newest row and
-// how many rows it holds, both 0 where it holds none. A row takes its id before its write commits, so
-// a row that joins the queue can leave Newest as it was, and changes Rows.
-type SearchItemsQueue struct{ Newest, Rows int64 }
+// SearchItemsQueue is what one read of the search items queue found: how many rows it holds and a
+// digest of their ids, both 0 where it holds none. A row takes its id before its write commits, so it
+// can join the queue below the newest row while a drain takes another. Then the newest id, the number
+// of rows and even the sum of their ids can stay as they were, and IDs changes.
+type SearchItemsQueue struct{ Rows, IDs int64 }
 
 // SearchItemsQueued reads the search items queue without the rows of the items in beside. It takes no
 // lock. The worker reads it before each batch and sends none where it holds no row, so this read is
@@ -44,7 +45,7 @@ type SearchItemsQueue struct{ Newest, Rows int64 }
 // reached, and the next batch of files starts at one.
 func (s *Store) SearchItemsQueued(ctx context.Context, beside ...SearchItemKey) (queue SearchItemsQueue, err error) {
 	kinds, ids := searchItemKeyColumns(beside)
-	if err := s.Pool.QueryRow(ctx, searchItemsQueuedQuery, kinds, ids).Scan(&queue.Newest, &queue.Rows); err != nil {
+	if err := s.Pool.QueryRow(ctx, searchItemsQueuedQuery, kinds, ids).Scan(&queue.Rows, &queue.IDs); err != nil {
 		return SearchItemsQueue{}, fmt.Errorf("read the search items queue beside %d items: %w", len(beside), err)
 	}
 	if queue.Rows == 0 {
@@ -219,7 +220,8 @@ const searchItemsWorkerIdleQuery = `select set_config('idle_in_transaction_sessi
 // queue's end before it lets the lease and the search items lock go, so no other process takes them
 // first and the rows behind them are next. The batch of a file also deletes an item that an older
 // version left, so a search does not find the file by words it no longer holds while its latest version
-// cannot be written. The batch then fails with a SearchItemEndedAloneError, which names the item. The
+// cannot be written. It passes over an item that another transaction holds, which then stays until the
+// file's next batch. The batch then fails with a SearchItemEndedAloneError, which names the item. The
 // move notifies no channel. Any other failure leaves the queue and the size of the other rows as they
 // were, and the turn goes to files after a batch of other rows, and to other rows after a batch of
 // files.

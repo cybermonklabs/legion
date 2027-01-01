@@ -376,8 +376,8 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 			ops: noOperations,
 		},
 		{
-			name: "a row deleted with a precondition, which is looked up and then deleted in the copy loaded before the lock", project: "ROWS", conditional: true,
-			want: map[string]string{"edit_lock_held_ms": "40", "edit_load_ms": "240"},
+			name: "a row deleted with a precondition, which is looked up and deleted in the copy loaded before the lock", project: "ROWS", conditional: true,
+			want: map[string]string{"edit_lock_held_ms": "20", "edit_load_ms": "220"},
 			ops:  deleteRow(1),
 		},
 		{

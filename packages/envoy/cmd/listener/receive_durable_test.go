@@ -143,10 +143,10 @@ func TestADurableFilteredOnTheStreamSubjectsDeliversEverySubjectOnceCorrected(t 
 
 	want := map[string]bool{}
 	for _, pattern := range bus.StreamSubjects() {
-		if bus.StreamFilterLaneOf(pattern) != "" {
+		subject := strings.ReplaceAll(strings.ReplaceAll(pattern, ">", "regression"), "*", "x")
+		if !bus.StreamCaptures(subject) {
 			continue
 		}
-		subject := strings.ReplaceAll(strings.ReplaceAll(pattern, ">", "regression"), "*", "x")
 		if _, err := client.JS().Publish(subject, []byte(subject)); err != nil {
 			t.Fatalf("publish on %s: %v", subject, err)
 		}

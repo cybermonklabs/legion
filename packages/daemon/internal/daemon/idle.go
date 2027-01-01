@@ -101,7 +101,7 @@ func (w *workflowRuntime) closeLeftPod(ctx context.Context, issue string) {
 	var decision workflow.IdleDecision
 	var holding bool
 	var gone bool
-	closed, err := w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
+	closed, err := w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, now, func(view pods.IdleView) (store.IdleReleaseMark, error) {
 		decision = workflow.LeftPodClose(view)
 		holding = view.Holding
 		gone = false

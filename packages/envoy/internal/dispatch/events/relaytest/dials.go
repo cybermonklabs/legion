@@ -13,21 +13,16 @@ import (
 
 // ListenerDials records each connection a listener dialed (Wrap).
 type ListenerDials struct {
-	mu       sync.Mutex
-	conns    []*pgx.Conn
-	inFlight int
+	mu    sync.Mutex
+	conns []*pgx.Conn
 }
 
 // Wrap answers dial, recording what it connects.
 func (l *ListenerDials) Wrap(dial func(context.Context) (*pgx.Conn, error)) func(context.Context) (*pgx.Conn, error) {
 	return func(ctx context.Context) (*pgx.Conn, error) {
-		l.mu.Lock()
-		l.inFlight++
-		l.mu.Unlock()
 		conn, err := dial(ctx)
 		l.mu.Lock()
 		defer l.mu.Unlock()
-		l.inFlight--
 		if err == nil {
 			l.conns = append(l.conns, conn)
 		}
@@ -37,15 +32,9 @@ func (l *ListenerDials) Wrap(dial func(context.Context) (*pgx.Conn, error)) func
 
 // Dialed answers each connection dialed so far, the closed ones included.
 func (l *ListenerDials) Dialed() []*pgx.Conn {
-	conns, _ := l.Settled()
-	return conns
-}
-
-// Settled answers what Dialed does, and whether no dial is under way.
-func (l *ListenerDials) Settled() ([]*pgx.Conn, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return slices.Clone(l.conns), l.inFlight == 0
+	return slices.Clone(l.conns)
 }
 
 // PIDs answers the backend of each connection dialed.

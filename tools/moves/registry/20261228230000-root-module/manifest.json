@@ -111,10 +111,12 @@
     ".github/workflows/dispatch-grant-backfill.yaml",
     ".github/workflows/hub-file-restart-kind.yaml",
     ".github/workflows/main-cache.yaml",
+    ".github/workflows/release-envoy-image.yaml",
     ".github/workflows/release.yaml",
     ".github/workflows/repository-cache.yaml",
     ".github/workflows/store-check-image.yaml",
     "ARCHITECTURE.md",
+    "CONTRIBUTING.md",
     "MODULE.bazel",
     "README.md",
     "bazel/go/check-go-mod-tidy.sh",
@@ -251,6 +253,8 @@
     "packages/envoy/scripts/required-cases-check.test.sh",
     "packages/envoy/scripts/search-reads-compare.sh",
     "packages/pi-legion/scripts/skill-scenarios/controller-p0-inputs.test.ts",
+    "packages/pi-legion/scripts/skill-scenarios/dispatch-blocks-fixture.ts",
+    "packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.test.ts",
     "scripts/daemon-contract-order.sh",
     "scripts/e2e/controller-sweep-kind.sh",
     "scripts/e2e/dispatch-record-events/build-listener.sh",
@@ -295,6 +299,6 @@
     "diffs/readers.diff",
     "diffs/documents.diff"
   ],
-  "patches_base": "419969888b7e38e2be6cef96b106924a2f623caa",
+  "patches_base": "919693407c42859f753714d6252c8d1727baccf6",
   "bazel_format": true
 }

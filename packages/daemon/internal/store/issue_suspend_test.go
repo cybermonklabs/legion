@@ -59,7 +59,7 @@ func TestIssueSuspensionFencesReadmissionAndWaitsForAllStoredRoles(t *testing.T)
 				t.Fatal(err)
 			}
 			c := supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: issue,
-				Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: tc.state, LastStartRow: tc.start}
+				Role: claim.RoleArchitect, Generation: 1, State: tc.state, LastStartRow: tc.start}
 			if _, err := st.PutClaim(ctx, c); err != nil {
 				t.Fatal(err)
 			}
@@ -122,7 +122,7 @@ func TestAnIssueSuspensionWaitsForAnOpenRetroAfterItsCheckCloses(t *testing.T) {
 			}
 			put := func(c supervise.Claim) {
 				t.Helper()
-				c.Project, c.Tree, c.Issue, c.TreeEpoch, c.Generation = "legion", rootIssue, childIssue, 1, 1
+				c.Project, c.Tree, c.Issue, c.Generation = "legion", rootIssue, childIssue, 1
 				if _, err := st.PutClaim(ctx, c); err != nil {
 					t.Fatal(err)
 				}

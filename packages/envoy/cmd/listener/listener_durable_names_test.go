@@ -14,6 +14,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/consumernames"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/id"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/refusal"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
@@ -190,8 +191,8 @@ func TestListenerDurableBindsWhileFreshSessionSelectionRefuses(t *testing.T) {
 			fresh := []bus.ConnectOption{bus.WithConsumerNames(consumernames.ModeFresh)}
 			rig := newSessionConsumerRigWithConnections(t, client, conn.ConnectedUrl(), conn.ConnectedUrl(), fresh, fresh)
 			body := consumerRegistration("ses_refused_selection", "epoch-1")
-			refusal := rig.refusedSubscribe(t, body)
-			refusal.requireRefused(t, 503, string(refusedConsumerError))
+			refused := rig.refusedSubscribe(t, body)
+			refused.requireRefused(t, 503, refusal.ConsumerError.String())
 			rig.requireNothingWritten(t, "ses_refused_selection")
 			healthRig := newHealthzRepairRig(t, "healthz-refused-"+id.New())
 			healthRig.deps.consumers = rig.deps.consumers

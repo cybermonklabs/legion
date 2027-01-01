@@ -247,6 +247,7 @@ type sideBySideRecording struct {
 	pad      *sidebyside.Pad
 	short    []byte
 	answered sidebyside.Answer
+	opened   *sidebyside.Request
 	unmade   []sidebyside.UnmadeFor
 
 	sessionsWork bool
@@ -303,7 +304,7 @@ func (w *callerWorld) recordSideBySide(t *testing.T, building sideBySideWorld, d
 			w.forCaller(t, callerMount{method: http.MethodPut, pattern: "/api/v2/going-runs/{id}/plan-review"}, kind)
 		}
 	}
-	w.note, w.handler = rec.noteState, rec.Handler(w.handler, "")
+	w.note, w.handler, w.aroundSocket = rec.noteState, rec.Handler(w.handler, ""), rec.socket
 	if w.tour != nil {
 		w.tour.Note, w.tour.Secrets.Note, w.tour.Handler = rec.noteState, rec.noteState, w.handler
 	}
@@ -436,40 +437,60 @@ func (rec *sideBySideRecording) Handler(next http.Handler, server string) http.H
 			t.Errorf("ready the recorder's search: %v", err)
 		}
 		if upgrade {
+			rec.opened = &request
 			next.ServeHTTP(w, r)
-		} else {
-			tee := &sideBySideTee{ResponseWriter: w, status: http.StatusOK}
-			next.ServeHTTP(tee, r)
-			answered, err := sidebyside.PlainBody(w.Header(), tee.body.Bytes())
-			if err != nil {
-				t.Errorf("%s %s: %v", r.Method, r.URL, err)
-			}
-			request.Answer = &sidebyside.Answer{Status: tee.status, Header: w.Header().Clone(), Body: answered}
-			if rec.tags != nil {
-				aad, err := rec.tags.Answer(w.Header())
-				if err != nil {
-					t.Errorf("%s as %s: %v", rec.mount, rec.caller, err)
-				}
-				request.Answer.QuestionMapAAD = aad
-			}
-			rec.answered = *request.Answer
-			rec.settle(t)
-			rows, err := rec.logged.Next(t.Context(), rec.database)
-			if err != nil {
-				t.Errorf("read the recorder's change log: %v", err)
-			}
-			rec.namer.Wrote(rows)
-			rec.wrote(rows)
-			request.Writes = request.Writes || slices.ContainsFunc(rows, func(row sidebyside.Change) bool {
-				_, own := sidebyside.ProcessTables[row.Table]
-				return !own
-			})
-			rec.holdTokenUses(t, rows)
+			return
 		}
-		if err := rec.lines.Encode(request); err != nil {
-			t.Errorf("write a request: %v", err)
+		tee := &sideBySideTee{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(tee, r)
+		answered, err := sidebyside.PlainBody(w.Header(), tee.body.Bytes())
+		if err != nil {
+			t.Errorf("%s %s: %v", r.Method, r.URL, err)
 		}
+		request.Answer = &sidebyside.Answer{Status: tee.status, Header: w.Header().Clone(), Body: answered}
+		if rec.tags != nil {
+			aad, err := rec.tags.Answer(w.Header())
+			if err != nil {
+				t.Errorf("%s as %s: %v", rec.mount, rec.caller, err)
+			}
+			request.Answer.QuestionMapAAD = aad
+		}
+		rec.answered = *request.Answer
+		rec.served(t, request)
 	})
+}
+
+// socket records the request with which open opens a socket. The socket's handler runs on the
+// listener's goroutine, which may not fail the test, so the rows around it are read here: open
+// returns once the handler has.
+func (rec *sideBySideRecording) socket(t *testing.T, open func()) {
+	if rec.t == nil {
+		open()
+		return
+	}
+	rec.replayOutside(t)
+	open()
+	rec.served(t, *rec.opened)
+}
+
+// served writes the request once the server is idle. The rows that the server wrote are the
+// request's own: each side writes them itself, so the next Setup's replay must not hold them.
+func (rec *sideBySideRecording) served(t *testing.T, request sidebyside.Request) {
+	rec.settle(t)
+	rows, err := rec.logged.Next(t.Context(), rec.database)
+	if err != nil {
+		t.Errorf("read the recorder's change log: %v", err)
+	}
+	rec.namer.Wrote(rows)
+	rec.wrote(rows)
+	request.Writes = request.Writes || slices.ContainsFunc(rows, func(row sidebyside.Change) bool {
+		_, own := sidebyside.ProcessTables[row.Table]
+		return !own
+	})
+	rec.holdTokenUses(t, rows)
+	if err := rec.lines.Encode(request); err != nil {
+		t.Errorf("write a request: %v", err)
+	}
 }
 
 func (rec *sideBySideRecording) holdTokenUses(t *testing.T, rows []sidebyside.Change) {
@@ -773,6 +794,44 @@ func TestTheRecorderHandsItsHandlerARequestWithNoBodyAsItCame(t *testing.T) {
 	}, func(_ *testing.T, _ *sideBySideRecording, send func(string, string, io.Reader)) {
 		send(http.MethodPut, "/reversal", nil)
 	})
+}
+
+// A server writes a row as it opens a socket, such as the first use of the session that asks for it.
+// Each side writes that row itself, so a Setup that held it would write it a second time.
+func TestTheRecorderKeepsWhatASocketWroteOutOfTheNextSetup(t *testing.T) {
+	t.Parallel()
+	var marks func(mark int)
+	lines := recordStep(t, `create table side_by_side_marks (id int primary key)`, func(database *store.Store) http.HandlerFunc {
+		marks = func(mark int) {
+			if _, err := database.Pool.Exec(t.Context(), `insert into side_by_side_marks values ($1)`, mark); err != nil {
+				t.Errorf("write the mark %d: %v", mark, err)
+			}
+		}
+		return func(http.ResponseWriter, *http.Request) {}
+	}, func(t *testing.T, rec *sideBySideRecording, send func(string, string, io.Reader)) {
+		marks(1)
+		rec.socket(t, func() {
+			opening := httptest.NewRequest(http.MethodGet, "/ws/marks", nil)
+			opening.Header.Set("Upgrade", "websocket")
+			rec.Handler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { marks(2) }), "").ServeHTTP(httptest.NewRecorder(), opening)
+		})
+		marks(3)
+		send(http.MethodGet, "/marks", nil)
+	})
+	var got []string
+	for _, line := range lines {
+		said := line.Target
+		if line.Writes {
+			said += " writes"
+		}
+		for _, row := range line.Replay {
+			said += "replay " + string(row.New)
+		}
+		got = append(got, said)
+	}
+	if want := []string{`replay {"id":1}`, "/ws/marks writes", `replay {"id":3}`, "/marks"}; !slices.Equal(got, want) {
+		t.Fatalf("the recorder wrote %q, want %q", got, want)
+	}
 }
 
 // A read can write once it has answered, as a search stores its record. The recorder saw the row, so

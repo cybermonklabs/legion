@@ -46,7 +46,7 @@ const meaningArmsAcquireWait = 5 * time.Millisecond
 
 const meaningArmsExportSQL = `select pg_export_snapshot()`
 
-const meaningArmsExportFailedLine = "dispatch search: exporting the meaning transaction's snapshot failed, so the search began again and runs its meaning queue on its own connection"
+const meaningArmsExportFailedLine = "dispatch search: exporting the meaning transaction's snapshot failed, so the search began again and reads on its own connection"
 
 const meaningArmsLockWait = 50 * time.Millisecond
 
@@ -115,8 +115,8 @@ func meaningArmsBoundSQL(p meaningVectorParams, gate int, arms []*meaningVectorA
 	return bound
 }
 
-func (s *Server) beginMeaningSearch(ctx context.Context, parameters SearchParameters, bound time.Duration, beside bool) (pgx.Tx, string, error) {
-	tx, err := s.BeginMeaningRead(ctx, parameters, bound)
+func (s *Server) beginMeaningSearch(ctx context.Context, parameters SearchParameters, left func() time.Duration, beside bool) (pgx.Tx, string, error) {
+	tx, err := s.BeginMeaningRead(ctx, parameters, left())
 	if err != nil || !beside {
 		return tx, "", err
 	}
@@ -128,7 +128,7 @@ func (s *Server) beginMeaningSearch(ctx context.Context, parameters SearchParame
 	if ctx.Err() == nil {
 		slog.WarnContext(ctx, meaningArmsExportFailedLine, "error", err, "search_key", parameters.LogKey)
 	}
-	tx, err = s.BeginMeaningRead(ctx, parameters, bound)
+	tx, err = s.BeginMeaningRead(ctx, parameters, left())
 	return tx, "", err
 }
 

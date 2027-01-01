@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/brokertokens"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
@@ -30,6 +32,9 @@ type deliveryBootConfig struct {
 	MergeGroupCancels              []mergecancel.Entry
 	CancelApp                      *auth.AppConfig
 	MergeWindowApprovalCheck       mergewindow.ApprovalCheck
+	IntakeTakeDeadline             clock.Deadline
+	DeliveryReconcileInterval      time.Duration
+	ParentPullRequestReadEvery     time.Duration
 }
 
 func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
