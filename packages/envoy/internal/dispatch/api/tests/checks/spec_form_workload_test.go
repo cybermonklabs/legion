@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type countingQueryer struct {
@@ -35,6 +36,10 @@ func (c *countingQueryer) QueryRow(ctx context.Context, sql string, args ...any)
 func (c *countingQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	c.statements++
 	return c.q.Query(ctx, sql, args...)
+}
+
+func (c *countingQueryer) WithOwnerReads(_ context.Context, _ store.OwnerRule, read func(store.Queryer) error) error {
+	return read(c)
 }
 
 func (c *countingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
