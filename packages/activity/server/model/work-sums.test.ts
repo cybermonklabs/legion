@@ -1,8 +1,9 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { ClassifiedInterval, Sources, TranscriptSpan } from "../sources/types";
 import { openModel } from "./index";
 import {
@@ -18,9 +19,12 @@ const H = workHourMs;
 const origin = Date.UTC(2026, 11, 23);
 const signal = () => new AbortController().signal;
 // The migration row runs every migration on a SQLite file, so a busy shared disk would set its time.
-const temp = temporaryDirectories("activity-work-sums", {
+// Each row makes its folders in one folder of the file, which is removed once after the last
+// row: a removal starts a process, and one after each row took much of this file's time.
+const tempRoot = temporaryDirectory("activity-work-sums", {
   root: memoryRoot({ need: 1024 * 1024 }),
 });
+const temp = (suffix?: string) => mkdtempSync(join(tempRoot, `${suffix ?? "row"}-`));
 const population = `WITH RECURSIVE population(rowKey, host, session_id, from_at, to_at) AS (
   SELECT DISTINCT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'),
     json_extract(value, '$[3]'), json_extract(value, '$[4]')

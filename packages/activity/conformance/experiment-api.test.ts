@@ -1010,19 +1010,33 @@ test("a publication time or a record version written as an instant's key is a te
   );
 });
 
-test("a date, time or offset out of its range is no RFC 3339 time, though Date.parse rolls it over", () => {
+test("a day past its month's end or hour 24 is no RFC 3339 time, though Date.parse rolls it over; nor is any other field out of its range", () => {
+  // Date.parse rolls these over into the next day or month.
   for (const text of [
     "2026-02-30T00:00:00Z",
     "2026-02-29T00:00:00Z",
+    "2026-04-31T00:00:00Z",
+    "2026-12-25T24:00:00Z",
+  ])
+    expect([text, Number.isFinite(Date.parse(text)), canonicalInstant(text)]).toEqual([
+      text,
+      true,
+      null,
+    ]);
+  // Date.parse refuses these too.
+  for (const text of [
     "2026-13-01T00:00:00Z",
     "2026-12-00T00:00:00Z",
-    "2026-12-25T24:00:00Z",
     "2026-12-26T00:60:00Z",
     "2026-12-26T00:00:60Z",
     "2026-12-26T00:00:00+24:00",
     "2026-12-26T00:00:00+01:60",
   ])
-    expect([text, canonicalInstant(text)]).toEqual([text, null]);
+    expect([text, Number.isNaN(Date.parse(text)), canonicalInstant(text)]).toEqual([
+      text,
+      true,
+      null,
+    ]);
   expect(timeKey("2026-02-30T00:00:00Z")).not.toBe(timeKey("2026-03-02T00:00:00Z"));
   // The control: the last day of each kind of month, a leap day and the widest offsets name times.
   for (const text of [
@@ -1074,6 +1088,23 @@ test("an answer that lists one merged-pulls day twice fails, however the second 
   const other = await report({ item: twice("2026-12-25T00:00:00Z") });
   expect(other.ok).toBe(false);
   expect(other.report).not.toContain("lists the day twice");
+});
+
+test("a copy of each merged-pulls day written as the driver's key of that day joins no day of the page", async () => {
+  const withCopies = (day: string) => (answer: Json) => {
+    const merged = (answer as { merged_pulls: { days: Record<string, Json>[] } }).merged_pulls;
+    return withMember(answer, "merged_pulls", {
+      days: [...merged.days, ...merged.days.map((row) => ({ ...row, day }))] as Json,
+    });
+  };
+  // The driver's key of the page's day, 2026-12-26T00:00:00Z: the copy is a text, a day the page
+  // does not show, and not the page's day listed twice.
+  const key = await report({ item: withCopies("1798243200000.000000000") });
+  expect(key.ok).toBe(false);
+  expect(key.report).toContain("merged_pulls.days[1798243200000.000000000]");
+  expect(key.report).not.toContain("lists the day twice");
+  // A copy written with an offset is the same day, so the answer lists that day twice (the test
+  // above).
 });
 
 test("a session publication time the answer writes another way is the page's publication", async () => {

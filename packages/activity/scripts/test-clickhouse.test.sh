@@ -13,11 +13,12 @@ groups=()
 finish() {
   local group file pid _
   for group in "${groups[@]}"; do kill -KILL -- "-$group" 2>/dev/null || true; done
-  # A stand-in server leads a session of its own, so no kill to a script's group reaches it.
+  # A stand-in server runs in its keeper's session, so no kill to a script's group reaches it.
   for file in "$work"/*/server; do
     [[ -r $file ]] || continue
     read -r pid _ <"$file" || continue
-    if [[ $(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null) == *fake-clickhouse* ]]; then
+    # The server may be gone; the braces keep the failed redirect's message out of the output.
+    if [[ $({ tr '\0' ' ' <"/proc/$pid/cmdline"; } 2>/dev/null) == *fake-clickhouse* ]]; then
       kill -KILL "$pid" 2>/dev/null || true
     fi
   done
@@ -35,8 +36,15 @@ cat >"$work/bin/fake-clickhouse" <<'PY'
 #!/usr/bin/env python3
 import http.server, os, signal, sys
 out = os.environ["FAKE_OUT"]
+# The server's pid, session, process group and directory, the one the script made for this run.
 with open(os.path.join(out, "server"), "w") as f:
-    f.write(f"{os.getpid()} {os.getsid(0)} {os.getpgid(0)}\n")
+    f.write(f"{os.getpid()} {os.getsid(0)} {os.getpgid(0)} {os.getcwd()}\n")
+# A server that fails at its start writes its error log in its directory, where the script's config
+# points it, and exits before it answers.
+if os.environ.get("FAKE_EXIT_BEFORE_READY"):
+    with open("server.err", "w") as f:
+        f.write("".join(f"error line {i:02d}\n" for i in range(1, 26)))
+    sys.exit(5)
 def stop(signum, frame):
     with open(os.path.join(out, "server-signal"), "a") as f:
         f.write(signal.Signals(signum).name + "\n")
@@ -56,11 +64,12 @@ http.server.HTTPServer(("127.0.0.1", int(os.environ["CLICKHOUSE_HTTP_PORT"])), A
 PY
 chmod +x "$work/bin/fake-clickhouse"
 
-# A COMMAND that, on SIGTERM, asks the server for /ping, writes the answer and exits 3.
+# A COMMAND that, on SIGTERM, asks the server for /ping, writes the answer and exits 3. The request
+# ends when the server answers or its connection closes.
 cat >"$work/bin/trap3" <<'SH'
 #!/usr/bin/env bash
 ping() {
-  python3 -c 'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=2).read().decode().strip())' \
+  python3 -c 'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1]).read().decode().strip())' \
     "${ACTIVITY_TEST_CLICKHOUSE_URL}ping" 2>/dev/null || echo refused
 }
 trap 'ping >"$FAKE_OUT/at-term"; exit 3' TERM
@@ -69,7 +78,8 @@ while :; do sleep 0.05; done
 SH
 chmod +x "$work/bin/trap3"
 
-# Where the test machine has no curl, a stand-in answers the two requests the script makes.
+# Where the test machine has no curl, a stand-in answers the two requests the script makes, with the
+# --max-time the script gives.
 if ! type -P curl >/dev/null; then
   cat >"$work/bin/curl" <<'PY'
 #!/usr/bin/env python3
@@ -77,8 +87,9 @@ import sys, urllib.request
 args = sys.argv[1:]
 url = next(a for a in args if a.startswith("http"))
 data = args[args.index("--data-binary") + 1].encode() if "--data-binary" in args else None
+limit = float(args[args.index("--max-time") + 1]) if "--max-time" in args else None
 try:
-    body = urllib.request.urlopen(url, data=data, timeout=2).read()
+    body = urllib.request.urlopen(url, data=data, timeout=limit).read()
 except Exception as error:
     print(error, file=sys.stderr)
     sys.exit(7)
@@ -156,23 +167,21 @@ fields() { # FILE NAME...: reads the first line of FILE into the NAMEd variables
   for name in "$@"; do printf -v "$name" ''; done
   if [[ -r $file ]]; then read -r "$@" <"$file" || true; fi
 }
-gone() { # the stand-in server of the run has exited and the script left no data directory
-  local pid rest
-  fields "$FAKE_OUT/server" pid rest
-  [[ -n $pid ]] || { echo false; return; }
-  local left
-  left=$(find "$work/tmp" -maxdepth 1 -name 'activity-clickhouse.*' | wc -l)
-  if ended "$pid" && ((left == 0)); then echo true; else echo false; fi
+gone() { # the stand-in server of the run has exited and its directory is gone
+  local pid sid pgid where
+  fields "$FAKE_OUT/server" pid sid pgid where
+  [[ -n $pid && -n $where ]] || { echo false; return; }
+  if ended "$pid" && [[ ! -e $where ]]; then echo true; else echo false; fi
 }
-stopped() { # waits for the stand-in server of the run to exit; true once it has
-  local pid rest
-  fields "$FAKE_OUT/server" pid rest
-  [[ -n $pid ]] || { echo false; return; }
-  until ended "$pid"; do sleep 0.05; done
-  echo true
+settled() { # waits for the stand-in server of the run and its keeper to exit; then as gone
+  local pid keeper rest
+  fields "$FAKE_OUT/server" pid keeper rest
+  [[ -n $pid && -n $keeper ]] || { echo false; return; }
+  until ended "$pid" && ended "$keeper"; do sleep 0.05; done
+  gone
 }
 
-url='' store='' where='' pid='' sid='' pgid='' # fields sets these
+url='' store='' where='' pid='' sid='' pgid='' rest='' # fields sets these
 # shellcheck disable=SC2016 # COMMAND's shell expands these, not this one.
 run status CLICKHOUSE="$work/bin/fake-clickhouse" -- bash -c 'echo "$ACTIVITY_TEST_CLICKHOUSE_URL $ACTIVITY_TEST_STORE_URL $PWD" >"$FAKE_OUT/env"; exit 7'
 check "COMMAND's exit status is the script's" "$(is "$status" 7)"
@@ -181,10 +190,12 @@ check "COMMAND gets the server's URL for both variables" \
   "$( [[ $url == http://127.0.0.1:*/ && $store == "$url" ]] && echo true || echo false)"
 check "COMMAND runs in packages/activity" "$(is "$where" "$tree/packages/activity")"
 check "the server stops and its data goes" "$(gone)"
-fields "$FAKE_OUT/server" pid sid pgid
+script_pid=${groups[-1]}
+fields "$FAKE_OUT/server" pid sid pgid rest
 check "the server has a pid" "$( [[ -n $pid ]] && echo true || echo false)"
-check "the server leads a session of its own" "$(is "$sid" "$pid")"
-check "the server leads a process group of its own" "$(is "$pgid" "$pid")"
+check "the server runs in a session and process group apart from the script's" \
+  "$( [[ -n $sid && $pgid == "$sid" && $sid != "$script_pid" ]] && echo true || echo false)"
+check "and its keeper, not the server, leads them" "$( [[ -n $sid && $sid != "$pid" ]] && echo true || echo false)"
 
 run path CLICKHOUSE="$work/bin/fake-clickhouse" -- true
 check "a path in CLICKHOUSE runs" "$(is "$status" 0)"
@@ -193,6 +204,26 @@ check "a name in CLICKHOUSE is looked up on PATH" "$(is "$status" 0)"
 run unknown CLICKHOUSE=no-such-clickhouse -- true
 check "a name that is not on PATH exits 2" "$(is "$status" 2)"
 check "and says so" "$(contains "$(cat -- "$FAKE_OUT/stderr")" "no no-such-clickhouse on PATH")"
+
+# A PATH with what the script runs before its check for setpriv, and no setpriv.
+mkdir -p "$work/nosetpriv"
+for tool in bash env python3 dirname; do ln -s -- "$(type -P "$tool")" "$work/nosetpriv/$tool"; done
+run nosetpriv PATH="$work/nosetpriv" CLICKHOUSE="$work/bin/fake-clickhouse" -- true
+check "a PATH without setpriv exits 2" "$(is "$status" 2)"
+check "and says so, and leaves no directory" "$(
+  [[ $(cat -- "$FAKE_OUT/stderr") == *"no setpriv on PATH"* &&
+    -z $(find "$work/tmp" -maxdepth 1 -name 'activity-clickhouse.*') ]] && echo true || echo false)"
+
+# shellcheck disable=SC2016 # COMMAND's shell expands this, not this one.
+run early FAKE_EXIT_BEFORE_READY=1 CLICKHOUSE="$work/bin/fake-clickhouse" -- bash -c ': >"$FAKE_OUT/ran"'
+err=$(cat -- "$FAKE_OUT/stderr")
+check "a server that exits before it answers fails the script with 1" "$(is "$status" 1)"
+check "and the script gives the server's exit status" "$(contains "$err" "exited with status 5 before it answered")"
+check "and the last lines of the server's error log" \
+  "$( [[ $err == *"error line 25"* && $err != *"error line 05"* ]] && echo true || echo false)"
+check "and the script does not wait for its deadline" "$( [[ $err != *"did not answer"* ]] && echo true || echo false)"
+check "and COMMAND does not run" "$( [[ ! -e $FAKE_OUT/ran ]] && echo true || echo false)"
+check "and the server's data goes" "$(gone)"
 
 start term TERM pid
 check "SIGTERM to the script gives COMMAND's status" "$(is "$status" 3)"
@@ -222,25 +253,36 @@ start race TERM pid BASH_ENV="$work/slow-kill"
 check "COMMAND's status holds when it exits before the script's loop looks" "$(is "$status" 3)"
 
 # What `timeout -k` or a supervisor's escalation sends: the script cannot stop the server or remove
-# its directory, but the server still gets SIGTERM.
+# its directory, so its keeper does both.
 start killed KILL group
 check "a SIGKILL to the script's group gives 137" "$(is "$status" 137)"
-check "the server stops after a SIGKILL to the script's group" "$(stopped)"
-check "and it got SIGTERM" "$(is "$(cat -- "$FAKE_OUT/server-signal" 2>/dev/null || true)" SIGTERM)"
-rm -rf -- "$work"/tmp/activity-clickhouse.*
+check "the server stops after a SIGKILL to the script's group, and its data goes" "$(settled)"
 
-# A server that ignores SIGTERM: the script waits for it to stop, and the script's next signal kills
-# it. The test sends that signal once the server has got its SIGTERM, or the script has ended.
-FAKE_OUT=$work/ignored
-mkdir -p -- "$FAKE_OUT"
-env FAKE_OUT="$FAKE_OUT" FAKE_IGNORE_TERM=1 CLICKHOUSE="$work/bin/fake-clickhouse" python3 -c "$session" "$script" true \
-  >"$FAKE_OUT/stdout" 2>"$FAKE_OUT/stderr" &
-pid=$!
-groups+=("$pid")
-until [[ -s $FAKE_OUT/server-signal ]] || ended "$pid"; do sleep 0.05; done
-kill -TERM "$pid" 2>/dev/null || true
-reap "$pid"
-check "a signal while the script stops a server that ignores SIGTERM ends it with COMMAND's status" "$(is "$status" 0)"
-check "and that server is gone, with its data" "$(gone)"
+# A server that ignores SIGTERM: the script waits for it to stop. The test sends the script SIGNAL
+# once the server has got its SIGTERM, or the script has ended.
+ignored() { # NAME SIGNAL TARGET: as start, with the stand-in that ignores SIGTERM and COMMAND true
+  local name=$1 signal=$2 target=$3
+  FAKE_OUT=$work/$name
+  mkdir -p -- "$FAKE_OUT"
+  env FAKE_OUT="$FAKE_OUT" FAKE_IGNORE_TERM=1 CLICKHOUSE="$work/bin/fake-clickhouse" python3 -c "$session" "$script" \
+    true >"$FAKE_OUT/stdout" 2>"$FAKE_OUT/stderr" &
+  local pid=$!
+  groups+=("$pid")
+  until [[ -s $FAKE_OUT/server-signal ]] || ended "$pid"; do sleep 0.05; done
+  if [[ $target == group ]]; then kill "-$signal" -- "-$pid" 2>/dev/null || true; else kill "-$signal" "$pid" 2>/dev/null || true; fi
+  reap "$pid"
+}
+for signal in TERM INT HUP; do
+  ignored "ignored-$signal" "$signal" pid
+  check "SIG$signal while the script stops a server that ignores SIGTERM ends it with COMMAND's status" \
+    "$(is "$status" 0)"
+  check "and that server is gone, with its data" "$(gone)"
+done
+for target in pid group; do
+  ignored "ignored-kill-$target" KILL "$target"
+  check "a SIGKILL to the script ($target) while it stops a server that ignores SIGTERM gives 137" \
+    "$(is "$status" 137)"
+  check "and the keeper kills that server and removes its data" "$(settled)"
+done
 
 summary "scripts/test-clickhouse.sh"

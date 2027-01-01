@@ -1,8 +1,9 @@
 import type { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { Sources } from "../sources/types";
 import { registerSurfaces } from "../surface-registry";
 import * as stamps from "./commit-stamp";
@@ -10,9 +11,12 @@ import { commitStamp, stampCommit } from "./commit-stamp";
 import { openReadModel, type RefreshStep } from "./index";
 import { holdIssueTimelineVisibility } from "./issue-timeline";
 
-const directories = temporaryDirectories("activity-commit-stamp", {
+// Each row makes its folders in one folder of the file, which is removed once after the last
+// row: a removal starts a process, and one after each row took much of this file's time.
+const directoriesRoot = temporaryDirectory("activity-commit-stamp", {
   root: memoryRoot({ need: 1024 * 1024 }),
 });
+const directories = (suffix?: string) => mkdtempSync(join(directoriesRoot, `${suffix ?? "row"}-`));
 const hour = 3_600_000;
 const range = { from: 0, to: 3 * hour, observedAt: 4 * hour };
 const signal = new AbortController().signal;

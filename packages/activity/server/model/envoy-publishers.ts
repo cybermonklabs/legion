@@ -314,11 +314,31 @@ function intersects(tokens: readonly string[], { slots, repeat }: Shape): boolea
 
 export type EnvoyFilter = number | "absent" | "corrupt" | "dispatch" | "agent" | undefined;
 
+// envoyFilter reads only its arguments and the facts above, and a session's topics come back at
+// the same times in each split of it, so each answer is kept. The table is emptied when full.
+const maxKeptFilters = 4096;
+const keptFilters = new Map<string, EnvoyFilter>();
+
 export function envoyFilter(
   raw: string,
   repository: string,
   at: number | undefined,
   packed = false
+): EnvoyFilter {
+  // Each text is quoted, so no two argument lists share a key; String keeps NaN and Infinity apart.
+  const key = `${JSON.stringify(raw)} ${JSON.stringify(repository)} ${String(at)} ${packed}`;
+  if (keptFilters.has(key)) return keptFilters.get(key);
+  const filter = readEnvoyFilter(raw, repository, at, packed);
+  if (keptFilters.size >= maxKeptFilters) keptFilters.clear();
+  keptFilters.set(key, filter);
+  return filter;
+}
+
+function readEnvoyFilter(
+  raw: string,
+  repository: string,
+  at: number | undefined,
+  packed: boolean
 ): EnvoyFilter {
   const wire = wireFilter(raw);
   const tokens = wire.split(".");

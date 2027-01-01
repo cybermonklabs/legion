@@ -24,8 +24,9 @@ const rfc3339 =
  * no RFC 3339 time. Two servers may write one instant with different fractions or offsets, so a
  * timestamp is compared as the instant, never as the text. Zeros after a fraction's ninth digit
  * name no finer instant, so `.1234567890` is `.123456789`; a digit past the ninth that is not 0
- * names another instant. A day, hour, minute or offset out of its range, such as 30 February or
- * 24:00, is no RFC 3339 time, though `Date.parse` rolls it over into the next day or month.
+ * names another instant. A day past its month's end or hour 24, such as 30 February or 24:00, is no
+ * RFC 3339 time, though `Date.parse` rolls it over into the next day or month; nor is any other field
+ * out of its range, which `Date.parse` refuses.
  */
 export function canonicalInstant(text: string): string | null {
   const match = rfc3339.exec(text);

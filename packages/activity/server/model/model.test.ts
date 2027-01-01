@@ -1,9 +1,9 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { statSync } from "node:fs";
+import { mkdtempSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { firstGenerationWatch } from "../first-generation";
 import type { Sources } from "../sources/types";
 import { loadActivityPointsSlice } from "./activity-index";
@@ -504,9 +504,13 @@ test("rejects duplicate markers before fetching the heavy session rows", async (
 });
 
 // The row migrates and publishes a SQLite file, so a busy shared disk would set its time.
-const walDirectory = temporaryDirectories("activity-wal", {
+// Each row makes its folders in one folder of the file, which is removed once after the last
+// row: a removal starts a process, and one after each row took much of this file's time.
+const walDirectoryRoot = temporaryDirectory("activity-wal", {
   root: memoryRoot({ need: 1024 * 1024 }),
 });
+const walDirectory = (suffix?: string) =>
+  mkdtempSync(join(walDirectoryRoot, `${suffix ?? "row"}-`));
 
 test("a read model that an earlier build migrated through core.015 gets the claims stamp and reads", async () => {
   const path = join(await walDirectory(), "core015.sqlite");

@@ -662,6 +662,18 @@ test("the label refusals and the item route's summary state the launcher's rule 
     "INVALID_QUERY",
     `experiment is <KEY>/experiment:<id> for a project's label, or an experiment ID; ${rule}`,
   ]);
+  // The project's label form refuses a bad ID with the same words.
+  const labelled = await get(model, "/api/v2/activity/experiment-comparison", {
+    ...window,
+    compare_from: window.from,
+    compare_to: window.to,
+    experiment: "ACME/experiment:Bad",
+  });
+  expect([labelled.status, labelled.body.code, labelled.body.detail]).toEqual([
+    400,
+    "INVALID_QUERY",
+    `experiment is <KEY>/experiment:<id> for a project's label, or an experiment ID; ${rule}`,
+  ]);
   const document = await get(model, "/api/v2/openapi");
   expect(document.body.paths["/api/v2/activity/experiments/{id}"].get.summary).toBe(
     "Read one experiment by its ID over the window [from, to), with the same answer as a project's label."

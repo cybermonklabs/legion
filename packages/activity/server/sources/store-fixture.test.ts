@@ -1,13 +1,17 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import { processRow } from "../process-row";
 import { storeAnswer } from "./store.fixture";
 import { testStore } from "./store-fixture.test-helper";
 
-const temporary = temporaryDirectories("activity-store-fixture", { root: bunModuleRoot() });
+// Each row makes its folders in one folder of the file, which is removed once after the last
+// row: a removal starts a process, and one after each row took much of this file's time.
+const temporaryRoot = temporaryDirectory("activity-store-fixture", { root: bunModuleRoot() });
+const temporary = (suffix?: string) => mkdtempSync(join(temporaryRoot, `${suffix ?? "row"}-`));
 const helper = join(import.meta.dir, "store-fixture.test-helper.ts");
 
 const deployment = {

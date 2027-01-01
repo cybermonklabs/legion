@@ -1,5 +1,7 @@
+import { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { UnreadSessionsError } from "../sources/store";
 import type { Sources } from "../sources/types";
 import { openModel } from "./index";
@@ -10,6 +12,17 @@ const points = sessions.flatMap((sessionId) =>
   Array.from({ length: 100 }, (_, at) => ({ host, sessionId, at, count: 1 + (at % 7) }))
 );
 const written = () => Number(/^wchar: (\d+)$/m.exec(readFileSync("/proc/self/io", "utf8"))?.[1]);
+// Where SQLite puts the temporary files of every connection in this process that opens one after
+// this call; "" puts them back in the TMPDIR of the environment.
+const temporaryFilesIn = (directory: string) => {
+  const db = new Database(":memory:");
+  try {
+    db.run(`PRAGMA temp_store_directory = '${directory.replaceAll("'", "''")}'`);
+    return db.query<{ temp_store_directory: string }, []>("PRAGMA temp_store_directory").get();
+  } finally {
+    db.close();
+  }
+};
 
 const store: Sources = {
   async *issues() {
@@ -44,6 +57,10 @@ const store: Sources = {
 test.skipIf(!existsSync("/proc/self/io"))(
   "a refresh stages the activity read's 2,000 rows with less than 1 KB of writes a row, and publishes each row",
   async () => {
+    // The staged tables' pages go to a temporary file in memory and not on the shared disk, so the
+    // row waits for the refresh and not for the disk. write(2) counts the same bytes on either.
+    const directory = memoryRoot();
+    expect(temporaryFilesIn(directory)).toEqual({ temp_store_directory: directory });
     const model = openModel(":memory:");
     try {
       model.db.run("CREATE TEMP TABLE journaled (x BLOB)");
@@ -78,6 +95,7 @@ test.skipIf(!existsSync("/proc/self/io"))(
       expect(((end ?? 0) - (start ?? 0)) / points.length).toBeLessThan(1024);
     } finally {
       model.close();
+      temporaryFilesIn("");
     }
   }
 );

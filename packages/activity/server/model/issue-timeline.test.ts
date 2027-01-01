@@ -1,7 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { markersSchema, timelineSchema } from "../../shared/timeline";
 import { createHandler } from "../http";
 import { withSelection } from "../selection";
@@ -737,9 +738,13 @@ test.each(["project hold", "legacy singleton hold"] as const)(
   }
 );
 
-const visibilityFiles = temporaryDirectories("activity-visibility", {
+// Each row makes its folders in one folder of the file, which is removed once after the last
+// row: a removal starts a process, and one after each row took much of this file's time.
+const visibilityFilesRoot = temporaryDirectory("activity-visibility", {
   root: memoryRoot({ need: 1024 * 1024 }),
 });
+const visibilityFiles = (suffix?: string) =>
+  mkdtempSync(join(visibilityFilesRoot, `${suffix ?? "row"}-`));
 
 test.each(["core.034", "core.035"] as const)(
   "marker reads preserve the saved visibility of a database at %s through an upgrade",
