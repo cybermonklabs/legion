@@ -138,7 +138,7 @@ func GoingIssueValues(issue model.Issue, fields []string) map[string]json.RawMes
 			value = issue.DueDate
 		case "components":
 			value = issue.Components
-		case "blocked_by":
+		case "blocked_by", "needs":
 			value = append([]string{}, issue.BlockedBy...)
 		case "external_links":
 			value = append([]model.ExternalLink{}, issue.ExternalLinks...)

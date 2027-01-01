@@ -45,7 +45,7 @@ export function BlockedByControl({
   titleOf: (key: string) => string | undefined;
   write: BlockedByWrite;
 }): ReactNode {
-  const blockers = issue.blocked_by ?? [];
+  const blockers = issue.needs ?? issue.blocked_by ?? [];
   const input = useRef<HTMLInputElement>(null);
   const control = useRef<HTMLButtonElement>(null);
   const row = useRef<HTMLDivElement>(null);

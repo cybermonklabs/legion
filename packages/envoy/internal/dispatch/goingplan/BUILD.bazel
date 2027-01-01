@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "arguments.go",
         "execution_store.go",
+        "kept_words.go",
         "observation_values.go",
         "observe.go",
         "plan.go",

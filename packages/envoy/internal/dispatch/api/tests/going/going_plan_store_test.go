@@ -361,6 +361,26 @@ func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
 	e4RequireBlockers(t, "reopened before", savedPlan.Rows[0].Before, kept)
 	e4RequireBlockers(t, "reopened after", savedPlan.Rows[0].After, kept, added)
 
+	keepPlanWithNeeds(t, db, id)
+	later := apitest.DispatchRequest(t, mux, http.MethodGet, apitest.CommandBarRuns+"/"+id+"/plan", nil, "bob")
+	var laterPlan struct {
+		Rows []struct {
+			Fields                   []string
+			Arguments, Before, After struct {
+				Needs     []string
+				BlockedBy []string `json:"blocked_by"`
+			}
+		}
+	}
+	if later.Code != http.StatusOK || json.Unmarshal(later.Body.Bytes(), &laterPlan) != nil || len(laterPlan.Rows) != 1 {
+		t.Fatalf("opening a plan kept with needs: %d %s", later.Code, later.Body)
+	}
+	if row := laterPlan.Rows[0]; !slices.Equal(row.Fields, []string{"needs"}) || !slices.Equal(row.Arguments.Needs, []string{added}) ||
+		!slices.Equal(row.Before.Needs, []string{kept}) || !slices.Equal(row.After.Needs, []string{kept, added}) ||
+		row.Arguments.BlockedBy != nil || row.Before.BlockedBy != nil || row.After.BlockedBy != nil {
+		t.Errorf("a plan kept with needs must be answered under that name without the private blocker %s: %s", hidden, later.Body)
+	}
+
 	req.Step++
 	reply := read()
 	var plan agentwire.PlanAnswer
@@ -403,6 +423,14 @@ func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
 	e4RequireBlockers(t, "stored before", before, kept)
 	e4RequireBlockers(t, "stored after", after, kept, added)
 	e4RequireBlockers(t, "stored delta arguments, not the visible replacement list", arguments, added)
+}
+
+func keepPlanWithNeeds(t *testing.T, db *store.Store, run string) {
+	t.Helper()
+	apitest.SeedExec(t, db, "keep the plan with needs", `update going_plan_rows
+		set change = replace(change::text, '"blocked_by"', '"needs"')::json,
+			shown = replace(shown::text, '"blocked_by"', '"needs"')::json
+		where run_id = $1::uuid`, run)
 }
 
 func e4RequireBlockers(t *testing.T, surface string, value json.RawMessage, want ...string) {

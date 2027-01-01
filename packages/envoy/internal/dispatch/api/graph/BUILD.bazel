@@ -17,6 +17,7 @@ go_library(
         "delivery_sweep.go",
         "deps_graph.go",
         "duplicates.go",
+        "edge_names.go",
         "going_answer_tree.go",
         "graph_excerpt_comments.go",
         "handler_errors.go",

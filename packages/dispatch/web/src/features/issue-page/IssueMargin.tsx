@@ -203,7 +203,7 @@ export function IssueMarginPanel({
   const reading = useMarginDrawer()?.open === true;
   const readingDevelopment = reading && sections.isOpen("development");
   const readingReferences = reading && sections.isOpen("references");
-  const blockers = issue.blocked_by ?? [];
+  const blockers = issue.needs ?? issue.blocked_by ?? [];
   const queryClient = useQueryClient();
   const blockerRead = referenceTargetsQuery(
     blockers.map((key) => buildDispatchReference({ key, kind: "issue" }))

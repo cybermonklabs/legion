@@ -716,7 +716,7 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 		from := edgeFrom("g")
 		source += ` and ` + gatedEnd("g.from_kind", from, false, seen)
 		own := source
-		if itemBlocks {
+		if itemBlocks && !readsAnswersAlone(query) {
 			own += ` and not ` + repliesToABlockOf(repliesFrom(item), item, "g", blocks)
 		}
 		if len(query.list.keys) > 0 {
@@ -779,6 +779,7 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 	default:
 		return "", nil, fmt.Errorf("reference direction %q must be in or out", query.Direction)
 	}
+	arms = edgesByOldNames(query, arms, &args)
 	var sql strings.Builder
 	sql.WriteString(`select ` + EdgesTag + ` kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind from (` + arms + `)
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind) where true`)

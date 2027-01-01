@@ -384,6 +384,7 @@ func TestKeyedReversalChecksTheRelationshipsOfItsHeldRows(t *testing.T) {
 		{name: "visible_row_does_not_mask_hidden_row", field: "title", want: http.StatusNotFound},
 		{name: "hidden_parent_on_visible_row", field: "parent", want: http.StatusNotFound},
 		{name: "hidden_blocker_on_visible_row", field: "blocked_by", want: http.StatusNotFound},
+		{name: "hidden_blocker_on_visible_row_of_a_plan_kept_with_needs", field: "needs", want: http.StatusNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const project = "VAULT"
@@ -402,14 +403,20 @@ func TestKeyedReversalChecksTheRelationshipsOfItsHeldRows(t *testing.T) {
 				changes = []agentwire.PlanChange{{Tool: "dispatch_issue_update",
 					Arguments: apitest.CommandJSON(t, map[string]string{"issue": public, "parent": private})}}
 				rows, ticks = rows[:1], ticks[:1]
-			case "blocked_by":
+			case "blocked_by", "needs":
 				changes = []agentwire.PlanChange{{Tool: "dispatch_issue_blocker_add",
 					Arguments: apitest.CommandJSON(t, map[string]any{"issue": public, "blocked_by": []string{private}})}}
 				rows, ticks = rows[:1], ticks[:1]
 			}
 			path, client := w.Propose(t, "Change the targets", changes...)
 			plan := w.ReadPlan(t, path)
+			if tc.field == "needs" {
+				keepPlanWithNeeds(t, w.Db, plan.Run)
+			}
 			apitest.RequireCommandStatus(t, "approve the real edits", w.Review(t, path, plan, ticks...), http.StatusOK)
+			if tc.field == "needs" {
+				keepPlanWithNeeds(t, w.Db, plan.Run)
+			}
 			apitest.ApplyCommandRows(t, client, plan.Run, rows)
 
 			revoke := func() {

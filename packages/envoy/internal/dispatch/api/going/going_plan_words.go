@@ -31,7 +31,7 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 			if json.Unmarshal(written, &fields) != nil {
 				continue
 			}
-			for _, field := range []string{"parent", "before", "after", "blocked_by"} {
+			for _, field := range []string{"parent", "before", "after", "blocked_by", "needs"} {
 				name(goingtools.ArgumentText(fields[field]))
 				several, _ := goingtools.ArgumentList[json.RawMessage](fields[field])
 				for _, one := range several {

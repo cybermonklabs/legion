@@ -139,14 +139,14 @@ func Observe(ctx context.Context, lookups Lookups, row Row, answer *Response) (O
 // FilterRelationships limits displayed values, never the arguments used by Translate.
 func (shown *Observation) FilterRelationships(ctx context.Context, visible func(context.Context, []string) (map[string]bool, error)) error {
 	if !slices.ContainsFunc(shown.Fields, func(field string) bool {
-		return field == "issue" || field == "parent" || field == "blocked_by" || field == "priority"
+		return field == "issue" || field == "parent" || IssueField(field) == blockersField || field == "priority"
 	}) {
 		return nil
 	}
 	type projection struct {
 		body                 map[string]json.RawMessage
 		parent, priorityFrom string
-		blockers             []string
+		blockers             [len(blockersWords)][]string
 	}
 	values := [...]*json.RawMessage{&shown.Before, &shown.After}
 	var projections [len(values)]projection
@@ -166,9 +166,11 @@ func (shown *Observation) FilterRelationships(ctx context.Context, visible func(
 				return err
 			}
 		}
-		if raw, ok := p.body["blocked_by"]; ok {
-			if err := json.Unmarshal(raw, &p.blockers); err != nil {
-				return err
+		for w, word := range blockersWords {
+			if raw, ok := p.body[word]; ok {
+				if err := json.Unmarshal(raw, &p.blockers[w]); err != nil {
+					return err
+				}
 			}
 		}
 		for _, key := range []string{p.parent, p.priorityFrom} {
@@ -176,7 +178,7 @@ func (shown *Observation) FilterRelationships(ctx context.Context, visible func(
 				keys = append(keys, key)
 			}
 		}
-		for _, key := range p.blockers {
+		for _, key := range slices.Concat(p.blockers[:]...) {
 			if _, symbolic := issueRef(key); !symbolic {
 				keys = append(keys, key)
 			}
@@ -205,17 +207,19 @@ func (shown *Observation) FilterRelationships(ctx context.Context, visible func(
 			p.body["resolved_priority"] = p.body["priority"]
 			changed = true
 		}
-		kept := slices.DeleteFunc(p.blockers, hidden)
-		switch {
-		case len(kept) != len(p.blockers):
-			p.body["blocked_by"], err = json.Marshal(kept)
-			if err != nil {
-				return err
+		for w, word := range blockersWords {
+			kept := slices.DeleteFunc(p.blockers[w], hidden)
+			switch {
+			case len(kept) != len(p.blockers[w]):
+				p.body[word], err = json.Marshal(kept)
+				if err != nil {
+					return err
+				}
+				changed = true
+			case string(p.body[word]) == "null":
+				p.body[word] = json.RawMessage("[]")
+				changed = true
 			}
-			changed = true
-		case string(p.body["blocked_by"]) == "null":
-			p.body["blocked_by"] = json.RawMessage("[]")
-			changed = true
 		}
 		if changed {
 			*values[i], err = json.Marshal(p.body)
@@ -232,7 +236,7 @@ func observeResponse(lookups Lookups, row Row, class goingtools.WriteClass, args
 	if shown.Item == "" {
 		return Observation{}, refusal("observe the change before reading its response")
 	}
-	shown.Fields = observedFields(row.Tool, class, args)
+	shown.Fields, shown.Before = observedFields(row.Tool, class, args), inIssueFields(shown.Before)
 	status := http.StatusOK
 	switch {
 	case class == goingtools.CreatePlain:
