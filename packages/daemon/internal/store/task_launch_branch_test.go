@@ -1,6 +1,7 @@
 package store
 
 import (
+	"os"
 	"testing"
 
 	"github.com/google/uuid"
@@ -16,37 +17,46 @@ func TestALaunchFromBeforeTheUpgradeIsMarkedAndTheFirstRecordedBranchStands(t *t
 	st := emptyStore(t)
 	ctx := t.Context()
 	migrateThrough(t, st, taskLaunchBranchVersion-1)
-	seedTaskCustodyIssue(t, st)
-	worker := tmuxClaim("legion-LEGION-209-implementer")
-	if _, err := st.PutClaim(ctx, worker); err != nil {
+	rows, err := os.ReadFile("testdata/legion-v43.2.0-task-launches.sql")
+	if err != nil {
 		t.Fatal(err)
 	}
-	start := func(task string, session bool) SavedTaskLaunch {
+	if _, err := st.Pool().Exec(ctx, string(rows)); err != nil {
+		t.Fatalf("load the rows legion-v43.2.0 wrote: %v", err)
+	}
+	released := func(task string) SavedTaskLaunch {
 		t.Helper()
-		take, err := st.ReserveTaskTake(ctx, worker.Issue, task, 1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		attempt := uuid.NewString()
-		if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
-			t.Fatal(err)
-		}
-		saved, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: worker.Issue, Task: task, Attempt: attempt, Launch: 1}, take.TeamRun, worker.Token)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if session {
-			if err := st.RecordTaskSession(ctx, saved, worker.Session); err != nil {
-				t.Fatal(err)
-			}
+		var saved SavedTaskLaunch
+		if err := st.Pool().QueryRow(ctx, `select issue, task_key, attempt::text, launch, team_run::text, binding_id::text, claim_token
+			from task_agent_launches where task_key = $1`, task).
+			Scan(&saved.Issue, &saved.Task, &saved.Attempt, &saved.Launch, &saved.TeamRun, &saved.BindingID, &saved.Claim); err != nil {
+			t.Fatalf("read the launch of task %s that legion-v43.2.0 wrote: %v", task, err)
 		}
 		return saved
 	}
-	ran, unstarted := start("ran", true), start("unstarted", false)
+	ran, unstarted := released("ran"), released("unstarted")
 	if applied := migrateThrough(t, st, taskLaunchBranchVersion); applied != 1 {
 		t.Fatalf("the migration up applied %d migrations, want one", applied)
 	}
-	after := start("after", false)
+	worker := tmuxClaim("legion-LEGION-209-implementer")
+	take, err := st.ReserveTaskTake(ctx, worker.Issue, "after", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := SavedTaskLaunch{
+		TaskLaunch:      claim.TaskLaunch{Issue: worker.Issue, Task: "after", Attempt: uuid.NewString(), Launch: 1},
+		TaskLaunchProof: claim.TaskLaunchProof{TeamRun: take.TeamRun},
+		Claim:           worker.Token,
+	}
+	if err := st.RecordTaskTake(ctx, take, after.Attempt); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Pool().QueryRow(ctx, `insert into task_agent_launches
+		(issue, task_key, team_run, attempt, launch, claim_token)
+		values ($1, $2, $3, $4, 1, $5) returning binding_id::text`,
+		after.Issue, after.Task, after.TeamRun, after.Attempt, after.Claim).Scan(&after.BindingID); err != nil {
+		t.Fatal(err)
+	}
 	read := func(saved SavedTaskLaunch) taskbranch.Launch {
 		t.Helper()
 		got, err := st.TaskLaunchBranches(ctx, saved.Issue)

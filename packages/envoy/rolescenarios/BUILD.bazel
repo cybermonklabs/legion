@@ -1,6 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 
 _PARTS = {
+    "rolescenarios_groups_test": ["TestARoleGoesOnWithOneStoreOfTheGroups"],
     "rolescenarios_loss_test": ["TestEachRoleStoreIsLostAlone"],
     "rolescenarios_order_test": [
         "TestARoleMailboxIsReadInOrder",
@@ -12,6 +13,7 @@ _PARTS = {
     ],
     "rolescenarios_send_test": [
         "TestAFullStoreRefusesInTheOpen",
+        "TestAHolderGetsOnlyADeliveryModeThatItTakes",
         "TestEverySendHasOneOutcome",
         "TestTheLargestMessageCanBeRead",
     ],
@@ -57,6 +59,7 @@ go_test(
         "//packages/envoy/rolecaller",
         "//packages/envoy/rolelease",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//micro",
     ],
 )
 

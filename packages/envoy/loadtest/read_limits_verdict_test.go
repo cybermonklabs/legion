@@ -16,16 +16,15 @@ import (
 )
 
 const (
-	askPattern          = "GET /api/v1/asks/{id}"
-	askMixName          = "plain GET /api/v1/asks/{ask_id}"
-	v1SubscriberPattern = "GET /api/v1/issues/{key}/subscribers"
-	v2SubscriberPattern = "GET /api/v2/issues/{key}/subscribers"
-	threadFloorPattern  = "GET /api/v2/me/threads"
+	askPattern         = "GET /api/v2/asks/{id}"
+	askMixName         = "plain GET /api/v2/asks/{ask_id}"
+	subscriberPattern  = "GET /api/v2/issues/{key}/subscribers"
+	threadFloorPattern = "GET /api/v2/me/threads"
 )
 
 type verdictWitness struct {
 	t                                               *testing.T
-	mix, readers, v1, v2, window, log, latency, sum string
+	mix, readers, routes, window, log, latency, sum string
 	summary                                         summary
 	mixText                                         string
 	logText                                         strings.Builder
@@ -39,34 +38,22 @@ func newVerdictWitness(t *testing.T) *verdictWitness {
 	v := &verdictWitness{
 		t:   t,
 		mix: filepath.Join(dir, "mix.txt"), readers: filepath.Join(dir, "readers.txt"),
-		v1: filepath.Join(dir, "routes-v1.json"), v2: filepath.Join(dir, "routes-v2.json"),
-		window: filepath.Join(dir, "window-requests.txt"), log: filepath.Join(dir, "dispatch.log"),
+		routes: filepath.Join(dir, "routes-v2.json"), window: filepath.Join(dir, "window-requests.txt"), log: filepath.Join(dir, "dispatch.log"),
 		latency: filepath.Join(dir, "server-latency.md"), sum: filepath.Join(dir, "summary.json"),
 	}
 	writeLatencyInput(t, v.readers, "alice@example.test\n")
-	for _, f := range []struct {
-		path, key string
-		patterns  []string
-	}{
-		{v.v1, "routes", []string{v1SubscriberPattern}},
-		{v.v2, "items", []string{v2SubscriberPattern, threadFloorPattern}},
-	} {
-		var index map[string]any
-		readFixtureJSON(t, filepath.Join("testdata", filepath.Base(f.path)), &index)
-		rows := index[f.key].([]any)
-		for _, p := range f.patterns {
-			rows = append(rows, map[string]string{"method": "GET", "path": strings.TrimPrefix(p, "GET ")})
-		}
-		index[f.key] = rows
-		if f.key == "items" {
-			index["limit"], index["total"] = len(rows), len(rows)
-		}
-		b, err := json.Marshal(index)
-		if err != nil {
-			t.Fatal(err)
-		}
-		writeLatencyInput(t, f.path, string(b))
+	var index map[string]any
+	readFixtureJSON(t, filepath.Join("testdata", filepath.Base(v.routes)), &index)
+	rows := index["items"].([]any)
+	for _, p := range []string{subscriberPattern, threadFloorPattern} {
+		rows = append(rows, map[string]string{"method": "GET", "path": strings.TrimPrefix(p, "GET ")})
 	}
+	index["items"], index["limit"], index["total"] = rows, len(rows), len(rows)
+	b, err := json.Marshal(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeLatencyInput(t, v.routes, string(b))
 	v.summary.Config = summaryConfig{Step: "s1", RouteMix: v.mix, Readers: v.readers, ReaderCount: 1,
 		DurationS: 1800, Schedule: schedule{{Factor: 1, DurationS: 1800}}}
 	v.summary.Requests.Routes = make(map[string]routeSummary)
@@ -132,7 +119,7 @@ func (v *verdictWitness) run(mode string) (int, string) {
 	var output strings.Builder
 	var code commandExit
 	if err := runReadLimitsVerdict([]string{"--summary", v.sum, "--latency", v.latency, "--mix", v.mix, "--readers", v.readers,
-		"--routes-v1", v.v1, "--routes-v2", v.v2, "--subscribers", mode}, &output, &output); err != nil && !errors.As(err, &code) {
+		"--routes-v2", v.routes, "--subscribers", mode}, &output, &output); err != nil && !errors.As(err, &code) {
 		v.t.Fatal(err)
 	}
 	return int(code), output.String()
@@ -217,7 +204,10 @@ func TestTheReadLimitsVerdictNeedsTheDeliveredLoad(t *testing.T) {
 			ask(v, 999, 200, 10)
 			v.request(askMixName, askPattern, 503, 10, true, true)
 		}, "judged", 0, []string{"Verdict: pass", askPattern}},
-		{"no request line for a route", func(v *verdictWitness) { good(v); v.weightedMixLine("plain GET /api/v1/asks/open", 1, 8640, false) }, "judged", 1, []string{"Verdict: fail", "`GET /api/v1/asks/open` | 0", "fail: no request lines"}},
+		{"no request line for a route", func(v *verdictWitness) {
+			good(v)
+			v.weightedMixLine("plain GET /api/v2/asks?state=open", 1, 8640, false)
+		}, "judged", 1, []string{"Verdict: fail", "`GET /api/v2/asks` | 0", "fail: no request lines"}},
 		{"fast 400", func(v *verdictWitness) { ask(v, 2, 400, 1) }, "judged", 2, []string{"no verdict", "4xx", askPattern}},
 		{"arrival at 07:59:59.999 with server start and end past 08:00:00", func(v *verdictWitness) {
 			v.request(askMixName, askPattern, 200, 1, false, false)
@@ -227,20 +217,20 @@ func TestTheReadLimitsVerdictNeedsTheDeliveredLoad(t *testing.T) {
 		{"in-window answer missing its line", func(v *verdictWitness) { good(v); v.request(askMixName, askPattern, 200, 10, false, false) }, "judged", 2, []string{"no verdict", "request 2", askMixName}},
 		{"cut request line beside a complete window", func(v *verdictWitness) {
 			good(v)
-			v.logText.WriteString(`time=2026-12-03T08:00:02.000Z level=INFO msg="dispatch: request" method=GET route=/api/v1/asks/{id} user_ag` + "\n")
+			v.logText.WriteString(`time=2026-12-03T08:00:02.000Z level=INFO msg="dispatch: request" method=GET route=/api/v2/asks/{id} user_ag` + "\n")
 		}, "judged", 2, []string{"no verdict", "1 malformed request line, the first line 2"}},
 		{"listed route without a line beside a complete window", func(v *verdictWitness) {
 			good(v)
-			v.listed = []string{askPattern, "GET /api/v1/asks/open"}
-		}, "judged", 2, []string{"no verdict", "GET /api/v1/asks/open is listed and has no request line"}},
+			v.listed = []string{askPattern, "GET /api/v2/asks"}
+		}, "judged", 2, []string{"no verdict", "GET /api/v2/asks is listed and has no request line"}},
 		{"every listed route with a line", func(v *verdictWitness) { good(v); v.listed = []string{askPattern} }, "judged", 0, []string{"Verdict: pass", askPattern}},
 		{"429 counts as an error", func(v *verdictWitness) { ask(v, 998, 200, 10); ask(v, 2, 429, 10) }, "judged", 1, []string{"Verdict: fail", askPattern, "fail: errors"}},
-		{"slow subscriber reported", subscriber(v1SubscriberPattern, 200, 1001, 1), "reported", 0, []string{"Verdict: pass", v1SubscriberPattern, "report-only"}},
-		{"slow subscriber judged", subscriber(v1SubscriberPattern, 200, 1001, 1), "judged", 1, []string{"Verdict: fail", v1SubscriberPattern, "p99"}},
+		{"slow subscriber reported", subscriber(subscriberPattern, 200, 1001, 1), "reported", 0, []string{"Verdict: pass", subscriberPattern, "report-only"}},
+		{"slow subscriber judged", subscriber(subscriberPattern, 200, 1001, 1), "judged", 1, []string{"Verdict: fail", subscriberPattern, "p99"}},
 		{"me threads floor misses", subscriber(threadFloorPattern, 200, 1001, 0), "reported", 1, []string{"Verdict: fail", threadFloorPattern, "p99"}},
-		{"v2 subscriber floor judged", subscriber(v2SubscriberPattern, 200, 1001, 0), "judged", 1, []string{"Verdict: fail", v2SubscriberPattern, "p99"}},
-		{"v2 subscriber floor reported", subscriber(v2SubscriberPattern, 200, 1001, 0), "reported", 0, []string{"Verdict: pass", v2SubscriberPattern, "report-only"}},
-		{"listener 503 reported without changing other verdicts", subscriber(v2SubscriberPattern, 503, 10, 0), "reported", 0, []string{"Verdict: pass", v2SubscriberPattern, "report-only"}},
+		{"subscriber floor judged", subscriber(subscriberPattern, 200, 1001, 0), "judged", 1, []string{"Verdict: fail", subscriberPattern, "p99"}},
+		{"subscriber floor reported", subscriber(subscriberPattern, 200, 1001, 0), "reported", 0, []string{"Verdict: pass", subscriberPattern, "report-only"}},
+		{"listener 503 reported without changing other verdicts", subscriber(subscriberPattern, 503, 10, 0), "reported", 0, []string{"Verdict: pass", subscriberPattern, "report-only"}},
 		{"pool waits of the whole run", func(v *verdictWitness) {
 			good(v)
 			for _, wait := range []int{99, 100, 2500} {
@@ -319,25 +309,23 @@ func TestReadLimitsEndsItsReportWithItsOneVerdict(t *testing.T) {
 
 func TestTheVerdictRoutesEachLineAsTheServerDoes(t *testing.T) {
 	t.Parallel()
-	mux, err := readVerdictMux(filepath.Join("testdata", "routes-v1.json"), filepath.Join("testdata", "routes-v2.json"))
+	mux, err := readVerdictMux(filepath.Join("testdata", "routes-v2.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for template, want := range map[string]string{
-		"/api/v1/asks/open?project={project}":  "GET /api/v1/asks/open",
-		"/api/v1/asks/{ask_id}":                askPattern,
-		"/api/v2/asks/{ask_id}?include=thread": "GET /api/v2/asks/{id}",
-		"/api/v2/asks?state=open":              "GET /api/v2/asks",
-		"/api/v1/comments/{comment_id}":        "GET /api/v1/comments/{id}",
-		"/api/v2/comments/{comment_id}":        "GET /api/v2/comments/{id}",
-		"/api/v1/issues/{key}/asks?thread=1":   "GET /api/v1/issues/{key}/asks",
+		"/api/v2/asks?state=open&project={project}": "GET /api/v2/asks",
+		"/api/v2/asks/{ask_id}":                     askPattern,
+		"/api/v2/asks/{ask_id}?include=thread":      askPattern,
+		"/api/v2/comments/{comment_id}":             "GET /api/v2/comments/{id}",
+		"/api/v2/issues/{key}/asks?include=thread":  "GET /api/v2/issues/{key}/asks",
 	} {
 		got, err := verdictRoutePattern(mux, template)
 		if got != want || err != nil {
 			t.Errorf("%s: %q, %v; want %q", template, got, err, want)
 		}
 	}
-	if _, pattern := mux.Handler(&http.Request{Method: "POST", URL: &url.URL{Path: "/api/v1/issues/TEST-1/asks"}}); pattern != "" {
+	if _, pattern := mux.Handler(&http.Request{Method: "POST", URL: &url.URL{Path: "/api/v2/issues/TEST-1/asks"}}); pattern != "" {
 		t.Errorf("registered POST %q", pattern)
 	}
 	v := newVerdictWitness(t)
@@ -347,15 +335,15 @@ func TestTheVerdictRoutesEachLineAsTheServerDoes(t *testing.T) {
 	}
 }
 
-// TestTheReadLimitsVerdictNamesEachRouteAtTheFloor drives GET /api/v1/asks/open at 4,799 requests a
+// TestTheReadLimitsVerdictNamesEachRouteAtTheFloor drives GET /api/v2/asks at 4,799 requests a
 // day, which at ten times gives 999.79 requests in 30 minutes, split 4,000:799 over its two lines,
-// and GET /api/v1/comments/{id} at 4,800 a day, which gives 1,000: the first is driven at 1
+// and GET /api/v2/comments/{id} at 4,800 a day, which gives 1,000: the first is driven at 1
 // request/s and named with both rates, and the second keeps its ten-times rate.
 func TestTheReadLimitsVerdictNamesEachRouteAtTheFloor(t *testing.T) {
 	t.Parallel()
 	const (
-		openProject, openSession = "agent GET /api/v1/asks/open?project={project}", "person GET /api/v1/asks/open?author_session=ses-ask-seed"
-		comment                  = "agent GET /api/v1/comments/{comment_id}"
+		openProject, openSession = "agent GET /api/v2/asks?state=open&project={project}", "person GET /api/v2/asks?state=open&author_session=ses-ask-seed"
+		comment                  = "agent GET /api/v2/comments/{comment_id}"
 	)
 	v := newVerdictWitness(t)
 	v.mixLine(askMixName, 8640, false)
@@ -363,9 +351,9 @@ func TestTheReadLimitsVerdictNamesEachRouteAtTheFloor(t *testing.T) {
 	v.weightedMixLine(openSession, 799, 1438.499687, false)
 	v.mixLine(comment, 4800, false)
 	v.request(askMixName, askPattern, 200, 10, false, true)
-	v.request(openProject, "GET /api/v1/asks/open", 200, 10, false, true)
-	v.request(openSession, "GET /api/v1/asks/open", 200, 10, false, true)
-	v.request(comment, "GET /api/v1/comments/{id}", 200, 10, false, true)
+	v.request(openProject, "GET /api/v2/asks", 200, 10, false, true)
+	v.request(openSession, "GET /api/v2/asks", 200, 10, false, true)
+	v.request(comment, "GET /api/v2/comments/{id}", 200, 10, false, true)
 	code, out := v.run("judged")
 	if code != 0 {
 		t.Fatalf("exit %d, want 0\n%s", code, out)
@@ -379,10 +367,10 @@ func TestTheReadLimitsVerdictNamesEachRouteAtTheFloor(t *testing.T) {
 		t.Fatalf("no row for %s:\n%s", pattern, out)
 		return ""
 	}
-	if got := row("GET /api/v1/asks/open"); !strings.Contains(got, "| 1.000000 (floor; 0.555440 at ten times) |") {
+	if got := row("GET /api/v2/asks"); !strings.Contains(got, "| 1.000000 (floor; 0.555440 at ten times) |") {
 		t.Errorf("4,799 requests a day: want 1 request/s at the floor beside 0.555440 at ten times:\n%s", got)
 	}
-	if got := row("GET /api/v1/comments/{id}"); !strings.Contains(got, "| 0.555556 |") {
+	if got := row("GET /api/v2/comments/{id}"); !strings.Contains(got, "| 0.555556 |") {
 		t.Errorf("4,800 requests a day: want 0.555556 requests/s at ten times:\n%s", got)
 	}
 	_, mix, _ := strings.Cut(out, "\nMix: ")

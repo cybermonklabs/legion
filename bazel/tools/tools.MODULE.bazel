@@ -333,6 +333,20 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
+    name = "oras_linux_amd64",
+    build_file_content = 'exports_files(["oras"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "oras",
+)
+
+ci_tools_archive(
+    name = "oras_linux_arm64",
+    build_file_content = 'exports_files(["oras"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "oras-aarch64",
+)
+
+ci_tools_archive(
     name = "prometheus_nats_exporter_linux_amd64",
     build_file_content = 'exports_files(["prometheus-nats-exporter"])',
     ci_tools = "//:.github/ci-tools.yaml",
@@ -616,6 +630,8 @@ pinned_release_archive(
     url = "https://github.com/{owner}/{repo}/releases/download/v{version}/omp-v{version}-linux-x64.tar.gz",
 )
 
+# Before .claude-code-pin or .codex-pin moves, scripts/e2e/agent-view.sh --case message-ids must pass with the new
+# version: the launcher finds each message of a conversation by its own ID, which no release of a program promises.
 npm_pinned_tarball = use_repo_rule("//bazel:ci_tools.bzl", "npm_pinned_tarball")
 
 npm_pinned_tarball(

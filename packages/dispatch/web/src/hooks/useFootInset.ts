@@ -1,6 +1,7 @@
 import { type RefObject, useLayoutEffect } from "react";
 
 import { putTheBoxAt } from "../features/doc/readers-place";
+import { remPixels } from "../lib/rem-pixels";
 
 const FOOT_LAYERS = [
   { name: "page", room: true },
@@ -99,10 +100,6 @@ function floatsOf(layer: FootLayer): Map<HTMLElement, Float> {
   const floats = layerFloats.get(layer) ?? new Map<HTMLElement, Float>();
   layerFloats.set(layer, floats);
   return floats;
-}
-
-function remPixels(): number {
-  return Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
 }
 
 function footOffset(bottom: number, screen: number): number {

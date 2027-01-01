@@ -151,8 +151,8 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 
 	const denied = "ses_denied_bucket"
 	topic := "notifications.team.deploy-squad"
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: denied, Topics: []string{topic}}, nil); err != nil {
-		t.Fatalf("RecordWithin over a bucket that is not open: %v, want nil", err)
+	if err := known.ReconcileTopicsWithin(testwait.Context(t), denied, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return []string{topic}, true, nil }, nil); err != nil {
+		t.Fatalf("ReconcileTopicsWithin over a bucket that is not open: %v, want nil", err)
 	}
 	if record, ok := known.Get(denied); ok {
 		t.Errorf("Get over a bucket that is not open answered %#v, want no record", record)
@@ -297,13 +297,23 @@ func (c *countedOpening) CreateKeyValue(cfg *nats.KeyValueConfig) (nats.KeyValue
 	return c.JetStreamContext.CreateKeyValue(cfg)
 }
 
+func embeddedJetStream(v reflect.Value) (reflect.Value, bool) {
+	for i := range v.NumField() {
+		field := v.Type().Field(i)
+		if field.Anonymous && field.Type.Kind() == reflect.Interface && field.Type.Implements(reflect.TypeFor[nats.JetStreamContext]()) {
+			return v.Field(i), true
+		}
+	}
+	return reflect.Value{}, false
+}
+
 func jetStreamMaxWait(t testing.TB, js nats.JetStreamContext) time.Duration {
 	t.Helper()
 	v := reflect.ValueOf(js)
 	for v.Kind() == reflect.Struct {
-		wrapped := v.FieldByName("JetStreamContext")
-		if wrapped.Kind() != reflect.Interface {
-			t.Fatalf("%s embeds no JetStreamContext: no nats.go context to read the wait of", v.Type())
+		wrapped, embeds := embeddedJetStream(v)
+		if !embeds {
+			t.Fatalf("%s embeds no JetStream context: no nats.go context to read the wait of", v.Type())
 		}
 		v = wrapped.Elem()
 	}

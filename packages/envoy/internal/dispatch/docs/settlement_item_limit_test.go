@@ -3,6 +3,7 @@
 package docs
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"maps"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 
@@ -103,12 +105,11 @@ func TestASettlementWithoutItsRepairsAnnouncesItsHead(t *testing.T) {
 func TestSettlingAnIssueTriesItsFullDocumentOnce(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name       string
-		stored     string
-		typed      string
-		withoutIDs int
+		name   string
+		stored string
+		typed  string
 	}{
-		{name: "its block ids do not fit", stored: limitedText, typed: typedThree, withoutIDs: 3},
+		{name: "its block ids do not fit", stored: limitedText, typed: typedThree},
 		{name: "its repair does not fit", stored: limitedText + limitedAsk, typed: "Typed one.\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -127,9 +128,6 @@ func TestSettlingAnIssueTriesItsFullDocumentOnce(t *testing.T) {
 				t.Errorf("settling the issue's documents tried the full document %d times and warned %d times, want 1 and 1", tries, said)
 			}
 			full.requireOwed(true, "after its issue's documents settled")
-			if report := full.service.backfillBlockIDs(t.Context(), full.id); report.Stamped != 0 || errors.Is(report.Err, ErrDocumentTooLarge) != (test.withoutIDs > 0) {
-				t.Errorf("the backfill reports %d ids and %v, want none, and the document too large while %d blocks have no id", report.Stamped, report.Err, test.withoutIDs)
-			}
 		})
 	}
 }
@@ -339,6 +337,33 @@ func TestTheResumptionLetsAFullDocumentRest(t *testing.T) {
 			full.waitedSinceRefusal(time.Minute)
 			full.requireResumed(true, "once its wait ended")
 		})
+	}
+}
+
+func TestARefusedStepLeavesAFullDocumentsNextTry(t *testing.T) {
+	t.Parallel()
+	full := newLimitedDocument(t, testItemLimit, limitedText, typedThree, 1)
+	for _, test := range []struct {
+		name      string
+		refusal   error
+		postponed bool
+	}{
+		{name: "refused at its commit", refusal: errors.New("a step refused the transaction")},
+		{name: "let through at its commit", postponed: true},
+	} {
+		ctx := store.WithFenceStep(t.Context(), func(context.Context, pgx.Tx) error { return test.refusal })
+		if err := full.service.SettleIssueDocuments(ctx, "DOC-1"); !errors.Is(err, test.refusal) {
+			t.Fatalf("%s: settle the issue's documents: %v, want %v", test.name, err, test.refusal)
+		}
+		var postponed bool
+		if err := full.database.Pool.QueryRow(t.Context(), `
+			select tried_at is not null from doc_settlements_pending where artifact_id = $1
+		`, full.id).Scan(&postponed); err != nil {
+			t.Fatal(err)
+		}
+		if postponed != test.postponed {
+			t.Errorf("%s: the full document's next try is postponed: %t, want %t", test.name, postponed, test.postponed)
+		}
 	}
 }
 

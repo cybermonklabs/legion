@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -98,7 +97,7 @@ func TestAPostDeletedAfterTheCutAnswersItsOwnEventsWithNoBody(t *testing.T) {
 				t.Fatalf("GET %s reads at the present what it read at the cut: the deletes after the cut moved nothing it reads", log.target)
 			}
 			asOf := apitest.DocumentRead(t, handler, testserver.WithAsOf(t, log.target, cut))
-			comparison := testserver.AsOfComparison{Route: apptest.TableRoute(t, log.route), Cut: cut, World: posts}
+			comparison := testserver.AsOfComparison{Route: log.route, Cut: cut, World: posts}
 			for _, problem := range comparison.Problems(then[index], asOf) {
 				t.Error(problem)
 			}
@@ -167,7 +166,7 @@ func TestAPostDeletedAfterTheCutAnswersItsOwnEventsWithNoBody(t *testing.T) {
 func TestAPastTimeEventLogPageStopsAtTheCut(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASDL", "name": "The log at a cut"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASDL", "name": "The log at a cut"}, "alice")
 	issue := apitest.AsOfIssue(t, handler, map[string]any{"project": "ASDL", "title": "A log read at a cut"}).Key
 	comment := func(body string) {
 		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": body}, "alice")
@@ -248,10 +247,10 @@ func TestAPastTimeEventLogPageUnderTheFallbackHorizonPool(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	api.ServerHorizonOnceForTest(served).Do(func() { (*api.ServerEventHorizonForTest(served)) = events.NewHorizon(database.Pool) })
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASDH", "name": "The log on the shared pool"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASDH", "name": "The log on the shared pool"}, "alice")
 	testserver.SettleServed(t, served)
 	cut := apitest.DatabaseCut(t, database)
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASDI", "name": "Written after the cut"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASDI", "name": "Written after the cut"}, "alice")
 
 	page := apitest.DocumentRead(t, handler, testserver.WithAsOf(t, "/api/v1/events/log?after=0", cut))
 	if page.Status != http.StatusOK || page.Header.Get(contracts.DispatchAsOfHeader) != cut.String() {

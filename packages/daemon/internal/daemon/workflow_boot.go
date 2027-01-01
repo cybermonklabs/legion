@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/callerrecord"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
@@ -26,8 +27,7 @@ import (
 )
 
 func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store, run string, settings api.Settings) error {
-	w.selectedClaims = installSelectedClaimPublication(st, w.dispatchProject, w.projectID, w.clockNow)
-	w.selectedClaims.worker = w
+	w.selectedClaims = installSelectedClaimPublication(st, w.dispatchProject, w.projectID, w.clockNow, w)
 	var reset record.GateReset
 	var schemaVersion int64
 	startedAt := time.Now().UTC()
@@ -124,23 +124,28 @@ func (w *workflowRuntime) enqueueGatewayClass(ctx context.Context, targets ...ru
 	})
 }
 
-func (w *workflowRuntime) startGatewayClassLane(ctx context.Context, marks runtime.GatewayClassWriter) error {
-	if err := marks.SetGatewayClassBoot(w.bootRecord); err != nil {
-		return fmt.Errorf("tell the runtime boot %d's id for the gateway-class mark: %w", w.bootRecord, err)
+func (w *workflowRuntime) startGatewayClassLane(ctx context.Context, marks runtime.GatewayClassWriter, callers *callerrecord.Keeper) error {
+	if marks != nil {
+		if err := marks.SetGatewayClassBoot(w.bootRecord); err != nil {
+			return fmt.Errorf("tell the runtime boot %d's id for the gateway-class mark: %w", w.bootRecord, err)
+		}
 	}
 	runner := &outbox{pool: w.pool, records: w.records, project: w.projectID, dispatchProject: w.dispatchProject, log: w.log,
 		now: time.Now, clock: supervise.RealClock{}, sweepEvery: w.outboxSweep, marks: marks,
 		runs: gatewayClassLaneOnly}
+	if callers != nil {
+		runner.callers = callers
+	}
 	running, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
+	var done sync.WaitGroup
 	w.gatewayClassLane.Store(runner)
-	go func() {
-		defer close(done)
-		runner.Run(pg.Worker(running, pg.ClassSupervise))
-	}()
+	done.Go(func() { runner.Run(pg.Worker(running, pg.ClassSupervise)) })
+	if callers != nil {
+		done.Go(func() { callers.Run(running) })
+	}
 	w.stopGatewayClassLane = sync.OnceFunc(func() {
 		cancel()
-		<-done
+		done.Wait()
 	})
 	return nil
 }
@@ -149,20 +154,27 @@ const replayAcquire = 30 * time.Second
 
 const taskCustodyTerminalLine = "legion daemon leaves the terminal facts of claims in task custody to their task observation"
 
+// replayTerminal does at the boot what follows a stored state and what a daemon that ended before it left undone: it
+// applies the terminal facts that none applied, and it lets the notices go that wait for an architect that has
+// said it is ready.
 func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise.Claim, budget time.Duration) error {
-	var terminal []supervise.Claim
+	var terminal, owed []supervise.Claim
+	var ids []string
 	for _, c := range claims {
-		if (c.State != supervise.StateReady && !supervise.IsGone(c.State)) || c.Role == claim.RoleController {
-			continue
+		if supervise.SaidReady(c.State) {
+			w.claimReady(c)
 		}
-		terminal = append(terminal, c)
+		switch {
+		case stopsChildArchitect(c):
+			owed, ids = append(owed, c), append(ids, terminalEventID(c, architectStopped))
+		case (c.State == supervise.StateReady || supervise.IsGone(c.State)) && c.Role != claim.RoleController:
+			terminal = append(terminal, c)
+		}
 	}
 	custody, err := w.terminalCustody(ctx, terminal, budget)
 	if err != nil {
 		return fmt.Errorf("read the task custody of the stored claims' terminal facts: %w", err)
 	}
-	var owed []supervise.Claim
-	var ids []string
 	var observed int
 	for _, c := range terminal {
 		if custody[c.Token] {
@@ -194,18 +206,22 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 		w.log.Info("legion daemon is replaying the terminal facts no daemon applied", "count", len(unapplied), "terminalClaims", len(owed))
 	}
 	for _, c := range unapplied {
-		if w.heldBack(terminalFact(c, c.State)) {
+		state := c.State
+		if stopsChildArchitect(c) {
+			state = architectStopped
+		}
+		if w.heldBack(terminalFact(c, state)) {
 			continue
 		}
 		fact, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
-		err := w.applyTerminal(fact, c, c.State)
+		err := w.applyTerminal(fact, c, state)
 		ends := err != nil && replayEnds(ctx, fact, err)
 		cancel()
 		if ends {
 			return err
 		}
 		if err != nil {
-			w.terminalUnapplied(ctx, c, c.State, err)
+			w.terminalUnapplied(ctx, c, state, err)
 		}
 	}
 	return nil
@@ -286,8 +302,22 @@ func (w *workflowRuntime) deliverCorePoint(ctx context.Context, issue string, p 
 	if err != nil {
 		return err
 	}
-	_, err = w.runner.DeliverPoint(ctx, point)
-	return err
+	if _, err := w.runner.DeliverPoint(ctx, point); err != nil {
+		return err
+	}
+	if point.Kind != "start" || point.Point != string(coredaemon.PointUntil) {
+		return nil
+	}
+	owned, err := store.ReadOnly(ctx, w.pool, "read the task workflow owner of a start point", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return record.HasTaskWorkflowImport(ctx, tx, w.records, point.Project, issue)
+	})
+	if err != nil || !owned {
+		return err
+	}
+	if w.taskIssues == nil {
+		return fmt.Errorf("cannot read the native task workflow of %s for start point %d", issue, point.ID)
+	}
+	return w.readAffectedTaskIssue(ctx, issue)
 }
 
 func (w *workflowRuntime) workflowCore(_ record.Store, engine *workflow.Engine) workflow.CoreEvents {

@@ -10,8 +10,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -217,7 +218,7 @@ func readFrameActors(t *testing.T, frame []byte) frameActors {
 
 func cutStoredEvent(t *testing.T, rig *testserver.BrokerTokenRig, eventType, id, project string) (stored, shown frameActors, frame []byte) {
 	t.Helper()
-	events, err := rig.Served.ReadEventRows(t.Context(), model.BrowserActor(apitest.BrokerTestPerson),
+	events, err := access.Of(rig.Served.Server).ReadEventRows(t.Context(), model.BrowserActor(apitest.BrokerTestPerson),
 		core.EventSelect+` where e.type = $1 and e.payload->>'id' = $2`, eventType, id)
 	if err != nil || len(events) != 1 {
 		t.Fatalf("the stored %s of %s = %+v, %v; want one event", eventType, id, events, err)
@@ -326,8 +327,7 @@ func TestAFrameHidesTheActAndOriginOfABrokerTokensWriter(t *testing.T) {
 		if act == nil || act.Session != apitest.BrokerTestSession || !act.SessionProven || stored.Payload.Answer == nil || !reflect.DeepEqual(stored.Payload.Answer.Act, act) {
 			t.Fatalf("UNKNOWN: the stored answer has the act %+v and the answer %+v; want the session that the broker proved in both", act, stored.Payload.Answer)
 		}
-		hidden, answer := *act, *stored.Payload.Answer
-		hidden.Session, hidden.SessionProven = contracts.DispatchHiddenWorkflowActorID, false
+		hidden, answer := model.ActorAct{Session: contracts.DispatchHiddenWorkflowActorID}, *stored.Payload.Answer
 		answer.Act = &hidden
 		want := stored
 		want.Actor.Act, want.Payload.Answer = &hidden, &answer

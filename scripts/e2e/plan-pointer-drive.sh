@@ -117,18 +117,10 @@ json_field() {
 
 compose_prompt() {
   local dir=$1 module=$2 issue=$3
-  local -a args
   mkdir -p "$dir"
   LEGION_GH_PATH=$gh_path PLAYWRIGHT_BASE_URL=http://127.0.0.1:1 E2E_AGENT_TOKEN=e2e-token \
     bun "$root/scripts/e2e/plan-pointer-drive.ts" compose "$dir" "$module" "$issue" ||
     fail "the implementer's pane did not compose from $module"
-  eval "args=( $(cat "$dir/arg.txt") )" ||
-    fail "the composed argument in $dir/arg.txt is no shell word list"
-  [ "${#args[@]}" -eq 2 ] ||
-    fail "the composed argument in $dir/arg.txt is ${#args[@]} shell word(s), not the two the composer answers with: --append-system-prompt and the prompt file"
-  [ "${args[0]}" = "--append-system-prompt" ] ||
-    fail "the composed argument starts with '${args[0]}', not --append-system-prompt"
-  cp -- "${args[1]}" "$dir/prompt.txt" || fail "the composed prompt file ${args[1]} could not be read"
   [ -s "$dir/prompt.txt" ] || fail "the prompt composed from $module is empty"
 }
 

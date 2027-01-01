@@ -12,6 +12,7 @@ all_files()
         "--in",
         "packages/envoy",
         "--",
+    ] + wrapper + [
         "env",
         "CGO_ENABLED=1",
         "GOCACHE=$${TEST_TMPDIR}/go-cache",
@@ -37,43 +38,72 @@ all_files()
         "golangci_lint",
         "source_tree",
     ],
-) for name, environment, arguments, data in [
+) for name, wrapper, environment, arguments, data in [
     (
-        "subject_order%s_test" % ("" if platform == "linux/amd64" else "_" + platform.replace("/", "_")),
+        "subject_order%s_test" % ("" if (goos, goarch) == ("linux", "amd64") else "_%s_%s" % (goos, goarch)),
+        [],
         [
-            "GOOS=%s" % platform.split("/")[0],
-            "GOARCH=%s" % platform.split("/")[1],
+            "GOOS=" + goos,
+            "GOARCH=" + goarch,
         ],
         ["./..."],
         [],
     )
-    for platform in PLATFORMS
+    for goos, goarch in [platform.split("/") for platform in PLATFORMS]
 ] + [
     (
         "subject_order_windows_test",
+        [],
         ["GOOS=windows"],
         ["./..."],
         [],
     ),
     (
-        "subject_order_testhooks_test",
+        "subject_order_test_files_test",
+        # golangci-lint passes over an entry of exclusions.rules that no import needs, and only its
+        # verbose log says so. The last condition fails when a new version words that log differently.
+        [
+            "bash",
+            "-c",
+            "'log=$$(\"$$@\" 2>&1); code=$$?; grep -v \"Skipped [1-9]\" <<<\"$$log\"; [[ $$code = 0 && $$log != *\"Skipped 0 issues\"* && $$log = *\" issues by rules\"* ]]'",
+            "lint",
+        ],
         [],
         [
-            "--build-tags=testhooks",
+            "--verbose",
+            "--tests",
             "--disable=revive",
+            "--build-tags=basebuild,e2e,failover,farm,memory,multiprocess,natslive,testhooks,twobuild",
+            "./...",
+        ],
+        # The whole tree, for the testdata that test files embed: where a go:embed pattern finds no
+        # file, golangci-lint reports that alone and no wrong import.
+        ["//packages/envoy:tree"],
+    ),
+    # Test support that ships in no build, in the variants that the runs above leave out.
+    (
+        "subject_order_race_test",
+        [],
+        [],
+        [
+            "--disable=revive",
+            "--build-tags=race,testhooks",
             "./...",
         ],
         [],
     ),
     (
-        "subject_order_test_files_test",
+        "subject_order_testhooks_darwin_test",
         [],
         [
-            "--tests",
-            "--disable=revive",
-            "--build-tags=basebuild,e2e,failover,farm,memory,multiprocess,natslive,testhooks,twobuild",
-            "./internal/dispatch/asks/...",
+            "GOOS=darwin",
+            "GOARCH=arm64",
         ],
-        ["//packages/envoy:go_import_tree"],
+        [
+            "--disable=revive",
+            "--build-tags=testhooks",
+            "./...",
+        ],
+        [],
     ),
 ]]

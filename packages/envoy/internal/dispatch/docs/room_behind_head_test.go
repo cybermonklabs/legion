@@ -16,11 +16,9 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -901,89 +899,6 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
 		if !strings.Contains(stored, want) {
 			t.Fatalf("the stored document = %q, want it to hold %q", stored, want)
 		}
-	}
-}
-
-// A room that fails under a repair of this process's is not evicted and reloaded while that
-// repair commits. A repair - the block-id backfill's stamp here, settlement's on the same
-// shape - is written into one room instance before it is appended (applySuppressed), and nothing
-// replays it into a room that loaded since but that room's own catch-up: such a room would hold
-// none of the repair, stand behind the head, and have to be refused its derived writes, since
-// crediting it with the version (tookResidentVersions, which a live write's commit does call
-// because its publish then applies the update to the room it reaches) would let its catch-up skip
-// the repair and this process version text it never saw.
-//
-// What keeps this process out of that case is the lock: the writer holds the document's advisory
-// lock from before it reads the room's queue until it commits (backfillBlockIDs, settleRoomWithin),
-// and a failed room's eviction compacts under that same lock (Compact), so the eviction stands
-// there until the repair has committed and allowInject holds every loader behind that eviction.
-// The room that loads next therefore reads the repair from the store and is born at the head.
-//
-// A room of the OTHER process does stand behind the head across such an append, and recovers
-// through its catch-up: TestARoomBehindTheHeadKeepsWritingAndCatchesUp pins that case.
-func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before")
-	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	appends := &failingBrowserAppendStore{VersionedStore: NewPgVersioned(database)}
-	service := New(Deps{Store: database, Persistence: appends, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
-	alignLatestVersionWithUpdates(t, service, artifactID)
-
-	var read int64
-	recovered := make(chan error, 1)
-	failUnderTheStamp := func() {
-		read = storedHead(t, service.store, artifactID)
-		service.failRoom(artifactID, errors.New("test: the stamped room failed under the backfill"))
-		go func() { recovered <- service.awaitRoomRecovery(context.Background(), artifactID) }()
-		if err := testwait.InHelper(t.Name(), "the failed room's eviction to queue on the document's advisory lock", func() bool {
-			waits, err := storetest.CountLockWaits(context.Background(), service.store, "%pg_advisory_xact_lock(hashtext%")
-			return err == nil && waits > 0
-		}); err != nil {
-			t.Error(err)
-			return
-		}
-		select {
-		case err := <-recovered:
-			t.Errorf("the failed room was evicted while the stamp's transaction held the document's lock: %v", err)
-		default:
-		}
-	}
-	appends.beforeTx.Store(&failUnderTheStamp)
-	reports, err := service.BackfillBlockIDs(context.Background())
-	if err != nil {
-		t.Fatalf("backfill the document's block ids: %v", err)
-	}
-	if len(reports) != 1 || reports[0].Err != nil || reports[0].Stamped != 1 {
-		t.Fatalf("backfill reports = %#v, want the one document, stamping one block", reports)
-	}
-
-	if err := testwait.Receive(t, "the failed room's eviction once the stamp had committed", recovered); err != nil {
-		t.Fatalf("evict the room the backfill stamped: %v", err)
-	}
-	head := storedHead(t, service.store, artifactID)
-	if head != read+1 {
-		t.Fatalf("the document's head is %d after the stamp, want %d: the stamped room read %d", head, read+1, read)
-	}
-
-	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
-		t.Fatalf("reload the room the stamp's commit released: %v", err)
-	}
-	if repairs := pmdoc.BlockIDRepairCount(liveTree(t, service, artifactID)); repairs != 0 {
-		t.Fatalf("the reloaded room holds %d unstamped block(s), want the stamp the backfill stored", repairs)
-	}
-	if roomBehind(t, service, artifactID) {
-		t.Fatal("the room that loaded once the stamp had committed stands behind the head")
-	}
-	requireRoomStillWrites(t, service, artifactID, 1)
-	if stored := storedMarkdown(t, service.store, artifactID); !strings.Contains(stored, "Writing again as peer 1.") {
-		t.Fatalf("the stored document = %q, want it to hold the reloaded room's edit", stored)
 	}
 }
 

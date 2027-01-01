@@ -18,14 +18,14 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -58,12 +58,12 @@ func newOwnerlessWalk(t *testing.T, thread ownerlessThread) *ownerlessWalk {
 	walk.asOf = testserver.DatabaseNow(t, tour.Database.Pool).UTC().Format(time.RFC3339Nano)
 
 	rooted := map[string]core.ApiRouteForTest{}
-	for _, route := range testserver.ServedRoutes(tour.Served) {
+	for _, route := range api.ServerRoutesForTest(tour.Served) {
 		name := route.Method + " " + route.Pattern
 		if route.IDs != nil && route.IDs.Kind == "comment" {
 			walk.kinded[name] = route
 		}
-		if rootedAtAComment(strings.TrimPrefix(route.Pattern, core.VersionPrefixForTest(route.Version))) {
+		if rootedAtAComment(route.RowAddress().Pattern) {
 			rooted[name] = route
 		}
 	}
@@ -98,7 +98,7 @@ func newOwnerlessWalk(t *testing.T, thread ownerlessThread) *ownerlessWalk {
 			walk.steps = append(walk.steps, ownerlessWalkStep{route: route, name: name, setup: setup})
 			continue
 		}
-		row := route.Method + " " + strings.TrimPrefix(route.Pattern, core.VersionPrefixForTest(route.Version))
+		row := route.RowAddress().Method + " " + route.RowAddress().Pattern
 		if len(steps[row]) == 0 {
 			t.Errorf("%s addresses a comment by its {id}, and the route tour has no step of it", name)
 			continue
@@ -202,6 +202,15 @@ func (walk *ownerlessWalk) readEach(t *testing.T) {
 	}
 }
 
+func (walk *ownerlessWalk) useBothTokens(t *testing.T) {
+	step, control := walk.steps[walk.indexOf(t, "GET /api/v1/comments/{id}")], walk.thread.controls[0]
+	request := step.request.WithID(control.id)
+	for _, token := range []testserver.TourCaller{walk.agent, walk.scoped} {
+		request.As = token
+		requireControlRead(t, "the mentioned session's read of "+control.name, walk.tour.Send(t, step.route, request, ""), control.marker)
+	}
+}
+
 func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 	tour, beside := walk.tour, besideOf(private)
 	type refusedSend struct {
@@ -212,6 +221,7 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 		code     string
 		asAbsent bool
 		keyless  bool
+		session  bool
 	}
 	testserver.AwaitBackgroundWrites(t, tour.Served)
 	before := apitest.DatabaseFingerprint(t, tour.Database)
@@ -220,7 +230,6 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 	for _, index := range []int{walk.indexOf(t, "GET /api/v1/comments/{id}"), walk.stateWrite} {
 		inactiveOn[walk.steps[index].route.Method+" "+walk.steps[index].route.Pattern] = true
 	}
-	visits := apptest.VisitsOf(t, api.ServerDepsForTest(tour.Served).TestHooks.Enabled, addressesAComment)
 	for _, step := range walk.steps {
 		read := step.route.Method == http.MethodGet
 		person := walk.person(step.route)
@@ -233,8 +242,8 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 		sends := []refusedSend{
 			{under: "its own credential", as: step.request.As, query: query, status: forbidden, code: "THREAD_FORBIDDEN"},
 			{under: "a person's credential", as: person, query: query, status: forbidden, code: "THREAD_FORBIDDEN"},
-			{under: "the mentioned session's token, which names no project", as: walk.agent, query: query, status: forbidden, code: "THREAD_FORBIDDEN"},
-			{under: "a session's token that names a project", as: walk.scoped, query: query, status: forbidden, code: scopedCode},
+			{under: "the mentioned session's token, which names no project", as: walk.agent, query: query, status: forbidden, code: "THREAD_FORBIDDEN", session: true},
+			{under: "a session's token that names a project", as: walk.scoped, query: query, status: forbidden, code: scopedCode, session: true},
 			{under: "no credential", as: testserver.TourCaller{}, query: query, status: http.StatusUnauthorized, asAbsent: true},
 			{under: "a bearer no credential matches", as: testserver.TourBearer("ownerless-guard-no-such-token"), query: query,
 				status: http.StatusUnauthorized, asAbsent: true},
@@ -243,6 +252,14 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 			inactiveOn[name] = false
 			sends = append(sends, refusedSend{under: "a broker-issued token the broker answers inactive", as: walk.inactive, query: query,
 				status: http.StatusUnauthorized, asAbsent: true})
+		}
+		if step.route.Caller.Kind == core.CallerPersonForTest {
+			status, code := answerOn(step.route, apicode.OAuthScopeRequired)
+			for index := range sends {
+				if sends[index].session {
+					sends[index].status, sends[index].code, sends[index].asAbsent = status, code, true
+				}
+			}
 		}
 		if step.route.Caller.Kind == core.CallerBearerForTest {
 			status, code := answerOn(step.route, apicode.ReplyForbidden)
@@ -300,7 +317,6 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 			requireOwnerlessRefused(t, step.name+" of "+id+" naming a run no one recorded"+beside, tour.Send(t, step.route, request, key),
 				http.StatusForbidden, "THREAD_FORBIDDEN")
 		}
-		visits.Add(step.route)
 	}
 	testserver.AwaitBackgroundWrites(t, tour.Served)
 	after := apitest.DatabaseFingerprint(t, tour.Database)
@@ -321,7 +337,6 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 
 func (walk *ownerlessWalk) answerShortIDs(t *testing.T) {
 	tour, missing := walk.tour, uuid.NewString()
-	visits := apptest.VisitsOf(t, api.ServerDepsForTest(tour.Served).TestHooks.Enabled, addressesAComment)
 	for _, step := range walk.steps {
 		status, code := notFoundOf(step.route)
 		for _, id := range []string{missing, walk.post[:8], walk.reply[:8]} {
@@ -343,7 +358,6 @@ func (walk *ownerlessWalk) answerShortIDs(t *testing.T) {
 			t.Errorf("%s: status=%d body=%s, want %d as its whole id answers another such comment: %s",
 				row, shortAnswer.Code, shortAnswer.Body.String(), wholeAnswer.Code, wholeAnswer.Body.String())
 		}
-		visits.Add(step.route)
 	}
 }
 
@@ -365,7 +379,6 @@ func (walk *ownerlessWalk) answerAsMissing(t *testing.T, private bool) {
 		as        testserver.TourCaller
 		malformed bool
 	}
-	visits := apptest.VisitsOf(t, api.ServerDepsForTest(tour.Served).TestHooks.Enabled, addressesAComment)
 	for _, step := range walk.steps {
 		person := walk.person(step.route)
 		write := step.route.Method != http.MethodGet
@@ -397,7 +410,7 @@ func (walk *ownerlessWalk) answerAsMissing(t *testing.T, private bool) {
 				wantStatus, wantCode = notFoundOf(step.route)
 			}
 			run, keyings := uuid.NewString(), []bool{false}
-			if core.KeyedMethodForTest(step.route) {
+			if usecases.KeyedMethodForTest(step.route) {
 				keyings = append(keyings, true)
 			}
 			for _, keyed := range keyings {
@@ -421,8 +434,7 @@ func (walk *ownerlessWalk) answerAsMissing(t *testing.T, private bool) {
 				})
 			}
 		}
-		visits.Add(step.route)
-		if !core.KeyedMethodForTest(step.route) {
+		if !usecases.KeyedMethodForTest(step.route) {
 			continue
 		}
 		row := step.name + " under a person's credential and a key" + beside
@@ -479,7 +491,7 @@ func (walk *ownerlessWalk) holdWrites(t *testing.T) {
 			callers["the followed session's own token and an empty object"] = walk.agent
 		}
 		keys := []string{""}
-		if core.KeyedMethodForTest(step.route) {
+		if usecases.KeyedMethodForTest(step.route) {
 			keys = append(keys, "ownerless-guard-held-"+uuid.NewString())
 		}
 		for under, as := range callers {
@@ -584,7 +596,7 @@ func (walk *ownerlessWalk) requireDocumented(t *testing.T) {
 
 func (walk *ownerlessWalk) markThreads(t *testing.T) {
 	tour, alice, control := walk.tour, testserver.TourPerson("alice"), walk.thread.controls[0]
-	mounted := testserver.ServedRoutes(tour.Served)
+	mounted := api.ServerRoutesForTest(tour.Served)
 	threadReadIndex := slices.IndexFunc(mounted, func(route core.ApiRouteForTest) bool {
 		return route.Method+" "+route.Pattern == "PUT /api/v1/me/threads/{id}/read"
 	})
@@ -658,10 +670,7 @@ func (walk *ownerlessWalk) listAnswers(t *testing.T) {
 
 func (walk *ownerlessWalk) sendOtherRoutes(t *testing.T) {
 	tour, other := walk.tour, walk.tour.Issue(t).Key
-	visits := apptest.VisitsOf(t, api.ServerDepsForTest(tour.Served).TestHooks.Enabled, func(route core.ApiRouteForTest) bool {
-		return strings.Contains(route.Pattern, "{id}") && (route.IDs == nil || route.IDs.Kind != "comment")
-	})
-	for _, route := range testserver.ServedRoutes(tour.Served) {
+	for _, route := range api.ServerRoutesForTest(tour.Served) {
 		if _, kinded := walk.kinded[route.Method+" "+route.Pattern]; kinded || !strings.Contains(route.Pattern, "{id}") {
 			continue
 		}
@@ -689,7 +698,6 @@ func (walk *ownerlessWalk) sendOtherRoutes(t *testing.T) {
 			}
 			requireNoOwnerlessText(t, route.Method+" "+route.Pattern+" of "+id, tour.Send(t, route, testserver.TourRequest{Path: path, Body: body, As: walk.person(route)}, ""))
 		}
-		visits.Add(route)
 	}
 }
 
@@ -756,8 +764,10 @@ func ownerlessV1Requests() map[string]func(*testing.T, *testserver.RouteTour) te
 			return testserver.TourRequest{Path: map[string]string{"id": object(t, tour), "session_id": apitest.TourRecipient}, Body: body, As: as}
 		}
 	}
-	comment := func(t *testing.T, tour *testserver.RouteTour) string { return tour.Comment(t, tour.Issue(t)) }
-	mentioned := func(t *testing.T, tour *testserver.RouteTour) string { return tour.MentionedComment(t, tour.Issue(t)) }
+	comment := func(t *testing.T, tour *testserver.RouteTour) string { return tour.Comment(t, tour.CommentIssue(t)) }
+	mentioned := func(t *testing.T, tour *testserver.RouteTour) string {
+		return tour.MentionedComment(t, tour.CommentIssue(t))
+	}
 	return map[string]func(*testing.T, *testserver.RouteTour) testserver.TourRequest{
 		"GET /api/v1/comments/{id}":    on(comment, nil, alice),
 		"PATCH /api/v1/comments/{id}":  on(comment, map[string]any{"body": "A toured comment, edited."}, alice),
@@ -769,12 +779,12 @@ func ownerlessV1Requests() map[string]func(*testing.T, *testserver.RouteTour) te
 			return tour.Suggestion(t, tour.Issue(t), false)
 		}, map[string]any{}, alice),
 		"POST /api/v1/comments/{id}/reopen": on(func(t *testing.T, tour *testserver.RouteTour) string {
-			return tour.ResolvedComment(t, tour.Issue(t))
+			return tour.ResolvedComment(t, tour.CommentIssue(t))
 		}, map[string]any{}, alice),
 		"POST /api/v1/comments/{id}/resolve": on(comment, map[string]any{}, alice),
 		"GET /api/v1/comments/{id}/blocks":   on(comment, nil, alice),
 		"GET /api/v1/comments/{id}/history": on(func(t *testing.T, tour *testserver.RouteTour) string {
-			return tour.EditedComment(t, tour.Issue(t))
+			return tour.EditedComment(t, tour.CommentIssue(t))
 		}, nil, alice),
 		"POST /api/v1/comments/{id}/deliveries":               on(mentioned, map[string]any{"delivery": "btw"}, alice),
 		"PUT /api/v1/comments/{id}/followers/{session_id}":    on(comment, nil, alice),
@@ -794,11 +804,6 @@ type ownerlessWalkStep struct {
 
 func rootedAtAComment(pattern string) bool {
 	return pattern == "/comments/{id}" || strings.HasPrefix(pattern, "/comments/{id}/")
-}
-
-func addressesAComment(route core.ApiRouteForTest) bool {
-	return route.IDs != nil && route.IDs.Kind == "comment" ||
-		rootedAtAComment(strings.TrimPrefix(route.Pattern, core.VersionPrefixForTest(route.Version)))
 }
 
 func notFoundOf(route core.ApiRouteForTest) (int, string) {

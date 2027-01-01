@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -421,4 +422,58 @@ func TestFailedTargetsReadsTheRecordedStagingDrill(t *testing.T) {
 		}
 	}
 	t.Fatalf("complete failed drill target not found: %+v", failures.Jobs)
+}
+
+// ChecksAt keeps, of every attempt GitHub lists at the commit, the newest run of each asked name
+// from each App, whatever order the listing gives them in, and the asked contexts' statuses. It
+// lists each asked name alone, so a name it did not ask is never read.
+func TestChecksAtReadsTheNewestRunOfEachNameFromEachApp(t *testing.T) {
+	listings := map[string]string{
+		"ci-ok": `{"total_count":3,"check_runs":[` +
+			`{"id":10,"name":"ci-ok","head_sha":"` + head + `","status":"completed","conclusion":"failure","app":{"id":15368}},` +
+			`{"id":12,"name":"ci-ok","head_sha":"` + head + `","status":"completed","conclusion":"success","app":{"id":15368}},` +
+			`{"id":11,"name":"ci-ok","head_sha":"` + head + `","status":"completed","conclusion":"success","app":{"id":99}}]}`,
+		"pr-title": `{"total_count":2,"check_runs":[` +
+			`{"id":13,"name":"pr-title","head_sha":"` + head + `","status":"in_progress","app":{"id":15368}},` +
+			`{"id":9,"name":"pr-title","head_sha":"` + head + `","status":"completed","conclusion":"success","app":{"id":15368}}]}`,
+		"legion-verdict": `{"total_count":0,"check_runs":[]}`,
+	}
+	var listed []string
+	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/widgets/commits/" + head + "/check-runs":
+			name := r.URL.Query().Get("check_name")
+			body, asked := listings[name]
+			if r.URL.Query().Get("filter") != "all" || !asked {
+				t.Errorf("check runs read without filter=all, or of a name not asked: %s", r.URL)
+			}
+			listed = append(listed, name)
+			_, _ = fmt.Fprint(w, body)
+		case "/repos/acme/widgets/commits/" + head + "/status":
+			_, _ = fmt.Fprint(w, `{"state":"failure","statuses":[`+
+				`{"id":21,"context":"legion-verdict","state":"success"},`+
+				`{"id":22,"context":"coverage","state":"failure"}]}`)
+		default:
+			t.Errorf("unexpected %s", r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	runs, statuses, err := mergebotgithub.New(client).ChecksAt(t.Context(), repo, head, []string{"ci-ok", "pr-title", "legion-verdict"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"ci-ok", "pr-title", "legion-verdict"}; !slices.Equal(listed, want) {
+		t.Fatalf("listed the check runs of %v, want one listing of each asked name %v", listed, want)
+	}
+	wantRuns := []mergewindow.CheckRun{
+		{Name: "ci-ok", Conclusion: "success", App: 99},
+		{Name: "ci-ok", Conclusion: "success", App: 15368},
+		{Name: "pr-title", App: 15368, Running: true},
+	}
+	if !slices.Equal(runs, wantRuns) {
+		t.Fatalf("runs = %+v, want %+v: the newest run of each asked name from each App", runs, wantRuns)
+	}
+	if want := []mergewindow.CommitStatus{{Context: "legion-verdict", State: "success"}}; !slices.Equal(statuses, want) {
+		t.Fatalf("statuses = %+v, want %+v", statuses, want)
+	}
 }

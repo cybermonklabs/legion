@@ -12,10 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -37,7 +40,7 @@ type nearCopyChecksV2Query struct {
 
 const (
 	nearCopyChecksV2PageQuery = `
-select ` + core.NearCopyCheckColumns + `, null::text
+select ` + graphkit.NearCopyCheckColumns + `, null::text
   from near_copy_checks
  where project_key = $1
    and ($2::timestamptz is null or created_at >= $2)
@@ -79,18 +82,18 @@ func (s *Server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	checks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.NearCopyCheck, error) {
 		var check model.NearCopyCheck
-		err := core.ScanNearCopyCheck(row, &check)
+		err := graphkit.ScanNearCopyCheck(row, &check)
 		return check, err
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := core.ProjectNearCopyParents(r.Context(), pool, checks); err != nil {
+	if err := graphkit.ProjectNearCopyParents(r.Context(), pool, checks); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(checks, total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(checks, total, query.PageQuery))
 }
 
 type prioritiesV2Query struct {
@@ -129,7 +132,10 @@ func (s *Server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 	withIssues := slices.Contains(query.Include, "fault_issues")
 	summary := query.Limit == 0 && !withIssues
 	accesslog.NotePrioritiesForm(r.Context(), accesslog.PrioritiesV2, accesslog.PrioritiesForm(summary))
-	body, live, err := s.ReadPriorities(r.Context(), projects, summary)
+	if !summary {
+		httpanswer.DeclareReadBound(w, priorityReadBound)
+	}
+	body, live, err := s.ReadPriorities(r.Context(), w, projects, summary)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -153,11 +159,7 @@ func (s *Server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 		answer.WorkUnderNoPriority.Issues = &body.WorkUnderNoPriority.Issues
 		answer.PriorityWorkParked.Issues = &body.PriorityWorkParked.Issues
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
-}
-
-func (s *Server) createPriorityV2(w http.ResponseWriter, r *http.Request) {
-	s.createPriorityFrom(w, r, core.V2Body[createPriorityInput](r))
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 // refused with the same code by the store itself (refusePriorityWrite).
@@ -174,14 +176,35 @@ func (s *Server) requirePriorityV2(w http.ResponseWriter, r *http.Request, id st
 }
 
 func (s *Server) deletePriorityV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requirePriorityV2(w, r, r.PathValue("id")) {
+	id := r.PathValue("id")
+	if !s.requirePriorityV2(w, r, id) {
 		return
 	}
 	actor, ok := s.RequireActor(w, r, core.V2Body[core.ActorInput](r).Actor)
 	if !ok {
 		return
 	}
-	s.deletePriorityAs(w, r, actor)
+	tx, err := s.Begin(r.Context())
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(r.Context())
+	if err := prioritystore.SetState(r.Context(), tx, id, prioritystore.StateGone, actor, s.Clock().Now().UTC()); err != nil {
+		s.RefusePriorityWrite(w, r, id, err)
+		return
+	}
+	event, err := s.AppendEvent(r.Context(), tx, priorityEvent(actor, id, model.PriorityDeleted))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.Publish(r.Context(), event)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) patchPriorityV2(w http.ResponseWriter, r *http.Request) {
@@ -193,7 +216,7 @@ func (s *Server) patchPriorityV2(w http.ResponseWriter, r *http.Request) {
 
 type priorityActsV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	Sort           core.QuerySort `query:"sort" enum:"at" default:"-at"`
+	Sort           routing.QuerySort `query:"sort" enum:"at" default:"-at"`
 }
 
 func (s *Server) listPriorityActsV2(w http.ResponseWriter, r *http.Request) {
@@ -214,5 +237,5 @@ func (s *Server) listPriorityActsV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	shapePriorityActs(reader, page.Items)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, page)
+	routing.WriteJSON(w, http.StatusOK, page)
 }

@@ -2,8 +2,7 @@
 name: thermonuclear-code-quality
 description: Use to review a diff for maintainability problems in structure, abstraction, file growth, branching complexity, and type boundaries.
 # @review is the deployment's `review` model role. The Go daemon refuses to start unless the operator
-# configures this agent's model through modelRoles.review or a task.agentModelOverrides entry for it
-# (docs/kubernetes/operator-configuration.md, Operator configuration).
+# configures this agent's model through modelRoles.review or a task.agentModelOverrides entry for it.
 model: ["@review"]
 autoloadSkills: [thermonuclear-code-quality]
 ---

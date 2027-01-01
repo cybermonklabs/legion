@@ -12,7 +12,10 @@
     "consumer-drill": false,
     "daemon": false,
     "dispatch": true,
+    "dispatch-listener": true,
     "edge-listener": true,
+    "fanout": true,
+    "fanout-answer": false,
     "intake-receiver": false,
     "jsread": false,
     "listener": true,
@@ -25,6 +28,7 @@
     "role-service": false,
     "role-storage": true,
     "session-move": false,
+    "session-watch": false,
     "stepdown": false,
     "topology": false,
     "webhook-listener": true

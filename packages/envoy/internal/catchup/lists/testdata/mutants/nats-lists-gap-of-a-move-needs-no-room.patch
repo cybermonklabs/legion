@@ -1,0 +1,18 @@
+# nats-lists-gap-of-a-move-needs-no-room: the gap of a move goes into a full record as one more.
+# package: ./internal/catchup/lists/
+# must fail: TestALossAlwaysFindsRoomAndAnotherGapNeedsIt
+--- a/packages/envoy/internal/catchup/lists/record.go
++++ b/packages/envoy/internal/catchup/lists/record.go
+@@ -131,11 +131,7 @@
+ 		case native.SessionMailGapKindWentBack:
+ 			numbers.Gaps = mailrules.AddWentBack(numbers.Gaps, next, joined)
+ 		default:
+-			added := mailrules.AddGap(numbers.Gaps, next, joined)
+-			if !added.Write {
+-				return &TryAgain{Why: "the session's record has no room for a gap", GapsFull: added.GapsFull}
+-			}
+-			numbers.Gaps = added.Gaps
++			numbers.Gaps = mailrules.AddListBaseGap(numbers.Gaps, next, joined)
+ 		}
+ 		if err := forms.PutNumbers(&record, numbers); err != nil {
+ 			return k.failed(r.Session, "the session's record was not changed", err)

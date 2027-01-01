@@ -21,10 +21,12 @@ export function keptWriteOf(key: string): Record<string, unknown> {
 }
 
 export async function keptBeforeReload({
+  about,
   label,
   request,
   subject,
 }: {
+  readonly about?: string;
   readonly label: string;
   readonly request: WriteRequest;
   readonly subject: string;
@@ -33,6 +35,7 @@ export async function keptBeforeReload({
   try {
     void writes
       .run({
+        about,
         detail: null,
         kind: plainWrite,
         label,

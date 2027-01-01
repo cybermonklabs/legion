@@ -1,7 +1,7 @@
 import { answerFacts } from "./answers";
-import type { Facts } from "./facts";
+import { type Facts, GIVEN_UP_MS } from "./facts";
 import type { Seen } from "./judge";
-import type { SessionAnswer } from "./types";
+import { callKey, type SessionAnswer } from "./types";
 
 /** @internal What a step of the judge makes of the facts, and what it finds wrong. */
 export interface Outcome {
@@ -12,16 +12,28 @@ export interface Outcome {
 /** @internal Where the rules leave the library two ways, both go on side by side, and the first is the plain one. */
 export type Ways = readonly [Facts, ...Facts[]];
 
-const MOST_WAYS = 8;
+const MOST_WAYS = 16;
 
-function mayBeLost({ movedAt, open }: Facts, call: number, answer: SessionAnswer): boolean {
-  const verb = open.get(call)?.request.verb;
+function mayBeLost(
+  { answeredCalls, movedAt, open, settled }: Facts,
+  call: number,
+  answer: SessionAnswer,
+  now: number
+): boolean {
+  const asked = open.get(call);
+  const isPast = asked !== undefined && (answeredCalls.get(callKey(asked.request)) ?? 0) > call;
+  const isElsewhere = "refusal" in answer && answer.refusal.code === "other_mailbox";
+  const isOld = asked !== undefined && now - asked.at >= GIVEN_UP_MS;
+  if (isElsewhere && isOld && (isPast || asked.request.verb === "receipt")) return true;
+  if (asked?.target !== undefined && settled.has(asked.target)) return false;
+  const verb = asked?.request.verb;
   const isNoList = "refusal" in answer && answer.refusal.code === "no_list";
   return call <= movedAt && (verb === "refuse" ? "result" in answer : verb === "mail" && isNoList);
 }
 
-/** @internal Four answers can count or not: `bad_request` to a receipt for a mailbox that was left, `no_list` to a read from before a sign-in that is out, since that sign-in serves for it, or
- * another one takes its place, the definite answer to an older try of a refusal, and one to a call from before the present mailbox. */
+/** @internal Five answers can count or not: `bad_request` to a receipt for a mailbox that was left, `no_list` to a read from before a sign-in that is out, since that sign-in serves for it, or
+ * another one takes its place, the definite answer to an older try of a refusal, one to a call from before the present mailbox, and
+ * `other_mailbox` after two minutes to a receipt, or to a try whose call has its answer. */
 export function heardIn(
   facts: Facts,
   call: number,
@@ -42,7 +54,7 @@ export function heardIn(
     open: new Map([...facts.open].filter(([other]) => other !== call)),
   };
   const isHeard = !plain.open.has(call);
-  const mayGetLost = isHeard && mayBeLost(facts, call, answer);
+  const mayGetLost = isHeard && mayBeLost(facts, call, answer, seen.now);
   return [plain, ...(isSame ? [] : [taken]), ...(mayGetLost ? [lost] : [])];
 }
 
