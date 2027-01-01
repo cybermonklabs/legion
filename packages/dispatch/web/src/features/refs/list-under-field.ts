@@ -1,6 +1,6 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
-import { caretLine } from "../conversation/textarea-edit";
+import { caretLine } from "../../lib/textarea-edit";
 import {
   moveTheScrollToShow,
   placeInView,
@@ -16,7 +16,7 @@ const LIMIT = "--picker-limit";
 const ROUNDING_PX = 1;
 
 const LEAST_PART = 1 / 4;
-const PART_UNDER_WHOLE_BOX = 1 / 2;
+const PART_UNDER_WHOLE_BOX = 2 / 5;
 
 export function showInList(option: HTMLElement): void {
   const list = option.closest<HTMLElement>('[role="listbox"]');

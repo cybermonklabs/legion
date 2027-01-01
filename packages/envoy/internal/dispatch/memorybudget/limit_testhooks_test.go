@@ -28,6 +28,7 @@ func TestATestLimitThatIsNoPositiveNumberStopsTheProcess(t *testing.T) {
 		{"not a number", "lots"},
 		{"zero", "0"},
 		{"negative", "-1"},
+		{"a leading plus", "+5"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(LimitEnv, tc.raw)

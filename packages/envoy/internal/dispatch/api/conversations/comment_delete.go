@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -120,7 +121,7 @@ func (s *Server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	comment.Body = ""
 	comment.Suggestion = nil
 	if quoteIsBody {
-		comment.Anchor.Quote = ""
+		comment.Anchor.Quote, comment.Anchor.TornParts = "", ""
 	}
 	comment.DeletedAt = &deletedAt
 	comment.DeletedBy = &actor
@@ -230,7 +231,7 @@ func (s *Server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func renameAcceptedVersion(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment model.Comment) (*model.RenamedVersion, error) {

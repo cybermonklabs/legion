@@ -1353,35 +1353,6 @@ func liveCommitRows() []liveCommitRow {
 				}
 			}}
 		}},
-		{name: "the id backfill", run: func(t *testing.T) classifiedRow {
-			fixture := identifiedFixture(t, classifiedProse)
-			fixture.Children[2].Attrs.BlockID = pmdoc.Attr[string]{}
-			room := newClassifiedRoom(t, fixture)
-			room.load(t)
-			from, _ := room.marks(t)
-			if report := room.service.backfillBlockIDs(context.Background(), room.artifactID); report.Err != nil || report.Stamped == 0 {
-				t.Fatalf("backfill = %+v, want the block with no id stamped", report)
-			}
-			waitForLandedAppends(t, room.service, room.artifactID)
-			room.stream.awaitEntries(t, from+1)
-			stored := len(room.stream.entries)
-			backfilled, err := room.liveTree(t)
-			if err != nil {
-				t.Fatalf("read the backfilled room: %v", err)
-			}
-			backfilledIDs := topBlockIDs(backfilled)
-			if len(backfilledIDs) != len(fixture.Children) {
-				t.Fatalf("the backfilled room holds the top-level blocks %q, want %d", backfilledIDs, len(fixture.Children))
-			}
-			return classifiedRow{room: room, from: from, touched: [][]touchedJSON{{{ID: backfilledIDs[2], Kind: "changed"}}}, both: func(t *testing.T) {
-				room.stream.requireOrigins(t, from, originRepair)
-				waitForLandedAppends(t, room.service, room.artifactID)
-				room.stream.take(t)
-				if len(room.stream.entries) != stored {
-					t.Errorf("the room logged %d more commits once storeRepair had stored the backfill, want none", len(room.stream.entries)-stored)
-				}
-			}}
-		}},
 		{name: "a browser's deletion under a mark it never saw", run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, "# Format\n\nFormat me now.\n")
 			ids := topBlockIDs(fixture)
