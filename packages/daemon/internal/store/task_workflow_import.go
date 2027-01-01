@@ -1653,6 +1653,9 @@ func ContinuationOwed(ctx context.Context, tx pgx.Tx, issue, run string) (bool, 
 }
 
 // CompleteTaskContinuation binds the existing process to the continued attempt and records its receipt atomically.
+// The boot can start the run's claim again at a later generation before the continuation completes: the
+// launch then takes no process, and the later process binds it (bindTaskProcess), as a launch the import
+// writes for a claim that holds no process of the launch's generation.
 func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, stage TaskWorkflowImportStage, p *ImportedTaskProcess, receipt json.RawMessage) error {
 	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		var same bool
@@ -1674,14 +1677,15 @@ func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, st
 		}
 		tag, err := tx.Exec(ctx, `insert into task_agent_launches as kept
 			(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, team_run, process_locator)
-			select $1, $2, $3::uuid, $4, $5::uuid, $6, $7, $4, $8::uuid, c.locator
+			select $1, $2, $3::uuid, $4, $5::uuid, $6, $7, case when c.generation = $4 then $4 else 0 end, $8::uuid,
+				case when c.generation = $4 then c.locator end
 			from claims c join task_issue_custody t on t.issue = c.issue and t.team_run = $8::uuid
-			where c.issue = $1 and c.token = $6 and c.session = $7 and c.generation = $4
+			where c.issue = $1 and c.token = $6 and c.session = $7 and c.generation >= $4
 			and not exists (select from task_agent_launches active where active.issue = $1 and active.attempt <> $3::uuid
-				and active.ended_at is null and (active.task_key = $2 or active.claim_token = $6 and active.process_generation = $4))
+				and active.ended_at is null and (active.task_key = $2 or active.claim_token = $6 and active.process_generation in ($4, c.generation)))
 			on conflict (issue, attempt, launch) do update set binding_id = kept.binding_id
 			where (kept.task_key, kept.binding_id, kept.claim_token, kept.session, kept.process_generation, kept.team_run)
-				= ($2, $5::uuid, $6, $7, $4, $8::uuid)`, issue, p.Task, p.Attempt, int64(p.Launch), p.BindingID, p.Claim, p.Session, p.TeamRun)
+				= ($2, $5::uuid, $6, $7, excluded.process_generation, $8::uuid)`, issue, p.Task, p.Attempt, int64(p.Launch), p.BindingID, p.Claim, p.Session, p.TeamRun)
 		if err != nil {
 			return err
 		}
