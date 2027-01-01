@@ -512,3 +512,34 @@ func TestADefinitePullTakesTheReplySubjectOfAFetch(t *testing.T) {
 		t.Fatalf("the definite pull of the user answered %v, %v, want the refusal of its reply subscription", got.reply, got.err)
 	}
 }
+
+// TestADefiniteAskThroughAPlainDialGetsTheRefusalOfItsReplySubscription dials with plain nats.Connect
+// and DefiniteOn's settings last, as a DefiniteDial may, and asks on a grant that admits the request's
+// publish and refuses its reply subscription. The ask ends with that refusal. It catches DefiniteOn
+// settings that leave nats.PermissionErrOnSubscribe to DialWith, so that the ask through another dial
+// waits out its whole budget and answers nothing.
+func TestADefiniteAskThroughAPlainDialGetsTheRefusalOfItsReplySubscription(t *testing.T) {
+	t.Parallel()
+	seed, user := testnats.User(t)
+	_, url := testnats.StartNkeyUsers(t, testnats.NkeyUser{Public: user, Permissions: `{ subscribe: { allow: ["definite.ask"] } }`})
+	responder, err := natsconn.Connect(url, testnats.SeedOption(t, seed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(responder.Close)
+	if _, err := responder.Subscribe("definite.ask", func(msg *nats.Msg) { _ = msg.Respond([]byte("answered")) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := responder.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	plain := func(ctx context.Context, settings nats.Option) (*nats.Conn, error) {
+		return nats.Connect(url, testnats.SeedOption(t, seed), settings)
+	}
+	got := definiteWithin(t, connectBudget, plain, func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
+		return AskDefinitely(ctx, nc, &nats.Msg{Subject: "definite.ask"})
+	})
+	if !errors.Is(got.err, nats.ErrPermissionViolation) || errors.Is(got.err, ErrNoDefiniteAnswer) || !strings.Contains(got.err.Error(), `Subscription to "_INBOX.`) {
+		t.Fatalf("the definite ask through a plain dial answered %v, %v, want the refusal of its reply subscription", got.reply, got.err)
+	}
+}

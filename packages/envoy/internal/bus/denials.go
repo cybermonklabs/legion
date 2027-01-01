@@ -701,6 +701,12 @@ func definiteOn[T any](ctx context.Context, dial DefiniteDial, call func(context
 		}
 		return got.value, got.err
 	case <-ctx.Done():
+		select {
+		case got := <-settled:
+			go nc.Close()
+			return got.value, got.err
+		default:
+		}
 		go nc.Close()
 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx))
 	}
@@ -742,7 +748,7 @@ func definiteVerdict[T any](ctx context.Context, nc *nats.Conn, refused <-chan e
 	}()
 	select {
 	case got := <-answered:
-		if answeredBeside(got.err) || errors.Is(got.err, ErrPublishDenied) || errors.Is(got.err, nats.ErrPermissionViolation) {
+		if givesVerdict(got.err) {
 			return got.value, got.err
 		}
 		if denial := refusalOn(ctx, nc); denial != nil {
@@ -753,6 +759,13 @@ func definiteVerdict[T any](ctx context.Context, nc *nats.Conn, refused <-chan e
 		}
 		return got.value, got.err
 	case <-ctx.Done():
+		select {
+		case got := <-answered:
+			if givesVerdict(got.err) {
+				return got.value, got.err
+			}
+		default:
+		}
 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx))
 	case <-refused:
 		// The call's own verdict, where it gives one (askDefinitely reads the refusal after its own
@@ -764,7 +777,7 @@ func definiteVerdict[T any](ctx context.Context, nc *nats.Conn, refused <-chan e
 			select {
 			case got := <-calls:
 				calls = nil
-				if answeredBeside(got.err) || errors.Is(got.err, ErrPublishDenied) || errors.Is(got.err, nats.ErrPermissionViolation) {
+				if givesVerdict(got.err) {
 					return got.value, got.err
 				}
 			case denial := <-flushed:
@@ -778,6 +791,10 @@ func definiteVerdict[T any](ctx context.Context, nc *nats.Conn, refused <-chan e
 		}
 		return none, fmt.Errorf("%w: the server refused the publish, and neither the call nor a flush after it gave a verdict within the caller's budget", errNoDefiniteAnswer)
 	}
+}
+
+func givesVerdict(err error) bool {
+	return answeredBeside(err) || errors.Is(err, ErrPublishDenied) || errors.Is(err, nats.ErrPermissionViolation)
 }
 
 // endedUnanswered reports whether err, the outcome of a definite call, says that the call's connection
@@ -818,6 +835,7 @@ func definiteSettings(refused chan<- error) nats.Option {
 				}
 			}
 		}
+		o.PermissionErrOnSubscribe = true
 		return nil
 	}
 }
