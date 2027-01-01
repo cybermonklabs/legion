@@ -35,12 +35,8 @@ import (
 // and a credential with a keeper, which only Dial takes.
 type ConnectOption interface{ apply(*connectOpts) }
 
-// DialOption is a ConnectOption that Dial honours: WithProcessCredential, WithCredential,
-// WithConnectInBackground, WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect,
-// WithWriteDeadline, WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock,
-// WithReconnectWait, WithRedialWait, WithRefusedSubscriptions, WithConnectionChanges, and First and
-// After of a StartTries. Dial's name and environment are its parameters, so WithName and
-// WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
+// DialOption is a ConnectOption that Dial honours too. Dial's name and environment are its parameters, so
+// WithName and WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
 // (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
