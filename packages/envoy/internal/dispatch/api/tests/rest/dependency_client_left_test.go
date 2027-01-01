@@ -61,7 +61,9 @@ func (p podsReadFrom) ask(ctx context.Context) error {
 
 // TestADependencyHeldAsItsClientLeavesIsNoFaultOfTheDependency holds the service that a request waits on. Where the
 // request's client leaves, its line says 499 with no warning. Where the client waits, the service's own failure is a 503
-// with the warnings that its site writes. Both answers are the site's 503.
+// with the warnings that its site writes. Both answers are the site's 503. Dispatch keeps the listener's last answer in
+// the database, so the claims that can be taken have a database of their own: on a shared one, another part's answer
+// serves them and they ask nobody.
 func TestADependencyHeldAsItsClientLeavesIsNoFaultOfTheDependency(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -80,6 +82,11 @@ func TestADependencyHeldAsItsClientLeavesIsNoFaultOfTheDependency(t *testing.T) 
 			deps.Envoy, deps.PodView = envoy.New(apitest.PodsListener(t)), podsReadFrom{held, bindings}
 			return route(http.MethodGet, "/api/v2/agents/pods?id=pod", nil)(t, deps, held)
 		}
+	}
+	takeable := func(t *testing.T, deps core.Deps, held string) (http.Handler, *http.Request) {
+		deps.Store = storetest.Open(t)
+		deps.Identity = apitest.HeaderIdentity(deps.Store)
+		return route(http.MethodGet, "/api/v2/issues?claim=takeable", nil)(t, deps, held)
 	}
 	move := func(t *testing.T, deps core.Deps, held string) (http.Handler, *http.Request) {
 		rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
@@ -139,7 +146,7 @@ func TestADependencyHeldAsItsClientLeavesIsNoFaultOfTheDependency(t *testing.T) 
 		})},
 		{"the sessions of a broadcast", "ENVOY_UNAVAILABLE", 1, route(http.MethodPost, "/api/v2/broadcasts",
 			map[string]any{"body": "Status?", "delivery": "steer", "session_ids": []string{"planner"}})},
-		{"the claims that can be taken", "ENVOY_UNAVAILABLE", 0, route(http.MethodGet, "/api/v2/issues?claim=takeable", nil)},
+		{"the claims that can be taken", "ENVOY_UNAVAILABLE", 0, takeable},
 		{"the bindings of an agent's pod", "POD_VIEW_UNAVAILABLE", 2, pods(nil)},
 		{"the series of an agent's pod", "POD_VIEW_UNAVAILABLE", 1, pods(map[string]podview.Binding{"pod": {Pod: "example-pod-a"}})},
 		{"the requests the broker holds for a person", "AGENT_SECRETS_UNAVAILABLE", 1, direct(func(s *api.ServerForTest, w http.ResponseWriter, r *http.Request) {
