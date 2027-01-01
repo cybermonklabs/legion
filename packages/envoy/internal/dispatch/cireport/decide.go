@@ -119,10 +119,10 @@ type reportAt struct {
 	compatible bool
 	repository string
 	files      declaringFiles
-	bound      map[string][]binding
+	bound      map[string][]boundTest
 }
 
-type binding struct {
+type boundTest struct {
 	testID, outcome, branch string
 	revision                int
 }
@@ -179,13 +179,13 @@ func readBindings(ctx context.Context, q Querier, issueKey string, reports []rep
 	for rows.Next() {
 		var id int64
 		var block string
-		var b binding
+		var b boundTest
 		if err := rows.Scan(&id, &block, &b.testID, &b.outcome, &b.revision, &b.branch); err != nil {
 			return err
 		}
 		r := &reports[index[id]]
 		if r.bound == nil {
-			r.bound = map[string][]binding{}
+			r.bound = map[string][]boundTest{}
 		}
 		r.bound[block] = append(r.bound[block], b)
 	}
@@ -298,7 +298,7 @@ func (e Evidence) listConflicts(checkID string) map[int64]bool {
 
 func (r reportAt) bindsUnshown(other reportAt, checkID string) bool {
 	for _, b := range r.bound[checkID] {
-		held := slices.ContainsFunc(other.bound[checkID], func(o binding) bool { return o.testID == b.testID && o.revision == b.revision })
+		held := slices.ContainsFunc(other.bound[checkID], func(o boundTest) bool { return o.testID == b.testID && o.revision == b.revision })
 		if !held && !fileChanged(r.files, other.files, b.testID) {
 			return true
 		}
