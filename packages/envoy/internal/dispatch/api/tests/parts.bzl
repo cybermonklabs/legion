@@ -158,6 +158,13 @@ _PARTS = {
                  ["close_matrix_%d" % part for part in range(1, 10)] +
                  ["close_%s_%d" % (subject, part) for subject in ["decisions", "evidence", "installs", "requests"] for part in range(1, 3)]
 } | {
+    "failed_discovery_%d_test" % part: _part(
+        ["failed_discovery_%d" % part],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:5000"],
+    )
+    for part in range(1, 6)
+} | {
     "access_cases_test": _part(
         ["access_cases"],
         limit = _limit("medium", "long", 900),
