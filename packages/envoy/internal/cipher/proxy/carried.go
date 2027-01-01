@@ -26,13 +26,18 @@ import (
 // The times of a carried call. No request is read on it again once it has started, so they are the
 // whole of what ends it with its grant. While the database answers, a call is over at most
 // watchInterval + watchReadBound + closeBound after the end of its grant has committed: eight
-// seconds, which leaves a loss of access two of its ten to reach the broker.
+// seconds, which leaves a loss of access two of its ten to reach the broker. The time a request took
+// between its own check and its leaving adds nothing to them (joinLocked, lastLookAfter).
 const (
 	// watchReadBound is how long a reading's connection read and its question on the hold may take,
-	// on the proxy's own clock as the hold's own times are. It is shorter than watchInterval, so a
-	// database that stalls holds no more than one reading of a grant at a time, and long enough for
-	// the hold to ask Dispatch and then read its kept answer.
+	// on the proxy's own clock as the hold's own times are. It is shorter than watchInterval, so the
+	// readings of a grant do not pile up on a database that stalls, and long enough for the hold to
+	// ask Dispatch and then read its kept answer.
 	watchReadBound = 3 * time.Second
+	// lastLookAfter is how long ago the newest check of a grant may have begun when a request leaves
+	// by it: an older one is made again first (lastLook). It is no longer than watchInterval, so
+	// that a request which leaves without a look has its grant's next reading in time (joinLocked).
+	lastLookAfter = watchInterval
 	// closeBound is how long a connection may take to close once its call has been cut. crypto/tls
 	// gives its closing message five seconds, which a command that reads nothing would use up.
 	closeBound = time.Second
@@ -42,8 +47,8 @@ const (
 	lostContact = 10*time.Minute - closeBound
 )
 
-// watchInterval is how long after one reading of a grant the next one starts, whatever became of
-// the first: an end that commits just after a reading has read the grant waits this long. Each
+// watchInterval is the longest time from the start of one reading of a grant to the next, whatever
+// became of it: an end that commits just after a reading has read the grant waits this long. Each
 // reading costs the database the reads of one request, so a shorter interval costs every pod
 // more of them for each grant it carries a call of. scripts/revocation-check.sh reads this line.
 const watchInterval = 4 * time.Second
@@ -109,8 +114,9 @@ type grantWatch struct {
 	members  map[*carriedCall]struct{}
 	carrying int
 
-	// timer is armed at due, a moment of the entry's grid: one watch interval after the entry was
-	// made, and each interval after it.
+	// timer is armed at due, a moment of the entry's grid: one watch interval after the last one, or
+	// earlier where a call joined whose own check began before the last reading did (joinLocked). The
+	// grid goes on from there.
 	timer clock.Timer
 	due   time.Time
 	// stop ends the context of the entry's reads, which a read in flight when the last call leaves
@@ -196,7 +202,7 @@ type carriedCall struct {
 // its context, or the cut of a joined connection.
 //
 // The call joins the entry of each grant it depends on, and the first call of a grant makes that
-// grant's entry, whose timer is armed one watch interval on. The call is ended
+// grant's entry. The call is ended
 //
 //   - at the first reading of either grant that began after it joined and no longer carries it
 //     (watchGrant), or as its request is about to leave (settleCarried); and
@@ -209,10 +215,10 @@ func (s *Server) watchCarried(presented requests.AirlockConnection, admitted adm
 	defer w.mu.Unlock()
 	w.seq++
 	call.joined = w.seq
-	call.presented = s.joinLocked(now, presented.GrantID, info.password, presented.Operator, call)
+	call.presented = s.joinLocked(now, admitted.presented, presented.GrantID, info.password, presented.Operator, call)
 	call.handled = call.presented
 	if info.handledBy != "" {
-		call.handled = s.joinLocked(now, info.grant.GrantID, info.handledBy, info.grant.Operator, call)
+		call.handled = s.joinLocked(now, admitted.handled, info.grant.GrantID, info.handledBy, info.grant.Operator, call)
 	}
 	if info.takesValue() {
 		call.handled.carrying++
@@ -224,8 +230,15 @@ func (s *Server) watchCarried(presented requests.AirlockConnection, admitted adm
 }
 
 // joinLocked makes call a member of grantID's entry, and makes the entry, its timer and the
-// goroutine of its readings when the grant has none.
-func (s *Server) joinLocked(now time.Time, grantID, placeholder, operator string, call *carriedCall) *grantWatch {
+// goroutine of its readings when the grant has none. checked is when the call's own check of the
+// grant began.
+//
+// An end of the grant that committed since then is found by no reading before the join, which judges
+// no call that joined after it (carriedCalls.seq). So the next reading starts one watch interval
+// after checked at the latest, and is brought forward where it is due later. A check older than that
+// moves nothing: the request does not leave by it (lastLook). One join brings one reading forward at
+// most: a new entry's first, or one that follows a reading which started between checked and the join.
+func (s *Server) joinLocked(now, checked time.Time, grantID, placeholder, operator string, call *carriedCall) *grantWatch {
 	w := s.carried
 	g, ok := w.watches[grantID]
 	if !ok {
@@ -241,6 +254,10 @@ func (s *Server) joinLocked(now time.Time, grantID, placeholder, operator string
 		}
 		w.watches[grantID] = g
 		go s.watchGrant(ctx, g)
+	}
+	if first := checked.Add(s.watch); first.Before(g.due) && !first.Before(now) {
+		g.due = first
+		g.timer.ResetAt(first)
 	}
 	g.members[call] = struct{}{}
 	return g
@@ -570,18 +587,18 @@ func (s *Server) loseContact(call *carriedCall) {
 }
 
 // lastLook checks the grants of call again directly before its request leaves for its service: each
-// connection read, and the question on the hold, whose newest answer began more than
-// requests.CheckLife ago, since the request has waited for its body, its secret's value or an answer
-// of its service until now. A connection read made here is a reading of its grant like one of the
-// watch's, and settleCarried then decides by it. For the hold only the request's own question counts,
-// since the watch goes by an answer that Dispatch may have given before a hold. The reads run under
-// a bound of their own from ctx (grantReads).
+// connection read whose newest answer began more than lastLookAfter ago, and the question on the
+// hold where that began more than requests.CheckLife ago, since the request has waited for its body,
+// its secret's value or an answer of its service until now. A connection read made here is a reading
+// of its grant like one of the watch's, and settleCarried then decides by it. For the hold only the
+// request's own question counts, since the watch goes by an answer that Dispatch may have given
+// before a hold. The reads run under a bound of their own from ctx (grantReads).
 //
 // It answers what the request is refused with, as a new request would be, and nil for one that may
 // go on.
 func (s *Server) lastLook(ctx context.Context, call *carriedCall) *readRefusal {
 	now := s.clock.Now()
-	stale, operator := s.carried.uncheckedSince(call, now.Add(-requests.CheckLife))
+	stale, operator := s.carried.uncheckedSince(call, now.Add(-lastLookAfter))
 	askHold := operator != "" && now.Sub(call.admitted.hold) > requests.CheckLife
 	if len(stale) == 0 && !askHold {
 		return nil

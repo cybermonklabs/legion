@@ -4506,9 +4506,7 @@ request the bound ended.
 On `POST /v1/grants/{id}/values` the reads of whether a session that does not hold the grant may
 see its projects end 3 seconds before the route's 25, so that session gets its refusal,
 `403 NOT_YOURS` where the kept answers show it the projects, rather than a failure at the bound.
-The airlock's read of the channels a private project's credential may post to ends 2 seconds
-before its grant read's 25, which leaves the release the time to record its use; a read cut short
-limits the Slack token to no channel, as during an outage of Dispatch.
+While Dispatch does not answer which channels a private project's credential may post to, the airlock's proxy answers a new request `503 GRANT_UNREADABLE`, and an open call goes on until its grant could not be read for ten minutes ([The watch of carried calls](#the-watch-of-carried-calls)).
 
 The airlock's proxy port has no request bound of its own, since a call it carries to a service, a
 streamed answer or a tunnel, runs for as long as the service answers. Its grant reads and its hold
