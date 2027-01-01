@@ -47,6 +47,7 @@ type issueSandboxAPI struct {
 	starting              map[string]startingPod
 	unread                map[string]bool
 	unreadPods            map[string]bool
+	keptOrphanPod         string
 }
 
 type kubeEvent struct {
@@ -234,7 +235,7 @@ func (a *issueSandboxAPI) reconcile() {
 		}
 	}
 	for name := range a.objects["pods"] {
-		if _, live := a.objects["sandboxes"][name]; !live {
+		if _, live := a.objects["sandboxes"][name]; !live && name != a.keptOrphanPod {
 			a.deleteLocked("pods", name)
 			todo = append(todo, work{pod: name, gone: true})
 		}

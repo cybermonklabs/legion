@@ -2265,14 +2265,23 @@ func (w *workflowRuntime) nativeTaskScopeWait(ctx context.Context, issue string,
 	if w.outbox == nil || w.outbox.supervisor == nil {
 		return "", nil
 	}
-	reader, ok := w.outbox.supervisor.deps.Runtime.(runtime.NativeTaskScopeEndReader)
-	if !ok {
-		return "", nil
-	}
+	reader, inPods := w.outbox.supervisor.deps.Runtime.(runtime.NativeTaskScopeEndReader)
 	var native []store.SavedTaskLaunch
 	for _, launch := range local {
+		if isOutsideTaskLaunch(launch) {
+			continue
+		}
 		loc := launch.ProcessLocator
-		if !isOutsideTaskLaunch(launch) && launch.ProcessGeneration != 0 && loc != nil && loc.Sandbox != nil &&
+		if loc == nil && launch.PreparedPod != nil {
+			err := w.taskLaunchPodScopeEnded(ctx, launch)
+			if errors.Is(err, wait.ErrWaiting) {
+				return err.Error(), nil
+			}
+			if err != nil {
+				return "", err
+			}
+		}
+		if inPods && launch.ProcessGeneration != 0 && loc != nil && loc.Sandbox != nil &&
 			loc.Sandbox.Container == runtime.IssuePodContainer {
 			native = append(native, launch)
 		}
@@ -2584,7 +2593,6 @@ func (w *workflowRuntime) endFormerTaskAgents(ctx context.Context, snapshot disp
 			return false, w.formerAgentStays(ctx, former, former.TaskLaunch, err)
 		}
 	}
-	reader, inPods := w.outbox.supervisor.deps.Runtime.(runtime.NativeTaskScopeEndReader)
 	// Read again: an end can have found the process of a launch that named none.
 	if launches, err = w.bootStore.TaskLaunches(ctx, snapshot.Issue, task); err != nil {
 		return false, err
@@ -2593,10 +2601,8 @@ func (w *workflowRuntime) endFormerTaskAgents(ctx context.Context, snapshot disp
 		if former.Claim == worker || isOutsideTaskLaunch(former) || former.EndedAt == nil {
 			continue
 		}
-		if loc := former.ProcessLocator; inPods && loc != nil && loc.Sandbox != nil {
-			if err := w.formerPodScopeEnded(ctx, reader, *loc); err != nil {
-				return false, w.formerAgentStays(ctx, former, former.TaskLaunch, err)
-			}
+		if err := w.taskLaunchPodScopeEnded(ctx, former); err != nil {
+			return false, w.formerAgentStays(ctx, former, former.TaskLaunch, err)
 		}
 	}
 	// The wait of worker's own start has a key of its own, which only the check before that start clears.
@@ -2604,6 +2610,18 @@ func (w *workflowRuntime) endFormerTaskAgents(ctx context.Context, snapshot disp
 		w.formerWaits.Delete(former.TaskLaunch)
 	}
 	return true, nil
+}
+
+func (w *workflowRuntime) taskLaunchPodScopeEnded(ctx context.Context, launch store.SavedTaskLaunch) error {
+	loc := cmp.Or(launch.ProcessLocator, launch.PreparedPod)
+	reader, inPods := w.outbox.supervisor.deps.Runtime.(runtime.NativeTaskScopeEndReader)
+	if inPods && loc != nil && loc.Sandbox != nil {
+		return w.formerPodScopeEnded(ctx, reader, *loc)
+	}
+	if launch.ProcessLocator == nil && launch.PreparedPod != nil {
+		return wait.Errorf("the runtime cannot prove that the prepared pod scope of %s has ended", launch.Claim)
+	}
+	return nil
 }
 
 // errOwnProcessStays holds the start of a claim's process while what its last process left still runs.
@@ -2663,9 +2681,15 @@ func (w *workflowRuntime) ownProcessScopeEnded(ctx context.Context, c supervise.
 func (w *workflowRuntime) formerPodScopeEnded(ctx context.Context, reader runtime.NativeTaskScopeEndReader, loc runtime.Locator) error {
 	// The launch itself keeps no generation when its checkout failed.
 	generation := loc.Sandbox.Generation
-	recorded, err := w.bootStore.LaunchRecordedAt(ctx, loc.Claim, generation)
-	if err != nil {
-		return err
+	var recorded *time.Time
+	if p := loc.PreparedOn; p != nil && !p.PreparedAt.IsZero() {
+		recorded = &p.PreparedAt
+	} else {
+		at, err := w.bootStore.LaunchRecordedAt(ctx, loc.Claim, generation)
+		if err != nil {
+			return err
+		}
+		recorded = at
 	}
 	ended, err := reader.NativeTaskScopeEnd(ctx, loc, generation, recorded)
 	switch {
@@ -2768,6 +2792,12 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
 		return w.bootStore.EndUnstartedTaskLaunch(ctx, launch)
 	}
 	sup := w.outbox.supervisor
+	if !outside && launch.ProcessLocator == nil && launch.PreparedPod != nil &&
+		(launch.EndedAt != nil || launch.ProcessGeneration == 0) {
+		if err := w.taskLaunchPodScopeEnded(ctx, launch); err != nil {
+			return err
+		}
+	}
 	m, unpin, exists, err := sup.MachineOf(ctx, launch.Claim)
 	if err != nil {
 		return err

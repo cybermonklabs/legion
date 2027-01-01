@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -679,6 +680,172 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 						shimwire.EnvValue(start.Env, workspace.TaskWorktreeHeadVariable), assignedWorktree, pacedLaunchHead)
 				}
 			}
+			cluster.requireServed(t)
+		})
+	}
+}
+
+func TestAReassignedTaskWaitsForThePodOfARollbackClearedLaunch(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"open launch", "previously marked ended"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			const task, oldPodName = "build", "legion-warm-former"
+			st := taskCustodyTestStore(t)
+			rig := newIssueRig(t)
+			if _, err := st.OpenTreeLifecycle(ctx, rig.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
+				t.Fatal(err)
+			}
+			take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+				t.Fatal(err)
+			}
+			former := mustClaimToken(t, custodyTestIssue, claim.RoleTester)
+			next := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
+			key := claim.TaskLaunch{Issue: custodyTestIssue, Task: task, Attempt: custodyTestAttempt, Launch: 1}
+			row, err := st.ReserveTaskLaunch(ctx, key, take.TeamRun, former)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := supervise.Claim{Token: former, Project: rig.project, Tree: custodyTestIssue, Issue: custodyTestIssue,
+				Role: claim.RoleTester, State: supervise.StateLaunching, Generation: 1, NativeTaskStartBinding: row.BindingID}
+			if _, err := st.PutClaim(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			podName := sandbox.SandboxName(next)
+			cluster := newIssueSandboxAPI(suspendedTaskSandbox(podName, "next-sandbox", c.Issue))
+			cluster.keptOrphanPod = oldPodName
+			oldSandbox := issueSandbox(oldPodName, "removed-sandbox", c.Tree, c.Issue)
+			oldSandbox["spec"].(map[string]any)["podTemplate"] = map[string]any{"spec": map[string]any{
+				"containers": []any{map[string]any{"name": runtime.IssuePodContainer, "image": "worker"}},
+			}}
+			uid := cluster.createPodLocked(oldPodName, oldSandbox)
+			preparedAt := time.Now().UTC()
+			loc := runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: former,
+				Incarnation: runtime.SandboxIncarnation(uid, c.Generation),
+				Sandbox: &runtime.SandboxLocator{Namespace: sandboxNamespace, Name: oldPodName, PodUID: uid,
+					Container: runtime.IssuePodContainer, Generation: c.Generation},
+				PreparedOn: &runtime.LauncherConnection{LauncherID: "former-launcher", ConnectionID: "old-connection", PreparedAt: preparedAt}}
+			if err := st.BindPreparedTaskPod(ctx, row, loc); err != nil {
+				t.Fatal(err)
+			}
+			row, err = st.ReadTaskLaunch(ctx, key, take.TeamRun)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pid, err := startSandboxFixtureProcess(t, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			releaseTaskBindingAsV51(t, st, c, row)
+			row, err = st.ReadTaskLaunch(ctx, key, take.TeamRun)
+			if err != nil || row.ProcessGeneration != 0 || row.ProcessLocator != nil || row.PreparedPod == nil ||
+				row.PreparedPod.Incarnation != loc.Incarnation {
+				t.Fatalf("rollback left launch %+v, error %v", row, err)
+			}
+			if name == "previously marked ended" {
+				if err := st.EndUnstartedTaskLaunch(ctx, row); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cluster.reportSuspensions()
+			url := cluster.serve(t)
+			opts := issueSandboxOptions(t, st, quietLogger())
+			opts.BootTimeout = 5 * time.Second
+			pods, err := sandbox.New(ctx, sandboxRESTConfig(url), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			starts := make(chan shimwire.LauncherStart, 3)
+			var processes atomic.Int32
+			cluster.onPodReady = func(name, uid string, roles map[string]string) {
+				if token := roles[string(claim.RoleImplementer)]; token != "" {
+					go func() {
+						_ = serveImplementerOrders(ctx, pods, name, uid, token, starts, implementerOrderPeer{
+							onStart: func() error {
+								if _, err := startSandboxFixtureProcess(t, false); err != nil {
+									return err
+								}
+								processes.Add(1)
+								return nil
+							},
+						})
+					}()
+				}
+			}
+			cluster.run(t)
+			repo := ghrepo.MustParse("acme/widgets")
+			rig.sup.store, rig.sup.deps.Store = st, st
+			rig.sup.deps.Runtime, rig.sup.deps.Specs = pods, recoveredTaskSpecs(t, rig.project, repo)
+			slot := dispatch.WorkflowTaskSlot{Key: task, Role: "implementer", TeamRun: take.TeamRun,
+				Attempt: formerAgentNextAttempt, LaunchReady: true, ReadinessRevision: 1}
+			attempt := dispatch.WorkflowAttempt{ID: slot.Attempt, TeamRun: take.TeamRun, TaskKey: task, Current: true,
+				Previous: custodyTestAttempt, Definition: dispatch.WorkflowTask{ID: task,
+					Agent: "implementer", Role: "implementer", Type: "production", Repository: repo.String()}}
+			snapshot := dispatch.WorkflowSnapshot{Issue: c.Issue, Project: "LEGION", Open: true, Labeled: true,
+				Status: "in_progress", Revision: 1, Tasks: []dispatch.WorkflowTaskSlot{slot}, Attempts: []dispatch.WorkflowAttempt{attempt}}
+			board := &pacedLaunchDispatch{snapshot: &snapshot, refuse: func(report.Binding) error { return nil }}
+			w := &workflowRuntime{pool: st.Pool(), bootStore: st, outbox: &outbox{supervisor: rig.sup},
+				dispatch: board, dispatchProject: "LEGION", projectID: rig.project, log: quietLogger()}
+			for range 2 {
+				err := w.launchSelectedTask(ctx, snapshot, slot)
+				if !errors.Is(err, wait.ErrWaiting) || len(starts) != 0 || processes.Load() != 0 || cluster.podUIDOf(oldPodName) != uid {
+					t.Fatalf("live former Pod %s: reassignment returned %v, sent %d Start frames, started %d replacements",
+						cluster.podUIDOf(oldPodName), err, len(starts), processes.Load())
+				}
+			}
+			held, err := st.ReadTaskLaunch(ctx, key, take.TeamRun)
+			if err != nil || (held.EndedAt != nil) != (name == "previously marked ended") {
+				t.Fatalf("waiting on the former Pod changed its launch %+v, error %v", held, err)
+			}
+			if held.EndedAt != nil {
+				if waiting, err := w.closedTaskGrantWait(ctx, snapshot, slot); err != nil || waiting == "" {
+					t.Fatalf("closed task with a live former Pod: wait %q, error %v", waiting, err)
+				}
+			}
+			if _, err := w.endTaskGrant(ctx, c.Issue, task, take.TeamRun); err == nil {
+				t.Fatal("releasing the task accepted the still-live former Pod")
+			}
+			process, err := os.FindProcess(pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+			cluster.mu.Lock()
+			old := kubeClone(cluster.objects["pods"][oldPodName])
+			old["status"].(map[string]any)["containerStatuses"] = []any{map[string]any{
+				"name": runtime.IssuePodContainer, "state": map[string]any{"terminated": map[string]any{
+					"exitCode": 137, "finishedAt": time.Now().UTC().Format(time.RFC3339Nano),
+				}},
+			}}
+			cluster.putLocked("pods", oldPodName, old)
+			cluster.mu.Unlock()
+			if held.EndedAt != nil {
+				if waiting, err := w.closedTaskGrantWait(ctx, snapshot, slot); err != nil || waiting != "" {
+					t.Fatalf("closed task after the former container ended: wait %q, error %v", waiting, err)
+				}
+			}
+			for range 2 {
+				if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+					t.Fatalf("reassign after the former container ended: %v", err)
+				}
+			}
+			successor, found, err := st.LatestTaskLaunch(ctx, c.Issue, task, slot.Attempt)
+			if err != nil || !found || successor.Claim != next || successor.ProcessLocator == nil ||
+				len(starts) != 1 || processes.Load() != 1 {
+				t.Fatalf("reassignment left launch %+v, found %t, error %v, Start frames %d, processes %d",
+					successor, found, err, len(starts), processes.Load())
+			}
+			if frame := <-starts; frame.Generation != successor.ProcessGeneration {
+				t.Fatalf("the only replacement Start had generation %d, want %d", frame.Generation, successor.ProcessGeneration)
+			}
+			t.Logf("two reads sent no replacement Start while the former Pod lived; its container end allowed one Start and one process")
 			cluster.requireServed(t)
 		})
 	}
