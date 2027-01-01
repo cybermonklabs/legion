@@ -74,6 +74,7 @@ var retiredUpkeepSteps = [][]retiredUpkeepObject{
 	retiredUpkeepObjects(retiredUpkeepTrigger, "server_processes", "server_processes_search_upkeep_off"),
 	retiredUpkeepObjects(retiredUpkeepTable, "", "search_coverage_counts"),
 	retiredUpkeepObjects(retiredUpkeepTable, "", "search_coverage_deltas"),
+	retiredUpkeepObjects(retiredUpkeepTable, "", "embedding_window_membership_owed"),
 	slices.Concat(
 		retiredUpkeepObjects(retiredUpkeepTrigger, "search_coverage_issues", "search_coverage_issue_classes"),
 		retiredUpkeepObjects(retiredUpkeepTable, "", "search_coverage_issues"),
