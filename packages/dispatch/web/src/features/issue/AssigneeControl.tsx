@@ -56,6 +56,9 @@ export function AssigneeControl({
         className={`${variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled ? "opacity-50" : ""}`}
         {...badgeReachHandlers(() => setWanted(true))}
       >
+        {variant === "header" && assignee !== null ? (
+          <PersonAvatar solid value={{ kind: "person", name: assignee }} />
+        ) : null}
         <PeoplePicker
           chevron={false}
           disabled={disabled}
@@ -83,9 +86,6 @@ export function AssigneeControl({
               }`}
               {...mark}
             >
-              {assignee === null ? null : (
-                <PersonAvatar solid value={{ kind: "person", name: assignee }} />
-              )}
               <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
             </span>
           ) : (
