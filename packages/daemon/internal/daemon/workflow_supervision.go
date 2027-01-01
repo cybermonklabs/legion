@@ -69,12 +69,8 @@ func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.C
 	}
 }
 
-// architectStopped is the word under which the stop of a child's architect is keyed and logged beside the terminal
-// states. No claim is stored in it: the stop leaves the claim queued with its stop mark.
 const architectStopped supervise.ClaimState = "stopped"
 
-// stopsChildArchitect reports whether a person or the controller stopped c, a child's own architect, and the stop still
-// holds. An end that the daemon makes itself is followed by a start.
 func stopsChildArchitect(c supervise.Claim) bool {
 	return c.Role == claim.RoleArchitect && c.State == supervise.StateQueued && c.StopHolds() && !claim.IsTreeRoot(c.Issue, c.Tree)
 }

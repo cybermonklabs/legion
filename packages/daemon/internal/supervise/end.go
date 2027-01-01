@@ -249,7 +249,6 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 	if kind == releaseEnd && m.claim.UpdateRound != "" {
 		write = m.leaveRoundForRelease
 	}
-	// Workers ask a child's own architect, so the daemon is told of an asked stop of one.
 	if kind == askedStopEnd && m.claim.Role == claim.RoleArchitect && !m.claim.treeRoot() {
 		stored := write
 		write = func(ctx context.Context) error { return m.durableWrite(ctx, StateQueued, stored) }
