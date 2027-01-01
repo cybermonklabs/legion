@@ -225,6 +225,10 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
     After a registration's answer that told a gap, `consumer-delivery.ts` shows no gap without a key on the next frame, however late that frame comes (`gapTold`).
     The first frame after a relay restart can also carry a key that the client has shown and not confirmed yet, and a client shows nothing for such a key.
     The client answers `received` both times, and that settles the gap of the lost topic, also on a frame with a key, so nothing tells it later.
+    The client can pass over the gap in a registration's answer in the same way (`answered`).
+    It shows nothing for a key that it has shown and not confirmed yet.
+    It shows nothing for a gap without a key where it resumes from the position at which its last gap left it, or where it has just told the session that the stream was made again.
+    The listener takes the gap in that answer for told all the same.
 
   - A wildcard that is left on the consumer covers a topic as the session's row spells it, and not the other form of its subject.
     `notifications.dispatch.*.INFRA-1.*.>` covers `notifications.dispatch.issue.INFRA-1.issue.updated`, and not `notifications.dispatch.issue.INFRA.INFRA-1.issue.updated`.
@@ -2386,7 +2390,8 @@ A registration plans from its listener's copy of the row, which can be behind, s
 Where that read fails, the topic counts as one that the row held.
 A consumer that its server shows past its start can have passed one.
 On a stream with one copy the server shows a consumer that has delivered nothing at its start, however far it has looked, so the listener then asks the stream (`sessionDelivery.mayHavePassed`).
-A message can have gone by where the stream holds one on the topic from the consumer's start on, where it has removed messages from there, and where it gives no answer.
+A message can have gone by where the stream holds one on the topic from the consumer's start on, where its first message is after that start, and where it gives no answer.
+The listener does not see that a message was removed from the middle of the stream, so it does not tell that loss.
 A relay that finds the topic off while the session's path is not known puts nothing back and waits, and its listener owes the gap all the same: another listener can put the topic back before that relay goes on.
 The listener logs a WARN line that names the topics, keeps the owed gap in its memory, and sends the session's next heartbeat to the full path.
 The next answer that tells a gap settles it, whether or not it arrives.

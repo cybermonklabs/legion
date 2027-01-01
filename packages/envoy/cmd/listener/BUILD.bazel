@@ -3061,7 +3061,7 @@ _FANOUT_CONTROLS = [
         name = "control_" + fault,
         size = "small",
         timeout = "short",
-        deadline = 60,
+        deadline = 30 if fault == "late_refusal_untold" else 60,
         filter = case,
         library = ":listener_lib",
         message = message,

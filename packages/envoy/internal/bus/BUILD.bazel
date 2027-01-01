@@ -709,7 +709,7 @@ _CONTROLS = [(
     name = name,
     size = "small",
     timeout = "short",
-    deadline = 60,
+    deadline = 30 if filter == "TestADiscardedConnectionIsForgottenOnceItIsClosed" else 60,
     filter = filter,
     library = ":bus",
     message = message,

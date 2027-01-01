@@ -211,9 +211,6 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 					priorSent, priorDelivered uint64
 					gap                       bool
 				}
-				of := func(start bus.SessionConsumerStart) facts {
-					return facts{priorCreated: start.PriorCreated.UTC().String(), priorSent: start.PriorSent, priorDelivered: start.PriorDelivered, gap: start.Gap}
-				}
 				want := facts{priorCreated: replaced.Created.UTC().String(), priorSent: replaced.Delivered.Consumer, priorDelivered: created.Delivered.Stream}
 				switch row {
 				case nameless:
@@ -223,7 +220,8 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 				case belowFirst:
 					want.gap = true
 				}
-				if got := of(next.start); got != want {
+				judged := r.moveOf(landedCreateSession)
+				if got := (facts{priorCreated: judged.consumerCreated.UTC().String(), priorSent: judged.consumerDelivered, priorDelivered: next.start.PriorDelivered, gap: next.start.Gap}); got != want {
 					t.Errorf("the next start says %+v, want %+v", got, want)
 				}
 				if view, _ := r.relayOf(landedCreateSession); row != nameless && view.priorDelivered < replaced.Delivered.Stream {
@@ -688,6 +686,66 @@ func TestAStartsGapIsHeldUntilAFrameCarriesIt(t *testing.T) {
 			if again := linesIn(r.harness.logs.String(), volumeRestartsAgain, nil); row.late && len(again) == 0 {
 				t.Error("the plant did not take: no start of the relay missed the message that the server put back late")
 			}
+		})
+	}
+}
+
+// The next start keeps a consumer that a create made late, and the session has messages of it by then. What the
+// server has not put back in time is counted by what this consumer has sent, and not by what the one before
+// had. So the relay restarts for a missing message, and the session gets it before a newer one.
+func TestAStartOnALandedCreatesConsumerCountsItsOwnMissingMessages(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		t.Run("names "+string(mode), func(t *testing.T) {
+			t.Parallel()
+			r, replaced := newLandedCreateRig(t, mode)
+			if failed := r.restartMisread(t); failed.pull != nil || r.info(t).Created.Equal(replaced.Created) {
+				t.Fatalf("the plant did not take: the restart whose create landed = %+v, want another consumer and no pull", failed)
+			}
+			storeAs(t, r.relayRig, landedCreateSession, "confirmed-")
+			returned, _ := storeAs(t, r.relayRig, landedCreateSession, "returned-")
+			missing, _ := storeAs(t, r.relayRig, landedCreateSession, "missing-")
+			pull, held := r.pullNow(t), []bus.SessionMessage(nil)
+			for range replaced.NumAckPending + 3 {
+				msg, err := pull.Next(testwait.Context(t))
+				if err != nil {
+					t.Fatalf("take a message of the landed create's consumer: %v", err)
+				}
+				held = append(held, msg)
+			}
+			pull.Stop()
+			confirmed, unconfirmed := held[:len(held)-2], held[len(held)-2:]
+			for _, msg := range confirmed {
+				if err := msg.Ack(); err != nil {
+					t.Fatalf("confirm the message at %d: %v", msg.StreamSeq, err)
+				}
+			}
+			now := testwait.Until(t, "the landed create's consumer to hold two messages and no pull request", func() (*jetstream.ConsumerInfo, bool) {
+				info := r.info(t)
+				return info, info.NumAckPending == len(unconfirmed) && info.NumWaiting == 0
+			})
+			if now.Delivered.Consumer <= replaced.Delivered.Consumer {
+				t.Fatalf("the plant did not take: the landed create's consumer has sent %d messages and the one before %d, want more", now.Delivered.Consumer, replaced.Delivered.Consumer)
+			}
+			if err := unconfirmed[0].NakWithDelay(0); err != nil {
+				t.Fatalf("give back the message at %d: %v", unconfirmed[0].StreamSeq, err)
+			}
+			consumers := r.deps.consumers.consumers
+			consumers.SetRequeueFault(func() bool { consumers.SetRequeueFault(nil); return true })
+
+			r.relays.owned.Store(true)
+			standIn := startSessionStandIn(t, r.url, landedCreateSession, answerDone)
+			ctx, end := context.WithCancel(testwait.Context(t))
+			ended := make(chan relayCancelReason, 1)
+			go func() { ended <- r.relays.relay(ctx, r.run) }()
+			frames := []relayedFrame{testwait.Receive(t, "the first frame after the restart", standIn.frames)}
+			newer, _ := storeAs(t, r.relayRig, landedCreateSession, "newer-")
+			for _, want := range [][]contracts.Envelope{{returned, missing}, {returned, missing, newer}} {
+				frames = append(frames, testwait.Receive(t, "the next frame after the restart", standIn.frames))
+				requireFrames(t, frames, want...)
+			}
+			end()
+			testwait.Receive(t, "the relay to end", ended)
 		})
 	}
 }

@@ -253,6 +253,17 @@ func (r *outcomeRig) relayOf(sessionID string) (relayView, bool) {
 	return relayView{}, false
 }
 
+func (r *outcomeRig) moveOf(sessionID string) relayMoveJudgment {
+	r.relays.framesMu.Lock()
+	defer r.relays.framesMu.Unlock()
+	for record := range r.relays.records {
+		if record.sessionID == sessionID && !record.ending {
+			return record.move
+		}
+	}
+	return relayMoveJudgment{}
+}
+
 func (r *outcomeRig) relayIDs(sessionID string) []string {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
