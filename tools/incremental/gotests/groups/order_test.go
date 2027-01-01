@@ -377,7 +377,7 @@ func newStartProgram(random *rand.Rand) startProgram {
 			}
 		}
 		if !quiet {
-			p.tests = append(p.tests, p.look(random, i))
+			p.tests = append(p.tests, p.look(random, i), p.copies(random, i))
 		}
 	}
 	last := len(p.pkgs) - 1
@@ -404,17 +404,37 @@ func (p *startProgram) look(random *rand.Rand, at int) string {
 	k.number += 2
 	made.text = p.text(random, at, 'A', made.number)
 	looks.text = fmt.Sprintf("type H%d struct{}\n\nfunc (H%[1]d) Get() error { return base.Seen(%[2]s) }\n\nvar %[3]s = base.Getter(H%[1]d{}).Get()", looks.number, made.name(), looks.name())
-	for _, d := range []startDecl{made, looks} {
+	return p.place(random, at, made, looks)
+}
+
+// copies adds a variable, a function that writes it, a second variable whose first value calls that function, and a third that copies the first. So the
+// copy says which of the last two came first.
+func (p *startProgram) copies(random *rand.Rand, at int) string {
+	k := &p.pkgs[at]
+	from, writes, calls, copies := startDecl{kind: 'V', number: k.number}, startDecl{kind: 'F', number: k.number + 1}, startDecl{kind: 'V', number: k.number + 2}, startDecl{kind: 'V', number: k.number + 3}
+	k.number += 4
+	from.text = "var " + from.name() + " = errors.New(\"as written\")"
+	writes.text = "func " + writes.name() + "() error { " + from.name() + " = errors.New(\"as called\"); return nil }"
+	calls.text = "var " + calls.name() + " = " + writes.name() + "()"
+	copies.text = "var " + copies.name() + " = " + from.name()
+	return p.place(random, at, from, writes, calls, copies)
+}
+
+// place puts declarations anywhere in a package, but for its test file, and gives the name by which a test knows the last one.
+func (p *startProgram) place(random *rand.Rand, at int, all ...startDecl) string {
+	k := &p.pkgs[at]
+	for _, d := range all {
 		f := &k.files[random.IntN(len(k.files))]
 		for f.name == "s_test.go" {
 			f = &k.files[random.IntN(len(k.files))]
 		}
 		f.decls = slices.Insert(f.decls, random.IntN(len(f.decls)+1), d)
 	}
+	last := all[len(all)-1].name()
 	if k.name == "m" {
-		return looks.name()
+		return last
 	}
-	return k.name + "." + looks.name()
+	return k.name + "." + last
 }
 
 // put adds a declaration without a text at some place of some file of a package, and gives it.
@@ -698,13 +718,16 @@ func (w *startWorld) build() (*groups.Program, *flags.Tables, string, error) {
 	return p, tables, program, nil
 }
 
+var distances = regexp.MustCompile(` \+0x[0-9a-f]+`)
+
 // sees runs one test in a process of its own and gives what it printed, and where its flags went.
 func (w *startWorld) sees(program, test string) (says, ran string, err error) {
 	if says, ran, err = w.asks(program, test); err != nil || w.plain == "" {
 		return says, ran, err
 	}
-	// The flags may not change what a program does. Its first values come in the same order, for one.
-	if plain, _, err := w.asks(w.plain, test); err != nil || plain != says {
+	// The flags may not change what a program does. Its first values come in the same order, for one. Only how far in its function a place on the stack
+	// is, which the program can print too, is another number.
+	if plain, _, err := w.asks(w.plain, test); err != nil || distances.ReplaceAllString(plain, "") != distances.ReplaceAllString(says, "") {
 		return "", "", fmt.Errorf("%s says %q with the flags, and %q without (%v)", test, says, plain, err)
 	}
 	return says, ran, nil
