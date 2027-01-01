@@ -977,6 +977,32 @@ func TestALandingAsksForTheStoredFactsOfFewMembersAtOnce(t *testing.T) {
 	}
 }
 
+// SLOW(>=2s): the first batch exhausts its actual per-request deadline before the next batch starts.
+func TestALandingGivesLaterPeerProbesAFullDeadline(t *testing.T) {
+	r, g, _ := newIssueLandingRig(t, 12)
+	w := waitingLandingOn(t, r, g)
+	o := *w.pull(1).GitHubReadiness
+	o.Review = ""
+	w.pull(1).GitHubReadiness = &o
+	var asked, later atomic.Int32
+	w.b.Results = func(ctx context.Context, _, _, _, _ string, _ int) (mergebot.IssueResults, error) {
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= mergebot.GitHubAskLimit {
+			if asked.Add(1) <= 8 {
+				<-ctx.Done()
+				return mergebot.IssueResults{}, ctx.Err()
+			}
+			if ctx.Err() == nil {
+				later.Add(1)
+			}
+		}
+		return acceptedIssueResults(), nil
+	}
+	w.step(t)
+	if got := later.Load(); got != 3 {
+		t.Fatalf("%d later peer probes started with a live context, want 3", got)
+	}
+}
+
 // Each merge starts the limit again.
 func TestALandingsLimitCountsFromItsLastMerge(t *testing.T) {
 	w := newWaitingLanding(t, 3)
