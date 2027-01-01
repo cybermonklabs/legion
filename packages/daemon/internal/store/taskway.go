@@ -118,8 +118,7 @@ func TurnStartedAfterRequest(ctx context.Context, pool *Pool, session, key, runn
 		var started bool
 		err := tx.QueryRow(ctx, `select exists (select 1 from taskway_turn_ends own where own.session = $1 and own.record->'saved' ? $2
 			and ($3 <> '' and not exists (select 1 from taskway_turn_ends ended where ended.session = $1 and ended.turn = $3)
-				or exists (select 1 from taskway_turn_ends later where later.session = $1 and later.number > own.number
-					and later.record->'compaction' is distinct from 'true'::jsonb)))`, session, key, running).Scan(&started)
+				or exists (select 1 from taskway_turn_ends later where later.session = $1 and later.number > own.number)))`, session, key, running).Scan(&started)
 		return started, err
 	})
 }

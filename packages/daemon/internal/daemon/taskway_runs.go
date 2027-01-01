@@ -507,7 +507,7 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 			"claim", token, "generation", ended.Generation, "session", ended.Session,
 			"turn", ended.End.Turn, "number", ended.End.Number, "reason", ended.End.Reason)
 	}
-	if saved {
+	if saved && false {
 		t.readsIssuesOf(token)
 	}
 	return t.lastTry(ctx, token, ended)
