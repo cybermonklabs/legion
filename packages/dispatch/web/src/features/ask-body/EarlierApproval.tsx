@@ -113,7 +113,7 @@ export function EarlierApproval({
       </p>
       {ownPart(
         marks,
-        <div className="flex min-h-11 items-center text-sm">
+        <div className="flex min-h-11 items-center text-sm font-medium">
           <DisclosureButton dense onClick={() => setDiffOpen((open) => !open)} open={diffOpen}>
             {label}
           </DisclosureButton>
