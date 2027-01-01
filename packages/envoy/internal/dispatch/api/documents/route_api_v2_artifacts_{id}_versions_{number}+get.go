@@ -28,7 +28,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"version's JSON that version's typed blocks, each under the id its opening line writes, with byte ranges into " +
 			"the markdown of the same answer: the version as this build renders it. With include=blocks, " +
 			"task-identities=true also adds block_id to plan_task blocks only: the graph address plus @ and " +
-			"the first version of the task's uninterrupted run up to the requested version. 404 VERSION_NOT_FOUND for a number " +
+			"the first version of the task's uninterrupted run up to the requested version. from_byte=N answers a file or an " +
+			"image version's bytes from byte N on, none where N is at or past its end, under an ETag of that part alone; " +
+			"a document version answers as without it. 404 VERSION_NOT_FOUND for a number " +
 			"that names no version of it, 404 ARTIFACT_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).getArtifactVersionV2,
 		Resource: "versions", Kind: core.KindBytesForAPI, Key: "{number}",

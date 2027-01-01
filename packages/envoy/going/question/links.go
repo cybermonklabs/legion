@@ -262,6 +262,9 @@ func (l *linker) edits(source []byte, doc ast.Node, found spans) ([]edit, bool) 
 			words := string(source[from+1 : closed])
 			with := words
 			if href, known := l.target(string(node.Destination)); known {
+				if number := strings.TrimSpace(words); l.words[href] != "" && number != "" && strings.Trim(number, "0123456789") == "" {
+					words = l.words[href]
+				}
 				with = "[" + words + "](" + href + ")"
 			}
 			if with == string(source[from:to]) {

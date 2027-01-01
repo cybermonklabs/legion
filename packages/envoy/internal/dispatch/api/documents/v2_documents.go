@@ -556,6 +556,7 @@ type artifactVersionV2Query struct {
 	Download       bool     `query:"download"`
 	Include        []string `query:"include,comma" enum:"blocks"`
 	TaskIdentities bool     `query:"task-identities"`
+	FromByte       int64    `query:"from_byte" min:"0" default:"0"`
 }
 
 func (s *Server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
@@ -564,6 +565,7 @@ func (s *Server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
 	shape.Flag("download", query.Download)
 	shape.List("include", query.Include)
 	shape.Flag("task-identities", query.TaskIdentities)
+	shape.Given("from_byte", query.FromByte > 0)
 	core.NoteReadShape(r.Context(), shape)
 	artifact, err := core.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
@@ -580,6 +582,7 @@ func (s *Server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
 		Download:       query.Download,
 		Blocks:         slices.Contains(query.Include, "blocks"),
 		TaskIdentities: query.TaskIdentities,
+		FromByte:       query.FromByte,
 	}, missing)
 }
 

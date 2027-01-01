@@ -105,13 +105,16 @@ func fleetServesFilesFromRows(ctx context.Context, db store.Queryer) (bool, erro
 
 const TaggedAnswerCacheControl = "private, no-cache"
 
-func (s *Server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifactID, filename string, number int, content []byte, contentType, sha *string, size *int64) {
+func (s *Server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifactID, filename string, number int, content []byte, contentType, sha *string, size *int64, fromByte int64) {
 	answerType := versionAnswerType(Deref(contentType))
 	etag, tagged := Deref(sha), sha != nil
 	if RequestAPIVersion(r) == ApiV2 && (sha != nil || content != nil) {
 		stored := etag
 		if sha == nil {
 			stored = files.SHA256(content)
+		}
+		if fromByte > 0 {
+			stored += " from byte " + strconv.FormatInt(fromByte, 10)
 		}
 		etag, tagged = versionETag(stored, filename, answerType), true
 		if versionNotModified(w, r, etag) {
@@ -128,6 +131,7 @@ func (s *Server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 		w.WriteHeader(http.StatusOK)
 	}
 	if content != nil {
+		content = content[min(fromByte, int64(len(content))):]
 		headers(int64(len(content)))
 		_, _ = w.Write(content)
 		return
@@ -156,7 +160,16 @@ func (s *Server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 		WriteError(w, r, apicode.FileMissing, "this file's bytes cannot be found")
 		return
 	}
-	headers(object.Size)
+	skipped := min(fromByte, object.Size)
+	if _, err := io.CopyN(io.Discard, object.Body, skipped); err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		slog.Error("dispatch: skip the first bytes of a file version in the file store", "artifact", artifactID, "version", number, "sha256", *sha, "from_byte", fromByte, "error", err)
+		WriteError(w, r, apicode.FileStoreUnavailable, "the file store did not return this file")
+		return
+	}
+	headers(object.Size - skipped)
 	if _, err := io.Copy(w, object.Body); err != nil {
 		if r.Context().Err() != nil {
 			return

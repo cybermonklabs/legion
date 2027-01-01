@@ -112,6 +112,53 @@ func TestAFileVersionAndADocumentVersionArePrivateAndRevalidated(t *testing.T) {
 	}
 }
 
+func TestAFileVersionIsReadFromAByteOnUnderATagOfThatPart(t *testing.T) {
+	t.Parallel()
+	body := []byte("day,sailings\nmonday,3\ntuesday,3\n")
+	const from = 13
+	for _, held := range []struct {
+		name  string
+		files files.Store
+	}{{"in the file store", filestest.NewMemory()}, {"in its row", nil}} {
+		t.Run(held.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: held.files})
+			issue := testserver.FileIssue(t, handler)
+			upload := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": "sailings.csv"}, "sailings.csv", "text/csv", body, "alice")
+			if upload.Code != http.StatusCreated {
+				t.Fatalf("upload: status=%d body=%s", upload.Code, upload.Body.String())
+			}
+			version := apitest.DecodeBody[apitest.Uploaded](t, upload)
+			if row := versionRow(t, database, version.Artifact.ID, 1); (row == nil) != (held.files != nil) {
+				t.Fatalf("the row holds %d bytes, want them %s", len(row), held.name)
+			}
+			target := "/api/v2/artifacts/" + version.Artifact.ID + "/versions/1"
+			whole := testserver.ListRead(t, handler, target, apitest.ListReadOptions{})
+			wholeTag := apitest.ListETagOf(t, whole, "GET "+target)
+			part := target + fmt.Sprintf("?from_byte=%d", from)
+			read := testserver.ListRead(t, handler, part, apitest.ListReadOptions{Etag: wholeTag})
+			partTag := read.Header().Get("ETag")
+			if read.Code != http.StatusOK || !bytes.Equal(read.Body.Bytes(), body[from:]) || read.Header().Get("Content-Length") != fmt.Sprint(len(body)-from) {
+				t.Errorf("GET %s naming the whole file's tag answered %d with %q and Content-Length %s, want 200 with %q",
+					part, read.Code, read.Body.Bytes(), read.Header().Get("Content-Length"), body[from:])
+			}
+			if !apitest.StrongETag(partTag) || partTag == wholeTag {
+				t.Errorf("GET %s carries ETag %q, want a strong tag other than the whole file's %s", part, partTag, wholeTag)
+			}
+			apitest.RequireNotModified(t, testserver.ListRead(t, handler, part, apitest.ListReadOptions{Etag: partTag}), partTag, "GET "+part+" naming its own tag")
+			for _, past := range []int{len(body), len(body) + 9} {
+				end := target + fmt.Sprintf("?from_byte=%d", past)
+				if read := testserver.ListRead(t, handler, end, apitest.ListReadOptions{}); read.Code != http.StatusOK || read.Body.Len() != 0 || read.Header().Get("Content-Length") != "0" {
+					t.Errorf("GET %s answered %d with %q and Content-Length %s, want 200 with no bytes", end, read.Code, read.Body.Bytes(), read.Header().Get("Content-Length"))
+				}
+			}
+			if read := testserver.ListRead(t, handler, target+"?from_byte=-1", apitest.ListReadOptions{}); read.Code != http.StatusBadRequest {
+				t.Errorf("GET %s?from_byte=-1 answered %d, want 400", target, read.Code)
+			}
+		})
+	}
+}
+
 func TestAnUploadTheStoreRefusesLeavesNoVersionBehind(t *testing.T) {
 	t.Parallel()
 	memory := filestest.NewMemory()
