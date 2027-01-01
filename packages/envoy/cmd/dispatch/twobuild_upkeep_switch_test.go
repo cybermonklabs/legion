@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -330,19 +331,16 @@ func requireRefusedTextAcrossRollback(t *testing.T, run *upkeepSwitchBuilds) {
 	refused := createUpkeepIssue(t, run.head, switchRefusedText)
 	waitForNoOwnerOwedWindows(t, run.database)
 	waitForNoUpkeepMarks(t, run.database)
-	testwait.Eventually(t, "the head to refuse the text for good and store every other text", func() bool {
-		if upkeepSQLBool(t, run.database, `select coalesce(bool_and(dead and dead_model = $2 and (kind, id) = ('issue', $1)), false)
-			from embedding_queue`, refused.Key, embed.BedrockModel) {
-			return true
-		}
-		upkeepExec(t, run.database, `with due as (
+	upkeepWaitNudging(t, run.database, "the head to refuse the text for good and store every other text", func(ctx context.Context) error {
+		_, err := run.database.Pool.Exec(ctx, `with due as (
 				update embedding_queue set next_attempt_at = now(), confirmed_failures = case
 					when (kind, id) = ('issue', $1) and confirmed_failures > 0 then greatest(confirmed_failures, $2)
 					else confirmed_failures end
 				where not dead and next_attempt_at > now() returning 1)
 			select pg_notify('dispatch_embeddings', '') from due`, refused.Key, retry.DeadLetterAttempts-1)
-		return false
-	})
+		return err
+	}, `select coalesce(bool_and(dead and dead_model = $2 and (kind, id) = ('issue', $1)), false)
+		from embedding_queue`, refused.Key, embed.BedrockModel)
 	stop(t, run.head)
 	stop(t, run.earlier)
 	upkeepExec(t, run.database, `update embedding_queue set next_attempt_at = now()`)
