@@ -203,7 +203,7 @@ func (s *Server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	seen, err := s.SeesAgent(r.Context(), w, r.PathValue("session_id"))
+	withheld, err := core.AttemptsWithheld(r.Context(), s.Deps.Store.Pool, message.ID)
 	if err == nil && message.ReplyBlock != nil {
 		var reads bool
 		if reads, err = s.ReadsRow(r.Context(), core.ProjectPathMessageForAPI, core.StepPath{"id": message.ID}); !reads {
@@ -214,9 +214,8 @@ func (s *Server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if !seen {
+	if withheld {
 		core.WithholdWriteRecipients(r.Context())
-		message.Deliveries = core.AttemptsAsCommitted(message.Deliveries)
 	}
 	accesslog.NoteDirectMessage(r.Context(), message.ID, point.LiveView && hasLiveViewMessageSource(r))
 	core.WriteJSON(w, http.StatusCreated, NewShapedMessage(message, texttrees.Wanted(r)))
@@ -371,10 +370,8 @@ func (s *Server) readableMessageThread(w http.ResponseWriter, r *http.Request) (
 // may not read that one gets missing: the thread stands on it.
 func (s *Server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, session string, missing error) (messageRead, bool) {
 	ctx := r.Context()
-	var rootID string
-	if err := s.Deps.Store.Pool.QueryRow(ctx, core.MessageThreadCTE+`
-		select id::text from thread where in_reply_to is null
-	`, id).Scan(&rootID); err != nil {
+	rootID, err := conversationkit.MessageThreadRoot(ctx, s.Deps.Store.Pool, id, &id)
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return messageRead{}, false
 	}

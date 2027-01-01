@@ -594,6 +594,7 @@ exports_files(
         "fixtures/envoy-native/role-push.json",
         "fixtures/envoy-native/session-list.json",
         "fixtures/envoy-native/session-mail.json",
+        "fixtures/envoy-native/session-read.json",
         "fixtures/envoy-native/subjects.json",
         "fixtures/envoy-native/token-answer.json",
         "fixtures/envoy-native/transfer.json",
@@ -816,7 +817,6 @@ exports_files(
     ["fixtures/daemon-api/state-projection.json"],
     visibility = [
         "//packages/envoy/internal/dispatch/legion:__pkg__",
-        "//packages/envoy/internal/dispatch/legion/metrics:__pkg__",
     ],
 )
 

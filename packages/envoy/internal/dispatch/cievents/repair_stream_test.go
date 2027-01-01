@@ -321,7 +321,11 @@ func TestTheRepairSendsNothingWhileTheStreamsFillIsUnknown(t *testing.T) {
 	rig.mu.Lock()
 	rig.now = rig.at(0)
 	rig.mu.Unlock()
-	due, err := rig.step.listNeeds(t.Context())
+	moment, err := rig.step.intakeMoment(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	due, err := rig.step.listNeeds(t.Context(), moment, rig.step.searchNeeds(t.Context(), moment))
 	if err != nil || len(due) != 1 {
 		t.Fatalf("listNeeds = %v, %v; want the unresolved run", due, err)
 	}

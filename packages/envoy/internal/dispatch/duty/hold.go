@@ -24,7 +24,8 @@ const HoldReleasedChannel = "dispatch_duty_holds"
 // Holds is the slice of a connection pool a hold needs, named here so this package depends on no
 // store: *pgxpool.Pool and *store.Pool both satisfy it. Every statement a hold sends is one
 // statement in a transaction of its own, so a hold needs neither a connection of its own nor an
-// explicit transaction.
+// explicit transaction. Where QueryRow gets no connection, its error has to satisfy
+// pgconn.SafeToRetry, or TryHold takes the statement for one that was sent and lapses a row that is not there.
 type Holds interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row

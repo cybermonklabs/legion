@@ -53,12 +53,15 @@ func readyWithRuns(st State, runs []projectedRun) bool {
 func membershipGaps(st State, current []projectedRun, verdictApp string) []suiteGap {
 	runs := suiteRuns(st, verdictApp)
 	gaps := gapsOf(st, runs)
-	short := map[string]bool{}
+	reasons := map[string]heldReason{}
 	for _, gap := range gaps {
-		short[gap.suite] = true
+		reasons[gap.suite] = gap.reason
 	}
 	for id, suite := range st.Suites {
-		if short[id] || suite.Status != "completed" || !contracts.GithubSuiteCanHold(suite.AppID) || verdictApp != "" && suite.AppID == verdictApp {
+		if reason, held := reasons[id]; held && reason != heldSuiteShort {
+			continue
+		}
+		if suite.Status != "completed" || !contracts.GithubSuiteCanHold(suite.AppID) || verdictApp != "" && suite.AppID == verdictApp {
 			continue
 		}
 		if suite.LatestRuns == 0 {
@@ -72,7 +75,7 @@ func membershipGaps(st State, current []projectedRun, verdictApp string) []suite
 			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteMissing})
 		}
 	}
-	slices.SortFunc(gaps, func(a, b suiteGap) int { return strings.Compare(a.suite, b.suite) })
+	slices.SortStableFunc(gaps, func(a, b suiteGap) int { return strings.Compare(a.suite, b.suite) })
 	return gaps
 }
 
@@ -101,7 +104,7 @@ func lacksAttempt(st State, suite Suite, runs []*Check) bool {
 		if started, _ := startOf(run); told && started.After(ended) {
 			return true
 		}
-		if n == 1 || placedAttempt(st, run) == n {
+		if inAttempt(st, run, n) {
 			jobs++
 		}
 	}
@@ -218,6 +221,10 @@ func placedAttempt(st State, run *Check) int {
 	return cmp.Or(run.RunAttempt, st.JobAttempts[run.CheckRunID])
 }
 
+func inAttempt(st State, run *Check, n int) bool {
+	return n == 1 || placedAttempt(st, run) == n
+}
+
 func attemptOfSuite(st *State, next *Suite) {
 	if next.Status == "completed" {
 		next.CompletedAttempt = newestAttempt(*st, next.ID)
@@ -307,7 +314,7 @@ func unlinkedRun(st State, run *Check) bool {
 func heldInAttempt(st State, suiteID string, n int, runs []*Check) int {
 	counted := make(map[checkRunID]bool, len(runs))
 	for _, run := range runs {
-		if n == 1 || placedAttempt(st, run) == n {
+		if inAttempt(st, run, n) {
 			counted[run.CheckRunID] = true
 		}
 	}

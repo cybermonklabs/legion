@@ -29,3 +29,11 @@ func (rows DeployRecorderRows) Refusal(actor model.Actor, repo, program string) 
 	}
 	return nil
 }
+
+func (rows DeployRecorderRows) ReceiptRefusal(actor model.Actor, repo, program string) error {
+	if !rows.allows(actor, repo, program) {
+		return Errorf(apicode.DeployReceiptForbidden,
+			"only this repository and program's configured deploy recorder records an Apply receipt")
+	}
+	return nil
+}

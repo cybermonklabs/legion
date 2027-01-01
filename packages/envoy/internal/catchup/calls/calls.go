@@ -1,4 +1,4 @@
-// Package calls answers what a session asks about its mail. It knows no subject, no login and no metric.
+// Package calls answers what a session asks about its mail. It knows no subject of a call, no login and no metric.
 //
 // A heartbeat reads at most 16 replaced sessions at once: there can be a thousand of them, and all calls of a replica
 // share its places.
@@ -11,9 +11,11 @@ import (
 	"errors"
 	"fmt"
 	mathrand "math/rand/v2"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/forms"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
@@ -32,6 +34,9 @@ const (
 // MoveUnknown is counted beside the cases of lists.
 const MoveUnknown lists.Case = "move_unknown"
 
+// PlaceWrong is a place of the record above each copy of its mailbox.
+const PlaceWrong lists.Case = "place_wrong"
+
 // ReplacedUnread keeps the whole mail part of a heartbeat unknown, for as long as it lasts.
 const ReplacedUnread lists.Case = "replaced_unread"
 
@@ -49,14 +54,34 @@ type Settings struct {
 	// MayFollow holds the patterns of what a program may follow.
 	MayFollow []string
 	Found     func(c lists.Case, session string)
+	Walker    *chains.Walker
+	// Copies counts what became of n copies.
+	Copies func(what Fate, n int)
 }
+
+// Fate is what became of a copy.
+type Fate string
+
+const (
+	Confirmed Fate = "confirmed"
+	Rejected  Fate = "refused"
+	Repeated  Fate = "repeated"
+	Expired   Fate = "expired"
+	// ReadLater is a text that Mail has read more than a minute after the log stored its message, whether or not it then
+	// went out.
+	ReadLater Fate = "read_later"
+)
 
 type Calls struct {
 	settings Settings
+
+	mu     sync.Mutex
+	taken  map[takenEntry]int64
+	hidden map[string]hiddenLate
 }
 
 func New(s Settings) *Calls {
-	return &Calls{settings: s}
+	return &Calls{settings: s, taken: map[takenEntry]int64{}, hidden: map[string]hiddenLate{}}
 }
 
 // Caller is a session whose stated rights fit the subject of its call.
@@ -66,8 +91,8 @@ type Caller struct {
 	Scope     native.CanonicalScope
 }
 
-// Refused is a refusal of the whole call that is no wait.
-type Refused struct{ Code string }
+// Refused is a refusal of the whole call that is no wait. MailboxID stands beside other_mailbox alone.
+type Refused struct{ Code, MailboxID string }
 
 func (e *Refused) Error() string {
 	return "calls: refused with " + e.Code

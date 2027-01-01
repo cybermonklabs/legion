@@ -4,13 +4,13 @@
 --- a/packages/envoy/internal/catchup/heartbeat_mail.go
 +++ b/packages/envoy/internal/catchup/heartbeat_mail.go
 @@ -52,14 +52,14 @@
- 		return unknownMail(faultWait, false), outcomeBadMail
+ 		return unknownMail(faultWait), outcomeBadMail
  	}
  	select {
 -	case s.mailPlaces <- struct{}{}:
 +	case s.places <- struct{}{}:
  	default:
- 		return unknownMail(calls.Wait(errNoMailPlace)), outcomeNoPlace
+ 		return mailAgain(errNoMailPlace), outcomeNoPlace
  	}
  	ctx, cancel := clock.WithShownTimeout(s.clock, context.Background(), mailLimit)
  	defer cancel()

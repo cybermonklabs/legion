@@ -58,6 +58,7 @@ type checkResolution struct {
 	Attributes            docs.CheckAttributes
 	pinnedDocumentVersion int
 	commitRepo            *string
+	commitRepositoryID    int64
 	ciAbsent              bool
 }
 
@@ -514,15 +515,14 @@ func (s *Server) recordResultUnderOwnerLocks(
 	ctx context.Context, issueKey string, callerProject core.ProjectTie, check CheckBlockRef, resolved checkResolution,
 	input checkkit.ResultWrite, actor model.Actor,
 ) (recordedCheckResult, error) {
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := issuekit.LockIssueOwners(ctx, tx, issueKey, check.IssueKey)
+		return err
+	})
 	if err != nil {
 		return recordedCheckResult{}, err
 	}
 	defer tx.Rollback(ctx)
-
-	if _, err := issuekit.LockIssueOwners(ctx, tx, issueKey, check.IssueKey); err != nil {
-		return recordedCheckResult{}, err
-	}
 	recordingOpen, checkOpen, err := IssuesOpenForResult(ctx, tx, issueKey, check.IssueKey)
 	if err != nil {
 		return recordedCheckResult{}, err
@@ -559,6 +559,7 @@ func (s *Server) recordResultUnderOwnerLocks(
 	current := ResolvedCheck{CheckBlockRef: check, checkResolution: resolved}
 	if input.CarriedFrom != nil {
 		resolved.commitRepo, err = s.PrepareResultCarry(ctx, tx, issueKey, actor, current, &input)
+		resolved.commitRepositoryID = 0
 	} else {
 		err = refuseCheckProvedByCI(ctx, tx, current, input.Commit)
 	}
@@ -590,7 +591,7 @@ func (s *Server) recordResultUnderOwnerLocks(
 		Role: role.Role, Surface: input.Surface, Run: input.Run, Observed: input.Observed,
 		RunBranch: input.RunBranch,
 		CommitSHA: input.Commit, CommitRepo: resolved.commitRepo, NegativeControl: input.NegativeControl,
-		CarriedFrom: input.CarriedFrom, CIAbsent: resolved.ciAbsent,
+		CommitRepoID: resolved.commitRepositoryID, CarriedFrom: input.CarriedFrom, CIAbsent: resolved.ciAbsent,
 		Failed: input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
 		Verdict: input.Verdict, Screenshots: checkkit.NonNilStrings(input.Screenshots),
 		Session: core.SessionOf(actor), Actor: actor,
@@ -637,7 +638,7 @@ func checkResultAttempt(ctx context.Context, tx pgx.Tx, check CheckBlockRef, req
 }
 
 func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
-	httpanswer.DeclareReadBound(w, checkResultsReadBound)
+	httpanswer.DeclareReadBound(w, CheckResultsReadBound)
 	credential, ok := s.AdmittedCredential(w, r)
 	if !ok {
 		return

@@ -156,6 +156,7 @@ func TestARenewalTellsWhetherTheLogTakesNothing(t *testing.T) {
 		{"the log does not tell its state at the write", "ses_at", logState, 2, true},
 		{"the log does not answer the write", "ses_write", native.SessionListPrefix + "ses_write", 0, true},
 		{"the log does not give a number", "ses_number", logNumber, 0, true},
+		{"the log does not give the last entry of a list that is unfinished under the earlier log", "ses_unfinished", logNumber, 0, true},
 		{"fan-out does not give its part of the identity", "ses_loss", "$JS.API.STREAM.MSG.GET.KV_" + native.FanoutBucket, 2, false},
 		{"the store of the copies does not answer", "ses_copy", "$JS.API.STREAM.MSG.GET.KV_" + topology.SessionRecordsBucket, 0, false},
 	}
@@ -224,6 +225,12 @@ func TestARenewalTellsWhetherTheLogTakesNothing(t *testing.T) {
 		_, copied = r.copyOf("ses_overtaken")
 		require.Equal(t, newer.Newest.Number, copied.Newest.Seq)
 	})
+	standing, unfinished := r.copyOf("ses_unfinished")
+	unfinished.Writing = &stores.WritingList{
+		LogID: "log-before." + hex32("a1"), Write: hex32("e1"), Count: unfinished.Newest.Count + 1, After: unfinished.Newest.Seq,
+		WriteBefore: unfinished.Newest.Write, Why: string(Change), Above: unfinished.Newest.Seq, Since: 1, List: unfinished.Newest.List,
+	}
+	r.rewrites(standing, unfinished)
 	type told struct {
 		took bool
 		err  error

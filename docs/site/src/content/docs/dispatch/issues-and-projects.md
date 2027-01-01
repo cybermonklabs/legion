@@ -339,7 +339,7 @@ shows that issue and offers **Create anyway**. A new issue opens as soon as it i
 
 ## The issue page
 
-![An issue page: the header, the Spec view of its Conversation with the document, and the margin](/legion/media/dispatch/issue-spec.png)
+![An issue page: the header, the Spec tab with the document, and the margin](/legion/media/dispatch/issue-spec.png)
 
 ### The header
 
@@ -356,6 +356,16 @@ too narrow, a whole group moves to the next line:
 
 Choose the title, or press `e`, to edit it. A title shows in full, wrapped at any width, rather
 than cut off after two lines. A list that still clamps a title shows the whole of it on hover.
+
+On the new issue page (**New issue page**, under **Preview** in Settings), the header's first line
+holds the path to the issue (its project, its parent with the parent's title, and its key),
+**Pin**, **Close issue**, **Details**, and **⋯**, which holds **Set parent**, **Agents following**
+and **Copy reference**. The whole title follows. The next line holds the status as its icon, the
+priority, the pull request with its number and state, and `Waiting on you · N`, which opens the
+Dashboard's list of what waits for you. On a phone the status, the priority and that count stand
+above the title. When you scroll past the title, the first line shows the key and the title in
+place of the path. Except on a phone, the **Details** panel opens below the first line, so its
+controls stay in reach.
 
 **Details** opens the issue's other properties, each a name and a value with the control that
 changes it. It stays open or closed as you left it, on every issue, in this browser:
@@ -486,9 +496,11 @@ stop working at once.
 
 ### The tabs
 
-- **Conversation** holds the issue's whole conversation. The buttons **All**, **Spec**,
-  **Verification**, **Plan** and **Decisions** above it each show one part of it
-  ([The views of the Conversation](#the-views-of-the-conversation)).
+The tabs stand in one row. Where they do not all fit, as on a phone, the row scrolls sideways.
+
+- **Conversation** holds the issue's whole conversation. **Spec**, **Verification**, **Decisions**
+  and **Plan** each show one part of it
+  ([Conversation, Spec, Verification, Plan and Decisions](#conversation-spec-verification-plan-and-decisions)).
 - **Children** lists the issue's child issues, each with its status, how much of its own tree is
   done, and its latest activity.
 - **Artifacts** lists the issue's documents and files, with a count. Pick a file, or drop one on the
@@ -507,18 +519,16 @@ stop working at once.
   instead of listing nothing. An issue nobody has worked reads **No one has worked this issue
   yet.**
 
-Press `t` and then `c`, `h`, `a`, `v`, or `o` to switch to Conversation, Children, Artifacts,
-Activity, or Collaborators.
+Press `t` and then `c`, `s`, `k`, `d`, `p`, `h`, `a`, `v`, or `o` to switch to Conversation, Spec,
+Verification, Decisions, Plan, Children, Artifacts, Activity, or Collaborators. `t e` opens Plan
+too.
 
-### The views of the Conversation
+### Conversation, Spec, Verification, Plan and Decisions
 
-Each button above the Conversation opens a view with an address of its own: **All** opens
-`/issues/<key>/conversation`, and **Spec**, **Verification**, **Plan** and **Decisions** open
-`/issues/<key>/spec`, `/issues/<key>/verification`, `/issues/<key>/plan` and
-`/issues/<key>/decisions`. The Conversation tab stays selected in every view. Choose the open view
-again, or the Conversation tab, to return to **All**.
+Each of these tabs has an address of its own: `/issues/<key>/conversation`, `/issues/<key>/spec`,
+`/issues/<key>/verification`, `/issues/<key>/plan` and `/issues/<key>/decisions`.
 
-- **All** is the issue's conversations, one card each: every ask with its replies and its answer,
+- **Conversation** is the issue's conversations, one card each: every ask with its replies and its answer,
   every comment thread with its replies, every message thread with its replies. The conversation
   with the newest reply is at the top, so a thread rises when someone answers it, and the whole
   list is there however old a conversation is. **All**, **Open** and **Closed** filter it: an ask
@@ -610,20 +620,18 @@ again, or the Conversation tab, to return to **All**.
   document of the issue, and yours is a question you answered. Each decision links the spec
   blocks it shaped.
 
-Press `t` and then `s`, `k`, `p`, or `d` to open Spec, Verification, Plan, or Decisions from any
-tab. `t e` opens Plan too, and `t c` opens All.
-
-The issue's own address, `/issues/<key>`, opens the Spec view. Where the Conversation draws the
+The issue's own address, `/issues/<key>`, opens the Spec tab. Where the Conversation draws the
 issue's conversation tree and neither the spec nor the Verification document holds words yet, it
-opens All instead. A link to a comment, an ask or a block of the spec still opens the Spec view.
+opens Conversation instead. A link to a comment, an ask or a block of the spec still opens the Spec
+tab.
 
 Where the Conversation draws the conversation tree, **Spec**, **Verification** and **Decisions**
 list the requirements, checks and answered questions of the tree first. A written document stands
 below them, and the open questions stand below the answered ones.
 
-An issue with no Verification document, or no plan document, shows in that view the
+An issue with no Verification document, or no plan document, shows on that tab the
 `dispatch artifact` command that makes one. Once the tree holds a requirement or a check, the
-Verification view shows the tree instead: the checks are written there, under their requirements.
+Verification tab shows the tree instead: the checks are written there, under their requirements.
 
 ### Writing in the Conversation
 
@@ -652,6 +660,14 @@ A failed mention offers no **Retry** once a later attempt was sent.
 Select words of a comment, a reply or a message in the Conversation and choose **Quote reply** on the bar that appears over them, or press `q`.
 The words go into the box that answers them as a quote, with the cursor on the line under it.
 For a message, the box at the foot of the tab then replies to that message.
+
+In a document, select text and choose **Quote reply**.
+Press `q` when reading, or `Ctrl+Alt+Q` (`⌘+Option+Q` on a Mac) when editing.
+On an issue, the conversation composer gets the quote and a link back to the document.
+On a live project document, a selection within one block can start an anchored comment in the margin.
+A selection across blocks starts a document comment with a link to the first selected block.
+In a document that you can edit or comment on, a drag from one table cell to another selects the cells, and selected cells offer no **Quote reply**.
+A saved project version starts a document comment with a link to the saved block.
 
 Paste or drop a picture into the box to show it inline, or any other file to attach it.
 

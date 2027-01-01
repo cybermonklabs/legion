@@ -25,16 +25,16 @@ type GitHubFacts struct {
 // UsedAnswers are the answers that one issue's reader took, for the confirmation of its close. The
 // facts it shares with other readers can hold more.
 type UsedAnswers struct {
-	Commits    map[[3]string]ComparedBranchCommit            `json:"-" dispatch:"private"`
-	Defaults   map[string]DefaultBranchAnswer                `json:"-" dispatch:"private"`
-	Containing map[[2]string][]workflowstore.ContainingMerge `json:"-" dispatch:"private"`
+	Commits    map[[3]string]ComparedBranchCommit                 `json:"-" dispatch:"private"`
+	Defaults   map[string]DefaultBranchAnswer                     `json:"-" dispatch:"private"`
+	Containing map[ContainingRead][]workflowstore.ContainingMerge `json:"-" dispatch:"private"`
 }
 
 func NewUsedAnswers() UsedAnswers {
 	return UsedAnswers{
 		Commits:    map[[3]string]ComparedBranchCommit{},
 		Defaults:   map[string]DefaultBranchAnswer{},
-		Containing: map[[2]string][]workflowstore.ContainingMerge{},
+		Containing: map[ContainingRead][]workflowstore.ContainingMerge{},
 	}
 }
 

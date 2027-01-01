@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/sessionpath"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerconn"
@@ -157,10 +158,10 @@ func sessionMayBeLive(clk clock.Timeouts, sessions *session.SessionRegistry, ses
 	return true, err
 }
 
-func sessionLastHeartbeat(sessions *session.SessionRegistry) func(string) int64 {
+func sessionLastHeartbeat(ctx context.Context, sessions *session.SessionRegistry) func(string) int64 {
 	return func(id string) int64 {
 		entry, _ := sessions.Get(id)
-		return lastSeenOf(sessions, nil, id, entry)
+		return lastSeenOf(ctx, sessions, nil, id, entry)
 	}
 }
 
@@ -1289,6 +1290,7 @@ func main() {
 	handOver := context.AfterFunc(stopping, leaveOnSignal)
 	start.exit = reports.leave
 	passesCtx, stopPasses := context.WithCancel(context.Background())
+	pushesCtx, stopPushes := context.WithCancel(context.Background())
 	wakeStorage := wakeStore{sharedOnly: cfg.HostListener}
 	var wakes *wakeReporter
 	if edge == nil {
@@ -1376,20 +1378,27 @@ func main() {
 			}
 			delivery.checkCounters = checkCounters
 			delivery.rewrites = rewrites
+			delivery.sessions = sessions
 			delivery.registrationCallBudget = storeRequestWait()
 			delivery.interestRowHeld = interestRowHeld
 			delivery.consumerCounts = deliverySeries.consumers
 			delivery.outcomes = deliverySeries.outcomes
+			if !cfg.HostListener {
+				delivery.paths = sessionpath.New(sessionpath.Options{API: readTransfers(client, edge != nil), Clock: clock.Real(), Logger: logger.Slog()})
+			}
+			delivery.handedOver.ctx = passesCtx
 			relays, err := startSessionRelays(delivery, deliveryConfig, bindings)
 			if err != nil {
 				delivery.close()
 				return nil, err
 			}
+			delivery.followMarks()
 			relays.setLog(relayLog)
 			return relays, nil
 		})
 	observeSessionConsumers(delivery.consumers)
 	serveInterestRowsHeld(met, delivery)
+	serveSessionMoves(met, delivery.paths)
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
 	deliveryConfig.consumerGrant.setRefused(delivery.grantRefused)
 	converted := func(err error) {
@@ -1412,7 +1421,7 @@ func main() {
 			return connectRelaySockets(cfg, edge, start)
 		})
 		sockets = newRelaySockets(socketsClient, brokerTokenAuth, logger)
-		sockets.records = records
+		sockets.records, sockets.delivery = records, delivery
 	}
 	var repositories *edgeRepositories
 	if len(cfg.EdgeProjects) > 0 {
@@ -1460,6 +1469,7 @@ func main() {
 		caches:      caches,
 		known:       known,
 		stopPasses:  stopPasses,
+		stopPushes:  stopPushes,
 		reports:     reports,
 		records:     records,
 		rewrites:    rewrites,
@@ -1552,7 +1562,9 @@ func main() {
 		ciDebounce:                   ciDebounce,
 		ciLegacyHeld:                 ciLegacyHeld,
 	}
-	kvLoopsDone := []<-chan struct{}{startKeptRoleWalks(passesCtx, deliveryConfig, roleWakeInterval,
+	walksDelivery := deliveryConfig
+	walksDelivery.clock = keptWalksClock()
+	kvLoopsDone := []<-chan struct{}{startKeptRoleWalks(passesCtx, walksDelivery, roleWakeInterval,
 		sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval))}
 	if sides != nil {
 		kvLoopsDone = append(kvLoopsDone, sides.follow(passesCtx))
@@ -1572,11 +1584,8 @@ func main() {
 			mergeStateReady.open(passesCtx, mergeState, func(ctx context.Context) error {
 				return mergestate.Open(ctx, client, cfg.NATSReplicas)
 			}, logger.Slog())
-			if mergeStateReady.listener.Load() != nil {
-				mergeState.WatchPushes(passesCtx, client)
-			}
 		}()
-		kvLoopsDone = append(kvLoopsDone, done)
+		kvLoopsDone = append(kvLoopsDone, done, mergeStateReady.startPushes(pushesCtx, client))
 		loops.mergeState = mergeStateReady
 	}
 	if err := parts.startIntakeReader(stopping, intakeCfg, webhookGate, webhookCfg, met, logger.Slog()); err != nil {
@@ -1609,6 +1618,7 @@ func main() {
 		startListenerReadyReports(passesCtx, wakes, logger, listenerReadyInterval)
 	}
 
+	kvLoopsDone = append(kvLoopsDone, delivery.startFollowingPaths(passesCtx))
 	startLegacySubjectsLog(passesCtx, logger, met, legacySubjectsLogInterval)
 
 	kvLoopsDone = append(kvLoopsDone, startPresenceObserver(passesCtx, relays, streamPresenceReads{consumers: delivery.consumers, client: client}, presenceClock(), listenerPresenceInterval, logger))
@@ -1734,6 +1744,7 @@ type listenerParts struct {
 	caches       []listenerCache
 	known        *session.KnownSessions
 	stopPasses   func()
+	stopPushes   func()
 	stopIntake   context.CancelFunc
 	intakeDone   <-chan struct{}
 	reports      *reportKeeper
@@ -1834,6 +1845,9 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	}
 	if parts.intakeDone != nil && !closedWithin(shutdownCtx, parts.intakeDone) {
 		logger.Warn("intake reader still running at shutdown")
+	}
+	if parts.stopPushes != nil {
+		parts.stopPushes()
 	}
 	for _, done := range loops.kvLoopsDone {
 		if !closedWithin(shutdownCtx, done) {

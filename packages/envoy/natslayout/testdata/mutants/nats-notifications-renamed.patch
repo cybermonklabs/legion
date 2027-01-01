@@ -9,8 +9,8 @@
  	rows := []store{
 -		{bus.Stream, JetStreamAccount, todaysCalls},
 +		{bus.Stream, "NOTIFICATIONS", todaysCalls},
- 		{natsgrant.HoldBarrierStream, JetStreamAccount, flowReplies},
- 		{native.MailboxStream, MailboxesAccount, flowReplies},
+ 		{natsgrant.HoldBarrierStream, JetStreamAccount, noCalls},
+ 		{native.MailboxStream, MailboxesAccount, noCalls},
  		{native.RoleMailboxStream, MailboxesAccount, noCalls},
 @@ -176,6 +176,7 @@
  	PresenceAccount:       "The sessions' presence alone, which the listeners write, which fan-out reads at its leader, and which no other store's consumer creator reaches.",
