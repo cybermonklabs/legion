@@ -178,6 +178,12 @@ export function ViewPlanSlot({
     view.root.children.some((node) => documentOfNode(node.id, artifacts)?.blockId === task)
       ? task
       : undefined;
+  const opensChart = (lands: (task: string) => boolean): boolean =>
+    task !== undefined
+      ? landTask !== undefined && lands(landTask)
+      : blockTask === undefined
+        ? !fromSteps
+        : lands(blockTask);
   return (
     <NoTooltips>
       {}
@@ -199,6 +205,7 @@ export function ViewPlanSlot({
           plan={plan}
           published={published}
           reads={reads}
+          stepsNeeded={(lands) => !opensChart(lands)}
           stepsRead={stepsState}
           {...(request === undefined ? {} : { request })}
           reveal={savedSteps || address.task !== undefined ? undefined : reveal}
@@ -206,12 +213,7 @@ export function ViewPlanSlot({
           rootRow={view.rootRow}
         >
           {(steps, lands) => {
-            const chartOpens =
-              task !== undefined
-                ? landTask !== undefined && lands(landTask)
-                : blockTask === undefined
-                  ? !fromSteps
-                  : lands(blockTask);
+            const chartOpens = opensChart(lands);
             if (!answered || (!steps && chartOpens)) return null;
             const cardTask = task ?? (chartOpens ? undefined : blockTask);
             const cards = view.root.children.flatMap((node) => {

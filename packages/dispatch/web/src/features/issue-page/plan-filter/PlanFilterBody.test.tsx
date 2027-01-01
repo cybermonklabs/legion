@@ -970,12 +970,18 @@ type DrawnSlot = RenderResult & { readonly redraw: (issue: IssueDetails) => void
 function renderSlot(
   client: QueryClient,
   shown: IssueDetails,
-  at?: { readonly path: string; readonly route: IssueRoute },
+  at?: { readonly path: string; readonly route: IssueRoute; readonly state?: unknown },
   onAddressDrawn?: (drawn: boolean) => void
 ): DrawnSlot {
   const route = at?.route ?? ({ key: KEY, kind: "issue" } as const);
+  const entry =
+    at === undefined
+      ? undefined
+      : at.state === undefined
+        ? at.path
+        : { pathname: at.path, state: at.state };
   const draw = (issue: IssueDetails): ReactNode => (
-    <MemoryRouter {...(at === undefined ? {} : { initialEntries: [at.path] })}>
+    <MemoryRouter {...(entry === undefined ? {} : { initialEntries: [entry] })}>
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <MarginProvider>
@@ -2484,3 +2490,64 @@ test("dates of months that would touch take the multiple of 28 days that gives t
     "5 de nov.",
   ]);
 });
+
+test("an address of a plan task the timeline leaves out says a refused steps read failed with its Retry, whose read again opens the task's steps and runs", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps")
+    .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "forbidden" }))
+    .mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const view = renderSlot(
+    slotClient({ steps: null, timeline: timelineRead([timelineTask("t1")], { omitted_tasks: 1 }) }),
+    issueRead(),
+    { path: `/issues/${KEY}/plan?task=t2`, route: { key: KEY, kind: "plan" } }
+  );
+  try {
+    await waitFor(() => expect(retryOf(view, "steps").textContent).toBe(CONTROL_LABELS.retry));
+    expect(view.container.querySelector('[data-plan-unreadable="steps"] p')?.textContent).toBe(
+      STATE_LINES.steps_unreadable
+    );
+    expect(timelineRows(view.container)).toEqual(["t1"]);
+    await userEvent.setup().click(retryOf(view, "steps"));
+    await waitFor(() =>
+      expect(
+        view.container.querySelector<HTMLDetailsElement>('details[data-plan-task="t2"]')?.open
+      ).toBe(true)
+    );
+    expect(view.container.querySelector('[data-plan-unreadable="steps"]')).toBeNull();
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
+test.each([
+  ["with plan tasks", [taskBlock("t1"), taskBlock("t2")]],
+  ["with no plan task", []],
+] as const)(
+  "a Steps address %s says a refused steps read failed with its Retry, whose read again opens its runs",
+  async (_, planBlocks) => {
+    setViewport(1440);
+    const listSteps = spyOn(api, "listSteps")
+      .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "forbidden" }))
+      .mockResolvedValue(NO_STEPS);
+    const names = spyNames();
+    const view = renderSlot(slotClient({ planBlocks, steps: null }), issueRead(), {
+      path: `/issues/${KEY}/plan`,
+      route: { key: KEY, kind: "plan" },
+      state: { fromSteps: true },
+    });
+    try {
+      await waitFor(() => expect(retryOf(view, "steps").textContent).toBe(CONTROL_LABELS.retry));
+      expect(view.container.querySelector("details[open]")).toBeNull();
+      await userEvent.setup().click(retryOf(view, "steps"));
+      await waitFor(() => expect(view.container.querySelector("details[open]")).not.toBeNull());
+      expect(view.container.querySelector('[data-plan-unreadable="steps"]')).toBeNull();
+    } finally {
+      view.unmount();
+      listSteps.mockRestore();
+      names.mockRestore();
+    }
+  }
+);

@@ -74,6 +74,7 @@ export function PlanFilterBody({
   published,
   reads,
   root,
+  stepsNeeded,
   stepsRead = { state: "answered" },
   ...tree
 }: ComponentProps<typeof IssueTree> & {
@@ -86,6 +87,7 @@ export function PlanFilterBody({
   plan: readonly TreeNode[];
   published: PublishedReferences;
   reads: PlanReads;
+  stepsNeeded?: (lands: (task: string) => boolean) => boolean;
   stepsRead?: PlanStepsRead;
 }): ReactNode {
   const [steps, setSteps] = useState(false);
@@ -220,20 +222,6 @@ export function PlanFilterBody({
   const empty = !entries.some((entry) =>
     entry.kind === "row" ? inView.has(entry.row.key) : entry.rows.some((row) => inView.has(row.key))
   );
-  const unreadable = [
-    ...(reads.state === "failed" ? reads.failed : []),
-    ...(steps && stepsRead.state === "failed" ? [stepsRead.failed] : []),
-  ];
-  const failedLines = [
-    ...unreadable.map(({ failure, read, retry, retrying }) => ({
-      failure,
-      key: read,
-      message: UNREADABLE_LINES[read],
-      retry,
-      retrying,
-    })),
-    ...namesLine,
-  ];
   const timelineRead = useQuery({
     ...issueTimelineQuery(issue.key),
     enabled: empty && drawsRows && !filtered,
@@ -245,6 +233,21 @@ export function PlanFilterBody({
       : timeline.tasks.some(
           (task) => task.key === key && task.in_plan && task.issue_key === undefined
         );
+  const stepsShown = steps || stepsNeeded?.(lands) === true;
+  const unreadable = [
+    ...(reads.state === "failed" ? reads.failed : []),
+    ...(stepsShown && stepsRead.state === "failed" ? [stepsRead.failed] : []),
+  ];
+  const failedLines = [
+    ...unreadable.map(({ failure, read, retry, retrying }) => ({
+      failure,
+      key: read,
+      message: UNREADABLE_LINES[read],
+      retry,
+      retrying,
+    })),
+    ...namesLine,
+  ];
   const timelineTasks = timeline?.tasks;
   const chartsWork =
     timeline === undefined || showsWork(timeline, ownDocumentRefs(issue, undefined));
@@ -269,7 +272,9 @@ export function PlanFilterBody({
   const drawnBody = (
     <div
       aria-busy={
-        reads.state === "runs-again" || (steps && stepsRead.state === "runs-again") || undefined
+        reads.state === "runs-again" ||
+        (stepsShown && stepsRead.state === "runs-again") ||
+        undefined
       }
       className="mt-3 mb-8 flex w-full min-w-0 flex-col max-[761px]:mt-0"
       data-plan-body=""
@@ -362,7 +367,7 @@ export function PlanFilterBody({
           taskText={taskText}
         />
       )}
-      {reads.state === "runs-again" || (steps && stepsRead.state === "runs-again") ? (
+      {reads.state === "runs-again" || (stepsShown && stepsRead.state === "runs-again") ? (
         <LoadingLine className="mt-2 text-sm" {...pageChrome}>
           {ANSWER_LINES.steps_loading}
         </LoadingLine>
