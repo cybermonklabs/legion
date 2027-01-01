@@ -1560,6 +1560,109 @@ describe("mail for a task subagent that has ended", () => {
     })
   );
 
+  const whileClosed = (
+    body: (
+      clock: PassClock,
+      files: Files,
+      command: (name: "close" | "open") => Promise<void>
+    ) => Promise<void>
+  ) =>
+    row(async (clock, files) => {
+      const restore = captureEnvironment(["AGENT_ADMISSION_SOCKET"]);
+      const socket = join(socketScratch(), "s");
+      process.env.AGENT_ADMISSION_SOCKET = socket;
+      try {
+        await body(clock, files, async (command) => {
+          await clock.realWork(admission(socket, command));
+        });
+      } finally {
+        restore();
+      }
+    });
+
+  test(
+    "a subagent that ends and comes back while admission is closed keeps its address after open",
+    whileClosed(async (clock, files, command) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await startParent(clock, listener, files);
+      const child = await parent.startChild();
+      expect(await child.address()).toBe(ADDRESS);
+      await command("close");
+      await child.end("finished");
+      await clock.steps(2_000, 500);
+      const back = await parent.startChild();
+      expect(await back.address()).toBe(ADDRESS);
+
+      await command("open");
+      await clock.steps(5_000, 500);
+      expect(listener.registered()).toBe(true);
+      listener.send("ses_peer", "one last thing");
+      await clock.steps(60_000, 1_000);
+      expect(back.got).toHaveLength(1);
+      expect(parent.cards).toEqual([]);
+      expect(settledSeqs(listener)).toEqual([1]);
+    })
+  );
+
+  test(
+    "a worker that is removed without a word while admission is closed loses its address after open",
+    whileClosed(async (clock, files, command) => {
+      const registry = hostAgentRegistryMock.AgentRegistry;
+      const { global } = registry;
+      const watchers = new Set<(event: { type: "removed"; ref: TestAgentRef }) => void>();
+      const onChange = (watcher: (event: { type: "removed"; ref: TestAgentRef }) => void) => {
+        watchers.add(watcher);
+        return () => watchers.delete(watcher);
+      };
+      registry.global = () => ({ ...global(), onChange });
+      try {
+        const listener = mailListener(LISTENER_WINDOW);
+        const parent = await startParent(clock, listener, files);
+        const worker = await parent.startWorker(0);
+        expect(worker.address).toBe(ADDRESS);
+        await command("close");
+        worker.vanish();
+        const [scout] = testAgentRoster().splice(1);
+        if (scout === undefined) throw new Error("the subagent is not on the roster");
+        for (const watcher of watchers) watcher({ type: "removed", ref: scout });
+        await clock.steps(1_000, 500);
+        expect(listener.registered()).toBe(true);
+
+        await command("open");
+        await clock.steps(5_000, 500);
+        expect(listener.registered()).toBe(false);
+      } finally {
+        registry.global = global;
+      }
+    })
+  );
+
+  test(
+    "an address that the listener refused while admission is closed is not given to the subagent later",
+    whileClosed(async (clock, files, command) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await startParent(clock, listener, files);
+      await command("close");
+      const child = await parent.startChild();
+      const answers = globalThis.fetch;
+      let refused = 0;
+      globalThis.fetch = standInFetch(async (input, init) => {
+        const asked = new URL(input.toString()).pathname === "/v1/interests/subscribe";
+        if (!asked || !init?.body?.toString().includes(TOPIC)) return await answers(input, init);
+        refused += 1;
+        return new Response("no", { status: 400 });
+      });
+      const first = await child.address().catch((error: unknown) => String(error));
+      globalThis.fetch = answers;
+      expect(refused).toBeGreaterThan(0);
+      expect(first).not.toBe(ADDRESS);
+      expect(listener.registered()).toBe(false);
+
+      expect(await child.address()).not.toBe(ADDRESS);
+      expect(listener.registered()).toBe(false);
+    })
+  );
+
   test(
     "a parent killed between the saved notice and its done tells only new mail after the restart",
     row(async (clock, files) => {

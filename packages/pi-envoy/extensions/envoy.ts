@@ -11171,20 +11171,24 @@ function installSubagentRelays(
     saves?: FollowSaves
   ) => {
     if (directSubagents.get(topic) !== route || !sessionOpen(parentID) || vars.shuttingDown) return;
-    if (scope.admission.closed) {
-      void scope.admission.wait().then(() => releaseInTurn(parentID, topic, route));
-      return;
-    }
     if (subagentMail.endsWithMail(topic)) return;
     directSubagents.delete(topic);
     pendingSubagentRemovals.add(topic);
     await releaseSubagentInterests(parentID, [topic], saves);
   };
 
+  const releaseOnceOpen = async (parentID: string, topic: string, route: DirectSubagent) => {
+    if (!scope.admission.closed) return await releaseDirectSubagent(parentID, topic, route);
+    const ended = route.target;
+    void scope.admission.wait().then(() => {
+      if (route.target === ended) releaseInTurn(parentID, topic, route);
+    });
+  };
+
   const releaseInTurn = (parentID: string, topic: string, route: DirectSubagent): void => {
     void inTopicTurns(
       [topic],
-      () => releaseDirectSubagent(parentID, topic, route),
+      () => releaseOnceOpen(parentID, topic, route),
       sharedInterestTurns
     ).catch((error: unknown) =>
       logger.warn("envoy: could not release a removed subagent's reply address", {
@@ -11328,7 +11332,7 @@ function installSubagentRelays(
       await inTopicTurns(
         [topic],
         async () => {
-          if (child.target === target) await releaseDirectSubagent(parentID, topic, child);
+          if (child.target === target) await releaseOnceOpen(parentID, topic, child);
         },
         sharedInterestTurns
       );
