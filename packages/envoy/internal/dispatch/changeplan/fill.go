@@ -773,9 +773,9 @@ func (f *filler) takesOnly(s slot, found answers) bool {
 }
 
 // namesNothingOf is whether the person's words name nothing of the record beyond its noun: "delete
-// it", or "the ask", "this comment" or "that message" with nothing after it, with the text to write
-// after it behind a colon, a comma or a dash, or behind "that" after a word of saying, as in
-// "reply on the ask that we wait". Words over several turns never name nothing, as a later turn
+// it", or "the ask", "this comment" or "that message" with nothing after it, or with the text to
+// write after it behind a colon, a comma, a dash or "that" where a word of saying comes before, as
+// in "reply on the ask: we wait". Words over several turns never name nothing, as a later turn
 // may name the record.
 func (f *filler) namesNothingOf(noun string) bool {
 	if strings.Contains(f.said, "\n") {
@@ -794,10 +794,9 @@ func (f *filler) namesNothingOf(noun string) bool {
 		return false
 	case at == len(plain)-1:
 		return true
-	case strings.ContainsAny(words[at][len(noun):], ":,;-—") || slices.Contains([]string{"-", "—", ":"}, words[at+1]):
-		return true
 	}
-	return plain[at+1] == "that" && slices.ContainsFunc(plain[:at-1], func(word string) bool { return slices.Contains(saying, word) })
+	opens := plain[at+1] == "that" || strings.ContainsAny(words[at][len(noun):], ":,;-—") || slices.Contains([]string{"-", "—", ":"}, words[at+1])
+	return opens && slices.ContainsFunc(plain[:at-1], func(word string) bool { return slices.Contains(saying, word) })
 }
 
 func (f *filler) askSlot(s slot, fallback bool) agentloop.Question {

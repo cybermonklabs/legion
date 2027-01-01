@@ -140,6 +140,9 @@ func TestTheOnlyCommentIsNotDeletedWhenTheWordsMeanAnother(t *testing.T) {
 		{"delete it", map[string]float64{"none": 0.87, "c1": 0.13}, 0.20, false, true},
 		{"delete ben's comment", map[string]float64{"none": 0.89, "c1": 0.11}, 0.77, true, true},
 		{"delete the comment saying the spec is ready", map[string]float64{"c1": 0.96, "none": 0.04}, 0.89, true, true},
+		{"delete the comment, the one about the login timeout", map[string]float64{"none": 0.90, "c1": 0.10}, 0.10, true, false},
+		{"delete the comment - the one ana wrote", map[string]float64{"none": 0.90, "c1": 0.10}, 0.05, true, false},
+		{"delete the comment: the one about the budget", map[string]float64{"none": 0.90, "c1": 0.10}, 0.08, true, false},
 	} {
 		request := changeplan.Request{Words: tc.words, Page: going.Page{Issue: "DEMO-9", Project: "DEMO", Path: "/issues/DEMO-9"}}
 		got, asked := changeplan.FilledAnsweredForTest(t, catalogue, operation, request, reads, map[string]map[string]float64{"path:id": tc.chosen},
