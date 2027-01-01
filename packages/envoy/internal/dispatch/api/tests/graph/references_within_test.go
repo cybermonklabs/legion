@@ -1,4 +1,6 @@
-package graph
+//go:build testhooks
+
+package graph_test
 
 import (
 	"net/http"
