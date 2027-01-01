@@ -689,7 +689,9 @@ func readGitHubReadinessTest(t *testing.T, r *WindowReconcile) map[string]any {
 }
 
 // TestGitHubReadinessRepair records both the observed head and the current
-// target base and does not accept a test merge built on a stale base. A committed
+// target base and does not accept a test merge built on a base outside the default
+// branch's history (a test merge on an older commit in it counts: see
+// TestAReadThatGetsATestMergeOfAnOlderBaseKeepsGitHubsConflictResultThere). A committed
 // delivery wakes the repair of the fact it changed while the census is blocked.
 // A label-only delivery is journaled and keeps GitHub's review decision. A read
 // that began before a delivery, or a sweep that reads the old decision after it,
@@ -708,6 +710,7 @@ func TestGitHubReadinessRepair(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r, fake := newReadinessTestReconcile(t)
 			fake.pulls = []map[string]any{readinessTestPull(tc.mergeable, tc.parent)}
+			fake.comparisonOf = map[string]string{"base...previous-base": "diverged"}
 			if err := r.Pass(t.Context()); err != nil {
 				t.Fatal(err)
 			}
