@@ -64,6 +64,8 @@ var IssueTimelineText = fmt.Sprintf(" include=timeline adds timeline: the issue'
 	"with omitted_folded_agent_spans counting the older spans left out; each leaves out a run that the steps route leaves out "+
 	"for this reader. Of each child the newest %[3]d runs are read: its omitted_runs counts the rest, which neither holds, and "+
 	"omitted_folded_agent_spans also counts one for each such run of a child whose runs come as folded_agent_spans. "+
+	"The runs of every child are read first in plan order, and then the newest of a child past %[3]d: where that second read "+
+	"fails or runs out of the budget, such a child keeps its first %[3]d in plan order and signs_incomplete is true. "+
 	"The estimate history, the children's spans and the children's runs share one read budget of %[5]s: "+
 	"signs_incomplete is true where the estimate history or the children's runs failed or ran out of it, with null runs and "+
 	"omitted_runs on every child and null folded_agent_spans, and a null span list means the child history could not be read in it. "+
@@ -176,11 +178,27 @@ func (s *Server) ReadIssueTimeline(r *http.Request, into *IssueReadV2) error {
 			var err error
 			runs, err = readTimelineChildRuns(ctx, q, &answer)
 			return err
-		}); err != nil {
+		}); err != nil || !complete {
 			return err
-		} else if complete {
-			answer.setChildRuns(runs)
 		}
+		answer.setChildRuns(runs)
+		past := timelineChildrenPastTheLimit(runs)
+		if len(past) == 0 {
+			return nil
+		}
+		before := answer.SignsIncomplete
+		answer.SignsIncomplete = true
+		var newest map[string]firstStepRecords
+		if complete, err := answer.readOptionalTimeline(ctx, tx, deadline, func(q store.Queryer) error {
+			var err error
+			newest, err = readTimelineNewestChildRuns(ctx, q, past, runs)
+			return err
+		}); err != nil || !complete {
+			return err
+		}
+		maps.Copy(runs, newest)
+		answer.setChildRuns(runs)
+		answer.SignsIncomplete = before
 		return nil
 	})
 	if err != nil {

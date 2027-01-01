@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const (
@@ -33,39 +34,48 @@ func timelineChildStarted(child timelineChildIssue) bool {
 	return true
 }
 
-// readTimelineChildRuns reads the visible runs of each child and keeps its newest
-// timelineChildRunLimit. The bounded read, in plan order, answers each child's total; a child past
-// the limit is read whole a second time, so that its newest runs keep the attempts that its earlier
-// runs give them.
+// readTimelineChildRuns reads the visible runs of each child, at most timelineChildRunLimit of
+// them in plan order, and each child's total.
 func readTimelineChildRuns(ctx context.Context, q store.Queryer, answer *issueTimeline) (map[string]firstStepRecords, error) {
 	keys := make([]string, len(answer.ChildIssues))
 	for i, child := range answer.ChildIssues {
 		keys[i] = child.Key
 	}
-	seen := core.SeenProjects(ctx, nil)
-	read, err := firstStepRecordsOf(ctx, q, keys, answer.childPlans, timelineChildRunLimit, seen)
-	if err != nil {
-		return nil, err
-	}
+	return firstStepRecordsOf(ctx, q, keys, answer.childPlans, timelineChildRunLimit, core.SeenProjects(ctx, nil))
+}
+
+// timelineChildrenPastTheLimit lists the children whose runs the first read did not hold whole.
+func timelineChildrenPastTheLimit(read map[string]firstStepRecords) []string {
 	var past []string
-	most := 0
-	for _, key := range keys {
-		if runs := read[key].runs; runs > timelineChildRunLimit {
-			past, most = append(past, key), max(most, runs)
+	for key, held := range read {
+		if held.runs > timelineChildRunLimit {
+			past = append(past, key)
 		}
 	}
-	if len(past) == 0 {
-		return read, nil
-	}
-	whole, err := firstStepRecordsOf(ctx, q, past, answer.childPlans, most, seen)
-	if err != nil {
-		return nil, err
-	}
+	slices.Sort(past)
+	return past
+}
+
+// readTimelineNewestChildRuns reads, for each child of past, its newest timelineChildRunLimit
+// historical runs, whose attempts the database numbers over all of them, and keeps, of those and
+// the native runs that the first read gave the child, the newest timelineChildRunLimit.
+func readTimelineNewestChildRuns(ctx context.Context, q store.Queryer, past []string, first map[string]firstStepRecords) (map[string]firstStepRecords, error) {
+	seen := core.SeenProjects(ctx, nil)
+	newest := make(map[string]firstStepRecords, len(past))
 	for _, key := range past {
-		held := whole[key]
-		read[key] = firstStepRecords{records: newestStepRecords(held.records, timelineChildRunLimit), runs: held.runs}
+		history, err := workflowstore.IssueNewestStepReads(ctx, q, key, timelineChildRunLimit, seen)
+		if err != nil {
+			return nil, err
+		}
+		held := first[key]
+		records := make([]model.StepRecord, 0, len(history)+len(held.native))
+		for _, read := range history {
+			records = append(records, read.Record())
+		}
+		records = append(records, held.native...)
+		newest[key] = firstStepRecords{records: newestStepRecords(records, timelineChildRunLimit), runs: held.runs, native: held.native}
 	}
-	return read, nil
+	return newest, nil
 }
 
 // newestStepRecords keeps the limit records that started last, in the order records holds them. A

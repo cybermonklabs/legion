@@ -3,14 +3,19 @@
 package routes_test
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -177,11 +182,11 @@ func TestIssueTimelineChildRunsNotReadInTheBudgetAreNullAndMarked(t *testing.T) 
 	}
 }
 
-// writeTimelineEndedRuns records 200 ended implement runs of issue, the k-th by session worker-k from
-// start plus k minutes to start plus k+1 minutes.
-func writeTimelineEndedRuns(t *testing.T, tour *testserver.RouteTour, issue string, start time.Time) {
+// writeTimelineEndedRuns records count ended implement runs of issue, the k-th by session worker-k
+// from start plus k minutes to start plus k+1 minutes.
+func writeTimelineEndedRuns(t *testing.T, tour *testserver.RouteTour, issue string, start time.Time, count int) {
 	t.Helper()
-	apitest.SeedExec(t, tour.Database, "record 200 ended runs of "+issue, `
+	apitest.SeedExec(t, tour.Database, fmt.Sprintf("record %d ended runs of %s", count, issue), `
 		with recorded as (
 			insert into workflow_nodes (kind, id, supertag, state, visibility, attributes, made_at, made_by, source_event)
 			select 'step', gen_random_uuid()::text, 'step', 'live', 'project', jsonb_build_object(
@@ -189,9 +194,9 @@ func writeTimelineEndedRuns(t *testing.T, tour *testserver.RouteTour, issue stri
 				'session', 'worker-' || k, 'started_at', $2::timestamptz + k * interval '1 minute',
 				'ended_at', $2::timestamptz + (k + 1) * interval '1 minute', 'result', 'passed'),
 				$2::timestamptz, jsonb_build_object('kind', 'session', 'id', 'legion-daemon'), 0
-			from generate_series(1, 200) k returning kind, id, made_at, made_by)
+			from generate_series(1, $3::int) k returning kind, id, made_at, made_by)
 		insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		select kind, id, 'part_of', 'issue', $1::text, made_at, made_by, 0 from recorded`, issue, start)
+		select kind, id, 'part_of', 'issue', $1::text, made_at, made_by, 0 from recorded`, issue, start, count)
 }
 
 func timelineChildOmittedRuns(t *testing.T, answer timelineChildRunsAnswer, key string) string {
@@ -211,7 +216,7 @@ func TestIssueTimelineStartedChildKeepsItsNewestRunsAndCountsTheRest(t *testing.
 	root := tour.Issue(t)
 	started, _ := writeTimelineChildren(t, tour, root)
 	start := apitest.DatabaseClock(t, tour.Database).Add(-10 * time.Hour)
-	writeTimelineEndedRuns(t, tour, started, start)
+	writeTimelineEndedRuns(t, tour, started, start, 200)
 	row := func(stage string) ([]timelineChildTestRun, string) {
 		t.Helper()
 		answer := timelineOf[timelineChildRunsAnswer](t, apitest.WantStatus(t, stage, tour.Serve(timelineRequest(t, root.Key, "alice")), http.StatusOK))
@@ -242,7 +247,7 @@ func TestIssueTimelineFoldedChildKeepsItsNewestRunsAndCountsTheRest(t *testing.T
 	root := tour.Issue(t)
 	_, finished := writeTimelineChildren(t, tour, root)
 	start := apitest.DatabaseClock(t, tour.Database).Add(-10 * time.Hour)
-	writeTimelineEndedRuns(t, tour, finished, start)
+	writeTimelineEndedRuns(t, tour, finished, start, 200)
 	read := func(stage string) ([]time.Time, int, string) {
 		t.Helper()
 		answer := timelineOf[timelineChildRunsAnswer](t, apitest.WantStatus(t, stage, tour.Serve(timelineRequest(t, root.Key, "alice")), http.StatusOK))
@@ -271,5 +276,128 @@ func TestIssueTimelineFoldedChildKeepsItsNewestRunsAndCountsTheRest(t *testing.T
 	if len(froms) != 200 || spans != 1 || runs != "1" || !held(froms, newest) || held(froms, oldest) {
 		t.Errorf("%d folded spans, the newest run's among them %t and the oldest's %t, omitted_folded_agent_spans %d and omitted_runs %s; want 200 with the newest and not the oldest, 1 and 1",
 			len(froms), held(froms, newest), held(froms, oldest), spans, runs)
+	}
+}
+
+type timelineRunReadKey struct{}
+
+// timelineRunReads counts the rows that the children's first and newest run reads return, and
+// fails the next newest read once failNewest is set.
+type timelineRunReads struct {
+	failNewest atomic.Bool
+	failed     atomic.Int32
+	mu         sync.Mutex
+	rows       map[string]int64
+}
+
+func (reads *timelineRunReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	var read string
+	switch {
+	case strings.Contains(data.SQL, "ranked_groups"):
+		read = "first"
+	case strings.Contains(data.SQL, "numbered as materialized"):
+		read = "newest"
+	default:
+		return ctx
+	}
+	ctx = context.WithValue(ctx, timelineRunReadKey{}, read)
+	if read == "newest" && reads.failNewest.Swap(false) {
+		reads.failed.Add(1)
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		return cancelled
+	}
+	return ctx
+}
+
+func (reads *timelineRunReads) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if read, ok := ctx.Value(timelineRunReadKey{}).(string); ok {
+		reads.mu.Lock()
+		reads.rows[read] += data.CommandTag.RowsAffected()
+		reads.mu.Unlock()
+	}
+}
+
+func (reads *timelineRunReads) take() map[string]int64 {
+	reads.mu.Lock()
+	defer reads.mu.Unlock()
+	rows := reads.rows
+	reads.rows = map[string]int64{}
+	return rows
+}
+
+func TestIssueTimelineReadsTheNewestRunsOfALargeChildWithoutItsHistoryOrItsSibling(t *testing.T) {
+	t.Parallel()
+	// The rows bound, not the time, tells the whole history from the newest: at 60,000 runs the
+	// newest read alone can take most of the one-second budget on a busy machine.
+	const count = 20000
+	reads := &timelineRunReads{rows: map[string]int64{}}
+	tour := testserver.NewRouteTourTracing(t, reads)
+	root := tour.Issue(t)
+	large, small := writeTimelineChildren(t, tour, root)
+	start := apitest.DatabaseClock(t, tour.Database).Add(-60 * 24 * time.Hour)
+	writeTimelineEndedRuns(t, tour, large, start, count)
+	smallAt := start.Add(time.Minute)
+	writeTimelineReportedRun(t, tour, small, "small-child-worker", smallAt, uuid.NewString())
+	type run struct {
+		Session string `json:"session_id"`
+		Attempt int    `json:"attempt"`
+	}
+	read := func(stage string) (timelineChildRunsAnswer, []run, map[string]int64) {
+		t.Helper()
+		reads.take()
+		began := time.Now()
+		response := tour.Serve(timelineRequest(t, root.Key, "alice"))
+		elapsed := time.Since(began)
+		rows := reads.take()
+		t.Logf("%s: %d runs, the request took %s, the first run read returned %d rows and the newest %d", stage, count, elapsed, rows["first"], rows["newest"])
+		answer := timelineOf[timelineChildRunsAnswer](t, apitest.WantStatus(t, stage, response, http.StatusOK))
+		var runs []run
+		if err := json.Unmarshal(timelineChildRunRow(t, answer, large), &runs); err != nil {
+			t.Fatalf("%s: decode the runs of the large child %s: %v", stage, timelineChildRunRow(t, answer, large), err)
+		}
+		return answer, runs, rows
+	}
+	attemptOf := func(runs []run, session string) int {
+		if i := slices.IndexFunc(runs, func(r run) bool { return r.Session == session }); i >= 0 {
+			return runs[i].Attempt
+		}
+		return 0
+	}
+	showsSmall := func(answer timelineChildRunsAnswer) bool {
+		var spans []struct {
+			From time.Time `json:"from"`
+		}
+		_ = json.Unmarshal(answer.FoldedAgentSpans, &spans)
+		return slices.ContainsFunc(spans, func(span struct {
+			From time.Time `json:"from"`
+		}) bool {
+			return span.From.Equal(smallAt)
+		})
+	}
+
+	answer, runs, rows := read("newest read")
+	if rows["first"]+rows["newest"] > 2*200+1 {
+		t.Errorf("the run reads returned %d rows, want at most the first 200 of each child and the newest 200 of the large one", rows["first"]+rows["newest"])
+	}
+	if answer.SignsIncomplete || len(runs) != 200 || attemptOf(runs, fmt.Sprint("worker-", count)) != count ||
+		attemptOf(runs, fmt.Sprint("worker-", count-200)) != 0 || timelineChildOmittedRuns(t, answer, large) != fmt.Sprint(count-200) || !showsSmall(answer) {
+		t.Errorf("signs_incomplete %t, %d runs of the large child, the newest at attempt %d and the 201st newest held %t, omitted_runs %s, the sibling's span %t; "+
+			"want complete, the newest 200 with the newest at attempt %d, omitted_runs %d and the sibling's span",
+			answer.SignsIncomplete, len(runs), attemptOf(runs, fmt.Sprint("worker-", count)), attemptOf(runs, fmt.Sprint("worker-", count-200)) != 0,
+			timelineChildOmittedRuns(t, answer, large), showsSmall(answer), count, count-200)
+	}
+
+	reads.failNewest.Store(true)
+	faulted, runs, _ := read("newest read failed")
+	if reads.failed.Load() != 1 {
+		t.Fatalf("the newest run read failed %d times, want once", reads.failed.Load())
+	}
+	if !faulted.SignsIncomplete || len(runs) != 200 || attemptOf(runs, "worker-1") != 1 || attemptOf(runs, fmt.Sprint("worker-", count)) != 0 ||
+		timelineChildOmittedRuns(t, faulted, large) != fmt.Sprint(count-200) || timelineChildOmittedRuns(t, faulted, small) != "0" || !showsSmall(faulted) {
+		t.Errorf("faulted: signs_incomplete %t, %d runs of the large child, the first held %t and the newest %t, omitted_runs %s and the sibling's %s, the sibling's span %t; "+
+			"want incomplete, the first 200 in plan order, omitted_runs %d and 0 and the sibling's span",
+			faulted.SignsIncomplete, len(runs), attemptOf(runs, "worker-1") != 0, attemptOf(runs, fmt.Sprint("worker-", count)) != 0,
+			timelineChildOmittedRuns(t, faulted, large), timelineChildOmittedRuns(t, faulted, small), showsSmall(faulted), count-200)
 	}
 }

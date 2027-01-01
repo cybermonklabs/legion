@@ -12,7 +12,7 @@
       "type": "string"
     },
     "omitted_runs": {
-      "description": "The child's visible runs past its newest 200, which neither runs nor folded_agent_spans holds; null where the children's runs were not read.",
+      "description": "The child's visible runs past the 200 it holds, which neither runs nor folded_agent_spans holds; null where the children's runs were not read.",
       "type": [
         "null",
         "integer"
@@ -22,7 +22,7 @@
       "type": "string"
     },
     "runs": {
-      "description": "A started child's runs in start order, its newest 200; null for a child that is not started, done or closed, and for every child where the children's runs were not read.",
+      "description": "A started child's runs in start order, its newest 200, or its first 200 in plan order where signs_incomplete is true because its newest could not be read; null for a child that is not started, done or closed, and for every child where the children's runs were not read.",
       "items": {
         "$ref": "#/components/schemas/TimelineRun"
       },
