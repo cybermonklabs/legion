@@ -355,14 +355,15 @@ class WaitTest(InRepository):
 
     def test_the_wait_reads_the_job_names_and_the_title_from_the_merges_workflow(self):
         # The run uses the merge's daemon-rollback.yaml: a merge that renames the jobs and the title, in the
-        # workflow only, passes the base's wait on a run that passed.
-        renamed = (WORKFLOW_TEXT.replace("Daemon rollback for #{0} at {1}{2}", "Rollback check of #{0}, {1}{2}")
+        # workflow only, passes the base's wait on a run that passed. The new title holds a quote, which the
+        # expression writes as '' and GitHub's format() gives as one.
+        renamed = (WORKFLOW_TEXT.replace("Daemon rollback for #{0} at {1}{2}", "Rollback check of #{0}''s head, {1}{2}")
                    .replace(f"name: {STATIC_JOB}", "name: static rollback check")
                    .replace(f"name: {TEMPLATE_JOB}", "name: template replay"))
         self.assertEqual(3, sum(a != b for a, b in zip(WORKFLOW_TEXT.splitlines(), renamed.splitlines())))
         merge = self.repo.commit({WORKFLOW_PATH: renamed,
                                   "packages/daemon/internal/store/migrations/20261231000000_x.up.sql": "select 1;\n"})
-        title = f"Rollback check of #5, {'h' * 40}"
+        title = f"Rollback check of #5's head, {'h' * 40}"
         conclusions = {PLAN_JOB: "success", "static rollback check": "success", REPLAY_JOB: "success",
                        "template replay": "success"}
         result, printed = self.wait_once(merge, title, conclusions)
@@ -495,6 +496,14 @@ class PlanJobListsTest(PlanJobCase):
         merge = self.repo.commit({"README.md": "changed\n"})
         self.assertEqual(["migrations=false", "templates=false"], self.run_plan(merge))
 
+    def test_a_listed_directory_that_holds_another_listed_path_is_seen(self):
+        # git ls-tree goes through a directory to reach a listed path inside it, and shows the directory only
+        # with -t. The lists hold no such pair now; a list that gains one must not refuse every merge.
+        self.assertTrue(CHECKER.startswith(rollback.CHECKER) and rollback.CHECKER in rollback.CHECK)
+        merge = self.repo.commit({"README.md": "changed\n"})
+        with patch.object(rollback, "CHECK", (*rollback.CHECK, CHECKER)):
+            self.assertEqual(["migrations=false", "templates=false"], self.run_plan(merge, script=rollback))
+
     def test_a_listed_path_the_merge_lacks_fails_the_plan(self):
         self.assertIn(IMAGES, rollback.CHECK)
         self.assertIn(WORKFLOW_PATH, rollback.CHECK)
@@ -532,16 +541,20 @@ class PlanJobListsTest(PlanJobCase):
             self.repo.git("rm", "-q", check_file)
             return self.repo.commit({check_file + "/README.md": "a directory\n"})
 
-        def submodule():
-            self.repo.git("rm", "-q", IMAGES)
-            self.repo.git("update-index", "--add", "--cacheinfo", f"160000,{self.base},{IMAGES}")
-            self.repo.git("commit", "-q", "-m", "link")
-            return self.repo.git("rev-parse", "HEAD")
+        def submodule(path):
+            def make():
+                self.repo.git("rm", "-q", path)
+                self.repo.git("update-index", "--add", "--cacheinfo", f"160000,{self.base},{path}")
+                self.repo.git("commit", "-q", "-m", "link")
+                return self.repo.git("rev-parse", "HEAD")
+            return make
 
         for make, name, path, found in ((symlink(check_file), "CHECK", check_file, "a symbolic link"),
                                         (directory, "CHECK", check_file, "a directory"),
-                                        (submodule, "CHECK", IMAGES, "a submodule"),
-                                        (symlink(CI), "CI", CI, "a symbolic link")):
+                                        (submodule(IMAGES), "CHECK", IMAGES, "a submodule"),
+                                        (symlink(CI), "CI", CI, "a symbolic link"),
+                                        # plan cannot read a ci.yaml held as a submodule: the lists come first.
+                                        (submodule(CI), "CI", CI, "a submodule")):
             with self.subTest(path=path, found=found):
                 self.repo.git("reset", "-q", "--hard", self.base)
                 merge = make()
