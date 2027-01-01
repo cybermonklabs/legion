@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { Fragment, Slice } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { updateYFragment } from "y-prosemirror";
@@ -194,6 +195,53 @@ test("the page writes bold on the first of two equal letters there", async () =>
   });
 });
 
+function runsOfTheFirstLine({ state }: EditorView): (string | undefined)[][] {
+  return state.doc
+    .child(0)
+    .children.map(({ marks, text, type }) => [text ?? type.name, ...marks.map((m) => m.type.name)]);
+}
+
+function joinTheFirstLines(view: EditorView): void {
+  view.dispatch(view.state.tr.join(view.state.doc.child(0).nodeSize));
+}
+
+for (const { act, lines, name, runs } of [
+  {
+    act: joinTheFirstLines,
+    lines: "**Alpha** beta\n\ngamma\\\ndelta\n",
+    name: "two lines that Backspace joins, the first of which begins in bold",
+    runs: [["Alpha", "strong"], [" betagamma"], ["hardbreak"], ["delta"]],
+  },
+  {
+    act: joinTheFirstLines,
+    lines: "[Alpha](https://example.com/) beta\n\ngamma\\\ndelta\n",
+    name: "two lines that Backspace joins, the first of which begins with a link",
+    runs: [["Alpha", "link"], [" betagamma"], ["hardbreak"], ["delta"]],
+  },
+  {
+    act: (view: EditorView) => {
+      const { schema, tr } = view.state;
+      const { strong } = schema.marks;
+      if (strong === undefined) throw new Error("the schema holds no bold");
+      const words = [schema.text("big", [strong.create()]), schema.text(" and old ")];
+      view.dispatch(tr.replace(7, 7, new Slice(Fragment.from(words), 0, 0)));
+    },
+    lines: "Hello world\n",
+    name: "a paste that begins in bold and ends plain",
+    runs: [["Hello "], ["big", "strong"], [" and old world"]],
+  },
+]) {
+  test(`a page that loads again shows each word with its own marks after ${name}`, async () => {
+    const copy = new Y.Doc();
+    await withMarksEditor(lines, ({ view, ydoc }) => {
+      act(view);
+      expect(runsOfTheFirstLine(view)).toEqual(runs);
+      Y.applyUpdate(copy, Y.encodeStateAsUpdate(ydoc));
+    });
+    await withMarksEditor(copy, ({ view }) => expect(runsOfTheFirstLine(view)).toEqual(runs));
+  });
+}
+
 test("bold over a line of many breaks reads the size of each of its parts once at most", async () => {
   await withMarksEditor("\n", ({ view }) => {
     const { schema } = view.state;
@@ -285,6 +333,11 @@ test("the page writes at the caret while it still draws the document", async () 
 
 const KEYS_BETWEEN = [1, 2, 3, 9];
 
+function lineText(line: unknown): string {
+  const delta = ((line as Y.XmlElement).get(0) as Y.XmlText).toDelta() as { insert: string }[];
+  return delta.map(({ insert }) => insert).join("");
+}
+
 function lettersBy({ state }: EditorView, name: string): string[] {
   return state.doc.children.map((line) =>
     line.children
@@ -333,11 +386,7 @@ for (const [line, at, alices, bobs] of [
         const whole = [`${alices}${bobs}`, `${bobs}${alices}`].map(
           (words) => `${line.slice(0, at)}${words}${line.slice(at)}`
         );
-        const stored = server
-          .getXmlFragment("prosemirror")
-          .toArray()
-          .map((each) => ((each as Y.XmlElement).get(0) as Y.XmlText).toDelta())
-          .map((delta: { insert: string }[]) => delta.map(({ insert }) => insert).join(""));
+        const stored = server.getXmlFragment("prosemirror").toArray().map(lineText);
         expect(stored.filter((text) => !whole.includes(text))).toEqual([]);
         expect(stored).toHaveLength(rounds.length);
         for (const view of [alice, bob]) {
@@ -366,4 +415,66 @@ test("what somebody else types between two equal letters stays between them when
     expect(letters.map(({ letter }) => letter).join("")).toBe("bXok");
     for (const { state } of [alice, bob]) expect(state.doc.textContent).toBe("bXok");
   });
+});
+
+for (const [name, markdown, line] of [
+  ["in front of a line that begins in bold", "**Alpha** beta\n", ["", "Alpha beta"]],
+  ["behind inline code", "Alpha `beta` gamma\n", ["Alpha beta", " gamma"]],
+] as const) {
+  test(`two who type at once ${name} write whole words under their own names`, async () => {
+    await withTwoEditors(
+      `${markdown}\n${markdown}`,
+      ({ alice, bob, server, sync }) => {
+        const [before, after] = line;
+        const size = before.length + after.length + 2;
+        for (const [index, [first, second]] of [
+          [alice, bob],
+          [bob, alice],
+        ].entries()) {
+          const caret = index * (size + "cbdb".length) + 1 + before.length;
+          for (const view of [first, second]) placeCaret(view, caret);
+          for (const letter of "cbd") typeText(first, letter);
+          typeText(second, "b");
+          sync();
+        }
+        const whole = ["cbdb", "bcbd"].map((words) => `${before}${words}${after}`);
+        const stored = server.getXmlFragment("prosemirror").toArray().map(lineText);
+        expect(stored.filter((text) => !whole.includes(text))).toEqual([]);
+        for (const view of [alice, bob]) {
+          expect(view.state.doc.children.map(({ textContent }) => textContent)).toEqual(stored);
+          expect(lettersBy(view, "alice")).toEqual(["cbd", "b"]);
+          expect(lettersBy(view, "bob")).toEqual(["b", "cbd"]);
+        }
+      },
+      SHARED_UNDO
+    );
+  });
+}
+
+test("an old letter keeps its writer when somebody takes back the letter typed beside it while another types there", async () => {
+  await withTwoEditors(
+    "Alpha\n\nAlpha\n",
+    ({ alice, bob, sync }) => {
+      for (const [index, [first, second]] of [
+        [alice, bob],
+        [bob, alice],
+      ].entries()) {
+        for (const view of [first, second]) placeCaret(view, index * 8 + 3);
+        typeText(first, "x");
+        sync();
+        deleteTheLetterBefore(first);
+        typeText(second, "y");
+        sync();
+      }
+      for (const view of [alice, bob]) {
+        expect(view.state.doc.children.map(({ textContent }) => textContent)).toEqual([
+          "Alypha",
+          "Alypha",
+        ]);
+        expect(lettersBy(view, "alice")).toEqual(["", "y"]);
+        expect(lettersBy(view, "bob")).toEqual(["y", ""]);
+      }
+    },
+    SHARED_UNDO
+  );
 });

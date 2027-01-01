@@ -136,6 +136,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 - What a page writes goes into Yjs at the caret, also beside an equal letter (`textChange` in the patch of `y-prosemirror`).
   A comparison of two texts cannot tell a space typed in front of a space from one typed behind it, and the caret stays behind the letter that the page wrote.
   Where the caret stands in another text, or the letters do not fit it, the comparison is y-prosemirror's own.
+  What a page writes goes in with its marks at once, and the marks of the whole text are written again only where one is wrong still, because a format item that one page rewrites loses its end when another page deletes its own.
 
 - A host that builds an editor again takes the cursor's place from the old construction (`cursorPlace`) before that goes, and gives it to the new one with each batch that it draws (`onBatch`), or to its handle (`returnCursor`).
   The answer says that the cursor is back, that its place is gone, or that the text does not take it yet, because its block is still to be drawn or the text is only read.
