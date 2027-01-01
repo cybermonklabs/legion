@@ -245,6 +245,8 @@ The payload carries `kind`, `action`, `repository_id`, current `repo` and option
 Installation events carry `installation_id` and the comma-separated `repository_ids` that GitHub lists.
 Their actions are `deleted`, `suspend` and, for `installation_repositories`, `removed`.
 If that list exceeds 2,048 characters, `repositories_truncated: "true"` replaces it and Dispatch invalidates every repository.
+The listener publishes no action that grants the App authority: `installation` `created`, `new_permissions_accepted` and `unsuspend`, and `installation_repositories` `added`.
+Dispatch ends no authority on such an event.
 An authorization revocation carries the sender's numeric `github_user_id`.
 
 The listener publishes one envelope per delivery through the existing JetStream path.
@@ -909,14 +911,13 @@ A daemon's dead letter has a key beginning `envoy.dead-letter.`, while its recei
 Both carry the key the daemon gave the message in `source_dedupe_key`.
 Other senders' kept dead letters carry a random event id and a minted `publish.<random id>` key, recorded before the first send and reused on a repeat.
 A copy that Dispatch answers for sends neither.
-A role publish that sent a
-forward the stream may hold, and that the listener did not withdraw, is never answered with a `4xx`
-refusal or a `504`, which say that nothing was stored. It is answered `200`, `202` when the listener
-keeps the message for the role's next holder, or `503`: with code `maybe_stored`, or with code
-`stored_copy_unread` when the stream already knew the message from an earlier request, the listener
-has no copy it can answer with (it could not read that copy, or a kept copy had ended and keeping
-the message again failed), and no forward of this request went unanswered. After either `503`,
-send it again under the same key. A kept publish that repeats a dedupe key while its first copy
+A role publish that sent a forward the stream may hold, and that the listener did not withdraw, is never answered with a `4xx` refusal or a `504`, which say that nothing was stored.
+It is answered `200` or `503`.
+The `503` has the code `maybe_stored`.
+It has the code `stored_copy_unread` instead when the stream already knew the message from an earlier request, the listener has no copy it can answer with (it could not read that copy, or a kept copy had ended and keeping the message again failed), and no forward of this request went unanswered.
+Where nobody holds the role any more, the listener answers the `maybe_stored` at once: it keeps nothing for the role's next holder and hands nothing to its daemon, since the session that held the role may have the message.
+After either `503`, send it again under the same key: that request has no forward in doubt, so the listener delivers the message, keeps it or hands it over.
+A kept publish that repeats a dedupe key while its first copy
 is still kept stores nothing new.
 While a kept message has at least 20 minutes of its hour left and no live session holds the
 role, the listener raises the role's wake report again every five minutes, so a released Legion
