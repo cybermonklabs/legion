@@ -603,6 +603,7 @@ func TestVectorsCommittedWhileTheAttachWaitsMoveInBatches(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
 	ctx := testwait.Context(t)
+	reading := testwait.ReadingContext(t)
 	p := seedPartitionedProject(t, db, "MVLATE", 6)
 	p.startWayBack(t)
 	p.takeSlice(t, 2)
@@ -632,7 +633,7 @@ func TestVectorsCommittedWhileTheAttachWaitsMoveInBatches(t *testing.T) {
 			ended <- err
 		}()
 		testwait.UntilBeforeAnswer(t, "the attach to wait for the writer", "the attach worker", ended, func() (int, bool) {
-			return p.waitingForWithContext(t, ctx, int(BackendPID(writer)))
+			return p.waitingForWithContext(t, reading, int(BackendPID(writer)))
 		})
 		if err := writer.Commit(ctx); err != nil {
 			t.Fatal(err)
