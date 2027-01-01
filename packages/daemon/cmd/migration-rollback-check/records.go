@@ -182,7 +182,7 @@ func (suite replaySuite) recordKey(line string) string {
 			value, _ = strconv.Unquote(value)
 		}
 		fmt.Fprintf(&key, " %s=", field[0][1:len(field[0])-len(field[1])-1])
-		_, pieces := suite.render([]string{value})
+		_, pieces := suite.render(strings.Split(value, "\n"))
 		for _, piece := range pieces {
 			fmt.Fprintf(&key, "%t%q", piece.database, piece.text)
 		}
