@@ -1013,9 +1013,6 @@ func TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession(t *testing.T)
 	}
 }
 
-// failingRegistry is the delivering listener (withdrawalListenerURL) behind a front that answers
-// a read of the stop target's registry record, which is how Dispatch reads the roles a session
-// holds, with a failure: fail(status, reads) fails the next reads reads, or every read for -1.
 type failingRegistry struct {
 	URL                  string
 	mu                   sync.Mutex

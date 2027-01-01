@@ -531,18 +531,8 @@ func (s *Server) withdrawAttempts(ctx context.Context, actor model.Actor, sessio
 	return withdrawn, len(changes), unresolved, nil
 }
 
-// stoppingRolesBackoff spaces the reads of a stopping session's roles that the Envoy listener did
-// not answer: 100 ms, doubling to 2 s.
 var stoppingRolesBackoff = retry.Backoff{Base: 100 * time.Millisecond, Cap: 2 * time.Second}
 
-// stoppingRoleTargets answers the targets, "role:<name>", of the roles the stopping session holds,
-// and none for a session the listener holds no record of. A read the listener did not answer
-// (envoy.ErrUnreachable: no connection, a lost one, no answer in time or an outage status) is made
-// again after each wait of stoppingRolesBackoff on the server's clock, until half the withdrawal
-// write's deadline has passed, so that the write of the withdrawals that do not depend on the
-// roles has the other half. A read still unanswered then, and any other failure, which is the
-// listener's own answer and which asking again only repeats, is the error: without the roles
-// Dispatch cannot tell which queued attempt the session withdrew.
 func (s *Server) stoppingRoleTargets(ctx context.Context, sessionID string) ([]string, error) {
 	clock := s.Clock()
 	ctx, cancel := clock.WithTimeout(ctx, (&apiaccess.Server{Server: s.Server}).KeyedRunLimit()/2)
