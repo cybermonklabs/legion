@@ -34,6 +34,7 @@ type taskLaunchSpec struct {
 	PreparePod          func(context.Context, runtime.Locator, string) error
 	DefaultBranch       string
 	RepositoryRole      *stepplan.PlanRole
+	Way                 *agentWay
 }
 
 func (task taskLaunchSpec) usesRepositoryRole(role claim.Role) bool {
@@ -96,7 +97,7 @@ func (s specs) serveByCommand(c supervise.Claim, serves claim.Role, resolved *cl
 	if resolved.source != stepplan.SourcePlan || serves == "" || s.backendFor == nil {
 		return
 	}
-	c.SessionRun.ServesAs = serves
+	resolved.typeServes = serves
 	if backend := s.backendFor(serves); s.runsAgentProgram(c, backend) {
 		resolved.servesAs, resolved.def.Backend = serves, string(backend)
 	}
@@ -148,6 +149,9 @@ func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task task
 	if task.generatedRetro(c.Role) {
 		// The skills of the implementer hold the one that a retro follows.
 		serves = claim.RoleImplementer
+	}
+	if task.Way != nil {
+		s.way = *task.Way
 	}
 	s.serveByCommand(c, serves, &resolved)
 	if task.Definition.Model != "" {

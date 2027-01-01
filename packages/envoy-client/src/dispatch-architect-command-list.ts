@@ -3,7 +3,7 @@ export const TASK_TAKE_COMMAND = "task take";
 export const ISSUE_CLOSE_COMMAND = "issue close";
 
 const NEEDS =
-  "Only an agent that Legion started can run it: it signs the request with the key of its own process.\nRequires LEGION_DAEMON_URL, and LEGION_PROCESS_KEY_FILE or AGENT_SECRETS_KEY_DIR. Legion sets them.";
+  "Only an agent that Legion started can run it: it signs the request with the key of its own process.\nA Legion daemon that does not take such a signature yet refuses it and changes nothing. There, use the tool that Legion gave you.\nRequires LEGION_DAEMON_URL, and LEGION_PROCESS_KEY_FILE or AGENT_SECRETS_KEY_DIR. Legion sets them.";
 
 export const ARCHITECT_COMMANDS = [
   {

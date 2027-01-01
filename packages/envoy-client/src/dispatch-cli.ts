@@ -19,7 +19,7 @@ import { sendApiCall } from "./dispatch-commands/api";
 import { printsJson } from "./dispatch-commands/as-of";
 import {
   askOnceWithin,
-  type DispatchToolResult,
+  type DispatchText,
   DRY_RUN_DEADLINE_MS,
   defined,
 } from "./dispatch-commands/context";
@@ -232,9 +232,10 @@ export function fitOutput(
   return room >= 0 ? `${cutText(text, room)}\n${after}` : cutText(after, limit);
 }
 
-function printedText({ text, stored }: DispatchToolResult, terminal: boolean): string {
-  if (terminal || !stored) return visibleControls(text);
-  return text.split(stored).map(visibleControls).join(stored);
+function printedText({ text, stored }: DispatchText, terminal: boolean): string {
+  if (terminal || stored === undefined) return visibleControls(text);
+  const { start, end } = stored;
+  return `${visibleControls(text.slice(0, start))}${text.slice(start, end)}${visibleControls(text.slice(end))}`;
 }
 
 function commandHost(
@@ -594,7 +595,7 @@ export async function runDispatchCli(
    * A refusal's code word does not always name one status: the server answers
    * FILE_STORE_UNAVAILABLE with 502 and with 503, and DOC_SCHEMA with 409 for a stored document
    * outside its schema and 500 for an internal failure. Standard output keeps the refusal's own
-   * words, unchanged; a reader that must decide whether to ask again reads the number from here.
+   * words; a reader that must decide whether to ask again reads the number from here.
    */
   const stateStatus = (error: unknown): void => {
     if (parsed.tool !== "dispatch_api") return;
@@ -825,7 +826,7 @@ export async function runDispatchCli(
     }
   }
   const { tool, args } = parsed;
-  let text: string;
+  let answer: DispatchText;
   let body: Uint8Array | undefined;
   const pictures: string[] = [];
   const notes: string[] = [];
@@ -842,7 +843,7 @@ export async function runDispatchCli(
       onWritten: (line) => {
         if (line.length > outputMax / 2) return;
         print(line);
-        writtenLine = `${visibleControls(line)}\n`;
+        writtenLine = visibleControls(`${line}\n`);
       },
       onRunWait: ({ key, withinMs, toldRunning }) => {
         const seconds = Math.ceil(withinMs / 1_000);
@@ -858,7 +859,7 @@ export async function runDispatchCli(
         );
       },
     });
-    text = printedText(result, raw.terminal === true);
+    answer = result;
     body = result.body;
     for (const warning of result.warnings ?? []) {
       io.stderr(`${warning}\n`);
@@ -884,9 +885,9 @@ export async function runDispatchCli(
     entry = { tool, details: result.details };
     code = result.refused === true ? REFUSED : OK;
   } catch (error) {
-    text = visibleControls(
-      (parentStatusConflictLines(error, tool, args) ?? [messageFor(error)]).join("\n")
-    );
+    answer = {
+      text: (parentStatusConflictLines(error, tool, args) ?? [messageFor(error)]).join("\n"),
+    };
     // Here, where the status is known, and not at a later return: a refusal leaves this command
     // by more than one path, and a reader needs the number from every one of them.
     stateStatus(error);
@@ -894,7 +895,7 @@ export async function runDispatchCli(
       entry = { tool, details: { landed_without_answer: error.code } };
       code = OK;
     } else {
-      entry = { tool, error: text };
+      entry = { tool, error: answer.text };
       code = error instanceof ToolInputError ? USAGE : REFUSED;
     }
   }
@@ -905,7 +906,7 @@ export async function runDispatchCli(
       problems.push(messageFor(error));
     }
   }
-  const kept = [...notes, ...problems.map(stateWriteFailed)].map(visibleControls);
+  const kept = [...notes, ...problems.map(stateWriteFailed)];
   if (body !== undefined) {
     writeBody(body, kept);
     return code;
@@ -919,7 +920,16 @@ export async function runDispatchCli(
     }
   };
   if (machineReadable) for (const line of kept) io.stderr(`${line}\n`);
-  const output = fitOutput(text, pictures, machineReadable ? [] : kept, outputMax, writeFull);
-  print(output.startsWith(writtenLine) ? output.slice(writtenLine.length) : output, raw.stdout);
+  const output = fitOutput(
+    printedText(answer, raw.terminal === true),
+    pictures.map(visibleControls),
+    machineReadable ? [] : kept.map(visibleControls),
+    outputMax,
+    writeFull
+  );
+  print(
+    output.startsWith(writtenLine) ? output.slice(writtenLine.length) : output,
+    answer.stored === undefined ? io.stdout : raw.stdout
+  );
   return code;
 }

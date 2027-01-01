@@ -63,18 +63,18 @@ import {
   issueCoverageOrReason,
   issueReferencesOrUnavailable,
   legionStateOrReason,
+  linksEndingInside,
   typedBlockOf,
 } from "./render-graph";
 import {
   childrenSummary,
   edgesSetOnPurposeIn,
-  holdsSession,
   issueSummary,
   liveAgents,
   logSummary,
   olderServerWarnings,
   readIssueReferences,
-  routeHeldBySession,
+  sessionsNamedBy,
 } from "./render-issue";
 import {
   askSummary,
@@ -465,12 +465,13 @@ export async function readCommand(
   const referencesPromise = issueReferencesOrUnavailable(client, issueKey, cut);
   const read = await readPromise;
   const issueRef = dispatchIssueRef(read.issue.key);
-  const [references, setOnPurposeIn, outgoing, agents, pictures, coverage, legion] =
+  const [references, setOnPurposeIn, inside, outgoing, agents, pictures, coverage, legion] =
     await Promise.all([
       referencesPromise,
       edgesSetOnPurposeIn(client, issueRef, cut),
+      linksEndingInside(client, issueRef, cut),
       graphReferences(client, { from: issueRef }, cut),
-      liveAgents(client, holdsSession(read.issue.claim) || routeHeldBySession(read.issue), cut),
+      liveAgents(client, sessionsNamedBy(read.issue), cut),
       picturesOf([
         ...(read.issue.open_asks ?? []).flatMap((ask) => {
           const question: string | undefined = ask.question;
@@ -486,6 +487,7 @@ export async function readCommand(
       read.issue,
       read.events,
       await readIssueReferences(client, read.issue.key, references, setOnPurposeIn, cut),
+      inside,
       pictures.lines,
       outgoing,
       linkBase,

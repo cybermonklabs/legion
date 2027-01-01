@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -65,17 +67,23 @@ func TestAWaitForAPooledConnectionIsObservedAtItsLength(t *testing.T) {
 	}
 	takeAndGiveBack(t, health)
 	count, sum := `_count{pool="health"}`, `_sum{pool="health"}`
-	smallest := `_bucket{pool="health",le="0.005"}`
 
-	free := acquireSample(t, registry, smallest)
+	dialed := acquireSample(t, registry, sum)
+	var measured time.Duration
 	for range 50 {
-		takeAndGiveBack(t, health)
+		began := time.Now()
+		conn, err := health.Acquire(context.Background())
+		measured += time.Since(began)
+		if err != nil {
+			t.Fatalf("acquire the free connection: %v", err)
+		}
+		conn.Release()
 	}
 	if got := acquireSample(t, registry, count); got != 51 {
 		t.Fatalf("51 acquires of a free connection added %g observations", got)
 	}
-	if got := acquireSample(t, registry, smallest) - free; got < 25 {
-		t.Errorf("%g of 50 acquires of a free connection were observed at 5 ms or less, want most", got)
+	if observed := acquireSample(t, registry, sum) - dialed; observed <= 0 || observed > measured.Seconds() {
+		t.Errorf("50 acquires of a free connection that took %g s in all were observed at %g s in all, want more than none and no more than they took", measured.Seconds(), observed)
 	}
 
 	holder, err := health.Acquire(context.Background())
@@ -145,8 +153,12 @@ func everyPool(p *Pool) []*pgxpool.Pool {
 func TestEachPoolsWaitsCarryTheNameOfItsGauges(t *testing.T) {
 	t.Parallel()
 	p, registry := openMeasuredStore(t)
+	requests, err := openRequestPoolAtItsShare(t.Context(), p)
+	if err != nil {
+		t.Fatalf("open the request pool: %v", err)
+	}
 	openEveryPool(t, p)
-	pools := everyPool(p)
+	pools := append([]*pgxpool.Pool{requests.pool}, everyPool(p)...)
 	stats := p.Stats()
 	if len(pools) != len(stats) {
 		t.Fatalf("this test acquires from %d pools and Stats names %d", len(pools), len(stats))

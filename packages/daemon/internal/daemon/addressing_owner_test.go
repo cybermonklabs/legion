@@ -152,16 +152,17 @@ func TestNativeTaskBriefsAddressTheRightArchitect(t *testing.T) {
 		} {
 			worker := supervise.Claim{Token: mustClaimToken(t, addressingChild, tc.role),
 				Project: "legion", Tree: addressingRoot, Issue: addressingChild, Role: tc.role}
+			wantProgram := ""
+			if commands {
+				wantProgram = shimwire.AgentProgramClaudeCode
+			}
 			ctx := withTaskLaunch(r.ctx, taskLaunchSpec{
 				Definition: dispatch.WorkflowTask{ID: tc.task, BlockID: tc.task, Role: string(tc.role)},
+				Way:        &agentWay{program: wantProgram},
 			})
 			spec, err := s.SpawnSpec(ctx, worker)
 			if err != nil {
 				t.Fatalf("%s with task commands enabled=%t: %v", tc.role, commands, err)
-			}
-			wantProgram := ""
-			if commands {
-				wantProgram = shimwire.AgentProgramClaudeCode
 			}
 			if spec.AgentProgram != wantProgram {
 				t.Errorf("%s with task commands enabled=%t uses program %q, want %q", tc.role, commands, spec.AgentProgram, wantProgram)

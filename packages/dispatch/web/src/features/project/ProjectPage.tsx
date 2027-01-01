@@ -1,4 +1,4 @@
-import { Button, ToolbarButton } from "@legion/design/ui";
+import { Button, MD_CLEARANCE_FOR_28, ToolbarButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useState } from "react";
 
@@ -14,6 +14,7 @@ import { useFailedRead } from "../../api/query-client";
 import { useReadAfterGap } from "../../api/read-after-gap";
 import { armAcceptedPress } from "../../components/focus-place";
 import { useReadPress } from "../../components/held-press";
+import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
 import { type TabDefinition, Tabs, tabButtonId } from "../../components/Tabs";
@@ -126,7 +127,7 @@ function ProjectIssues({
         id={`${TABLE_TABS}-${view}-panel`}
         role="tabpanel"
       >
-        <Suspense fallback={<p className={textMutedOnCanvas}>Loading issues…</p>}>
+        <Suspense fallback={<LoadingLine>Loading issues…</LoadingLine>}>
           <IssuesTable
             empty={view === "done" ? "This project has no done issues." : undefined}
             issuesView={view}
@@ -262,7 +263,7 @@ function ProjectPageContent(): ReactNode {
     projects.isPending ||
     (issuesView === "done" && project === undefined && projects.isFetching)
   ) {
-    return <p className={textMutedOnCanvas}>Loading project…</p>;
+    return <LoadingLine>Loading project…</LoadingLine>;
   }
   if (project === undefined && projects.isError) {
     return <p className={dangerText}>Could not load this project.</p>;
@@ -308,7 +309,9 @@ function ProjectPageContent(): ReactNode {
 
   return (
     <section>
-      <header className="flex flex-wrap items-center gap-2 md:min-h-12 md:any-pointer-coarse:mb-1 md:any-pointer-coarse:gap-y-4">
+      <header
+        className={`flex flex-wrap items-center gap-2 md:min-h-12 md:any-pointer-coarse:mb-1 ${MD_CLEARANCE_FOR_28}`}
+      >
         <div className="flex min-w-0 max-w-full items-center gap-2 md:max-w-[50%]">
           <h1
             className={`min-w-0 truncate text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}

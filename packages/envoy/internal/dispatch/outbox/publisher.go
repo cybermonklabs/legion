@@ -1852,7 +1852,7 @@ func taskDependentDestination(source contracts.Envelope, sourceID int64, target 
 		PayloadSummary: target.issue + " task dependency changed",
 		TraceID:        source.TraceID,
 	}
-	return destination{subject: item.Topic, label: "publish task dependency wake", id: target.issue, envelope: &item}, nil
+	return destination{subject: item.Topic, label: "publish task dependency wake", id: target.issue, envelope: &item, wakes: target.project}, nil
 }
 
 // destinations is what one event is sent to, each subject once.
@@ -2616,7 +2616,7 @@ func undeliveredEventType(event model.Event) string {
 
 // unpublishedFields are the members of a stored event that no copy holds. A strategic priority belongs to no project, so a copy, which
 // names its receivers by the event's project, could show one to a limited member. Who wants an issue's priorities reads the issue.
-var unpublishedFields = append(contracts.StoredOnlyFields(), "thread_logins", "advances", "advances_revision")
+var unpublishedFields = slices.Concat(contracts.StoredOnlyFields(), contracts.StrategicPriorityFields(), []string{"thread_logins"})
 
 func withoutUnpublished(fields map[string]json.RawMessage) (kept map[string]json.RawMessage, changed bool) {
 	for _, name := range unpublishedFields {

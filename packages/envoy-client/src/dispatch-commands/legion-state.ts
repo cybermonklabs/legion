@@ -2,15 +2,23 @@ import type { IssueReadV2 } from "@legion/contracts/dispatch-api-v2";
 
 type LegionState = NonNullable<NonNullable<IssueReadV2["legion"]>["state"]>;
 
-export function legionLines(read: IssueReadV2 | string): readonly string[] {
+const LEGION_LABEL = "legion";
+
+export function legionLines(
+  read: IssueReadV2 | string,
+  labels: readonly string[]
+): readonly string[] {
   if (typeof read === "string") return [`Legion: ${read}`];
   const { legion, start_wait: wait } = read;
   if (wait !== undefined) return [`Legion: has not started it: ${startWait(read, wait)}`];
   if (legion === undefined || !legion.configured) return [];
-  if (legion.state !== null) return [`Legion: ${standing(legion.state)}`];
-  return read.status === "todo"
-    ? ["Legion: no record. It starts an issue in todo that has the label `legion`."]
-    : [];
+  const handedOver = labels.some((label) => label.toLowerCase() === LEGION_LABEL);
+  if (legion.state === null || !(handedOver || atWork(legion.state))) return [];
+  return [`Legion: ${standing(legion.state)}`];
+}
+
+function atWork({ roles, slot, waiting_line: place }: LegionState): boolean {
+  return slot !== null || place !== null || (roles ?? []).some(({ state }) => state !== "retired");
 }
 
 function startWait(read: IssueReadV2, wait: NonNullable<IssueReadV2["start_wait"]>): string {

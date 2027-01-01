@@ -124,6 +124,7 @@ func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store
 	}
 	if len(cfg.ACPRoles) > 0 || len(registry.Runs()) != 0 {
 		p.agentRegistry, p.agentRuns = registry, runs
+		p.agentRuns.limits = callLimits(cfg)
 		p.agentProgramRole = func(role claim.Role) bool {
 			return role != claim.RoleController && cfg.ACPRole(role) && cfg.BackendFor(role) == runtime.BackendClaude
 		}
@@ -213,14 +214,14 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		listener.SetLauncherResolver(panes.LauncherResolver(hello))
 	}
 	var sessionStops sessionStopsInFlight
-	conns, specs := stagedSupervision(listener,
-		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
-		sup, log)
+	launches := launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole)
+	launches.runtime, launches.oldPods = rt, &sync.Map{}
+	conns, specs := stagedSupervision(listener, launches, sup, log)
 	if launcher, ok := rt.(taskway.Launcher); ok && agentRuns != nil {
 		conns = taskway.Conns(conns, agentRuns, launcher)
 	}
 	gated := gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch)
-	gated.codexIssues = p.codexIssues
+	gated.codexIssues, gated.podTries = p.codexIssues, p.podTriesStopped
 	sup.deps = supervise.Deps{
 		Runtime:           rt,
 		Conns:             conns,
@@ -235,9 +236,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			run, ordered := agentRuns.AgentRun(token)
 			return ordered && run.Generation == generation
 		},
-		TaskByCommand: func(c supervise.Claim) bool {
-			return supervise.TaskByCommand(c, configuredByCommand(p.agentProgramRole, c), p.agentRuns.ordered(c.Token, c.Generation))
-		},
+		TaskByCommand:           taskByCommand(p.agentProgramRole, rt, p.agentRuns),
 		WorkerEvent:             p.workerEvent,
 		WorkerEventsWith:        p.workerEventsWith,
 		WorkerPrompt:            p.workerPrompt,
