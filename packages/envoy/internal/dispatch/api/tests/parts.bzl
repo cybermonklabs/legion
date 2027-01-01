@@ -225,6 +225,7 @@ _PARTS = {
         "one_list_kind_scan_ends",
         "one_list_kind_scans",
         "one_list_long_texts",
+        "one_list_main_rows",
         "one_list_order",
         "one_list_pages",
         "one_list_private_full",
