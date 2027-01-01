@@ -194,7 +194,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   Where it then reads a stream with another identity than at its first read, that start is a sequence of the old stream, and the consumer starts at the new stream's first message.
   A saved start stays in the listener's memory until a create of this listener is answered, a restart or a registration keeps a consumer it finds, a deregistration records it, or a registration or a deregistration finds a later resume record of the session from another writer.
   It knows neither its stream nor what the session confirmed at another listener since.
-  In these orders a message can still be lost with nobody told:
+  In these orders a message can still be lost or repeated with nobody told:
 
   - The stream is made again before a create from a saved start, which can then skip the new stream's first messages.
 
@@ -209,6 +209,9 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 
   - A listener stops, or the session's registration ends, before the session has heard of a gap that it is owed.
     The gap for a lost topic is known only to the process that found it, so the session is not told either where that process neither relays to it nor answers its next heartbeat.
+
+  - A late delete takes the consumer of a session that has registered again at another listener, after that consumer had lost a topic and passed a message on it.
+    The repair after the delete finds no consumer and makes one after the floor of the deleted one, so nothing compares the lost topic with the session's row.
 
   - The registration answer that tells the gap of a lost topic is lost on its way to the session.
     The listener takes a gap for told once it has written the answer.
@@ -2328,7 +2331,7 @@ A gap is a notice to a session that messages may be missing, not a count of lost
    Nothing says there what the session lost, so the stream's front is compared instead.
    There, a registration that sends a resume point on the current stream is told a gap when the next sequence that point is owed, the resume point plus 1, is below the stream's first sequence, read with the stream's identity in one read, and that resume point's gap was not told before.
    A heartbeat on the unchanged path judges the gap by no such read: it tells that gap from the first sequence the listener holds, at the first heartbeat after the read that shows it (below).
-   The answer also tells the gap the consumer's start reports, as when the start creates a consumer below the stream's first sequence, and without a resume point it tells only that one; `Ensure` reports no gap for a consumer that exists.
+   The answer also tells the gap the consumer's start reports, as when the start creates a consumer below the stream's first sequence, and without a resume point it tells only that one and the gap of a lost topic (below); `Ensure` reports no gap for a consumer that exists.
    Where the walk has seen each message after the position, neither of these is a gap (`sessionRelays.frontGap`, "The expiry walk"): a quiet session's resume point falls below the stream's first sequence with nothing lost.
    The answer also tells a gap where the consumer had lost a topic, in this registration or in a call since the last notice (below).
    The answer also tells a gap where the resume point names another stream than the current one, where the stream is known to have lost the message at the resume point, and where the consumer's start was clamped; the registration records none of these as told, so each full registration that sends such a point is told the gap again, and each such answer counts.
