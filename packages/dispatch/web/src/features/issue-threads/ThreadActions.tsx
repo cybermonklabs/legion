@@ -284,7 +284,7 @@ function OpenedSuggestion({
     <>
       <TurnSuggestion comment={comment} />
       {actions.includes("reject") && !actions.includes("accept") ? (
-        <div className="mt-2">
+        <div className="mt-2 empty:hidden">
           <SuggestionDocumentLink comment={comment} owner={{ key: issueKey, kind: "issue" }} />
         </div>
       ) : null}

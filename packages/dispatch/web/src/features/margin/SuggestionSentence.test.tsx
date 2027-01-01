@@ -40,14 +40,6 @@ test.each([
   {
     comes: [],
     goes: ["Friday"],
-    kind: "replace",
-    marked: "Friday",
-    replaceWith: "",
-    text: "The deploy runs on removed Friday.",
-  },
-  {
-    comes: [],
-    goes: ["Friday"],
     kind: "delete",
     marked: "Friday",
     replaceWith: "",

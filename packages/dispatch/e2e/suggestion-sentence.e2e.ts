@@ -6,12 +6,13 @@ import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import type { Comment } from "../web/src/api/types";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { createComment, createIssue, createProject, editArtifact, getArtifactText } from "./api";
-import { type DocumentTransport, documentTransport, marginCard, setSheet } from "./editor";
+import { documentEditor, documentTransport, marginCard, placeCaret, setSheet } from "./editor";
 import { gotoIssue, issuePage } from "./issue-page";
 import { nodeRow } from "./issue-page-g";
 import { rowFacts } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { expect, type Locator, type Page, test } from "./test";
+import { asUser } from "./users";
 
 const ACCEPT = { name: "Accept suggestion" } as const;
 const REJECT = { name: "Reject suggestion" } as const;
@@ -23,26 +24,68 @@ interface Seed {
   readonly suggestion: Comment;
 }
 
-async function seedSuggestion(): Promise<Seed> {
+async function seedSuggestion(
+  spec = `:::requirement{#r-port}\nThe port closes early on Fridays. ${NEXT}\n:::\n`,
+  ...suggested: readonly (readonly [quote: string, replaceWith: string])[]
+): Promise<Seed> {
   await createProject({ key: "SUGG", name: "Suggestions" });
   const issue = await createIssue({
     project: "SUGG",
-    spec: `:::requirement{#r-port}\nThe port closes early on Fridays. ${NEXT}\n:::\n`,
+    spec,
     title: "The port's hours",
   });
-  const suggestion = await createComment(
-    issue.key,
-    {
-      anchor: { artifact: "spec", quote: "early" },
-      body: "Say when.",
-      suggestion: { replace_with: "at noon" },
-    },
-    { login: "bob" }
-  );
+  const suggest = ([quote, replaceWith]: readonly [string, string]) =>
+    createComment(
+      issue.key,
+      {
+        anchor: { artifact: "spec", quote },
+        body: "Say when.",
+        suggestion: { replace_with: replaceWith },
+      },
+      { login: "bob" }
+    );
+  const [first = ["early", "at noon"], ...others] = suggested;
+  const suggestion = await suggest(first);
+  for (const other of others) await suggest(other);
   return { artifact: issue.primary_artifact_id, key: issue.key, suggestion };
 }
 
+async function watchPlaces(page: Page, watched: readonly string[]) {
+  const seen = await page.evaluateHandle((selectors) => {
+    const accepts = new Set<number>();
+    const places = new Set<string>();
+    const shown = (selector: string) =>
+      [...document.querySelectorAll(selector)].filter((one) => one.getClientRects().length > 0);
+    const look = () => {
+      accepts.add(shown('button[aria-label="Accept suggestion"]').length);
+      places.add(
+        selectors
+          .flatMap((selector) =>
+            shown(selector).map((one) => {
+              const { height, width, x, y } = one.getBoundingClientRect();
+              return `${selector} at ${x}, ${y}: ${width} x ${height}`;
+            })
+          )
+          .join("\n")
+      );
+      requestAnimationFrame(look);
+    };
+    look();
+    return { accepts, places };
+  }, watched);
+  return async (offered: readonly number[]) => {
+    const { accepts, places } = await seen.evaluate((looks) => ({
+      accepts: [...looks.accepts],
+      places: [...looks.places],
+    }));
+    expect(accepts, "how many suggestions offered Accept").toEqual(offered);
+    expect(places.slice(1), `where else they stood than\n${places[0]}`).toEqual([]);
+    expect(places[0]?.split("\n")).toHaveLength(watched.length * Math.max(...offered));
+  };
+}
+
 interface Place {
+  readonly cards: number;
   readonly name: string;
   readonly open: (page: Page, seed: Seed) => Promise<Locator>;
   readonly still: readonly string[];
@@ -50,6 +93,7 @@ interface Place {
 
 const PLACES: readonly Place[] = [
   {
+    cards: 3,
     name: "the card beside the document",
     open: async (page, { key, suggestion }) => {
       await page.goto(buildIssuePath({ key, kind: "spec" }));
@@ -57,9 +101,10 @@ const PLACES: readonly Place[] = [
       await setSheet(page, phone ? "iphone" : "chromium", true);
       return marginCard(page, suggestion.id);
     },
-    still: ["Reject suggestion"],
+    still: ["[data-margin-item]", 'button[aria-label="Reject suggestion"]'],
   },
   {
+    cards: 1,
     name: "the Threads tab",
     open: async (page, { key, suggestion }) => {
       await page.goto(
@@ -67,11 +112,15 @@ const PLACES: readonly Place[] = [
       );
       return page.locator(`[data-inbox-thread-turn="${suggestion.id}"]`);
     },
-    still: ["Pin", "Reject suggestion"],
+    still: [
+      "[data-inbox-thread-turn]",
+      '[data-inbox-thread-turn] button[aria-label="Pin"]',
+      '[data-inbox-thread-turn] button[aria-label="Reject suggestion"]',
+    ],
   },
 ];
 
-for (const { name, open, still } of PLACES) {
+for (const { cards, name, open, still } of PLACES) {
   // SLOW(>=2s): the document opens, a second writer changes it, and the accept changes it again.
   test(`${name} shows the sentence an accept changes with its words marked, follows a rewrite of it, and Accept changes exactly that sentence`, async ({
     page,
@@ -114,34 +163,44 @@ for (const { name, open, still } of PLACES) {
     [1440, 900],
     [390, 844],
   ] as const) {
-    // SLOW(>=2s): the document opens, loses its connection, and connects again.
-    test(`${name} offers no Accept while the document's connection is lost, and its return moves nothing at ${width} px`, async ({
+    // SLOW(>=2s): the document opens, a second person types in it, and it loses and finds its connection.
+    test(`${name} offers Accept only where it holds, and moves no card and no button at ${width} px`, async ({
+      browser,
       page,
     }) => {
-      const seed = await seedSuggestion();
+      const seed = await seedSuggestion(
+        "The port closes early. The boat is red. The pier is short.\n",
+        ["early", "late"],
+        ["red", "blue"],
+        ["short", "long"]
+      );
       await page.setViewportSize({ height, width });
-      const transport: DocumentTransport = await documentTransport(page);
+      const transport = await documentTransport(page);
       await page.clock.install();
       const place = await open(page, seed);
-      const accept = place.getByRole("button", ACCEPT);
-      const boxes = () =>
-        Promise.all(
-          still.map((button) =>
-            place.getByRole("button", { exact: true, name: button }).boundingBox()
-          )
-        );
-      await expect(accept).toBeVisible();
-      const offered = await boxes();
+      const accept = page.getByRole("button", ACCEPT);
+      const first = place.getByRole("button", ACCEPT);
+      await expect(accept).toHaveCount(cards);
+      const bob = await asUser(browser, "bob");
+      const writer = await bob.newPage();
+      await writer.goto(buildIssuePath({ key: seed.key, kind: "spec" }));
+      await expect(documentEditor(writer)).toContainText("The port closes early");
 
-      await page.clock.pauseAt(Date.now() + 1_000);
+      const typed = await watchPlaces(page, still);
+      await placeCaret(writer, "after", "ear");
+      await writer.keyboard.type("l");
+      await expect(first).toHaveAccessibleDescription("The port closes removed earlly added late.");
+      await typed([cards, cards - 1]);
+
+      const lost = await watchPlaces(page, still);
+      transport.hold();
       await transport.sever();
       await expect(accept).toHaveCount(0);
-      expect(await boxes(), "without Accept").toEqual(offered);
-
+      await transport.release();
       await page.clock.fastForward(RECONNECT_SPREAD_MS);
-      await page.clock.resume();
-      await expect(accept).toBeVisible();
-      expect(await boxes(), "once Accept is back").toEqual(offered);
+      await expect(accept).toHaveCount(cards);
+      await lost([cards, 0]);
+      await bob.close();
     });
   }
 }
@@ -152,9 +211,11 @@ const ELSEWHERE: readonly {
   readonly open: (page: Page, seed: Seed) => Promise<Locator>;
 }[] = [
   {
-    name: "a card in the Conversation",
+    name: "a card in the Conversation, reached from the document inside one page,",
     open: async (page, { key, suggestion }) => {
-      await page.goto(buildIssuePath({ key, kind: "conversation" }));
+      await page.goto(buildIssuePath({ key, kind: "spec" }));
+      await expect(page.getByRole("button", ACCEPT)).toBeVisible();
+      await page.getByRole("tab", { name: "Conversation" }).click();
       return page.locator(`[data-turn="comment:${suggestion.id}"]`);
     },
   },

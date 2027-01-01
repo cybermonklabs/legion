@@ -27,7 +27,6 @@ import {
 } from "./CommentsTab";
 import { MarginThreadDialog } from "./MarginThreadDialog";
 import { PinnedTab } from "./PinnedTab";
-import { SheetHeightHeld, useSheetHeight } from "./sheet-height";
 import { ThreadCard } from "./ThreadCard";
 import type { AnsweredAsksFailure, PinnedAsksStatus } from "./useAnsweredAsks";
 import { useCardReturn } from "./useCardReturn";
@@ -256,10 +255,22 @@ export function MarginSheet({
   });
   const covered = collapsed || (isPhoneViewport && phoneThread !== undefined);
   useFootInset(dialog.containerRef, compactSheet && owner !== undefined && !sheet.expanded, "page");
-  const holdHeight = useSheetHeight(dialog.containerRef, {
-    open: compactSheet && sheet.expanded,
-    shown: compactSheet,
-  });
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    const element = dialog.containerRef.current;
+    if (!compactSheet || element === null) return;
+    const publish = () => {
+      const height = Math.round(element.getBoundingClientRect().height);
+      root.style.setProperty("--margin-sheet-height", `${height}px`);
+    };
+    publish();
+    const sizes = new ResizeObserver(publish);
+    sizes.observe(element);
+    return () => {
+      sizes.disconnect();
+      root.style.removeProperty("--margin-sheet-height");
+    };
+  }, [compactSheet, dialog.containerRef]);
   useLayoutEffect(() => {
     if (!sheet.expanded) return;
     document.documentElement.setAttribute(SHEET_EXPANDED_ATTRIBUTE, "");
@@ -459,51 +470,49 @@ export function MarginSheet({
           !covered &&
           owner !== undefined &&
           visibleArtifact !== undefined ? (
-            <SheetHeightHeld value={holdHeight}>
-              <CommentsTab
-                actionFailures={actionFailures}
-                answeredAsksFailure={answeredAsksFailure}
-                answeredAsksPending={answeredAsksPending}
-                arriving={arriving}
-                artifactSlug={visibleArtifact.slug}
-                commentsError={commentsError}
-                commentsFetching={commentsFetching}
-                commentsPending={commentsPending}
-                decisions={decisions}
-                expandedThreadKey={selection.expandedThreadKey}
-                editingCommentId={selection.editingCommentId}
-                savingCommentEditId={selection.savingCommentEditId}
-                onEditingChange={actions.onEditingChange}
-                historicalAsks={historicalAsks}
-                hoveredItemId={selection.hoveredItemId}
-                hoveredMarkId={selection.hoveredMarkId}
-                isClosed={isClosed}
-                owner={owner}
-                markPlacements={placement.markPlacements}
-                blockPlacements={placement.blockPlacements}
-                needsYou={needsYou}
-                onAction={actions.onAction}
-                onEdit={actions.onEdit}
-                onRetryAction={actions.onRetryAction}
-                onRetryComments={actions.onRetryComments}
-                onSelectCard={(id, blockId) => {
-                  threadCard.pressed(id);
-                  onSelectCard(id, blockId);
-                }}
-                onToggleResolved={actions.onToggleResolved}
-                onToggleThread={(key) => {
-                  threadCard.pressed(key);
-                  actions.onToggleThread(key);
-                }}
-                pendingActions={pendingActions}
-                resolvedThreads={resolvedThreads}
-                foldedAskCount={foldedAskCount}
-                selectedItemId={selection.selectedItemId}
-                showResolved={selection.showResolved}
-                threads={threads}
-                viewerLogin={viewerLogin}
-              />
-            </SheetHeightHeld>
+            <CommentsTab
+              actionFailures={actionFailures}
+              answeredAsksFailure={answeredAsksFailure}
+              answeredAsksPending={answeredAsksPending}
+              arriving={arriving}
+              artifactSlug={visibleArtifact.slug}
+              commentsError={commentsError}
+              commentsFetching={commentsFetching}
+              commentsPending={commentsPending}
+              decisions={decisions}
+              expandedThreadKey={selection.expandedThreadKey}
+              editingCommentId={selection.editingCommentId}
+              savingCommentEditId={selection.savingCommentEditId}
+              onEditingChange={actions.onEditingChange}
+              historicalAsks={historicalAsks}
+              hoveredItemId={selection.hoveredItemId}
+              hoveredMarkId={selection.hoveredMarkId}
+              isClosed={isClosed}
+              owner={owner}
+              markPlacements={placement.markPlacements}
+              blockPlacements={placement.blockPlacements}
+              needsYou={needsYou}
+              onAction={actions.onAction}
+              onEdit={actions.onEdit}
+              onRetryAction={actions.onRetryAction}
+              onRetryComments={actions.onRetryComments}
+              onSelectCard={(id, blockId) => {
+                threadCard.pressed(id);
+                onSelectCard(id, blockId);
+              }}
+              onToggleResolved={actions.onToggleResolved}
+              onToggleThread={(key) => {
+                threadCard.pressed(key);
+                actions.onToggleThread(key);
+              }}
+              pendingActions={pendingActions}
+              resolvedThreads={resolvedThreads}
+              foldedAskCount={foldedAskCount}
+              selectedItemId={selection.selectedItemId}
+              showResolved={selection.showResolved}
+              threads={threads}
+              viewerLogin={viewerLogin}
+            />
           ) : null}
         </SheetBody>
         <MarginThreadDialog

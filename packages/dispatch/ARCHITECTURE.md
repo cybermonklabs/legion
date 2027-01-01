@@ -177,9 +177,9 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Accept of a suggestion: each place offers it only with the sentence that it changes, as the open document reads now (`useOfferedActions` in `features/margin/useCommentActionQueue.ts`), since a person who accepts beside an older text, or beside none, can change words that they have not read.
   The open document reports those sentences (`features/margin/open-sentences.ts`), and no place reads them from the server, where an answer can be older than the page.
-  There is no Accept where somebody rewrote the marked words, where the document cannot tell which sentence the change stands in, and while the document's connection is lost.
+  Where the document cannot tell which sentence the change stands in, there is neither the sentence nor Accept.
+  While the document's connection is lost, or its marked words are not the ones that the suggestion quotes, the sentence stays and Accept alone goes, so neither moves a card or a button that a reader is about to press.
   A place with no open document, as a card in the Conversation, offers Reject and a link to the suggestion in its document.
-  Accept comes and goes without a press of the reader, so it moves no other button: below the desktop width the margin is a sheet that grows upward, and it keeps its height until the reader's next press in it (`features/margin/sheet-height.ts`).
 
 - Live views: `api/live-socket.ts`, one socket whose subscriptions resume from the revisions that the page holds.
   A view that got an error shows it until data arrives, and until then it subscribes without a resume: the server answers a resume with nothing where nothing changed.

@@ -5,7 +5,12 @@ import { type MarkedSentence, reportSentences } from "../features/margin/open-se
 
 const editor = {};
 
-export function openWithSentences(...suggestions: readonly Pick<Comment, "anchor">[]): void {
+type Anchored = Pick<Comment, "anchor">;
+
+function report(
+  suggestions: readonly Anchored[],
+  { connected, marked }: { readonly connected: boolean; readonly marked?: string }
+): void {
   const sentences = new Map<string, MarkedSentence>();
   for (const { anchor } of suggestions) {
     if (anchor === null) continue;
@@ -13,13 +18,30 @@ export function openWithSentences(...suggestions: readonly Pick<Comment, "anchor
       after: " in the text.",
       before: "It reads ",
       kind: "replace",
-      marked: anchor.quote,
+      marked: marked ?? anchor.quote,
     });
   }
   const artifact = suggestions[0]?.anchor?.artifact_id ?? "";
-  act(() => reportSentences(editor, artifact, sentences));
+  act(() => reportSentences(editor, artifact, sentences, connected));
+}
+
+export function openWithSentences(...suggestions: readonly Anchored[]): void {
+  report(suggestions, { connected: true });
+}
+
+const withoutAccept = {
+  "the connection is lost": { connected: false },
+  "somebody typed in the marked words": { connected: true, marked: "other words" },
+} as const;
+
+type WithoutAccept = keyof typeof withoutAccept;
+
+export const WITHOUT_ACCEPT = Object.keys(withoutAccept) as WithoutAccept[];
+
+export function openWithoutAccept(why: WithoutAccept, ...suggestions: readonly Anchored[]): void {
+  report(suggestions, withoutAccept[why]);
 }
 
 export function closeOpenDocument(): void {
-  act(() => reportSentences(editor, "", undefined));
+  act(() => reportSentences(editor, "", undefined, false));
 }

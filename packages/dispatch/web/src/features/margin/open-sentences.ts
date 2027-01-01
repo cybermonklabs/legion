@@ -9,9 +9,13 @@ export interface MarkedSentence {
   readonly after: string;
 }
 
+export interface OpenSentence extends MarkedSentence {
+  readonly connected: boolean;
+}
+
 interface OpenDocument {
   readonly artifactId: string;
-  readonly sentences: ReadonlyMap<string, MarkedSentence>;
+  readonly sentences: ReadonlyMap<string, OpenSentence>;
 }
 
 const openDocuments = new Map<object, OpenDocument>();
@@ -25,24 +29,27 @@ function hear(onChange: () => void): () => void {
 export function reportSentences(
   editor: object,
   artifactId: string,
-  sentences: ReadonlyMap<string, MarkedSentence> | undefined
+  sentences: ReadonlyMap<string, MarkedSentence> | undefined,
+  connected: boolean
 ): void {
   const was = openDocuments.get(editor);
   if (sentences === undefined) {
     if (!openDocuments.delete(editor)) return;
   } else {
-    const kept = new Map(sentences);
-    for (const [id, sentence] of kept) {
+    const kept = new Map<string, OpenSentence>();
+    for (const [id, sentence] of sentences) {
+      const now = { ...sentence, connected };
       const held = was?.sentences.get(id);
-      if (held !== undefined && sameSentence(held, sentence)) kept.set(id, held);
+      kept.set(id, held !== undefined && sameSentence(held, now) ? held : now);
     }
     openDocuments.set(editor, { artifactId, sentences: kept });
   }
   for (const onChange of [...hearers]) onChange();
 }
 
-function sameSentence(one: MarkedSentence, other: MarkedSentence): boolean {
+function sameSentence(one: OpenSentence, other: OpenSentence): boolean {
   return (
+    one.connected === other.connected &&
     one.kind === other.kind &&
     one.before === other.before &&
     one.marked === other.marked &&
@@ -50,16 +57,18 @@ function sameSentence(one: MarkedSentence, other: MarkedSentence): boolean {
   );
 }
 
-export function useOpenSentence(markId: string | undefined): MarkedSentence | undefined {
+export function useOpenSentence(markId: string | undefined): OpenSentence | undefined {
   return useSyncExternalStore(
     hear,
     useCallback(() => {
       if (markId === undefined) return undefined;
+      let lost: OpenSentence | undefined;
       for (const { sentences } of openDocuments.values()) {
         const sentence = sentences.get(markId);
-        if (sentence !== undefined) return sentence;
+        if (sentence?.connected === true) return sentence;
+        lost ??= sentence;
       }
-      return undefined;
+      return lost;
     }, [markId])
   );
 }
@@ -74,12 +83,12 @@ export function useDocumentOpen(artifactId: string | undefined): boolean {
   );
 }
 
-export function acceptSentence(
-  { anchor, suggestion }: Pick<Comment, "anchor" | "suggestion">,
-  open: MarkedSentence | undefined
-): MarkedSentence | undefined {
-  if (open === undefined || anchor === null || suggestion === null) return undefined;
-  return withSingleSpaces(open.marked) === withSingleSpaces(anchor.quote) ? open : undefined;
+export function mayAccept(
+  { anchor }: Pick<Comment, "anchor">,
+  open: OpenSentence | undefined
+): boolean {
+  if (open?.connected !== true || anchor === null) return false;
+  return withSingleSpaces(open.marked) === withSingleSpaces(anchor.quote);
 }
 
 function withSingleSpaces(text: string): string {

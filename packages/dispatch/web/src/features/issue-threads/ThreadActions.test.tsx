@@ -15,7 +15,12 @@ import { MemoryRouter } from "react-router-dom";
 import { onFakeClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
-import { closeOpenDocument, openWithSentences } from "../../__tests__/open-sentence";
+import {
+  closeOpenDocument,
+  openWithoutAccept,
+  openWithSentences,
+  WITHOUT_ACCEPT,
+} from "../../__tests__/open-sentence";
 import { answerThreadReads } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { test } from "../../__tests__/unmounting-test";
@@ -1081,6 +1086,24 @@ test("the root turn of an open suggestion offers Accept beside its sentence, els
   expect(open).toMatchObject({ acceptPlaces: 1, link: null });
   expect(open.turn.querySelectorAll("del")).toHaveLength(1);
 });
+
+test.each(WITHOUT_ACCEPT)(
+  "while %s, the turn of an open suggestion keeps its sentence and Accept's place, and offers Reject alone",
+  async (why) => {
+    const client = seeded(ANCHORED, { closed_at: null });
+    drawPane(client);
+    openWithSentences(ANCHORED);
+    const before = await turnDrawn();
+    expect(before.accept !== null).toBe(true);
+
+    openWithoutAccept(why, ANCHORED);
+
+    const { accept, acceptPlaces, link, reject, turn } = await turnDrawn();
+    expect([accept === null, acceptPlaces, link === null]).toEqual([true, 1, true]);
+    expect([reject === before.reject, turn === before.turn]).toEqual([true, true]);
+    expect(turn.textContent).toMatch(/It reads removed .* added Mirror 2 in the text\./);
+  }
+);
 
 test("an Accept pressed by keyboard that fails after its sentence went leaves the focus on the turn, says so with no Retry, and its Discard goes back to the turn", async () => {
   const user = userEvent.setup();

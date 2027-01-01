@@ -31,20 +31,14 @@ const OPEN = {
   suggestion: { accepted: null, replace_with: "Monday" },
 } as const;
 
-test("an open suggestion offers Accept with its sentence alone, or while its Accept is pending", () => {
-  const sentence = {
-    after: ".",
-    before: "It runs on ",
-    kind: "replace",
-    marked: "Friday",
-  } as const;
-  expect(offeredActions(OPEN, undefined, sentence)).toEqual(["accept", "reject"]);
-  expect(offeredActions(OPEN, undefined, undefined)).toEqual(["reject"]);
-  expect(offeredActions(OPEN, undefined, undefined, { kind: "accept", sent: false })).toEqual([
+test("an open suggestion offers Accept only where it may be accepted, or while its Accept is pending", () => {
+  expect(offeredActions(OPEN, undefined, true)).toEqual(["accept", "reject"]);
+  expect(offeredActions(OPEN, undefined, false)).toEqual(["reject"]);
+  expect(offeredActions(OPEN, undefined, false, { kind: "accept", sent: false })).toEqual([
     "accept",
     "reject",
   ]);
-  expect(offeredActions(OPEN, undefined, undefined, { kind: "reject", sent: true })).toEqual([
+  expect(offeredActions(OPEN, undefined, false, { kind: "reject", sent: true })).toEqual([
     "reject",
   ]);
 });

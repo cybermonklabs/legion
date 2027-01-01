@@ -57,7 +57,6 @@ import { marginReplySendKey, useMargin } from "./margin-context";
 import type { MarkedSentence } from "./open-sentences";
 import { SuggestionDiff } from "./SuggestionDiff";
 import { SuggestionDocumentLink, SuggestionSentence } from "./SuggestionSentence";
-import { useHeldSentenceChange } from "./sheet-height";
 import {
   type CommentActionFailure,
   type PendingAction,
@@ -459,7 +458,6 @@ export function ThreadCard({
   const offer = useOfferedActions(root, actionFailure, pendingAction);
   const offered = isClosed ? [] : offer.actions;
   const sentence = isClosed ? undefined : offer.sentence;
-  useHeldSentenceChange(offered.includes("reject") ? sentence !== undefined : undefined);
   const sentenceId = useId();
   const documentLink =
     showDocumentLink && offered.includes("reject") && !offered.includes("accept") ? (
@@ -1034,7 +1032,9 @@ export function ThreadCard({
             </TextButton>
           </div>
         )}
-        {expanded || documentLink === null ? null : <p className="mt-2">{documentLink}</p>}
+        {expanded || documentLink === null ? null : (
+          <p className="mt-2 empty:hidden">{documentLink}</p>
+        )}
         {keptReply}
         {keptReplyToDeleted}
         {keptReplyToDecided}

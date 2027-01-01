@@ -935,10 +935,15 @@ export function ProofDocument({
     const report = () => {
       const shown = root.current?.getClientRects().length !== 0 && connection !== "failed";
       const sentences =
-        connection === "connected" && editorHandle !== undefined
-          ? suggestionSentences(editorHandle.view.state.doc)
-          : NO_SENTENCES;
-      reportSentences(sentenceSource, artifact.id, shown ? sentences : undefined);
+        editorHandle === undefined
+          ? NO_SENTENCES
+          : suggestionSentences(editorHandle.view.state.doc);
+      reportSentences(
+        sentenceSource,
+        artifact.id,
+        shown ? sentences : undefined,
+        connection === "connected"
+      );
     };
     reportOpenSentencesRef.current = report;
     report();
@@ -948,7 +953,7 @@ export function ProofDocument({
     return () => hidden.disconnect();
   }, [artifact.id, connection, editorHandle, sentenceSource]);
   useLayoutEffect(
-    () => () => reportSentences(sentenceSource, artifact.id, undefined),
+    () => () => reportSentences(sentenceSource, artifact.id, undefined, false),
     [artifact.id, sentenceSource]
   );
 

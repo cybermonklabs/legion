@@ -2,8 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { act, cleanup, render, screen } from "@testing-library/react";
 
 import {
-  acceptSentence,
   type MarkedSentence,
+  mayAccept,
   reportSentences,
   useDocumentOpen,
   useOpenSentence,
@@ -20,13 +20,21 @@ const marks = (entries: Record<string, string>) =>
 
 const pageEditor = {};
 const paneEditor = {};
-const report = (editor: object, sentences: ReadonlyMap<string, MarkedSentence> | undefined) =>
-  act(() => reportSentences(editor, "spec", sentences));
+const report = (
+  editor: object,
+  sentences: ReadonlyMap<string, MarkedSentence> | undefined,
+  connected = true
+) => act(() => reportSentences(editor, "spec", sentences, connected));
 
 let drawn: Record<string, number> = {};
 function Card({ mark }: { mark: string }) {
   drawn[mark] = (drawn[mark] ?? 0) + 1;
-  return <p data-testid={mark}>{useOpenSentence(mark)?.marked ?? "none"}</p>;
+  const open = useOpenSentence(mark);
+  return (
+    <p data-testid={mark}>
+      {open === undefined ? "none" : `${open.marked}${open.connected ? "" : " (not connected)"}`}
+    </p>
+  );
 }
 function Opened({ artifact }: { artifact: string }) {
   return <p data-testid={artifact}>{useDocumentOpen(artifact) ? "open" : "closed"}</p>;
@@ -35,8 +43,8 @@ const shown = (id: string) => screen.getByTestId(id).textContent;
 
 afterEach(() => {
   cleanup();
-  reportSentences(pageEditor, "spec", undefined);
-  reportSentences(paneEditor, "spec", undefined);
+  reportSentences(pageEditor, "spec", undefined, false);
+  reportSentences(paneEditor, "spec", undefined, false);
   drawn = {};
 });
 
@@ -87,18 +95,33 @@ test.each([
 });
 
 test.each([
+  ["first", pageEditor, paneEditor],
+  ["last", paneEditor, pageEditor],
+])("the connected one of two open documents counts when it reports %s", (_, connected, lost) => {
+  render(<Card mark="a" />);
+  report(pageEditor, marks({ a: "Friday" }), connected === pageEditor);
+  report(paneEditor, marks({ a: "Sunday" }), connected === paneEditor);
+  const live = connected === pageEditor ? "Friday" : "Sunday";
+  expect(shown("a")).toBe(live);
+
+  report(connected, marks({ a: live }), false);
+  expect(shown("a")).toContain("(not connected)");
+
+  report(lost, marks({ a: "Monday" }));
+  expect(shown("a")).toBe("Monday");
+});
+
+test.each([
   ["equal words", "Friday", "Friday", true],
   ["a line break in the text", "every\nFriday", "every Friday", true],
   ["two paragraphs", "rests.\n\nBo reads", "rests. Bo reads", true],
   ["several spaces in the text", "every  Friday", "every Friday", true],
   ["a word at the edge that lost its mark", "every", "every Friday", false],
   ["a letter typed into the words", "Fridays", "Friday", false],
-])("%s: the sentence is accepted from %p for the quote %p: %p", (_, marked, quote, offered) => {
-  const comment = { anchor: { quote }, suggestion: { replace_with: "Monday" } } as Parameters<
-    typeof acceptSentence
-  >[0];
-  const open = spoken(marked);
+])("%s: the words %p may be accepted for the quote %p: %p", (_, marked, quote, may) => {
+  const comment = { anchor: { quote } } as Parameters<typeof mayAccept>[0];
 
-  expect(acceptSentence(comment, open)).toBe(offered ? open : undefined);
-  expect(acceptSentence(comment, undefined)).toBeUndefined();
+  expect(mayAccept(comment, { ...spoken(marked), connected: true })).toBe(may);
+  expect(mayAccept(comment, { ...spoken(marked), connected: false })).toBe(false);
+  expect(mayAccept(comment, undefined)).toBe(false);
 });

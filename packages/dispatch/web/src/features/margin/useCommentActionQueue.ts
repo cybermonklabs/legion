@@ -12,7 +12,7 @@ import type { Comment } from "../../api/types";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { stoppedNote, writeFailure } from "../writes/keyed-write";
 import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
-import { acceptSentence, type MarkedSentence, useOpenSentence } from "./open-sentences";
+import { type MarkedSentence, mayAccept, useOpenSentence } from "./open-sentences";
 
 export type CommentAction = "accept" | "reject" | "resolve" | "reopen";
 
@@ -63,15 +63,13 @@ const NO_ACTIONS: readonly CommentAction[] = [];
 export function offeredActions(
   { anchor, resolved, suggestion }: Pick<Comment, "anchor" | "resolved" | "suggestion">,
   failure: CommentActionFailure | undefined,
-  sentence: MarkedSentence | undefined,
+  acceptable: boolean,
   pending?: PendingAction
 ): readonly CommentAction[] {
   if (suggestion?.accepted === null) {
     if (failure?.decided === true) return NO_ACTIONS;
     if (!resolved && anchor?.orphaned !== true) {
-      return sentence === undefined && pending?.kind !== "accept"
-        ? ["reject"]
-        : ["accept", "reject"];
+      return acceptable || pending?.kind === "accept" ? ["accept", "reject"] : ["reject"];
     }
   }
   if (!resolved) return ["resolve"];
@@ -89,24 +87,23 @@ export function useOfferedActions(
   failure: CommentActionFailure | undefined,
   pending: PendingAction | undefined
 ): OfferedActions {
-  const now = acceptSentence(comment, useOpenSentence(comment.anchor?.mark_id));
+  const now = useOpenSentence(comment.anchor?.mark_id);
   const [atPress, setAtPress] = useState(now);
   const sent = pending?.sent === true;
   if (!sent && atPress !== now) setAtPress(now);
   const sentence = sent ? atPress : now;
-  const actions = offeredActions(comment, failure, sentence, pending);
-  const accepts = actions.includes("accept");
+  const actions = offeredActions(comment, failure, mayAccept(comment, sentence), pending);
   return {
     actions,
     failure:
-      failure?.kind === "accept" && failure.retryable && !accepts
+      failure?.kind === "accept" && failure.retryable && !actions.includes("accept")
         ? {
             ...failure,
             message: failure.messageWithoutRetry ?? failure.message,
             retryable: false,
           }
         : failure,
-    sentence: accepts ? sentence : undefined,
+    sentence: actions.includes("reject") ? sentence : undefined,
   };
 }
 

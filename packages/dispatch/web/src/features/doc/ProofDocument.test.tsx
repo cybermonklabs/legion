@@ -1357,7 +1357,7 @@ test("mark placements are published to the margin after document changes", async
   }
 });
 
-test("the sentence of a suggestion is known while its document is shown and connected", async () => {
+test("the sentence of a suggestion is known while its document is shown, with whether it is connected", async () => {
   const schema = new Schema({
     marks: { proofSuggestion: { attrs: { id: {}, kind: {} } } },
     nodes: {
@@ -1388,7 +1388,12 @@ test("the sentence of a suggestion is known while its document is shown and conn
     sentence: useOpenSentence("s-1"),
   }));
   const { connections, editors, status, sync, view } = renderProofDocument({ fake });
-  const shown = { after: ".", before: "Ana rests on ", kind: "replace", marked: "Friday" };
+  const shown = {
+    after: ".",
+    before: "Ana rests on ",
+    kind: "replace",
+    marked: "Friday",
+  } as const;
   const edit = () =>
     act(() =>
       connections[0]?.doc.getXmlFragment("prosemirror").insert(0, [new Y.XmlElement("paragraph")])
@@ -1399,21 +1404,27 @@ test("the sentence of a suggestion is known while its document is shown and conn
 
     await sync();
     await waitFor(() => expect(editors).toHaveLength(1));
-    expect(card.result.current).toEqual({ open: true, sentence: undefined });
+    await waitFor(() =>
+      expect(card.result.current).toEqual({ open: true, sentence: { ...shown, connected: false } })
+    );
 
     act(() => status("connected"));
-    await waitFor(() => expect(card.result.current.sentence).toMatchObject(shown));
+    await waitFor(() =>
+      expect(card.result.current.sentence).toEqual({ ...shown, connected: true })
+    );
 
     if (state === undefined) throw new Error("The editor state was not captured.");
     state.doc = suggested("Monday");
     edit();
     await waitFor(() => expect(card.result.current.sentence?.marked).toBe("Monday"));
 
-    act(() => status("offline"));
-    expect(card.result.current).toEqual({ open: true, sentence: undefined });
-
-    act(() => status("connected"));
-    expect(card.result.current.sentence?.marked).toBe("Monday");
+    for (const [now, connected] of [
+      ["offline", false],
+      ["connected", true],
+    ] as const) {
+      act(() => status(now));
+      expect(card.result.current.sentence).toEqual({ ...shown, connected, marked: "Monday" });
+    }
 
     const root = editors[0]?.root;
     if (root === undefined) throw new Error("The editor has no root.");

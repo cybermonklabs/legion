@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { AcceptSuggestionResponse } from "@legion/contracts";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -19,7 +20,12 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
-import { closeOpenDocument, openWithSentences } from "../../__tests__/open-sentence";
+import {
+  closeOpenDocument,
+  openWithoutAccept,
+  openWithSentences,
+  WITHOUT_ACCEPT,
+} from "../../__tests__/open-sentence";
 import { seedChunk } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
@@ -46,7 +52,7 @@ import { seedUnread } from "../threads/replies-fixture";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
-import { useCommentActionQueue } from "./useCommentActionQueue";
+import { LOST_ACCEPT_WORDS, useCommentActionQueue } from "./useCommentActionQueue";
 import type { Thread } from "./useMarginItems";
 import { useMarginReply } from "./useMarginReply";
 
@@ -1412,27 +1418,57 @@ test.each([true, false])(
   }
 );
 
-test("a refused Accept offers its Retry only beside its sentence, and says nothing of a Retry without it", () => {
-  const actionFailure = {
-    id: "root-1",
-    kind: "accept",
-    message: "Not saved. Retry sends it again.",
-    messageWithoutRetry: "Not saved.",
-    retryable: true,
-  } as const;
-  openWithSentences(root);
-  const view = renderCard(suggestionThread(), { actionFailure });
-  try {
-    expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
-    expect(screen.getByText("Not saved. Retry sends it again.")).toBeVisible();
+test.each(
+  WITHOUT_ACCEPT.flatMap((why) => [true, false].map((expanded) => [why, expanded] as const))
+)(
+  "while %s, a suggestion card (expanded: %p) keeps its sentence and offers Reject alone",
+  (why, expanded) => {
+    openWithSentences(root);
+    const view = renderCard(suggestionThread(), { expanded });
+    try {
+      const card = screen.getByTestId("margin-comment-root-1");
+      const reject = screen.getByRole("button", REJECT);
+      openWithoutAccept(why, root);
 
-    closeOpenDocument();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-    expect(screen.getByText("Not saved.")).toBeVisible();
-  } finally {
-    view.unmount();
+      expect(screen.queryByRole("button", ACCEPT)).toBeNull();
+      expect(screen.getByRole("button", REJECT) === reject).toBe(true);
+      expect(card.textContent).toMatch(/It reads removed .* added Replacement in the text\./);
+      expect(screen.queryByRole("link", IN_DOCUMENT)).toBeNull();
+
+      openWithSentences(root);
+      expect(screen.getByRole("button", ACCEPT)).toHaveAccessibleDescription(
+        "It reads removed selected text added Replacement in the text."
+      );
+    } finally {
+      view.unmount();
+    }
   }
-});
+);
+
+test.each(WITHOUT_ACCEPT)(
+  "a refused Accept offers no Retry while %s, and says nothing of one",
+  (why) => {
+    const actionFailure = {
+      id: "root-1",
+      kind: "accept",
+      message: "Not saved. Retry sends it again.",
+      messageWithoutRetry: "Not saved.",
+      retryable: true,
+    } as const;
+    openWithSentences(root);
+    const view = renderCard(suggestionThread(), { actionFailure });
+    try {
+      expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+      expect(screen.getByText("Not saved. Retry sends it again.")).toBeVisible();
+
+      openWithoutAccept(why, root);
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(screen.getByText("Not saved.")).toBeVisible();
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 function QueuedCards({ ids }: { ids: readonly string[] }): ReactNode {
   const queue = useCommentActionQueue({ comments: undefined });
@@ -1506,6 +1542,25 @@ test("an Accept on its way keeps the sentence it was pressed on, and a waiting o
     }
     expect(card("sent")).toHaveTextContent("It reads removed selected text");
     expect(card("waits")).not.toHaveTextContent("It reads");
+  } finally {
+    done();
+  }
+});
+
+test("an accept that lost its new words to another edit says so on its card, with no Retry", async () => {
+  const user = userEvent.setup();
+  openWithSentences(root);
+  const { card, done } = renderQueued("one");
+  const accept = spyOn(api, "acceptComment").mockResolvedValue({
+    id: "one",
+    lost: true,
+  } as AcceptSuggestionResponse);
+  try {
+    await user.click(within(card("one")).getByRole("button", ACCEPT));
+
+    expect(await within(card("one")).findByText(LOST_ACCEPT_WORDS)).toBeVisible();
+    expect(accept).toHaveBeenCalledTimes(1);
+    expect(within(card("one")).queryByRole("button", { name: "Retry" })).toBeNull();
   } finally {
     done();
   }
