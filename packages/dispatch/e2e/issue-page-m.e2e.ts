@@ -135,9 +135,9 @@ import {
 } from "./issue-page-g";
 import {
   countControl,
+  detailsReferences,
   detailsRow,
   filesList,
-  footReferences,
   liveUpdateTakesTheParentLink,
   openAgentsFollowing,
   openFilesList,
@@ -7829,7 +7829,7 @@ test("a row's chip whose target is gone wraps inside the page at 390 px", async 
 });
 
 async function openReferencedBy(page: Page): Promise<{ control: Locator; panel: Locator }> {
-  const control = footReferences(page).getByRole("button", {
+  const control = detailsReferences(page).getByRole("button", {
     name: new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u"),
   });
   await control.click();
@@ -7872,6 +7872,7 @@ async function pressLinkToItself(
     const page = await alice.newPage();
     await page.setViewportSize(viewportAt(width));
     await gotoIssue(page, opened);
+    await openDetails(page);
     const { panel } = await openReferencedBy(page);
     const link = excerptLinkTo(panel, key);
     await expect(link, "Referenced by draws no link to the issue in its excerpt").toHaveCount(1);

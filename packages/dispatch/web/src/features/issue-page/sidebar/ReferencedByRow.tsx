@@ -1,17 +1,22 @@
 import { PaletteScope, TextButton } from "@legion/design/ui";
 import { type ReactNode, useId, useRef, useState } from "react";
 
-import { IssueReferencedBy } from "../refs/IssueReferencedBy";
-import { referencedByWindow, useReferencedByMargin } from "../refs/referenced-by-pages";
-import { buildDispatchReference } from "../refs/routes";
-import { useRetryHandOff } from "./details-error";
-import { LIST_MORE_WORDS } from "./details-leaves";
-import { referencedByControlName } from "./details-names";
-import { FOOT_REFERENCES_ATTRIBUTE } from "./identity-block";
-import { pageChrome } from "./page-structure";
-import { firstUsable } from "./usable-control";
+import { IssueReferencedBy } from "../../refs/IssueReferencedBy";
+import { referencedByWindow, useReferencedByMargin } from "../../refs/referenced-by-pages";
+import { buildDispatchReference } from "../../refs/routes";
+import { useRetryHandOff } from "../details-error";
+import { LIST_MORE_WORDS } from "../details-leaves";
+import { referencedByControlName } from "../details-names";
+import { pageChrome } from "../page-structure";
+import { firstUsable } from "../usable-control";
 
-export function FootReferences({ issueKey }: { issueKey: string }): ReactNode {
+export function ReferencedByRow({
+  issueKey,
+  reading,
+}: {
+  issueKey: string;
+  reading: boolean;
+}): ReactNode {
   const reference = buildDispatchReference({ key: issueKey, kind: "issue" });
   const listed = useReferencedByMargin(reference, "details");
   const [open, setOpen] = useState(false);
@@ -25,13 +30,12 @@ export function FootReferences({ issueKey }: { issueKey: string }): ReactNode {
   return (
     <div
       className="flex min-w-0 flex-col items-start gap-2"
-      data-testid="issue-foot-references"
-      {...{ [FOOT_REFERENCES_ATTRIBUTE]: "" }}
+      data-testid="issue-details-references"
       ref={value}
     >
       <PaletteScope name="page">
         <TextButton
-          aria-controls={open ? panel : undefined}
+          aria-controls={open && reading ? panel : undefined}
           aria-expanded={open}
           onClick={() => setOpen((shown) => !shown)}
           ref={control}
@@ -40,7 +44,7 @@ export function FootReferences({ issueKey }: { issueKey: string }): ReactNode {
           {referencedByControlName(listed)}
         </TextButton>
       </PaletteScope>
-      {open ? (
+      {open && reading ? (
         <IssueReferencedBy
           className="w-full"
           pages={pages}

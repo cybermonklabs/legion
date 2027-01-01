@@ -24,7 +24,6 @@ import {
   PRESET_ORDER,
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
-import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { blockNodeId, checkStanding } from "../web/src/features/issue-page/statement-rules";
 import { DRAWN_LEVELS } from "../web/src/features/issue-page/tree-fold";
 import { REF_PREVIEW_OPEN_DELAY_MS } from "../web/src/features/refs/ref-preview-timing";
@@ -135,7 +134,7 @@ import {
   unfoldEveryBranch,
   unfoldInPage,
 } from "./issue-page-g";
-import { detailsRow, footReferences, liveUpdateTakesTheParentLink } from "./issue-page-h";
+import { detailsRow, liveUpdateTakesTheParentLink } from "./issue-page-h";
 import {
   branchMoreIndents,
   branchMoreRows,
@@ -173,6 +172,7 @@ import {
   treeActiveDescendant,
   treeText,
 } from "./issue-page-i";
+import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { issueHeader } from "./issue-page-p";
 import { onBody } from "./keyboard-issue";
@@ -4882,12 +4882,6 @@ test("the keys of a row's editor move its caret and edit inside the node's own b
   }
 });
 
-function footReferencesControl(page: Page): Locator {
-  return footReferences(page).getByRole("button", {
-    name: new RegExp(`^${PROPERTY_LABELS.referenced_by}( \\(\\d+\\))?$`),
-  });
-}
-
 // SLOW(>=2s): the whole issue seeded and loaded, then the row's editor opened twice, each waited
 test("Control+M and Tab from a row's editor passes over the controls of an ask another block draws, Shift+Tab goes to the row, and each ends the editing", async ({
   browser,
@@ -4945,7 +4939,7 @@ test("Control+M and Tab from a row's editor passes over the controls of an ask a
     ).toBe(false);
     expect(afterTab.inAsk, `Tab stopped on the ask's ${afterTab.name}`).toBe(false);
     await expect(
-      footReferencesControl(page),
+      composerField(page),
       `Tab from the row's editor went to ${afterTab.name}, not the first tab stop after its box`
     ).toBeFocused();
     await expect(editable, "Tab from the row's editor did not end the editing").toHaveCount(0);
@@ -5035,7 +5029,7 @@ test("Control+M and Tab from a row's editor stops at the references button of th
       );
       await page.keyboard.press("Tab");
       await expect(
-        footReferencesControl(page),
+        composerField(page),
         "Tab from the statement's references button did not go past every other block's to the first tab stop after the editor's box"
       ).toBeFocused();
       await expect(editable, "Tab out of the editor's box did not end the editing").toHaveCount(0);

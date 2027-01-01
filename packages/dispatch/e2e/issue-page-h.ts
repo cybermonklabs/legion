@@ -76,8 +76,8 @@ export function rowValue(row: Locator): Locator {
   return row.locator(":scope > dd");
 }
 
-export function footReferences(page: Page): Locator {
-  return page.getByTestId("issue-foot-references");
+export function detailsReferences(page: Page): Locator {
+  return propertyGroups(page).getByTestId("issue-details-references");
 }
 
 export function countControl(page: Page, label: "collaborators"): Locator {

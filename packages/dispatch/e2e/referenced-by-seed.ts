@@ -18,8 +18,8 @@ import {
   userHeaders,
 } from "./api";
 import { openIssueDetails } from "./issue-details";
-import { gotoIssue } from "./issue-page";
-import { footReferences } from "./issue-page-h";
+import { gotoIssue, openDetails } from "./issue-page";
+import { detailsReferences } from "./issue-page-h";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, type TestInfo } from "./test";
@@ -41,7 +41,7 @@ export const COUNT_ROUTE = "/api/v2/reference-row-count";
 const PRIVATE_PROJECT = "PRIV";
 
 export const LIST_PANELS = {
-  details: '[data-testid="issue-foot-references"] section[aria-label="Referenced by"]',
+  details: '[data-testid="issue-details-references"] section[aria-label="Referenced by"]',
   header: '[data-testid="issue-header"] section[aria-label="Referenced by"]',
 } as const satisfies Record<ListSurface, string>;
 
@@ -67,7 +67,8 @@ export async function listControl(
     control = page.getByTestId("issue-header").getByRole("button", { name });
   } else {
     await gotoIssue(page, `/issues/${seeded.issue}?issue_page=new`);
-    control = footReferences(page).getByRole("button", { name });
+    await openDetails(page);
+    control = detailsReferences(page).getByRole("button", { name });
   }
   await expect(control, `${surface} draws no control of Referenced by`).toBeVisible();
   return control;

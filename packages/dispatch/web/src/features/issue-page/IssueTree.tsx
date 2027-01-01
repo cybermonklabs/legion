@@ -29,7 +29,6 @@ import {
   bringOnScreen,
   FOOT_BOX,
   FOOT_HEIGHT_PROPERTY,
-  FOOT_REFERENCES_ATTRIBUTE,
   IDENTITY_HEIGHT_PROPERTY,
   inRoom,
 } from "./identity-block";
@@ -1214,10 +1213,7 @@ export function useReleaseFocus({
       inBox.current?.abort();
       if (to instanceof Node && tree.contains(to)) return;
       if (to instanceof Element && to.closest(DETAILS_OR_PHONE_THREAD) !== null) return;
-      const box =
-        to instanceof Element
-          ? to.closest<HTMLElement>(`${FOOT_BOX}, [${FOOT_REFERENCES_ATTRIBUTE}]`)
-          : null;
+      const box = to instanceof Element ? to.closest<HTMLElement>(FOOT_BOX) : null;
       if (box === null) {
         setFocusedNode(undefined);
         return;

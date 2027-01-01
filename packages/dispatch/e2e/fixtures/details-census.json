@@ -268,7 +268,8 @@
     "pages": ["today", "new"],
     "controls": true,
     "place": {
-      "kind": "foot"
+      "kind": "drawer",
+      "testid": "issue-details-references"
     },
     "row": "every control, value and link of both pages' old Details reads in its place"
   },

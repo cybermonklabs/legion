@@ -14,6 +14,7 @@ import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
 import { displayTree } from "../../../__tests__/display-trees";
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { nextFrame } from "../../../__tests__/frames";
+import { graphNode, referencedByPageAt } from "../../../__tests__/graph-fixture";
 import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { lateEndings } from "../../../__tests__/late-endings";
@@ -34,6 +35,7 @@ import type {
   CommentWithTrees,
   DispatchEvent,
   DisplayTree,
+  GraphReferences,
   Issue,
   IssueDetails,
   MessageWithTrees,
@@ -64,7 +66,7 @@ import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../../shell/keymap";
 import { stoppedWriteNote } from "../../writes/keyed-write";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
-import { blockedByControlName } from "../details-names";
+import { blockedByControlName, referencedByControlName } from "../details-names";
 import { emptyDetailsReads } from "../details-reads-fixture";
 import {
   DETAILS_OPENER_ATTRIBUTE,
@@ -5602,6 +5604,73 @@ test("while the titles of a blocker are out, Review draws its heading and no app
     realClock();
     titles.mockRestore();
     unmount();
+    restore();
+  }
+});
+
+const NOTHING_REFERENCES: GraphReferences = {
+  edges: [],
+  node: graphNode({
+    id: "CORE-1",
+    issue_key: "CORE-1",
+    kind: "issue",
+    ref: buildDispatchReference({ key: "CORE-1", kind: "issue" }),
+  }),
+};
+
+function answerReferencedBy(read: () => Promise<GraphReferences>) {
+  const page = spyOn(api, "getReferencedByPage").mockImplementation(() =>
+    read().then((answer) => referencedByPageAt(answer.node, answer.edges ?? []))
+  );
+  const count = spyOn(api, "getReferencedByCount").mockImplementation(() =>
+    read().then((answer) => ({ count: answer.edges?.length ?? 0 }))
+  );
+  return {
+    restore: () => {
+      page.mockRestore();
+      count.mockRestore();
+    },
+  };
+}
+
+test("closing Details takes an open Referenced by list, and its read, off the page", async () => {
+  const user = userEvent.setup();
+  const { restore } = stubIssueApi();
+  const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  const lists = answerReferencedBy(async () => NOTHING_REFERENCES);
+  const { queryClient, redraw, unmount } = renderDetails(undefined, OPEN_DRAWER);
+  const listReaders = () =>
+    (
+      queryClient
+        .getQueryCache()
+        .find({ exact: true, queryKey: ["referenced-by", reference, "details"] })?.observers ?? []
+    ).filter((observer) => observer.options.enabled !== false).length;
+
+  try {
+    await user.click(
+      await screen.findByRole("button", { name: referencedByControlName(undefined) })
+    );
+    await screen.findByRole("region", { name: "Referenced by" });
+    expect(listReaders(), "the open Referenced by list does not read what references it").toBe(1);
+
+    redraw(SHUT_DRAWER);
+    expect(
+      screen.queryByRole("region", { name: "Referenced by" }),
+      "a closed Details still draws the Referenced by list"
+    ).not.toBeInTheDocument();
+    expect(listReaders(), "a closed Details still reads what references the issue").toBe(0);
+
+    redraw(OPEN_DRAWER);
+    expect(
+      await screen.findByRole("region", { name: "Referenced by" }),
+      "Details opened again without the Referenced by list the reader left open"
+    ).toBeInTheDocument();
+    expect(listReaders(), "the list drawn again does not read what references the issue").toBe(1);
+  } finally {
+    unmount();
+    getReferences.mockRestore();
+    lists.restore();
     restore();
   }
 });

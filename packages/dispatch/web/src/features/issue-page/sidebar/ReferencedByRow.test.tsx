@@ -5,27 +5,32 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
-import { heldNotDisabled } from "../../__tests__/held-press";
-import { ApiError, api } from "../../api/client";
-import { accessChangeReads } from "../../api/event-refresh";
-import { refreshQueries } from "../../api/query-refresh";
-import type { GraphEdge, GraphReferences } from "../../api/types";
-import { linkText } from "../../theme/shell-classes";
-import { IssueReferencedBy } from "../refs/IssueReferencedBy";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import type { ReferencedByPage } from "../refs/referenced-by-pages";
-import { buildDispatchReference } from "../refs/routes";
-import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
-import { referencedByControlName } from "./details-names";
-import { FootReferences } from "./FootReferences";
-import { settleFocus } from "./issue-fixtures";
-import { type MarginDrawer, MarginSlotProvider } from "./margin-slot";
-import { NoTooltips } from "./NoTooltips";
-import { CONTROL_LABELS } from "./page-words";
-import { PROPERTY_LABELS } from "./property-labels";
-import { SHOW_MORE, showMoreName } from "./show-more-fixture";
-import { appClient, focusPastStaleness, refocus, restoreWindowFocus } from "./window-focus-fixture";
+import { graphNode, referencedByPageAt } from "../../../__tests__/graph-fixture";
+import { heldNotDisabled } from "../../../__tests__/held-press";
+import { ApiError, api } from "../../../api/client";
+import { accessChangeReads } from "../../../api/event-refresh";
+import { refreshQueries } from "../../../api/query-refresh";
+import type { GraphEdge, GraphReferences } from "../../../api/types";
+import { linkText } from "../../../theme/shell-classes";
+import { IssueReferencedBy } from "../../refs/IssueReferencedBy";
+import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import type { ReferencedByPage } from "../../refs/referenced-by-pages";
+import { buildDispatchReference } from "../../refs/routes";
+import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
+import { referencedByControlName } from "../details-names";
+import { settleFocus } from "../issue-fixtures";
+import { type MarginDrawer, MarginSlotProvider } from "../margin-slot";
+import { NoTooltips } from "../NoTooltips";
+import { CONTROL_LABELS } from "../page-words";
+import { PROPERTY_LABELS } from "../property-labels";
+import { SHOW_MORE, showMoreName } from "../show-more-fixture";
+import {
+  appClient,
+  focusPastStaleness,
+  refocus,
+  restoreWindowFocus,
+} from "../window-focus-fixture";
+import { ReferencedByRow } from "./ReferencedByRow";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -81,7 +86,7 @@ function readFailure(): ApiError {
   return new ApiError(500, { code: "INTERNAL", error: "read failed" });
 }
 
-function footQueryClient(): QueryClient {
+function rowQueryClient(): QueryClient {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } },
   });
@@ -104,14 +109,14 @@ const OPEN_DRAWER: MarginDrawer = {
   setPage: () => undefined,
 };
 
-function renderFoot(queryClient = footQueryClient(), beside?: ReactNode) {
+function renderRow(queryClient = rowQueryClient(), beside?: ReactNode) {
   const view = render(
     <MemoryRouter initialEntries={["/issues/CORE-1"]}>
       <QueryClientProvider client={queryClient}>
         <MarginSlotProvider drawer={OPEN_DRAWER}>
           <NoTooltips>
             {beside}
-            <FootReferences issueKey="CORE-1" />
+            <ReferencedByRow issueKey="CORE-1" reading />
           </NoTooltips>
         </MarginSlotProvider>
       </QueryClientProvider>
@@ -127,7 +132,7 @@ function queryReferencedByList(): HTMLElement | null {
 function referencedByList(): Promise<HTMLElement> {
   return waitFor(() => {
     const list = queryReferencedByList();
-    if (list === null) throw new Error("the page foot draws no Referenced by list");
+    if (list === null) throw new Error("Details draws no Referenced by list");
     return list;
   });
 }
@@ -136,7 +141,7 @@ function referencedByList(): Promise<HTMLElement> {
 test("Referenced by's control is in the page's palette, opens the list and reads the count", async () => {
   const user = userEvent.setup();
   const lists = answerReferencedBy(async () => NOTHING_REFERENCES);
-  const { unmount } = renderFoot();
+  const { unmount } = renderRow();
 
   try {
     const toggle = await screen.findByRole("button", { name: referencedByControlName(undefined) });
@@ -216,11 +221,11 @@ function countedReferencedBy(held?: number) {
     heldCount = undefined;
     return hold?.promise ?? Promise.resolve({ count: list.rows.length });
   });
-  const queryClient = footQueryClient();
+  const queryClient = rowQueryClient();
   const mountRead = held === undefined ? undefined : Promise.withResolvers<{ count: number }>();
   heldCount = mountRead;
   if (held !== undefined) queryClient.setQueryData(countKey, { count: held });
-  const { unmount } = renderFoot(queryClient);
+  const { unmount } = renderRow(queryClient);
   const controlName = new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u");
   const control = () => screen.getByRole("button", { name: controlName });
   const region = () => queryReferencedByList();
@@ -499,7 +504,7 @@ test("Referenced by's control keeps the number it named while the list is closed
   }
 });
 
-test("at the page foot, a closed Referenced by drops its number when the reader's access changes and names the new one without a press, though the first read of it fails", async () => {
+test("a closed Referenced by drops its number when the reader's access changes and names the new one without a press, though the first read of it fails", async () => {
   const details = countedReferencedBy();
   const change = () => act(() => refreshQueries(details.queryClient, accessChangeReads));
   try {
@@ -530,11 +535,11 @@ test("at the page foot, a closed Referenced by drops its number when the reader'
   }
 });
 
-test("at the page foot, Referenced by's Retry keeps the focus while the read it sent is out, and a second press sends none", async () => {
+test("in Details, Referenced by's Retry keeps the focus while the read it sent is out, and a second press sends none", async () => {
   const user = userEvent.setup();
   const lists = answerReferencedBy(() => Promise.reject(readFailure()));
   const listReads = () => lists.page.mock.calls.length;
-  const { unmount } = renderFoot();
+  const { unmount } = renderRow();
   const stopBlurring = emulateChromiumFocusFixup();
 
   try {
@@ -569,7 +574,7 @@ test("at the page foot, Referenced by's Retry keeps the focus while the read it 
   }
 });
 
-test("at the page foot, Referenced by's line stands without the list's loading line while its Retry's read is out", async () => {
+test("in Details, Referenced by's line stands without the list's loading line while its Retry's read is out", async () => {
   const details = referencedByDetails();
 
   try {
@@ -596,7 +601,7 @@ test("at the page foot, Referenced by's line stands without the list's loading l
   }
 });
 
-test("at the page foot, Referenced by's Retry, pressed after the list's first read failed, hands its focus to Referenced by's control once the list answers with nothing", async () => {
+test("in Details, Referenced by's Retry, pressed after the list's first read failed, hands its focus to Referenced by's control once the list answers with nothing", async () => {
   const details = referencedByDetails();
 
   try {
@@ -631,7 +636,7 @@ function referencedByDetails() {
   ];
   let listAnswer = (): Promise<GraphReferences> => Promise.reject(readFailure());
   const lists = answerReferencedBy(() => listAnswer());
-  const { queryClient, unmount } = renderFoot();
+  const { queryClient, unmount } = renderRow();
   const stopBlurring = emulateChromiumFocusFixup();
   const answerList = (answer: () => Promise<GraphReferences>) => {
     listAnswer = answer;
@@ -660,7 +665,7 @@ function referencedByDetails() {
   };
 }
 
-test("at the page foot, Referenced by's Retry hands its focus to the list's first link once the read it sent answers", async () => {
+test("in Details, Referenced by's Retry hands its focus to the list's first link once the read it sent answers", async () => {
   const details = referencedByDetails();
 
   try {
@@ -688,7 +693,7 @@ test("at the page foot, Referenced by's Retry hands its focus to the list's firs
   }
 });
 
-test("at the page foot, Referenced by's line, gone as an event's read of the list answers, leaves the focus its Retry held on the page's body", async () => {
+test("in Details, Referenced by's line, gone as an event's read of the list answers, leaves the focus its Retry held on the page's body", async () => {
   const details = referencedByDetails();
 
   try {
@@ -713,7 +718,7 @@ test("at the page foot, Referenced by's line, gone as an event's read of the lis
   }
 });
 
-test("at the page foot, Referenced by's Retry whose read failed again hands nothing on once an event's read of the list answers", async () => {
+test("in Details, Referenced by's Retry whose read failed again hands nothing on once an event's read of the list answers", async () => {
   const details = referencedByDetails();
 
   try {
@@ -752,7 +757,7 @@ test("at the page foot, Referenced by's Retry whose read failed again hands noth
   }
 });
 
-test("at the page foot, a refresh that fails over the list Referenced by holds keeps the list and draws no line", async () => {
+test("in Details, a refresh that fails over the list Referenced by holds keeps the list and draws no line", async () => {
   const details = referencedByDetails();
 
   try {
@@ -785,7 +790,7 @@ test("at the page foot, a refresh that fails over the list Referenced by holds k
   }
 });
 
-test("outside the page foot, Referenced by draws its line over the list it holds, and its Retry is held while the read it sent is out", async () => {
+test("outside Details, Referenced by draws its line over the list it holds, and its Retry is held while the read it sent is out", async () => {
   const user = userEvent.setup();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const lists = answerReferencedBy(async () => NOTHING_REFERENCES);
@@ -805,20 +810,17 @@ test("outside the page foot, Referenced by draws its line over the list it holds
     const retry = await screen.findByRole<HTMLButtonElement>("button", { name: "Retry" });
     expect(
       screen.queryByText("Nothing references this yet."),
-      "outside the page foot, the line took away the list it is drawn over"
+      "outside Details, the line took away the list it is drawn over"
     ).toBeInTheDocument();
     lists.page.mockImplementationOnce(() => new Promise(() => undefined));
     await user.click(retry);
     await waitFor(() =>
       expect(
-        heldNotDisabled(retry, "Retry outside the page foot"),
-        "Retry outside the page foot is not held while its read is out"
+        heldNotDisabled(retry, "Retry outside Details"),
+        "Retry outside Details is not held while its read is out"
       ).toBe(true)
     );
-    expect(
-      retry,
-      "Retry outside the page foot is disabled while its read is out"
-    ).not.toBeDisabled();
+    expect(retry, "Retry outside Details is disabled while its read is out").not.toBeDisabled();
   } finally {
     view.unmount();
     queryClient.clear();
@@ -831,13 +833,13 @@ function FocusWitness({ read }: { read: () => Promise<number> }): null {
   return null;
 }
 
-test("at the page foot, a window focus past 30 s does not read the open Referenced by list again", async () => {
+test("in Details, a window focus past 30 s does not read the open Referenced by list again", async () => {
   const user = userEvent.setup();
   const lists = answerReferencedBy(async () => NOTHING_REFERENCES);
   const listReads = () => lists.page.mock.calls.length + lists.count.mock.calls.length;
   const witness = jest.fn(async () => 1);
   const client = appClient();
-  const { unmount } = renderFoot(client, <FocusWitness read={witness} />);
+  const { unmount } = renderRow(client, <FocusWitness read={witness} />);
 
   try {
     await user.click(

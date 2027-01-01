@@ -64,9 +64,9 @@ import {
   asPlanner,
   CHANGES_REASON,
   COMPONENT_TITLE,
+  detailsReferences,
   detailsRow,
   filesList,
-  footReferences,
   IMPLEMENTING,
   LEGION_PROJECT,
   legionBlock,
@@ -506,6 +506,13 @@ test("every property with a value is visible in Details at every width @phone", 
             '[data-approval-step="spec"] [data-approval-artifact]'
           ),
         ],
+        [
+          "Referenced by's control",
+          detailsReferences(page).getByRole("button", {
+            exact: true,
+            name: referencedByControlName(undefined),
+          }),
+        ],
         ["a document's link", filesList(page).getByRole("link", { name: /notes-01\.md/ })],
       ];
       for (const [what, at] of values) {
@@ -588,19 +595,6 @@ test("every property with a value is visible in Details at every width @phone", 
         ]);
       }
       await closeDetails(page);
-      const referencedByControl = footReferences(page).getByRole("button", {
-        exact: true,
-        name: referencedByControlName(undefined),
-      });
-      await expect(
-        referencedByControl,
-        `Referenced by's control is not drawn at the page's foot at ${width} px`
-      ).toBeVisible();
-      await expectInsideSideways(
-        page,
-        referencedByControl,
-        `Referenced by's control at ${width} px`
-      );
     }
 
     await page.setViewportSize(viewportAt(390));
@@ -649,8 +643,7 @@ test("every property with a value is visible in Details at every width @phone", 
       "href",
       buildIssuePath({ key: one, kind: "artifact", slug: firstDocument?.slug ?? "" })
     );
-    await closeDetails(page);
-    const referencedBy = footReferences(page).getByRole("button", { name: /Referenced by/ });
+    const referencedBy = detailsReferences(page).getByRole("button", { name: /Referenced by/ });
     await expect(referencedBy).toHaveAttribute("aria-expanded", "false");
     await referencedBy.click();
     await expect(referencedBy).toHaveAttribute("aria-expanded", "true");

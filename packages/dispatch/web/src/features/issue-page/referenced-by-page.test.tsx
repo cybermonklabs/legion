@@ -23,9 +23,9 @@ import { buildDispatchReference } from "../refs/routes";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { LIST_MORE_WORDS } from "./details-leaves";
 import { referencedByControlName } from "./details-names";
-import { FootReferences } from "./FootReferences";
 import { NoTooltips } from "./NoTooltips";
 import { SHOW_MORE, showMoreName } from "./show-more-fixture";
+import { ReferencedByRow } from "./sidebar/ReferencedByRow";
 
 const REFERENCE = buildDispatchReference({ key: "CORE-1", kind: "issue" });
 const CREATED_AT = "2026-11-16T10:00:00Z";
@@ -267,7 +267,7 @@ test("Details' Referenced by Retry pressed by keyboard after the list's first re
   }
 });
 
-function renderFoot() {
+function renderRow() {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } },
   });
@@ -284,7 +284,7 @@ function renderFoot() {
     <MemoryRouter initialEntries={["/issues/CORE-1"]}>
       <QueryClientProvider client={queryClient}>
         <NoTooltips>
-          <FootReferences issueKey="CORE-1" />
+          <ReferencedByRow issueKey="CORE-1" reading />
         </NoTooltips>
       </QueryClientProvider>
     </MemoryRouter>
@@ -292,7 +292,7 @@ function renderFoot() {
   return { queryClient, unmount: view.unmount };
 }
 
-const foot = () => within(screen.getByTestId("issue-foot-references"));
+const row = () => within(screen.getByTestId("issue-details-references"));
 
 test("with pages each excerpt is drawn whole, with no clamp and no Show more, and without pages it is clamped as before", async () => {
   const lines = Array.from({ length: 6 }, (_, index) => `Line ${index + 1} of the citing comment.`);
@@ -369,7 +369,7 @@ function notesBlock(block: string): GraphEdge {
   };
 }
 
-test("the page foot's Referenced by draws 20 rows at a time as one list across its sources, and its control counts them all", async () => {
+test("Details' Referenced by draws 20 rows at a time as one list across its sources, and its control counts them all", async () => {
   const user = userEvent.setup();
   const comments = Array.from({ length: 42 }, (_, index) => otherIssueComment(index + 1));
   const edges = [
@@ -380,17 +380,17 @@ test("the page foot's Referenced by draws 20 rows at a time as one list across i
     ...comments.slice(19),
   ];
   const reads = answerPages(edges, 45);
-  const { queryClient, unmount } = renderFoot();
+  const { queryClient, unmount } = renderRow();
 
   try {
     await user.click(
-      await foot().findByRole("button", { name: referencedByControlName(undefined) })
+      await row().findByRole("button", { name: referencedByControlName(undefined) })
     );
     expect(
-      await foot().findByRole("button", { name: referencedByControlName(45) }),
+      await row().findByRole("button", { name: referencedByControlName(45) }),
       "Referenced by's control does not count every row of the list"
     ).toBeInTheDocument();
-    const list = foot().getByRole("region", { name: "Referenced by" });
+    const list = row().getByRole("region", { name: "Referenced by" });
     const rows = () => [...list.querySelectorAll<HTMLElement>(":scope > ul > li > ul > li")];
     await waitFor(() =>
       expect(rows(), "the list does not draw its first 20 rows").toHaveLength(20)
@@ -430,20 +430,20 @@ test("the page foot's Referenced by draws 20 rows at a time as one list across i
 });
 
 test.each(["Retry", "close and reopen"] as const)(
-  "the page foot's Referenced by recovers a failed next read with %s without skipping rows",
+  "Details' Referenced by recovers a failed next read with %s without skipping rows",
   async (recovery) => {
     const user = userEvent.setup();
     const edges = Array.from({ length: 45 }, (_, index) => otherIssueComment(index + 1));
     const reads = answerPages(edges, 45);
-    const { queryClient, unmount } = renderFoot();
+    const { queryClient, unmount } = renderRow();
     const restoreFocus = emulateChromiumFocusFixup();
 
     try {
       await user.click(
-        await foot().findByRole("button", { name: referencedByControlName(undefined) })
+        await row().findByRole("button", { name: referencedByControlName(undefined) })
       );
-      const toggle = await foot().findByRole("button", { name: referencedByControlName(45) });
-      const list = () => foot().getByRole("region", { name: "Referenced by" });
+      const toggle = await row().findByRole("button", { name: referencedByControlName(45) });
+      const list = () => row().getByRole("region", { name: "Referenced by" });
       const rows = () => [...list().querySelectorAll<HTMLElement>("[data-reference-rows]")];
       await waitFor(() => expect(rows()).toHaveLength(20));
       const more = within(list()).getByRole("button", { name: SHOW_MORE });
@@ -473,7 +473,7 @@ test.each(["Retry", "close and reopen"] as const)(
         expect(retry).toHaveFocus();
       } else {
         await user.click(toggle);
-        expect(foot().queryByRole("region", { name: "Referenced by" })).toBeNull();
+        expect(row().queryByRole("region", { name: "Referenced by" })).toBeNull();
         await user.click(toggle);
         await waitFor(() => expect(reads.page.mock.calls.length).toBe(recoveryReads + 1));
         expect(within(list()).getByRole("button", { name: "Retry" })).toBeInTheDocument();

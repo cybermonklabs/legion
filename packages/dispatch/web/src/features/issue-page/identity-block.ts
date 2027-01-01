@@ -18,8 +18,6 @@ export const FOOT_BOX_ATTRIBUTE = "data-foot-box";
 
 export const FOOT_BOX = `[${FOOT_BOX_ATTRIBUTE}]`;
 
-export const FOOT_REFERENCES_ATTRIBUTE = "data-foot-references";
-
 export const FOOT_BOX_TEST_ID = "issue-composer";
 
 export const CLEARANCE = 8;
