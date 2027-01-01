@@ -1609,11 +1609,16 @@ test.each([
     const older = server.socketPath
     const poll = holdsRequest(engine, MOD_ROUTE_REQUESTS, older)
     const answered = Promise.withResolvers<number>()
+    let refusedAt = Number.POSITIVE_INFINITY
     const { fetch } = engine.http
     engine.http.fetch = async (url, init) => {
       const wasHeld = poll.isHeld()
       const response = fetch(url, init)
-      if (!wasHeld && poll.isHeld()) answered.resolve((await response).status)
+      if (!wasHeld && poll.isHeld()) {
+        const { status } = await response
+        refusedAt = Date.now()
+        answered.resolve(status)
+      }
       return await response
     }
     const names = holdsRequest(second.engine, MOD_ROUTE_EVENTS, older)
@@ -1623,7 +1628,6 @@ test.each([
       const other = await second.startServer()
       await goesOnLate(first, reason, [STARTED_SESSION, NEXT_SESSION], lateMs)
       const reads = engine.session.id
-      let refusedAt = Number.POSITIVE_INFINITY
       engine.session.id = async () => {
         const id = await reads()
         return Date.now() >= refusedAt + lateMs ? id : STARTED_SESSION
@@ -1641,7 +1645,6 @@ test.each([
       expect(await settled("the answer to the old poll", answered.promise)).toBe(MOD_STATUS_TAKEN)
       claims.goesOn()
       await until("the first refusal by the server", () => acts.refusals > 0)
-      refusedAt = Date.now()
       await untilItComes(passes, () => submits.length > 0)
       expect({ path: server.socketPath, shown: textsOf(submits) }).toEqual({
         path: socketOf(NEXT_SESSION),
