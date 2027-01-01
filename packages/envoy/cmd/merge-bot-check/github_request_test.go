@@ -116,7 +116,7 @@ func TestRateLimitDeadlineHoldsWhenTheTokenCommandIsSlow(t *testing.T) {
 	}
 }
 
-func within[T any](t *testing.T, what string, c <-chan T) T {
+func receiveWithin[T any](t *testing.T, what string, c <-chan T) T {
 	t.Helper()
 	select {
 	case v := <-c:
@@ -169,7 +169,7 @@ func TestRateLimitRefusalEndsEveryReadOfTheCommand(t *testing.T) {
 		_, _, err := client.request(ctx, http.MethodGet, "/core", nil)
 		core <- err
 	}()
-	within(t, "the core read's arrival", arrived)
+	receiveWithin(t, "the core read's arrival", arrived)
 	held := make(chan error, 1)
 	go func() {
 		_, _, err := client.request(ctx, http.MethodGet, "/held", nil)
@@ -178,10 +178,10 @@ func TestRateLimitRefusalEndsEveryReadOfTheCommand(t *testing.T) {
 	clk.AwaitArmed(t, "the held read's wait for the secondary limit", 1)
 	free()
 	var refusal *rateLimitError
-	if err := within(t, "the core read's end", core); !errors.As(err, &refusal) || refusal.path != "/core" || refusal.next.IsZero() {
+	if err := receiveWithin(t, "the core read's end", core); !errors.As(err, &refusal) || refusal.path != "/core" || refusal.next.IsZero() {
 		t.Fatalf("the core read gave %v; want its refusal, past the deadline", err)
 	}
-	if err := within(t, "the held read's end", held); err == nil || !errors.Is(err, context.Canceled) {
+	if err := receiveWithin(t, "the held read's end", held); err == nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("the held read gave %v; want the command's end", err)
 	}
 	if !errors.As(context.Cause(ctx), &refusal) || refusal.path != "/core" {
