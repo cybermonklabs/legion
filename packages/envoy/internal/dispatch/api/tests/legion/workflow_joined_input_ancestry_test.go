@@ -752,3 +752,68 @@ func TestAReleasedReviewThatWaitsOnItsChecksKeepsItsReceipt(t *testing.T) {
 		t.Fatalf("the task of the settled review is %+v, want no second review to take it", slot)
 	}
 }
+
+func TestScratchStuckJoinWake(t *testing.T) {
+	t.Parallel()
+	for _, event := range []string{"nothing", "close", "link", "push", "push-unwatched"} {
+		t.Run(event, func(t *testing.T) {
+			t.Parallel()
+			const repo = mergewindowtest.Repo
+			r := newApprovedJoin(t)
+			if event != "push-unwatched" {
+				if err := delivery.ConfigureTaskReadinessRepositories(t.Context(), r.Database.Pool, []string{repo}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tree := r.git(t, "rev-parse", r.head+"^{tree}")
+			merge := r.merge(t, tree)
+			mergedAt := r.clock(t)
+			r.approve(t)
+			r.h.PushMain(r.base, merge)
+			r.writeFactAt(t, joinOutputPull, "output", r.head, "merged", merge, mergedAt)
+			r.writeFact(t, joinInputPull, "input", r.input, "closed", "")
+			count := func(query string) (n int) {
+				t.Helper()
+				if err := r.Database.Pool.QueryRow(t.Context(), query, r.Issue.Key).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			facts := `select count(*) from pull_request_window_facts f join pull_request_heads h on lower(h.repo) = f.repo and h.number = f.number where h.issue_key = $1 and h.state = 'merged'`
+			t.Logf("SCRATCH %s: window facts of the merged pull request before: %d", event, count(facts))
+			apitest.SeedExec(t, r.Database, "make the row that the pull request's webhook makes", `
+				insert into pull_request_window_facts (repo, number, head_sha) values ($1, $2, $3) on conflict do nothing`, strings.ToLower(repo), joinOutputPull, r.head)
+			apitest.SeedExec(t, r.Database, "consume the marks", `delete from check_states_owed where issue_key = $1`, r.Issue.Key)
+			apitest.SeedExec(t, r.Database, "consume the readiness", `update workflow_task_github_readiness_owed set pending = false where issue_key = $1`, r.Issue.Key)
+			closer := testserver.CloseRig{RouteTour: r.RouteTour, Project: core.LegionProjectOfForTest(r.Issue.Key), Issue: r.Issue.Key, Daemon: r.Daemon}
+			switch event {
+			case "close":
+				testserver.WantCloseRefused(t, closer.Close(t, closer.Daemon, uuid.NewString(), closer.Revision(t)), apicode.CloseDeliveryMissing, "join")
+			case "link":
+				apitest.SeedExec(t, r.Database, "link a pull request", `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+					r.Issue.Key, "https://github.com/"+repo+"/pull/72")
+			case "push", "push-unwatched":
+				next := r.git(t, "commit-tree", tree, "-p", merge, "-m", "A later commit of main")
+				r.git(t, "push", "--quiet", "origin", next+":refs/heads/main")
+				r.h.PushMain(merge, next)
+			}
+			marks := count(`select count(*) from check_states_owed where issue_key = $1 and due_at <= now()`)
+			settler := apidelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+			for range 5 {
+				more, err := apidelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !more {
+					break
+				}
+			}
+			delivered := r.read(t).Attempt(r.join).Delivered
+			t.Errorf("SCRATCH RESULT %s: due marks=%d delivered after the worker's rounds=%t", event, marks, delivered)
+			if delivered {
+				closer.RequireVerifiedCloseOnce(t)
+				t.Errorf("SCRATCH RESULT %s: the verified close passed", event)
+			}
+		})
+	}
+}
