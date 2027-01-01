@@ -195,8 +195,8 @@ func TestTheNextEditOfAClosedDocumentReadsBackTheBlocksItChanges(t *testing.T) {
 		{name: "one that moves a comment's anchor", op: model.EditOp{Op: "replace", Find: "Many middle words.", With: "So many more middle words."}, held: true},
 		{name: "one of the first block", op: model.EditOp{Op: "replace", Find: "First.", With: "First, changed."}, held: true},
 		{name: "one of the last block", op: model.EditOp{Op: "replace", Find: "Last.", With: "Last, changed."}, held: true},
-		{name: "one that adds an ask, whose operation reads the whole text",
-			op: model.EditOp{Op: "insert", After: "Last, changed.", Markdown: ":::ask{#q1 urgency=\"med\" multiple=\"false\"}\nWhich?\n\n- One: first\n- Two: second\n:::"}},
+		{name: "one that adds an ask",
+			op: model.EditOp{Op: "insert", After: "Last, changed.", Markdown: ":::ask{#q1 urgency=\"med\" multiple=\"false\"}\nWhich?\n\n- One: first\n- Two: second\n:::"}, held: true},
 		{name: "the one after it", op: model.EditOp{Op: "replace", Find: "Last, changed.", With: "Last."}, held: true},
 	} {
 		*read = nil

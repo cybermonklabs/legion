@@ -194,7 +194,8 @@ func numberedLines(count int) string {
 
 //nolint:paralleltest // it counts the read-backs of the whole process (pmdoc.CountReadBacksForTest).
 func TestAnEditOfAnOpenDocumentReadsBackTheBlocksItChanges(t *testing.T) {
-	service, artifactID, peer := openDocument(t, "First.\n\n"+numberedLines(60)+"Middle.\n\n"+numberedLines(60)+"Last.\n")
+	service, artifactID, peer := openDocument(t, "First.\n\n"+numberedLines(60)+"Middle.\n\n"+numberedLines(60)+
+		"- one item\n- another\n\nBetween.\n\n| h |\n| --- |\n| row-cell |\n\nLast.\n")
 	var read []int
 	testcleanup.Add(t, pmdoc.CountReadBacksForTest(func(bytes int) { read = append(read, bytes) }))
 	for _, step := range []struct {
@@ -206,8 +207,11 @@ func TestAnEditOfAnOpenDocumentReadsBackTheBlocksItChanges(t *testing.T) {
 		{name: "the first edit reads the whole document", op: model.EditOp{Op: "replace", Find: "Middle.", With: "Middle, changed."}, whole: true},
 		{name: "the next one reads its own blocks", op: model.EditOp{Op: "replace", Find: "Middle, changed.", With: "Middle, changed again."}},
 		{name: "so does one of the first block", op: model.EditOp{Op: "replace", Find: "First.", With: "First, changed."}},
-		{name: "one that adds a block reads the whole document in the check of its operation", op: model.EditOp{Op: "insert", After: "Last.", Markdown: "Added."}, whole: true},
-		{name: "and the next one its own blocks", op: model.EditOp{Op: "replace", Find: "Added.", With: "Added, changed."}},
+		{name: "and one that adds a paragraph", op: model.EditOp{Op: "insert", After: "Last.", Markdown: "Added."}},
+		{name: "and one that adds an item to a list", op: model.EditOp{Op: "insert", After: "one item", Markdown: "- an added item"}},
+		{name: "and one that adds a row to a table", op: model.EditOp{Op: "insert", After: "row-cell", Markdown: "| an added row |"}},
+		{name: "and one that adds a list after a list", op: model.EditOp{Op: "insert", Before: "Between.", Markdown: "- a list of its own"}},
+		{name: "and one that replaces a paragraph by blocks", op: model.EditOp{Op: "replace", Find: "Added.", With: "Added, changed.\n\n- and a list"}},
 		{name: "one after a browser's edit reads the whole document", browser: true, op: model.EditOp{Op: "replace", Find: "Middle, changed again.", With: "Middle."}, whole: true},
 		{name: "and the next one its own blocks again", op: model.EditOp{Op: "replace", Find: "Middle.", With: "The end."}},
 	} {
