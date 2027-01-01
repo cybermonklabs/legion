@@ -282,7 +282,7 @@ func (d *socketEventDelivery) namesOf(page []events.RelayedEvent, hidden []int64
 	}
 	hides, unasked := d.server.HiddenAgents(d.ctx, viewer, placed)
 	if err := errors.Join(unread, unasked); err != nil {
-		d.server.Log().WarnContext(d.ctx, "dispatch: live events leave out agents, check results, answered messages or cited items, since it could not be read which of them the reader sees",
+		d.server.Log().WarnContext(d.ctx, "dispatch: live events leave out agents, check results, answered messages or cited items, or give each run of a step the attempt 1, since it could not be read which of them the reader sees",
 			append([]any{"sub", d.sub}, apirefusal.LogFields(err)...)...)
 	}
 	names.hides, names.EventNames, names.seesUnknownReplySource = hides, readable, d.server.EventSeesUnknownReplySource(d.ctx, viewer)
@@ -413,6 +413,9 @@ var personalEventTypes = []string{model.UserStateUpdatedEventType, model.UserThr
 func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event) eventSight {
 	if !store.JudgesEventType(event.Type) {
 		return eventAsked
+	}
+	if !core.ReadsReceipt(viewer, event) {
+		return eventHidden
 	}
 	switch event.Type {
 	case wireevents.GitHubRepositoryInvalidatedEvent:

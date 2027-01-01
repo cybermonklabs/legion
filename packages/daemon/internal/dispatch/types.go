@@ -576,6 +576,14 @@ func ReportMissing(err error) bool {
 	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == reportMissing
 }
 
+const reportConflict = "RUN_REPORT_CONFLICT"
+
+// ReportConflict reports Dispatch's answer that a run or a launch is not current, or does not fit the request.
+func ReportConflict(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == reportConflict
+}
+
 func Claimed(err error) bool {
 	var refusal *Error
 	return errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == IssueClaimed
