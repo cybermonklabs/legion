@@ -235,8 +235,6 @@ linux_tool(
     target = "uv",
 )
 
-# GNU Bash 3.2 of bazel/deb/bash-3.2.lock.json, which has an x86_64 build alone: like a linux_tool
-# with arm64 = False, a test that names it is incompatible with arm64 and carries the x86_64 tag.
 filegroup(
     name = "bash_3_2",
     srcs = ["@bash_3_2//:bash"],

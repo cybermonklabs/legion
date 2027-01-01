@@ -22,13 +22,11 @@ func writeAssetSums(t *testing.T, dir string) {
 	put(t, filepath.Join(dir, "SHA256SUMS"), sums.String())
 }
 
-// archiveRun names a program run by its archive member path (legion-cli/bin/NAME or package/bin/NAME) and its arguments.
 func archiveRun(name string, args []string) string {
 	parts := strings.Split(filepath.ToSlash(name), "/")
 	return strings.Join(append([]string{strings.Join(parts[max(0, len(parts)-3):], "/")}, args...), " ")
 }
 
-// eachCopyRan holds that ship-check ran --version and --help of both archives' copy of each binary, once each.
 func eachCopyRan(t *testing.T, runs []string, binaries ...string) {
 	t.Helper()
 	var want []string

@@ -251,7 +251,6 @@ attempt() {
   : > "$work/unmodeled"
   : > "$work/npm-published"
   echo 0 > "$work/npm-reads"
-  # The registry holds example 1.2.3, in the scenario's STATE, with the scenario's dist-tags (TAGS).
   jq -cn --arg state "${STATE-}" --arg tags "${TAGS-}" '{example: {version: "1.2.3", state: $state, "dist-tags": $tags}}' > "$work/npm-registry"
   rc=0
   out=$(trap - ERR; cd "$checkout" && env -u STATE -u TAGS PATH="$work/bin:$PATH" GH_TOKEN="${token-fixture}" GITHUB_REPOSITORY=example/project \
@@ -435,10 +434,6 @@ if [[ $part =~ ^(all|reservation)$ ]]; then
 fi
 
 if [[ $part =~ ^(all|bash-3)$ ]]; then
-  # The no-credential tripwire under GNU Bash 3.2 itself: the Debian build that
-  # //bazel/tools:bash_3_2 pins (bazel/deb/bash-3.2.lock.json), for Linux x86_64 alone. There a
-  # construct of a later Bash in the tripwire's branch is a syntax error, and a builtin or option
-  # that Bash 3.2 lacks fails when the branch runs it.
   bash3=${LEGION_TEST_BASH_3_2:-}
   if [ -z "$bash3" ]; then
     echo 'FAIL: the bash-3 part runs GNU Bash 3.2 from LEGION_TEST_BASH_3_2, which is not set (bazel test //:release_bash_3_tripwire_test sets it)' >&2

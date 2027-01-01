@@ -199,9 +199,6 @@ func TestCarryPinsAndStamp(t *testing.T) {
 	}
 }
 
-// carryFileForms are package.json files lists, among them the forms whose packing Go's path.Match
-// or a reading without exclusions would misjudge: a bracket class ([!l] is "not l" to Bun and a
-// class of ! and l to path.Match), a directory pattern, a trailing slash on a file's path.
 var carryFileForms = [][]string{
 	{"bin"}, {"bin/"}, {"./bin"}, {"./bin/"}, {"bin/*"}, {"bin/**"}, {"./bin/**/"}, {"bin/*/"}, {"bin/**/*"},
 	{"*"}, {"**"}, {"**/*"}, {"b*"}, {"b?n"}, {"[b]in"}, {"bin/legion-cli.json"}, {"bin/*.json"}, {"bin/legion-cli.*"},
@@ -419,26 +416,15 @@ func TestImageAssetsPlan(t *testing.T) {
 	}
 }
 
-// attestation is one attestation of a release file, in the terms gh attestation verify matches:
-// the source repository, the signer (the workflow file and the ref it ran from, the certificate's
-// identity), the OIDC issuer, the ref the run built and the kind of runner.
 type attestation struct{ repository, signer, issuer, sourceRef, runner string }
 
 const actionsIssuer = "https://token.actions.githubusercontent.com"
 
-// releaseAttestation is how a release run attests a file: worker-image.yaml, run on a
-// GitHub-hosted runner by a push to main of example/legion on server.
 func releaseAttestation(server string) attestation {
 	repository := server + "/example/legion"
 	return attestation{repository, repository + "/.github/workflows/worker-image.yaml@refs/heads/main", actionsIssuer, "refs/heads/main", "github-hosted"}
 }
 
-// verifyAttestation stands in for gh attestation verify FILE on server: it applies the policy
-// that the flags state to the file's attestations, as gh does, and fails when none satisfies it.
-// --repo holds the source repository; --cert-identity holds the signer exactly, and without it
-// any workflow of the repository signs; --cert-oidc-issuer defaults to the Actions issuer;
-// --source-ref holds the ref the run built; --deny-self-hosted-runners holds a GitHub-hosted runner.
-// Any other flag, a flag given twice or a flag without its value fails the test.
 func verifyAttestation(t *testing.T, server string, records map[string][]attestation, args []string) error {
 	t.Helper()
 	if len(args) < 3 || args[0] != "attestation" || args[1] != "verify" || strings.HasPrefix(args[2], "-") {
@@ -490,14 +476,10 @@ func verifyAttestation(t *testing.T, server string, records map[string][]attesta
 	return fmt.Errorf("no attestation of %s satisfies the policy", filepath.Base(file))
 }
 
-// npmTarball is the file name npm pack and bun pm pack give a package's tarball (measured with npm
-// 10.9.9 and bun 1.4.5 on @sjawhar/legion-cli-linux-x64 1.2.3): no leading @, / as -, then -VERSION.tgz.
 func npmTarball(name, version string) string {
 	return strings.ReplaceAll(strings.TrimPrefix(name, "@"), "/", "-") + "-" + version + ".tgz"
 }
 
-// cliRelease is what a Legion CLI release holds: an archive and an npm package for each of the four
-// targets and SHA256SUMS. Each file holds its own name unless bodies gives its bytes.
 func cliRelease(version string, bodies map[string]string) map[string]string {
 	assets := map[string]string{"SHA256SUMS": "sums"}
 	for _, target := range []struct{ goos, goarch, cpu string }{{"linux", "amd64", "x64"}, {"linux", "arm64", "arm64"}, {"darwin", "amd64", "x64"}, {"darwin", "arm64", "arm64"}} {
@@ -513,11 +495,6 @@ func cliRelease(version string, bodies map[string]string) map[string]string {
 	return assets
 }
 
-// releaseDownload stands in for `gh release download TAG --pattern GLOB --dir DIR`, the one form
-// image-assets runs, as gh 2.106.1 runs it (pkg/cmd/release/download/download.go, downloadRun and
-// matchAny): a tag with no release fails with "release not found"; each asset whose name
-// filepath.Match matches against the pattern is written into DIR; when none matches, it fails with
-// "no assets match the file pattern". Any other argument list fails the test.
 func releaseDownload(t *testing.T, releases map[string]map[string]string, args []string) ([]byte, error) {
 	t.Helper()
 	if len(args) != 7 || args[0] != "release" || args[1] != "download" || strings.HasPrefix(args[2], "-") ||
@@ -545,8 +522,7 @@ func TestImageAssetsAttestsEveryDownload(t *testing.T) {
 	files := []string{npmTarball("@sjawhar/legion-cli-linux-arm64", "1.2.3"), npmTarball("@sjawhar/legion-cli-linux-x64", "1.2.3")}
 	for _, tc := range []struct {
 		name, server, failure, message string
-		// first changes the attestations of the first file the download gives.
-		first func(attestation) []attestation
+		first                          func(attestation) []attestation
 	}{
 		{name: "main signer"},
 		{name: "main signer on another server", server: "https://github.example"},
@@ -618,7 +594,6 @@ func TestImageAssetsAttestsEveryDownload(t *testing.T) {
 			}
 			runCommand(t, repo, gh, code, tc.message, "image-assets", dir)
 			if tc.message != "" {
-				// The first refusal ends the command, and the image build is given no assets.
 				if tc.first != nil {
 					same(t, verified, files[:1])
 				}

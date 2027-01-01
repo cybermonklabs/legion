@@ -111,7 +111,6 @@ def _workspace_packages_repository_impl(ctx):
     ctx.file("BUILD.bazel", 'exports_files(["tracked-files", "tracked-go-mod-files"])')
     ctx.file("tracked-go-mod-files", _tracked_files(ctx, "tracked go.mod files", ["go.mod", "*/go.mod"]), executable = False)
 
-    # Every tracked path, for a test that asks which files the checkout holds and runs where git cannot answer.
     ctx.file("tracked-files", _tracked_files(ctx, "tracked files"), executable = False)
     ctx.file("packages.bzl", "PACKAGES = " + repr(sorted(packages.items())) + "\n")
     ctx.file("gazelle_paths.bzl", "GAZELLE_PATHS = " + repr(sorted(gazelle_paths)) + "\n")

@@ -775,9 +775,6 @@ skew_packs = use_repo_rule("//bazel:skew_packs.bzl", "skew_packs")
 
 skew_packs(name = "daemon_dispatch_skew_packs")
 
-# GNU Bash 3.2 (Debian 3.2-4, with Debian 12's libncurses5 and libtinfo5, which install to
-# lib/<triplet>), which runs the release tripwire's Bash 3 case (release-publish.test.sh bash-3).
-# It has an x86_64 build alone. It comes last, so that no earlier repository of this file is renamed.
 deb_package(
     name = "bash_3_2",
     executables = {"bash": "bin/bash"},

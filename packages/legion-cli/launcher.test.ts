@@ -356,8 +356,6 @@ test.each([
   ["runs the release asset", false],
   ["fails on a wrong release checksum", true],
 ])("a plugin outside node_modules %s and never asks the npm registry", async (_, badChecksum) => {
-  // Claude Code and Codex install a plugin with no node_modules above it or the session's
-  // directory. Bun would then auto-install a module it cannot resolve, from the npm registry.
   const host = await launcherScratch();
   const bin = join(host, "plugin", "bin");
   await mkdir(bin, { recursive: true });

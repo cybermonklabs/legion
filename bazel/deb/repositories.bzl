@@ -67,8 +67,6 @@ def _deb_package_impl(rctx):
         fail("deb_package supports Linux x86_64 and arm64, not %s/%s" % (rctx.os.name, rctx.os.arch))
     lock = json.decode(rctx.read(rctx.attr.lock))
     if machine not in lock:
-        # No build for this CPU: each executable is a target that no platform is compatible with,
-        # so a test that needs it is skipped as incompatible on this host, never run or passed.
         rctx.file("BUILD.bazel", "\n".join(["package(default_visibility = [\"//visibility:public\"])"] + [
             "filegroup(name = %s, target_compatible_with = [\"@platforms//:incompatible\"])" % json.encode(name)
             for name in rctx.attr.executables

@@ -93,10 +93,6 @@ func (a *application) carry(dir string, version *string, sumsFile string, names 
 			return err
 		}
 	}
-	// A files list decides what bun pm pack puts in the plugin. carry writes the launchers and the
-	// stamp into it by their literal names, which no include pattern can keep out; only an
-	// exclusion (an entry starting with !) can, and Bun applies one wherever it stands in the list,
-	// so carry refuses the manifest before it writes anything.
 	files, listsFiles := m["files"].([]any)
 	for _, value := range files {
 		if pattern, ok := value.(string); ok && strings.HasPrefix(pattern, "!") {

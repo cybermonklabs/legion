@@ -10,8 +10,6 @@ const name = basename(launcherPath);
 const platform = `${process.platform}-${process.arch}`;
 const packageName = `@sjawhar/legion-cli-${platform}`;
 
-// Look for the platform package as Node resolves a module, without asking Bun to resolve it: with
-// no node_modules above the session's directory, Bun would auto-install it from the npm registry.
 async function installedBinary(version) {
   let manifest;
   for (let directory = dirname(launcherPath); ; directory = dirname(directory)) {
@@ -90,7 +88,6 @@ async function cachedBinary({ version, url, sha256 }) {
     } catch (error) {
       if (error.code !== "EEXIST" && error.code !== "ENOTEMPTY") throw error;
       if (await executable(binary)) return binary;
-      // An earlier run left this directory without its binary: move it aside and install once more.
       await rename(directory, join(staging, "stale")).catch((moveError) => {
         if (moveError.code !== "ENOENT") throw moveError;
       });

@@ -7,9 +7,6 @@ set -euo pipefail
 if [ "${1:-}" = no-credential ]; then
   status=0
   echo "git config entries matching credential|insteadof|sshcommand|extraheader (names only):"
-  # --get-regexp exits 1 on no match, in or out of a repository (outside one
-  # it still reads the global and system files); any other failure means the
-  # configuration could not be read, which is not the clean case.
   rc=0
   matches=$(git config --show-origin --name-only --get-regexp 'credential|insteadof|sshcommand|extraheader') || rc=$?
   case $rc in
@@ -26,12 +23,8 @@ if [ "${1:-}" = no-credential ]; then
   esac
   # shellcheck disable=SC2088 # the label of the listing, not a path
   echo "~/.ssh:"
-  # The trailing slash follows a ~/.ssh that is a symlink to a directory; anything else at that
-  # path (a file, a dangling link) is no runner's own and is refused like a key.
   if [ -d ~/.ssh/ ]; then
     ls -la ~/.ssh/
-    # find's status is read: a listing it fails to make is no ~/.ssh
-    # holding known_hosts alone.
     rc=0
     extra=$(find ~/.ssh/ -mindepth 1 ! -name known_hosts) || rc=$?
     if [ "$rc" != 0 ]; then
