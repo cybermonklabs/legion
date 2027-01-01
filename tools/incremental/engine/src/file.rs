@@ -48,6 +48,7 @@ const KEEPS: &str = "incremental keeps 1";
 const DIFFERS: &str = "incremental differs 3";
 const LAYERS: &str = "incremental layers 7";
 const STAMPS: &str = "incremental stamps 4";
+const SOUND: &str = "incremental sound 1";
 const LEFT: &str = "incremental left 1";
 
 /// The version of this engine's rules, which each file of records names. It goes up when a fault is repaired that let a wrong
@@ -1456,6 +1457,10 @@ pub fn write_stamps(stamps: &Stamps) -> Vec<u8> {
 
 fn write_stamp(to: &mut Writer, path: &Path, stamp: &Stamp) {
     to.bytes(path.as_os_str().as_bytes());
+    write_numbers(to, stamp);
+}
+
+fn write_numbers(to: &mut Writer, stamp: &Stamp) {
     for number in [stamp.file.0, stamp.file.1, stamp.size, u64::from(stamp.mode)] {
         to.number(number);
     }
@@ -1485,11 +1490,56 @@ pub fn read_stamps(bytes: &[u8]) -> Result<Stamps> {
 
 fn read_stamp(from: &mut Reader) -> Option<(PathBuf, Stamp)> {
     let path = PathBuf::from(OsString::from_vec(from.bytes()?.to_vec()));
+    Some((path, read_numbers(from)?))
+}
+
+fn read_numbers(from: &mut Reader) -> Option<Stamp> {
     let file = (from.number()?, from.number()?);
     let (size, mode) = (from.number()?, u32::try_from(from.number()?).ok()?);
     let mut time = || Some((from.number()?.cast_signed(), from.number()?.cast_signed()));
     let (changed, modified) = (time()?, time()?);
-    Some((path, Stamp { file, size, mode, changed, modified }))
+    Some(Stamp { file, size, mode, changed, modified })
+}
+
+/// One part of the file `sound`: objects that were found to have the bytes of their digest, each with the stamp that it had then.
+pub fn write_sound<'f>(found: impl IntoIterator<Item = (&'f Digest, &'f Stamp)>) -> Vec<u8> {
+    let mut to = Writer::default();
+    for (object, stamp) in found {
+        to.0.extend(object);
+        write_numbers(&mut to, stamp);
+    }
+    let first = format!("{SOUND} {} {}\n", digest(&to.0), to.0.len());
+    [first.into_bytes(), to.0].concat()
+}
+
+/// What the parts of the file `sound` say, the last one that names an object. With it, whether the file is better written anew: most
+/// of it is said again later, or a part is not as it was written, as where a process was killed, and nothing after it is read.
+pub fn read_sound(mut bytes: &[u8]) -> (HashMap<Digest, Stamp>, bool) {
+    let (mut found, mut count) = (HashMap::new(), 0);
+    while !bytes.is_empty() {
+        let Some(part) = read_part(&mut bytes) else { return (found, true) };
+        count += part.len();
+        found.extend(part);
+    }
+    let is_mostly_old = count > 2 * found.len() + 1000;
+    (found, is_mostly_old)
+}
+
+/// Takes the first part off these.
+fn read_part(bytes: &mut &[u8]) -> Option<Vec<(Digest, Stamp)>> {
+    let end = bytes.iter().position(|byte| *byte == b'\n')?;
+    let first = std::str::from_utf8(&bytes[..end]).ok()?;
+    let (name, size) = first.strip_prefix(SOUND)?.strip_prefix(' ')?.split_once(' ')?;
+    let (body, rest) = bytes[end + 1..].split_at_checked(size.parse().ok()?)?;
+    if name != digest(body) {
+        return None;
+    }
+    let (mut from, mut all) = (Reader(body), Vec::new());
+    while !from.0.is_empty() {
+        all.push((from.digest()?, read_numbers(&mut from)?));
+    }
+    *bytes = rest;
+    Some(all)
 }
 
 #[cfg(test)]
@@ -1518,6 +1568,31 @@ mod tests {
             }
         }
         to.finish(version).1
+    }
+
+    /// A process can be killed while it adds a part. What is before that one counts, and nothing after it.
+    #[test]
+    fn of_a_file_of_sound_objects_the_last_word_on_each_counts_up_to_a_part_that_is_damaged() {
+        let stamp = |size| Stamp { file: (1, 2), size, mode: 0o100_444, changed: (-4, 5), modified: (6, 7) };
+        let part = |of: &[(u8, u64)]| {
+            let all: Vec<_> = of.iter().map(|(object, size)| ([*object; 32], stamp(*size))).collect();
+            write_sound(all.iter().map(|(object, stamp)| (object, stamp)))
+        };
+        let (first, second) = (part(&[(1, 10), (2, 20)]), part(&[(2, 21), (3, 30)]));
+        let all = |of: &[(u8, u64)]| of.iter().map(|(object, size)| ([*object; 32], stamp(*size))).collect();
+        let whole = [first.clone(), second.clone()].concat();
+        assert_eq!(read_sound(&whole), (all(&[(1, 10), (2, 21), (3, 30)]), false));
+        assert_eq!(read_sound(&[]), (all(&[]), false));
+        for end in first.len() + 1..whole.len() {
+            assert_eq!(read_sound(&whole[..end]), (all(&[(1, 10), (2, 20)]), true), "cut at {end}");
+        }
+        for at in 0..first.len() {
+            let mut damaged = whole.clone();
+            damaged[at] ^= 1;
+            assert_eq!(read_sound(&damaged), (all(&[]), true), "another byte at {at}");
+        }
+        let often: Vec<u8> = (0..1003).flat_map(|size| part(&[(1, size)])).collect();
+        assert_eq!(read_sound(&often), (all(&[(1, 1002)]), true), "most of it is said again later");
     }
 
     #[test]

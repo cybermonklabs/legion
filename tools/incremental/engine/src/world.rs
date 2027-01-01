@@ -126,6 +126,8 @@ pub struct World {
     /// stamp right before and the stamp right after, in their order ([`World::named`]). Only such a move of the time of a
     /// change holds a file as it was without a read ([`World::is_ours`]).
     own: RefCell<HashMap<(u64, u64), Steps>>,
+    /// Whether such a move came since all that is known was brought to them ([`World::settle_names`]).
+    has_moved: Cell<bool>,
     /// The path by which each directory on the way of another path was met first, by device and inode ([`World::met_as`]).
     met: RefCell<HashMap<(u64, u64), PathBuf>>,
     accepted: Vec<String>,
@@ -1131,6 +1133,7 @@ impl World {
             first: RefCell::default(),
             holding: RefCell::new(None),
             own: RefCell::default(),
+            has_moved: Cell::default(),
             met: RefCell::default(),
             accepted: Vec::new(),
             given: None,
@@ -1833,7 +1836,7 @@ impl World {
         let mut differ = Vec::new();
         let seen = self.seen.borrow();
         for (path, known) in &mut files {
-            let Some(was) = seen.files.get(path).filter(|was| was.stamp == known.stamp) else { continue };
+            let Some(was) = seen.files.get(path).filter(|was| self.latest(was.stamp) == known.stamp) else { continue };
             if was.content.is_some() && was.content != known.content {
                 differ.push(path.clone());
             }
@@ -1853,11 +1856,13 @@ impl World {
 
     /// What this one saw, with what it took.
     pub fn seen(&self) -> Ref<'_, Stamps> {
+        self.settle_names();
         self.seen.borrow()
     }
 
     /// Whether this one took a stamp that it did not remember. Where not, [`World::seen`] is what the store has.
     pub fn learned(&self) -> bool {
+        self.settle_names();
         self.learned.get()
     }
 
@@ -3001,34 +3006,42 @@ impl World {
     /// Takes that the store made or removed a name of a file itself, or set its mode as it was, which moved its time of a
     /// change from the stamp `before` to `after` and nothing else ([`is_named_between`]). What was found out about the file
     /// with `before` holds with `after` from now on, also in what is stored for later runs: they do not read it again.
+    ///
+    /// A run makes many names and knows many files. So nothing is searched for here: who compares what is known of a file
+    /// follows the moves ([`World::latest`]), and who takes all of it gets it as it is after them ([`World::settle_names`]).
     pub fn named(&self, before: &Stamp, after: &Stamp) {
         if before == after {
             return;
         }
         self.own.borrow_mut().entry(after.file).or_default().push((*before, *after));
-        let mut seen = self.seen.borrow_mut();
-        let mut moved = false;
-        for known in seen.files.values_mut().filter(|known| known.stamp == *before) {
-            known.stamp = *after;
-            moved = true;
+        self.has_moved.set(true);
+    }
+
+    /// The stamp that a file with this one has after all that the store itself moved since ([`World::named`]).
+    fn latest(&self, then: Stamp) -> Stamp {
+        let own = self.own.borrow();
+        let names = own.get(&then.file).into_iter().flatten();
+        names.fold(then, |at, (before, after)| if *before == at { *after } else { at })
+    }
+
+    /// Brings all that is known to those moves, in one way through it.
+    fn settle_names(&self) {
+        if !self.has_moved.replace(false) {
+            return;
         }
-        if moved {
-            self.learned.set(true);
+        for known in self.seen.borrow_mut().files.values_mut() {
+            let now = self.latest(known.stamp);
+            if now != known.stamp {
+                known.stamp = now;
+                self.learned.set(true);
+            }
         }
     }
 
     /// Whether a file that had the stamp `then` has `now` only because the store made or removed names of it itself since
     /// ([`World::named`]): no other change can have come in between.
     pub fn is_ours(&self, then: &Stamp, now: &Stamp) -> bool {
-        let own = self.own.borrow();
-        let Some(names) = own.get(&now.file) else { return false };
-        let mut at = *then;
-        for (before, after) in names {
-            if *before == at {
-                at = *after;
-            }
-        }
-        at == *now
+        self.own.borrow().contains_key(&now.file) && self.latest(*then) == *now
     }
 
     /// Notes the content of a file that the store has just put at this path, with the stamp that its own write left there
@@ -3105,7 +3118,7 @@ impl World {
         let Question::File(path) = question else { return None };
         let seen = self.seen.borrow();
         let known = seen.files.get(&self.place(path))?;
-        (known.content.as_deref() == Some(content)).then_some((known.stamp, known.links))
+        (known.content.as_deref() == Some(content)).then(|| (self.latest(known.stamp), known.links))
     }
 
     /// [`World::since`] for the answer that a unit's record has for this question, where `was` is what a look before the run
@@ -3155,7 +3168,7 @@ impl World {
             read.is_ok_and(|read| read == answer) && fs::metadata(at).is_ok_and(|after| Stamp::of(&after) == now);
         if is_same && tells {
             let mut seen = self.seen.borrow_mut();
-            if let Some(known) = seen.files.get_mut(at).filter(|known| known.stamp == was) {
+            if let Some(known) = seen.files.get_mut(at).filter(|known| self.latest(known.stamp) == was) {
                 (known.stamp, known.may, known.links) = (now, 0, known.links.max(there.nlink()));
                 self.learned.set(true);
             }
@@ -4285,6 +4298,37 @@ mod tests {
         }
         NOBODY_STANDS.set(None);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The store makes two names of one file, one after the other, and a third one of another file. What is known of each holds with
+    /// its stamp after them: for who asks about the one file, and for who takes all that is known. A stamp that no such step left is a
+    /// change.
+    #[test]
+    fn what_is_known_of_a_file_follows_each_name_that_the_store_made_of_it() {
+        let stamp = |inode, changed| Stamp {
+            file: (1, inode),
+            size: 1,
+            mode: 0o100_444,
+            changed: (changed, 0),
+            modified: (1, 0),
+        };
+        let world = World::new("/nowhere");
+        let path = |name: &str| PathBuf::from("/nowhere").join(name);
+        let of = |stamp| Known::content(stamp, digest(b"x"));
+        let files = [("a", stamp(7, 10)), ("b", stamp(7, 20)), ("c", stamp(8, 10)), ("d", stamp(9, 10))];
+        let files = files.map(|(name, stamp)| (path(name), of(stamp))).into();
+        world.remember(Stamps { files, ..Stamps::default() });
+        assert!(!world.learned());
+        world.named(&stamp(7, 10), &stamp(7, 20));
+        world.named(&stamp(7, 20), &stamp(7, 30));
+        world.named(&stamp(8, 11), &stamp(8, 12));
+        assert!(world.is_ours(&stamp(7, 10), &stamp(7, 30)) && world.is_ours(&stamp(7, 20), &stamp(7, 30)));
+        assert!(!world.is_ours(&stamp(7, 10), &stamp(7, 31)) && !world.is_ours(&stamp(8, 10), &stamp(8, 12)));
+        assert!(world.learned(), "later runs get them");
+        let seen = |name: &str| world.seen().files[&path(name)].stamp;
+        assert_eq!(["a", "b", "c", "d"].map(seen), [stamp(7, 30), stamp(7, 30), stamp(8, 10), stamp(9, 10)]);
+        world.named(&stamp(7, 30), &stamp(7, 40));
+        assert_eq!(seen("a"), stamp(7, 40), "also after somebody took them");
     }
 
     /// The looks at the path before and after such a read find the same file, and it is not the one that was read.

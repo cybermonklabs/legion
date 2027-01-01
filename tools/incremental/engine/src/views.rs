@@ -14,6 +14,26 @@ use std::rc::Rc;
 /// The digest of the content of a list.
 pub type Digest = [u8; 32];
 
+/// The digest that this text writes, as the name of an object does.
+pub fn from_hex(text: &str) -> Option<Digest> {
+    let digit = |byte: u8| match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    };
+    let text: &[u8; 64] = text.as_bytes().try_into().ok()?;
+    let mut digest = [0; 32];
+    for (to, pair) in digest.iter_mut().zip(text.as_chunks::<2>().0) {
+        *to = digit(pair[0])? << 4 | digit(pair[1])?;
+    }
+    Some(digest)
+}
+
+/// The name of the object with this digest.
+pub fn to_hex(digest: &Digest) -> String {
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// The number of a list in [`Views`].
 pub type ViewNo = u32;
 
