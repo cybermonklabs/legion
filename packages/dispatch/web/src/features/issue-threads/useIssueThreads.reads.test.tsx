@@ -41,6 +41,7 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
+import { readContext } from "../../api/read-purpose";
 import type {
   AskRead,
   CommentRead,
@@ -788,11 +789,11 @@ test("the list fails as a whole only when every read of it fails", async () => {
   }
 });
 
-test("rows a refetch pushes past the loaded pages come back with the next page, with no press", async () => {
-  const next = spyOn(api, "listCommentThreads").mockResolvedValue({
-    before: null,
-    remaining: 0,
-    threads: [commentThread("c-3", 3)],
+test("rows a refetch pushes past the loaded pages come back with the next page, with no press, read in the background", async () => {
+  const purposes: string[] = [];
+  const next = spyOn(api, "listCommentThreads").mockImplementation(async () => {
+    purposes.push(readContext().purpose);
+    return { before: null, remaining: 0, threads: [commentThread("c-3", 3)] };
   });
   try {
     const client = seededClient({
@@ -823,6 +824,7 @@ test("rows a refetch pushes past the loaded pages come back with the next page, 
     });
     await waitFor(() => expect(next).toHaveBeenCalledTimes(1));
     expect(next.mock.calls[0]?.[1]).toMatchObject({ before: positionOf("c-4", 4) });
+    expect(purposes).toEqual(["background"]);
     await waitFor(() =>
       expect(list.current.rows.map(entryRecord)).toEqual(["c-6", "c-5", "c-4", "c-3"])
     );

@@ -348,7 +348,9 @@ function useCurrentDocument({
             if (stopped) return;
             writable = false;
             show();
-            void queryClient.invalidateQueries({ queryKey: ["kept-edits"] });
+            void readingAs(backgroundRead(), () =>
+              queryClient.invalidateQueries({ queryKey: ["kept-edits"] })
+            );
           },
           onOutsideSchema() {
             if (stopped) return;

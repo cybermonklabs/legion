@@ -18,7 +18,7 @@ import {
 
 import { api, isAgentHistoryNoAnswer } from "../../api/client";
 import { type LiveSocketConnection, liveSocketFor } from "../../api/live-socket";
-import { backgroundRead, readingAs } from "../../api/read-purpose";
+import { backgroundRead, readContext, readingAs } from "../../api/read-purpose";
 import { trackLiveDisplay } from "../../lib/browser-timings";
 import {
   type AgentHistory,
@@ -471,12 +471,12 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         return history === previous.history ? previous : { ...previous, history };
       });
     };
-    void api
-      .getAgentStreamHistory(scope.sessionID, AGENT_STREAM_HISTORY_PROBE, request.signal)
-      .then(
-        (page) => reportSupport(page.supported !== false),
-        (error: unknown) => reportSupport(isAgentHistoryNoAnswer(error) ? false : undefined)
-      );
+    void readingAs(probeReplay > 1 ? backgroundRead() : readContext(), () =>
+      api.getAgentStreamHistory(scope.sessionID, AGENT_STREAM_HISTORY_PROBE, request.signal)
+    ).then(
+      (page) => reportSupport(page.supported !== false),
+      (error: unknown) => reportSupport(isAgentHistoryNoAnswer(error) ? false : undefined)
+    );
   }, [probeReplay, scope, update]);
 
   const status = streamStatus(heard, connection);

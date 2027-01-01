@@ -1700,9 +1700,12 @@ export class DispatchApiClient {
 
   async getIssueEvents(
     key: string,
-    query: Query<"/api/v1/issues/{key}/events", "get"> = {}
+    query: Query<"/api/v1/issues/{key}/events", "get"> = {},
+    signal?: AbortSignal
   ): Promise<DispatchEvent[]> {
-    return this.json<DispatchEvent[]>(routeUrl("/api/v1/issues/{key}/events", { key }, query));
+    return this.json<DispatchEvent[]>(routeUrl("/api/v1/issues/{key}/events", { key }, query), {
+      signal,
+    });
   }
 
   getIssueResults(key: string, query?: Query<"/api/v1/issues/{key}/results", "get">, trees = true) {
@@ -1898,24 +1901,25 @@ export class DispatchApiClient {
     return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.ask, { id }, undefined, press);
   }
 
-  listMyAnswers(page: Query<"/api/v1/me/answers", "get">) {
-    return this.read("/api/v1/me/answers", {}, page);
+  listMyAnswers(page: Query<"/api/v1/me/answers", "get">, signal?: AbortSignal) {
+    return this.read("/api/v1/me/answers", {}, page, { signal });
   }
 
   listMyAgreements(query: Query<"/api/v1/me/agreements", "get">) {
     return this.read("/api/v1/me/agreements", {}, query);
   }
 
-  listPersonNodes(person: string, page: { limit: number; offset: number }) {
-    return this.read("/api/v2/nodes", {}, { person, ...page });
+  listPersonNodes(person: string, page: { limit: number; offset: number }, signal?: AbortSignal) {
+    return this.read("/api/v2/nodes", {}, { person, ...page }, { signal });
   }
 
   listMyReplies(
     page: Omit<Query<"/api/v1/me/replies", "get">, "kind"> & {
       kind?: readonly InboxThreadKind[];
-    }
+    },
+    signal?: AbortSignal
   ) {
-    return this.read("/api/v1/me/replies", {}, { ...page, kind: page.kind?.join(",") });
+    return this.read("/api/v1/me/replies", {}, { ...page, kind: page.kind?.join(",") }, { signal });
   }
 
   async markThreadRead(threadId: string, readThrough: string, bounds: WriteBounds): Promise<void> {
@@ -2151,11 +2155,12 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/artifacts/{slug}", { key, slug });
   }
 
-  listArtifactVersions(id: string, offset: number) {
+  listArtifactVersions(id: string, offset: number, signal?: AbortSignal) {
     return this.read(
       "/api/v2/artifacts/{id}/versions",
       { id },
-      { limit: 50, offset, sort: "-number" }
+      { limit: 50, offset, sort: "-number" },
+      { signal }
     );
   }
 
@@ -2351,9 +2356,15 @@ export class DispatchApiClient {
 
   getIssueReferences(
     key: string,
-    shape?: IssueReferenceShape
+    shape?: IssueReferenceShape,
+    signal?: AbortSignal
   ): Promise<IssueReferencePresentation> {
-    return this.read("/api/v1/issues/{key}/references", { key }, { ...shape, versions: "latest" });
+    return this.read(
+      "/api/v1/issues/{key}/references",
+      { key },
+      { ...shape, versions: "latest" },
+      { signal }
+    );
   }
 
   getIssueCollaborators(key: string) {
