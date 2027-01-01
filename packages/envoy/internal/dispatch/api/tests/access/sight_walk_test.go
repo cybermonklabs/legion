@@ -51,6 +51,7 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/github/app-installation/{owner}/{repo}":       "the GitHub App's installation on a repository, no project's row",
 	"GET /api/v2/going-actions":                                "the tools of the command bar, no project's row",
 	"GET /api/v1/going/capability":                             "the server's own setup, the same for every caller: no project's row",
+	"GET /api/v2/hosted-ci/census/requests/{request_id}":       "a GitHub-hosted job's own census request, read with its Actions OIDC token alone: every person, agent and service account is refused before anything is read, and the request holds a workflow's runs, no project's row; hosted_ci_test.go holds it",
 	"GET /api/v1/issues/{key}/legion":                          "the state that the project's daemon gives the issue, which the walk's daemon gives none; TestTheLegionReadOfASeenIssueNamesNoHiddenIssue holds it",
 	"GET /api/v2/issues/{key}/runs/{run}/launches/{number}":    "whether a launch may go on, without a text; the walk reads it as HIDDEN's proven worker and as a proven outsider (WitnessRunReportRead)",
 	"GET /api/v2/lens-kinds":                                   "the kinds of lens, no project's row",
