@@ -23,15 +23,20 @@ go_library(
 go_test(
     name = "rolestart_test",
     size = "small",
-    srcs = ["argv_test.go"],
+    srcs = [
+        "argv_test.go",
+        "env_test.go",
+    ],
     data = [
         "//packages/daemon:files_docker_claude_code_all",  # keep
     ],
     embed = [":rolestart"],
     tools = ["node"],  # keep
     deps = [
+        "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/execfile",
+        "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/testcapture",
         "//packages/daemon/internal/testwait",

@@ -74,6 +74,7 @@ export interface ExecuteDispatchToolInput {
 export interface DispatchToolResult {
   readonly text: string;
   readonly closing?: string;
+  readonly stored?: string;
   readonly details: Record<string, unknown>;
   readonly body?: Uint8Array;
   readonly images?: readonly ToolImage[];
