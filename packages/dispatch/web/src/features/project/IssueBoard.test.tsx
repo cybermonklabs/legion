@@ -3,6 +3,7 @@ import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants
 import { onlineManager, type Query, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
+  // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the mouse and pointer presses that drive dnd-kit, the key inside one of those drags, and the clicks whose boolean return it reads
   fireEvent,
   render,
   renderHook,
@@ -32,6 +33,7 @@ import {
 } from "../../__tests__/intersection-observer";
 import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { pick, pickNamed } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -4223,36 +4225,40 @@ test("the trigger's press either way, Escape and a press outside that closes the
 });
 
 // If this test fails because it is brittle, delete it.
-test("a move the reader stopped says it may have been made, not that it failed", async () => {
-  jest.useFakeTimers();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const queryKey = ["issues", "project", "CORE"] as const;
-  queryClient.setQueryData(queryKey, issues);
-  const patchIssue = answerIssuePatches().mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
-  );
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue(issues);
-  const hook = renderMoves(queryClient);
-  try {
-    let moved: Promise<void> | undefined;
-    act(() => {
-      moved = hook.result.current.moveCard("CORE-1", "todo", 1);
-    });
-    await stopTheLateWrite(queryClient);
-    await act(async () => moved);
-    expect(hook.result.current.error).toBe(
-      stoppedWriteNote("the move of CORE-1", "made", {
-        anew: "The board is read again from Dispatch, and moving the card again sends a new move.",
-      })
+test.each(lateEndings)(
+  "a move %s says it may have been made, not that it failed",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryKey = ["issues", "project", "CORE"] as const;
+    queryClient.setQueryData(queryKey, issues);
+    const patchIssue = answerIssuePatches().mockRejectedValue(
+      new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
     );
-  } finally {
-    realClock();
-    hook.unmount();
-    queryClient.clear();
-    patchIssue.mockRestore();
-    listIssues.mockRestore();
+    const listIssues = spyOn(api, "listIssues").mockResolvedValue(issues);
+    const hook = renderMoves(queryClient);
+    try {
+      let moved: Promise<void> | undefined;
+      act(() => {
+        moved = hook.result.current.moveCard("CORE-1", "todo", 1);
+      });
+      await end(queryClient, patchIssue);
+      await act(async () => moved);
+      expect(hook.result.current.error).toBe(
+        stoppedWriteNote("the move of CORE-1", "made", {
+          anew: "The board is read again from Dispatch, and moving the card again sends a new move.",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      hook.unmount();
+      queryClient.clear();
+      patchIssue.mockRestore();
+      listIssues.mockRestore();
+    }
   }
-});
+);
 
 const parentCard = issue({
   key: "CORE-1",

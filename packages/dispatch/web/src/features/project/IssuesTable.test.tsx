@@ -14,6 +14,7 @@ import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
+import { lateEndings } from "../../__tests__/late-endings";
 import { optionNames, pickNamed } from "../../__tests__/list-picks";
 import { statesOf } from "../../__tests__/registry-states";
 import { watchScrolls } from "../../__tests__/scroll-box";
@@ -40,7 +41,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { readSelectedIssues } from "../search/bar-scope";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { stoppedWriteNote } from "../writes/keyed-write";
 import { plainWrite, writesOf } from "../writes/write-store";
 import { IssuesTable } from "./IssuesTable";
 import { issuePageOf, pageRequests, readsWhole } from "./issue-page-fixture";
@@ -892,31 +893,33 @@ test("Start next stops at a refused predecessor and names every issue that did n
   expect(writesOf(client).rows()).toHaveLength(1);
 });
 
-const stoppedStep = (key: string) =>
-  stoppedWriteNote(`the change to ${key}`, "saved", {
-    method: "PATCH",
-    stopped: new SendStoppedError(),
-  });
+const stoppedStep = (key: string, stopped: Error) =>
+  stoppedWriteNote(`the change to ${key}`, "saved", { method: "PATCH", stopped });
 
 // If this test fails because it is brittle, delete it.
-test("Start next names a stopped step as unconfirmed, not as an issue that did not move up", async () => {
-  const user = userEvent.setup();
-  const send = spyOn(api, "send").mockRejectedValue(new SendStoppedError());
-  restores.push(() => send.mockRestore());
-  table([
-    issue("CORE-1", { labels: ["legion"], rank: "A" }),
-    issue("CORE-2", { labels: ["legion"], rank: "B" }),
-    issue("CORE-3", { labels: ["legion"], rank: "C" }),
-  ]);
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
-  await user.click(screen.getByRole("checkbox", { name: "Select CORE-3" }));
-  await user.click(within(screen.getByRole("toolbar")).getByRole("button", { name: "Start next" }));
-  const said = (await screen.findByRole("alert")).textContent;
-  expect(said).toContain(
-    `Did not move up: CORE-2. ${stoppedStep("CORE-3")} Retry it in Pending changes.`
-  );
-  expect(said).not.toContain("CORE-3, CORE-2");
-});
+test.each(lateEndings)(
+  "Start next names a step %s as unconfirmed, not as an issue that did not move up",
+  async (_ending, { stopped }) => {
+    const user = userEvent.setup();
+    const send = spyOn(api, "send").mockRejectedValue(stopped);
+    restores.push(() => send.mockRestore());
+    table([
+      issue("CORE-1", { labels: ["legion"], rank: "A" }),
+      issue("CORE-2", { labels: ["legion"], rank: "B" }),
+      issue("CORE-3", { labels: ["legion"], rank: "C" }),
+    ]);
+    await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select CORE-3" }));
+    await user.click(
+      within(screen.getByRole("toolbar")).getByRole("button", { name: "Start next" })
+    );
+    const said = (await screen.findByRole("alert")).textContent;
+    expect(said).toContain(
+      `Did not move up: CORE-2. ${stoppedStep("CORE-3", stopped)} Retry it in Pending changes.`
+    );
+    expect(said).not.toContain("CORE-3, CORE-2");
+  }
+);
 
 test("x selects the focused issue and the bar is told, in the order the table lists them", async () => {
   const user = userEvent.setup();

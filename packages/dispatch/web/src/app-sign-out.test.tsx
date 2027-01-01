@@ -21,7 +21,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { signOutItem } from "./__tests__/account-menu";
 import { commentThreadPage } from "./__tests__/comment-fixture";
-import { planner } from "./__tests__/draft-matrix-fixture";
+import { endAsAReload, planner } from "./__tests__/draft-matrix-fixture";
 import { onFakeClock, onRealTurns, realClock, settle, tick } from "./__tests__/fake-clock";
 import { afterFrameAndTasks } from "./__tests__/frames";
 import { graphNode, referencedByPageAt } from "./__tests__/graph-fixture";
@@ -29,6 +29,7 @@ import { pressHeld } from "./__tests__/held-press";
 import { answerIssuePageReads } from "./__tests__/issue-page-reads";
 import { noAnswer } from "./__tests__/kept-page";
 import { keptWrites } from "./__tests__/kept-sends-harness";
+import { lateEndings } from "./__tests__/late-endings";
 import { prioritiesAnswer } from "./__tests__/priorities-answer";
 import { recordedEditors, writeAtEnd } from "./__tests__/recorded-editors";
 import {
@@ -62,7 +63,6 @@ import { loadDocumentTransport } from "./features/doc/connection";
 import { createEditor } from "./features/doc/editor";
 import type { DocumentRuntimeValue } from "./features/doc/runtime";
 import { answerDraft, setAnswerDraft } from "./features/inbox/answer-drafts";
-import { DRAFT_KEPT_UNITS } from "./features/inbox/draft-store";
 import { mockAskReads, mockCommentThreadReads } from "./features/inbox/inbox-fixture";
 import {
   handOnFromMenu,
@@ -98,7 +98,8 @@ import {
 } from "./features/shell/sign-in-channel";
 import { DOCUMENT_PLACE, holdKeysOfALostText } from "./features/shell/typing-hold";
 import { quoteInto, quoteWaiting, useQuoteIntake } from "./features/threads/quote-reply";
-import { SEND_DEADLINE_MS, SendStoppedError } from "./features/writes/keyed-write";
+import { DRAFT_KEPT_UNITS } from "./features/writes/draft-store";
+import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
 import { plainWrite, signedInLogin, writesOf } from "./features/writes/write-store";
 import { preloadRoute, routeAt } from "./route-loaders";
@@ -239,7 +240,7 @@ test("a sign-out discards only once Dispatch answers it, and one that fails keep
     await tick(2_500);
     expect(attempts).toHaveLength(made);
     expect(writesOf(app.queryClient).rows()).toHaveLength(3);
-    expect(keptWrites()).toHaveLength(3);
+    expect(keptWrites()).toHaveLength(2);
     expect(live.draft(LIVE_SESSION)).toBe(ALICE_LIVE_DRAFT);
     expect(live.pendingAttachments(LIVE_SESSION)).toBe(1);
 
@@ -278,36 +279,68 @@ test("a sign-out discards only once Dispatch answers it, and one that fails keep
   }
 });
 
-// If this test fails because it is brittle, delete it.
-test("a sign-out the reader stopped does not say the person is still signed in", async () => {
+test("a sign-out with no answer before a reload does not end the next session of the same person", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  const app = renderApp({
-    logout: () =>
-      Promise.reject(new NetworkError("/auth/logout", new TypeError("Failed to fetch"))),
-    whoAmI: async () => ({ event_head: "0", kind: "user", login: "alice" }),
-  });
+  const logout: typeof api.logout = (bounds) => {
+    bounds?.sent?.({ method: "POST", path: "/auth/logout" });
+    return Promise.reject(new NetworkError("/auth/logout", new TypeError("Failed to fetch")));
+  };
+  const whoAmI = async () => ({ event_head: "0", kind: "user" as const, login: "alice" });
+  const resent = spyOn(api, "send").mockImplementation(() => new Promise<never>(() => {}));
+  let app = renderApp({ logout, whoAmI });
   try {
     await screen.findByText(wholeText("Signed in as alice"));
     await user.click(await signOutItem(user));
     await waitFor(() => expect(app.logout).toHaveBeenCalledTimes(1));
-    await tick(SEND_DEADLINE_MS + 1_000);
-    const late = writesOf(app.queryClient)
-      .rows()
-      .find((row) => row.label === "Sign out");
-    expect(late?.status).toBe("late");
-    act(() => writesOf(app.queryClient).stop(late?.id ?? 0));
-    await tick(60_000);
 
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toBe(
-      "Dispatch has not confirmed the sign-out: it may have been made. Every change is still here. Retry ends your session, or finds it ended, and signs you out here. Retry"
-    );
+    endAsAReload(() => {
+      app.teardown();
+      writesOf(app.queryClient).clear();
+    });
+    app = renderApp({ logout, whoAmI });
+    await screen.findByText(wholeText("Signed in as alice"));
+    await tick(10_000);
+    expect(resent).not.toHaveBeenCalled();
+    expect(app.logout).not.toHaveBeenCalled();
+    expect(writesOf(app.queryClient).rows()).toEqual([]);
   } finally {
+    resent.mockRestore();
     realClock();
     app.teardown();
   }
 });
+
+// If this test fails because it is brittle, delete it.
+test.each(lateEndings)(
+  "a sign-out %s does not say the person is still signed in",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const app = renderApp({
+      logout: () =>
+        Promise.reject(new NetworkError("/auth/logout", new TypeError("Failed to fetch"))),
+      whoAmI: async () => ({ event_head: "0", kind: "user", login: "alice" }),
+    });
+    try {
+      await screen.findByText(wholeText("Signed in as alice"));
+      await user.click(await signOutItem(user));
+      await waitFor(() => expect(app.logout).toHaveBeenCalledTimes(1));
+      await end(app.queryClient, app.logout);
+
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toBe(
+        `${stoppedWriteNote("the sign-out", "made", {
+          anew: "Every change is still here. Retry ends your session, or finds it ended, and signs you out here.",
+          stopped,
+        })} Retry`
+      );
+    } finally {
+      realClock();
+      app.teardown();
+    }
+  }
+);
 
 test("a sign-out refused for one person is gone, its Retry with it, once another signs in from another tab", async () => {
   const user = userEvent.setup();

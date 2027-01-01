@@ -10,6 +10,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import {
@@ -519,41 +520,47 @@ test("approving again after a stopped approval and a change request goes under i
   }
 });
 
-test("a change request the reader stopped says it may have been made, not that it failed", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const createArtifactReview = answerArtifactReviews().mockRejectedValue(
-    new NetworkError("/api/v1/artifacts/artifact-1/reviews", new TypeError("Failed to fetch"))
-  );
-  const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
-  const view = render(
-    <QueryClientProvider client={queryClient}>
-      <ApprovalChip
-        read={["artifact", "artifact-1"]}
-        artifact={artifact({ latest_version: 3, state: "awaiting" })}
-        variant="header"
-      />
-    </QueryClientProvider>
-  );
-  try {
-    await user.click(screen.getByRole("button", { name: "Request changes" }));
-    const dialog = screen.getByRole("dialog", { name: "Request changes" });
-    await user.click(within(dialog).getByLabelText("Reason"));
-    await user.paste("Needs another pass");
-    await user.click(within(dialog).getByRole("button", { name: "Request changes" }));
-    await stopTheLateWrite(queryClient);
-    expect(within(dialog).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("your review", "made", { anew: "Request changes sends a new review." })
+test.each(lateEndings)(
+  "a change request %s says in its dialog that it may have been made, not that it failed",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const createArtifactReview = answerArtifactReviews().mockRejectedValue(
+      new NetworkError("/api/v1/artifacts/artifact-1/reviews", new TypeError("Failed to fetch"))
     );
-  } finally {
-    createArtifactReview.mockRestore();
-    view.unmount();
-    queryClient.clear();
-    realClock();
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <ApprovalChip
+          read={["artifact", "artifact-1"]}
+          artifact={artifact({ latest_version: 3, state: "awaiting" })}
+          variant="header"
+        />
+      </QueryClientProvider>
+    );
+    try {
+      await user.click(screen.getByRole("button", { name: "Request changes" }));
+      const dialog = screen.getByRole("dialog", { name: "Request changes" });
+      await user.click(within(dialog).getByLabelText("Reason"));
+      await user.paste("Needs another pass");
+      await user.click(within(dialog).getByRole("button", { name: "Request changes" }));
+      await end(queryClient, createArtifactReview);
+      expect(within(dialog).getByRole("alert").textContent).toBe(
+        stoppedWriteNote("your review", "made", {
+          anew: "Request changes sends a new review.",
+          stopped,
+        })
+      );
+    } finally {
+      createArtifactReview.mockRestore();
+      view.unmount();
+      queryClient.clear();
+      realClock();
+    }
   }
-});
+);
 
 test("Request changes requires a reason before it can submit, then posts it", async () => {
   const user = userEvent.setup();

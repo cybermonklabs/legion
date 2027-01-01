@@ -33,7 +33,7 @@ export function renderApp({
   at?: string;
   confirm?: () => boolean;
   documents?: DocumentRuntimeValue;
-  logout?: () => Promise<{ ok: true }>;
+  logout?: typeof api.logout;
   queryClient?: QueryClient;
   reloads?: boolean;
   whoAmI: () => Promise<{ event_head: string; kind: "user"; login: string }>;

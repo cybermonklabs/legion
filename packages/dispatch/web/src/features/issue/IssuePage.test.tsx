@@ -27,11 +27,13 @@ import {
   pressHeld,
   tabComesBackTo,
 } from "../../__tests__/held-press";
+import { expectSaidUnderClosedDetails } from "../../__tests__/in-details";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { pickIn, pickRepo } from "../../__tests__/issue-picks";
 import { expectKept, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRequests } from "../../__tests__/network";
@@ -99,6 +101,7 @@ import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
+import { stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { IssuePage } from "./IssuePage";
@@ -368,7 +371,7 @@ function renderIssuePage(
     </MemoryRouter>
   );
   window.setTimeout(syncOpenedDocuments);
-  return { ...view, runtime, syncOpenedDocuments };
+  return { ...view, queryClient, runtime, syncOpenedDocuments };
 }
 
 type ViewName = "Conversation" | "Spec" | "Verification" | "Decisions" | "Plan";
@@ -601,6 +604,35 @@ test("IssuePage says a refused Details write under the header while Details is c
     restore();
   }
 });
+
+test.each(lateEndings)(
+  "IssuePage's closed Details says what a repository write %s may have done, unless the reader stopped it",
+  async (_ending, { end, stopped }) => {
+    const restore = stubIssuePage(issue);
+    const patchIssue = answerIssuePatches().mockRejectedValue(
+      new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
+    );
+    const view = renderIssuePage();
+    try {
+      const details = await openIssueDetails(userEvent.setup());
+      jest.useFakeTimers();
+      await pickRepo(userOnFakeClock(), repositoryTrigger(details), "zed/elsewhere");
+      await end(view.queryClient, patchIssue);
+      const said = within(within(details).getByTestId("issue-details-repository"));
+      const words = stoppedWriteNote("the repository of CORE-1", "saved", {
+        method: "PATCH",
+        stopped,
+      });
+      expect(said.getByRole("alert")).toHaveTextContent(words);
+      expectSaidUnderClosedDetails("Repository", words, stopped);
+    } finally {
+      realClock();
+      view.unmount();
+      patchIssue.mockRestore();
+      restore();
+    }
+  }
+);
 
 test("IssuePage's closed Details says nothing of a name the open Repository list refused, which wrote nothing", async () => {
   const user = userEvent.setup();

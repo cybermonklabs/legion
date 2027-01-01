@@ -75,7 +75,7 @@ export type RepoControlFailure = {
   readonly message: string;
   readonly retry: (() => void) | undefined;
   readonly saving: boolean;
-  readonly stopped: boolean;
+  readonly stopped: Error | undefined;
 };
 
 export function RepoControl({
@@ -129,9 +129,8 @@ function RepositoryList({
   const [wanted, setWanted] = useState(false);
   const write = useIssueRepo(issueKey, hostRepo);
   useDetailsRefusal(
-    write.failed && write.stopped === undefined
-      ? (write.error ?? `Could not update the repository of ${issueKey}.`)
-      : null
+    write.failed ? (write.error ?? `Could not update the repository of ${issueKey}.`) : null,
+    write.stopped
   );
   const repo = write.shown;
   const resolvedRepo =
@@ -262,10 +261,10 @@ function RepositoryBox({
     : (write.error ?? `Could not update the repository of ${issueKey}.`);
   const refusal = refused
     ? NOT_OWNER_NAME
-    : write.failed && write.stopped === undefined
+    : write.failed
       ? (write.error ?? `Could not update the repository of ${issueKey}.`)
       : null;
-  useDetailsRefusal(refusal);
+  useDetailsRefusal(refusal, refused ? undefined : write.stopped);
   const repo = write.shown;
   const resolvedRepo =
     repo === hostRepo
@@ -496,7 +495,7 @@ function RepositoryBox({
         <QueryError message={message} onRetry={retry} retrying={write.pending} />
       ) : null}
       {shown && sayFailure !== undefined
-        ? sayFailure({ message, retry, saving, stopped: write.stopped !== undefined })
+        ? sayFailure({ message, retry, saving, stopped: write.stopped })
         : null}
     </div>
   );

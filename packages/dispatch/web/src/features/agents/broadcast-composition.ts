@@ -5,7 +5,7 @@ import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { newSendKey } from "../../lib/send-key";
 import { broadcastDelivery, deliveryCapabilities } from "../conversation/delivery";
 import type { MentionFieldHandle } from "../conversation/MentionField";
-import { retriesUnderItsKey } from "../writes/keyed-write";
+import { retriesUnderItsKey, unseenOf, unseenUnderANewKey } from "../writes/keyed-write";
 import type { RestoredBroadcast } from "./broadcast-plan";
 import type { BroadcastSend } from "./broadcast-queue";
 
@@ -65,7 +65,9 @@ export function useBroadcastComposition(): BroadcastComposition {
         draft: send.input.body,
         restored: {
           input: send.input,
-          key: retriesUnderItsKey(refusal) ? send.key : newSendKey(),
+          ...(retriesUnderItsKey(refusal)
+            ? { key: send.key, unseen: unseenOf(refusal) }
+            : { key: newSendKey(), unseen: unseenUnderANewKey(refusal) }),
         },
         selected: new Set(send.selected),
       }));

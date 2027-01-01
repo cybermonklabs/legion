@@ -4,7 +4,13 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { ApiError, type WriteMethod } from "../../api/client";
 import { pressOfSave, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
-import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import {
+  doubtedNote,
+  retriesUnderItsKey,
+  retryCanHelp,
+  stoppedNote,
+  unseenUnderANewKey,
+} from "../writes/keyed-write";
 import { waitingToSend } from "../writes/shown-writes";
 import { ofKind, useWrites, type Write, type Writes } from "../writes/write-store";
 import {
@@ -28,7 +34,7 @@ export interface IssueFieldWrite<Value> {
   pending: boolean;
   retry: (() => void) | undefined;
   shown: Value;
-  stopped: string | undefined;
+  stopped: Error | undefined;
   submit: (value: Value) => void;
 }
 
@@ -39,6 +45,8 @@ interface Refused<Value> {
   readonly value: Value;
   readonly write: Write<IssueFieldPick>;
 }
+
+type PickedUnder = Pick<Write, "key" | "unseen">;
 
 interface Held<Value> {
   readonly issueKey: string;
@@ -66,14 +74,17 @@ export function pickPressesOf(
   return picksOf(writes, of).map((pick) => writes.pressOf(pick.id));
 }
 
-function stoppedPickNote(refused: Refused<unknown>, stopped: SendStoppedError): string {
-  const { field, issueKey } = refused.write.detail;
+function doubtedPickNote({
+  method,
+  refusal: error,
+  retryable,
+  write,
+}: Refused<unknown>): string | undefined {
+  const { field, issueKey } = write.detail;
   const what = `the ${FIELD_WORDS[field]} of ${issueKey}`;
-  return refused.retryable
-    ? stoppedWriteNote(what, "saved", { method: refused.method, stopped })
-    : stoppedWriteNote(what, "saved", {
-        anew: "The newer change shown goes to Dispatch after it, so that one is stored last.",
-      });
+  return retryable
+    ? stoppedNote({ error, method }, what, "saved")
+    : doubtedNote(error, what, "saved", "The newer change shown goes to Dispatch after it.");
 }
 
 export function useIssueFieldWrite<F extends IssueField>(
@@ -114,7 +125,7 @@ export function useIssueFieldWrite<F extends IssueField>(
   }, [field, issueKey, writes]);
   const join = (
     pick: IssueFieldPick,
-    key: string,
+    { key, unseen }: PickedUnder,
     hold: Held<Value>,
     madeUnder: WritePress
   ): void => {
@@ -133,6 +144,7 @@ export function useIssueFieldWrite<F extends IssueField>(
       press: madeUnder,
       request,
       target: `issue:${pick.issueKey}`,
+      unseen,
     });
     notifyManager.schedule(release);
     const picks = picksOf(writes, pick);
@@ -168,18 +180,21 @@ export function useIssueFieldWrite<F extends IssueField>(
   const make = (pick: IssueFieldPick, value: Value): void => {
     const madeUnder = pressOfSave();
     const again = reported.current;
-    const key =
+    const before =
       again !== undefined &&
-      retriesUnderItsKey(again.refusal) &&
       sameField(again.write.detail, pick) &&
       Object.is(again.write.detail.value, pick.value)
-        ? again.write.key
-        : newSendKey();
+        ? again
+        : undefined;
+    const under =
+      before !== undefined && retriesUnderItsKey(before.refusal)
+        ? { key: before.write.key, unseen: before.write.unseen }
+        : { key: newSendKey(), unseen: unseenUnderANewKey(before?.refusal) };
     const hold: Held<Value> = { issueKey: pick.issueKey, value };
     setHeld(waitingMoveOf(client, pick) ? undefined : hold);
     report(undefined);
     setOut((count) => count + 1);
-    queueMicrotask(() => join(pick, key, hold, madeUnder));
+    queueMicrotask(() => join(pick, under, hold, madeUnder));
   };
   const submit = (value: Value): void => {
     make({ field, issueKey, value } as IssueFieldPick, value);
@@ -239,22 +254,19 @@ export function useIssueFieldWrite<F extends IssueField>(
     refused !== undefined && sameField(refused.write.detail, { field, issueKey })
       ? refused
       : undefined;
-  const stoppedText =
-    shownRefusal !== undefined && shownRefusal.refusal instanceof SendStoppedError
-      ? stoppedPickNote(shownRefusal, shownRefusal.refusal)
-      : undefined;
+  const doubted = shownRefusal === undefined ? undefined : doubtedPickNote(shownRefusal);
   return {
     code: shownRefusal?.refusal instanceof ApiError ? shownRefusal.refusal.code : undefined,
     discard: shownRefusal === undefined ? undefined : () => report(undefined),
-    error: stoppedText ?? shownRefusal?.refusal.message,
+    error: doubted ?? shownRefusal?.refusal.message,
     failed: shownRefusal !== undefined,
     pending: out > 0,
     retry:
-      shownRefusal?.retryable === true
+      shownRefusal?.retryable === true && retryCanHelp(shownRefusal.refusal)
         ? () => make(shownRefusal.write.detail, shownRefusal.value)
         : undefined,
     shown: held !== undefined && held.issueKey === issueKey ? held.value : host,
-    stopped: stoppedText,
+    stopped: doubted === undefined ? undefined : shownRefusal?.refusal,
     submit,
   };
 }
