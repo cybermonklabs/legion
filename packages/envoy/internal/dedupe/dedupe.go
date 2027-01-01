@@ -95,9 +95,10 @@ func (a Attempt) Clone() Attempt {
 	return a
 }
 
-// Ledger is the delivery ledger the listener's delivery paths ask before they forward a role-lane
-// message to a session or record a copy it read itself. KV and Memory are its two implementations,
-// and Joining moves from the one to the other.
+// Ledger is the delivery ledger a listener's delivery paths ask before they forward a role-lane
+// message to a session or record a copy it read itself. No listener of this build asks one yet; the
+// listener of dispatch://INFRA-6344 will. KV and Memory are its two implementations, and Joining
+// moves from the one to the other.
 type Ledger interface {
 	Attempt(dedupeKey, sessionID string) (Attempt, error)
 	Record(attempt Attempt, forwards ...Forward) error

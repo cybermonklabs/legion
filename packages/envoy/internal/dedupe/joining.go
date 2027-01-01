@@ -8,8 +8,8 @@ import (
 
 // Joining is the delivery ledger of a listener that started without the listener state bucket (its
 // NATS user lacked the grant) and joins its machine's delivery lease once a grant lets it open the
-// bucket (cmd/listener's joinDeliveryLease): it is a Memory until Join hands it the machine's KV
-// ledger, and the KV ledger from then on, but for the pairs its Memory still holds a record of.
+// bucket: it is a Memory until Join hands it the machine's KV ledger, and the KV ledger from then
+// on, but for the pairs its Memory still holds a record of.
 //
 // The KV ledger holds nothing of what this process delivered before the join, so a repeat of a
 // message it forwarded then - the message published again under its dedupe key - would find no
