@@ -329,9 +329,9 @@ func TestNoEndOfALooksTimeIsASignWhileARealHubHasNoMetaLeader(t *testing.T) {
 	heard.mu.Lock()
 	defer heard.mu.Unlock()
 	if len(heard.signs) != 0 {
-		t.Errorf("while nobody could answer, looks took these for an answer: %q", heard.signs)
+		t.Errorf("while nobody could answer, looks took these for an answer: %v", heard.signs)
 	}
-	t.Logf("the looks heard these kinds of silence: %q", heard.silent)
+	t.Logf("the looks heard these kinds of silence: %v", heard.silent)
 }
 
 func TestARecordThatWasReadBeforeItsStoreWentAwayStopsTheListener(t *testing.T) {
