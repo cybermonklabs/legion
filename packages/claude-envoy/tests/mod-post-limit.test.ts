@@ -287,6 +287,22 @@ test("a row of text whose post is one character over the limit arrives shortened
   expect(text).toContain(`[${chars - 65_536 - 1_024} characters left out]`)
 })
 
+test("a shortened hook post preserves whole characters at both cuts", async () => {
+  const { refused, toolResult, turnOf } = await startMod()
+  const pair = String.fromCodePoint(0x1f600)
+  const left = "a".repeat(65_535)
+  const right = "z".repeat(1_023)
+  const middle = pair + "b".repeat(CLAUDE_CODE_BODY_CHARS) + pair
+  const arrived = await turnOf("text", async () => {
+    await toolResult("split", [{ type: "text", text: left + middle + right }])
+  })
+  const text = String(resultText(arrived[1]))
+  expect(refused).toEqual([])
+  expect(text).toStartWith(`${left}\n`)
+  expect(text).toEndWith(`\n${right}`)
+  expect(text.split("\n")[1]).toBe(`[${middle.length} characters left out]`)
+})
+
 test("a row that shortening does not bring under the limit arrives as one text that names its size", async () => {
   const { refused, toolResult, turnOf } = await startMod()
 
