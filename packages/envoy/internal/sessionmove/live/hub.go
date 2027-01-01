@@ -50,22 +50,23 @@ type request struct {
 // Open logs in at servers with the token that reader gives, and logs in again before the hub ends
 // the login, since a move lasts longer than one.
 func Open(servers []string, reader natscred.TokenReader, clk clock.Clock) (*Hub, error) {
-	return openKept(servers, reader, clk, nil)
+	return openKept("the hub", servers, reader, clk, nil)
 }
 
 // OpenNewServers is Open for the native path's own servers. Until they have answered once, each request fails with
 // the reason and the connection is tried again, since a session can go back to the old path without them.
 func OpenNewServers(servers []string, reader natscred.TokenReader, clk clock.Clock) (*Hub, error) {
-	h, err := Open(servers, reader, clk)
+	const name = "the native path's servers"
+	h, err := openKept(name, servers, reader, clk, nil)
 	if err != nil {
-		return openKept(servers, reader, clk, unreachedError{err})
+		return openKept(name, servers, reader, clk, unreachedError{err})
 	}
 	return h, nil
 }
 
-func openKept(servers []string, reader natscred.TokenReader, clk clock.Clock, unreached error) (*Hub, error) {
+func openKept(name string, servers []string, reader natscred.TokenReader, clk clock.Clock, unreached error) (*Hub, error) {
 	login, keeper := natscred.Service(reader)
-	h, err := connect(servers, clk, login, unreached)
+	h, err := connect(name, servers, clk, login, unreached)
 	if err != nil {
 		return nil, err
 	}
@@ -79,7 +80,7 @@ func openKept(servers []string, reader natscred.TokenReader, clk clock.Clock, un
 	return h, nil
 }
 
-func connect(servers []string, clk clock.Clock, login nats.Option, unreached error) (*Hub, error) {
+func connect(name string, servers []string, clk clock.Clock, login nats.Option, unreached error) (*Hub, error) {
 	h := &Hub{clock: clk, stop: func() {}, waiting: map[*request]struct{}{}, unreached: unreached}
 	conn, err := natsconn.Connect(strings.Join(servers, ","), login, nats.RetryOnFailedConnect(unreached != nil),
 		nats.Name("envoy-admin session move"), nats.CustomInboxPrefix(natsgrant.SessionMoveInbox),
@@ -87,7 +88,7 @@ func connect(servers []string, clk clock.Clock, login nats.Option, unreached err
 		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { h.refused(err) }),
 		nats.ConnectHandler(func(*nats.Conn) { h.hears() }), nats.ReconnectHandler(func(*nats.Conn) { h.hears() }))
 	if err != nil {
-		return nil, fmt.Errorf("connect to the hub: %s", natsconn.ConnectionClass(err))
+		return nil, fmt.Errorf("connect to %s: %s", name, natsconn.ConnectionClass(err))
 	}
 	h.conn = conn
 	if h.streams, err = jetstream.New(conn); err != nil {

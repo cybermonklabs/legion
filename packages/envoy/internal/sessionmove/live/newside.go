@@ -64,7 +64,7 @@ func (n newSide) Log(ctx context.Context) (sessionmove.LogState, error) {
 		return s.ReadLogIdentity(ctx)
 	})
 	switch {
-	case errors.As(err, new(unreachedError)), errors.Is(err, stores.ErrLossUnread), errors.Is(err, stores.ErrRecoveryNotSettled):
+	case errors.As(err, new(unreachedError)), errors.Is(err, sessionmove.ErrDenied), errors.Is(err, stores.ErrLossUnread), errors.Is(err, stores.ErrRecoveryNotSettled):
 		log, unread := bus.ReadStreamInfo(ctx, n.hub.api(), bus.Stream)
 		if unread != nil {
 			return sessionmove.LogState{}, unread

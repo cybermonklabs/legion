@@ -122,7 +122,7 @@ func TestADryRunOfAWayBackSaysWhatStaysBehind(t *testing.T) {
 	n.storesErr = errStores
 	check.WithoutStores = true
 	out = n.run(context.Background(), check)
-	requireText(t, "the dry run without the stores", out.Text, "could go back: native serves ses_moved. Nothing was written.\n  stays behind: nobody could count it, so unread mail of sessions that it replaced can be there\n  stays behind: mail for its subagents ses_moved.a, ses_moved.b\n  stores_unread: the stores of the native side cannot be read: fan-out's store does not answer. To go back all the same, use --without-stores\n")
+	requireText(t, "the dry run without the stores", out.Text, "could go back: native serves ses_moved. Nothing was written.\n  stays behind: nobody could count it, so unread mail of sessions that it replaced can be there\n  stays behind: mail for its subagents ses_moved.a, ses_moved.b\n  stores_unread: the stores of the native side cannot be read: fan-out's store does not answer\n")
 
 	n.storesErr = nil
 	n.on(n.step(native.TransferStepRead), func() { panic(died{}) })
@@ -133,6 +133,17 @@ func TestADryRunOfAWayBackSaysWhatStaysBehind(t *testing.T) {
 	if out.Code != sessionmove.ExitDone || n.revision != revision || n.Requests != requests {
 		t.Errorf("the dry run of an open way back ended with %d and wrote or sent something", out.Code)
 	}
+}
+
+func TestTheCommandSaysWhatStaysBehindBeforeItWrites(t *testing.T) {
+	t.Parallel()
+	n := onNative(t)
+	n.left = native.MoveEndLeft{Known: true, Messages: 12, OldestAt: uint64(morning.Add(-30 * time.Hour).UnixMilli()), Sessions: []string{"ses_a"}, Senders: []string{}}
+	var progress strings.Builder
+	var said string
+	n.world.before("write the record at "+string(native.TransferStepAsk), func() { said = progress.String() })
+	n.mover(&progress).Run(context.Background(), sessionmove.Command{Session: session, To: native.SideLegacy})
+	requireText(t, "the progress at the first write", said, "10:02:11Z          stays behind: 12 unread messages since 2026-03-01T04:02:11Z for the replaced sessions ses_a\n")
 }
 
 func TestACommandGoesOnOnlyWithAMoveToItsSide(t *testing.T) {

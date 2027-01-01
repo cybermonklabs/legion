@@ -32,8 +32,9 @@ const moveUsage = `usage: envoy-admin session move <session> --to native|legacy 
   --rewrite-record        Move nothing, and write the damaged record of a session
                           that has never moved anew. End each run for it first.
 
-Nobody serves the session while its move is open, and its mail is kept. A move
-that was stopped goes on when the same command runs again.
+Nobody serves the session while its move is open, and its mail is kept. On the
+way back, a program that is still connected to the native path is served until
+its logins end. A move that was stopped goes on when the same command runs again.
 Progress goes to stderr, and the result to stdout.
 Before --to legacy, every listener must run the release that can take a session
 back. The guide deploy/session-move.md says what else must run.

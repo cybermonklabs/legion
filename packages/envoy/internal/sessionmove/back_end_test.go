@@ -50,6 +50,9 @@ func TestStoresThatCannotBeReadHoldAMoveForAQuarterOfAnHour(t *testing.T) {
 	}{
 		{name: "for 20 minutes", set: storesEnd, want: unreadable, at: "10:30:11", waits: "the stores of the native side: fan-out's store does not answer"},
 		{name: "for 20 minutes, and the operator goes without them", without: true, set: storesEnd, want: unreadable, at: "10:15:11"},
+		{name: "since the login may not read them, and the operator goes without them", without: true, set: func(n *nativeSide) {
+			n.during(read, 20*time.Minute, func() { n.storesErr = sessionmove.ErrDenied }, func() { n.storesErr = nil })
+		}, want: unreadable, at: "10:15:11"},
 		{name: "for 10 minutes", set: func(n *nativeSide) {
 			n.during(read, 10*time.Minute, func() { n.storesErr = errStores }, func() { n.storesErr = nil })
 		}, want: begins{seq: 610, unread: "02 09:12:22"}, at: "10:24:11", waits: "the stores of the native side: fan-out's store does not answer"},
@@ -331,6 +334,21 @@ func TestAPlaceCountsInTheLogThatStandsAtTheClose(t *testing.T) {
 	out := n.goBack()
 	n.requireClosed(t, out, sessionmove.ExitDone, "10:15:11")
 	n.requireStart(t, begins{seq: 600, unread: "02 09:12:22"})
+
+	n = onNative(t)
+	n.on(n.step(native.TransferStepEnd), func() {
+		from := n.clock.Now()
+		n.answers = func(native.MoveEndRequest) (native.MoveEndResult, error) {
+			if now := n.clock.Now(); n.id == logID && now.Sub(from) >= time.Minute {
+				n.before, n.through, n.id, n.renamed = n.id, 600, "log-one.b2", now
+			}
+			return native.MoveEndResult{}, &sessionmove.MoveEndRefused{Code: native.SessionCallRefusalUnavailable}
+		}
+	})
+	n.on(n.closes(), func() { n.answers = nil })
+	out = n.goBack()
+	n.requireClosed(t, out, sessionmove.ExitDone, "10:15:16")
+	n.requireStart(t, begins{seq: 600, unread: "02 09:12:22", lost: "25 10:01:11"})
 
 	n = onNative(t)
 	n.entries, n.copies, n.finished = nil, nil, 0

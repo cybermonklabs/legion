@@ -575,11 +575,11 @@ func TestASessionGoesBackWithoutTheNativePathsServers(t *testing.T) {
 	s := newMoveStand(t, "")
 	s.closed(t, native.SideNative, true)
 	down := []string{"--to", "legacy", "--check", "--native-servers", "nats://127.0.0.1:1"}
-	const unread = "  stores_unread: the stores of the native side cannot be read: connect to the hub: nats: no servers available for connection. To go back all the same, use --without-stores\n"
+	const unread = "  stores_unread: the stores of the native side cannot be read: connect to the native path's servers: nats: no servers available for connection"
 	s.changesNothing(t, "a check while the native path's servers are down",
-		"refused: native serves ses_moved. Nothing was written.\n"+unread, sessionmove.ExitRefused, down...)
+		"refused: native serves ses_moved. Nothing was written.\n"+unread+". To go back all the same, use --without-stores\n", sessionmove.ExitRefused, down...)
 	s.changesNothing(t, "a check without them",
-		"could go back: native serves ses_moved. Nothing was written.\n  stays behind: nobody could count it, so unread mail of sessions that it replaced can be there\n"+unread,
+		"could go back: native serves ses_moved. Nothing was written.\n  stays behind: nobody could count it, so unread mail of sessions that it replaced can be there\n"+unread+"\n",
 		sessionmove.ExitDone, append(down, "--without-stores")...)
 }
 

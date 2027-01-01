@@ -37,9 +37,6 @@ func (n newSide) MoveEnd(ctx context.Context, sessionID string, request native.M
 		}
 		return answers.NextMsgWithContext(ctx)
 	})
-	if err == nil && len(reply.Data) == 0 && reply.Header.Get("Status") == "503" {
-		err = nats.ErrNoResponders
-	}
 	if err != nil {
 		return native.MoveEndResult{}, err
 	}

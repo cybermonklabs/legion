@@ -263,7 +263,7 @@ func TestTheNewSideIsReadOnceItsServersCome(t *testing.T) {
 	way := testnats.StartProxy(t, first)
 	way.Cut()
 	side := open(t, s.URL).NewSide(opened(t, way.URL(), live.OpenNewServers))
-	if _, err := side.Session(testwait.Context(t), moved); err == nil || !strings.Contains(err.Error(), "connect to the hub: ") {
+	if _, err := side.Session(testwait.Context(t), moved); err == nil || !strings.Contains(err.Error(), "connect to the native path's servers: ") {
 		t.Errorf("while its servers are away, the session's record is read with %v; want why nobody reached them", err)
 	}
 	way.Restore()
@@ -327,7 +327,8 @@ func TestTheNewSideSaysWhatTheToolMayNotRead(t *testing.T) {
 	t.Parallel()
 	s := withFanout(t, livetest.Start(t, "$JS.API.STREAM.MSG.GET.KV_"+native.FanoutBucket))
 	s.draws(before, 7)
-	if log, err := newSideAt(t, s.URL, s.URL).Log(testwait.Context(t)); !errors.Is(err, sessionmove.ErrDenied) {
-		t.Errorf("the read gave %+v, %v, want %v", log, err, sessionmove.ErrDenied)
+	log, err := newSideAt(t, s.URL, s.URL).Log(testwait.Context(t))
+	if err != nil || log.ID != s.log || !errors.Is(log.Unread, sessionmove.ErrDenied) {
+		t.Errorf("the read gave %+v, %v, want the log alone and %v for the stores", log, err, sessionmove.ErrDenied)
 	}
 }

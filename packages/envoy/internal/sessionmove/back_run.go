@@ -111,24 +111,28 @@ func (b *back) begin(ctx context.Context, path Path, entry Entry) Result {
 		return Result{ExitDone, fmt.Sprintf("could go back: %s. Nothing was written.\n%s", serves, leftWords(left)+lines(unread))}
 	}
 	b.revision = entry.Revision
+	for _, line := range slices.Concat(leftLines(left), unread) {
+		b.say("", line.words())
+	}
 	if end := b.write(ctx, openedBack(change, b.Session, b.NewID(), log.stream(), link, b.Clock.Now())); end != nil {
 		return *end
 	}
 	b.say("opened", fmt.Sprintf("move %s. %s Its mail is kept.", b.record.TransferID, servedWords(b.record)))
-	for _, line := range slices.Concat(leftLines(left), unread) {
-		b.say("", line.words())
-	}
 	return b.goOn(ctx)
 }
 
 func (b *back) before(ctx context.Context, change *native.TransferChange) (log LogState, left *native.TransferLeft, unread, fatal []Reason) {
+	advice := withoutTheFlag
+	if b.WithoutStores {
+		advice = ""
+	}
 	stay, earlier := stayOf(change)
 	found, err := b.look(ctx, stay)
 	if err != nil {
 		return LogState{}, nil, nil, []Reason{unreadReason("log_unread", noEndWithoutLog, "", err)}
 	}
 	if found.unread != nil {
-		unread = append(unread, unreadReason("stores_unread", nativeStores+" cannot be read: ", withoutTheFlag, found.unread))
+		unread = append(unread, unreadReason("stores_unread", nativeStores+" cannot be read: ", advice, found.unread))
 	}
 	start, _ := found.start(stay, earlier, found.log.stream())
 	names, err := b.NewSide.Subagents(ctx, b.Session, start.Seq)
@@ -145,7 +149,7 @@ func (b *back) before(ctx context.Context, change *native.TransferChange) (log L
 		err = errStillAnother
 	}
 	if err != nil {
-		unread = append(unread, unreadReason("count_unread", theReadService+" does not say what stays behind: ", withoutTheFlag, err))
+		unread = append(unread, unreadReason("count_unread", theReadService+" does not say what stays behind: ", advice, err))
 	}
 	return found.log, leftOf(result.Left, subagents, more), unread, nil
 }
@@ -170,7 +174,7 @@ func (b *back) look(ctx context.Context, stay uint64) (reading, error) {
 		return reading{}, err
 	}
 	if found.entries.LogID != found.log.ID {
-		return reading{}, errors.New("the log was replaced while it was read")
+		return reading{}, errLogReplaced
 	}
 	if found.unread == nil {
 		_, _, found.unread = found.settled(stay)
@@ -454,6 +458,10 @@ func (b *back) endList(ctx context.Context) *Result {
 
 func (b *back) closeOwing(ctx context.Context, log LogState, err error) *Result {
 	entries, unread := b.NewSide.Entries(ctx, b.Session)
+	if unread == nil && entries.LogID != log.ID {
+		b.waits(ctx, "the log", errLogReplaced, retry)
+		return nil
+	}
 	standing, held := entries.endOf(b.record.Change.Place), b.record.Change.Start.Source == native.StartSourceEnd
 	if unread != nil || entries.handover() != nil || held && standing == nil {
 		whom, end, err := b.correct(ctx)
@@ -516,7 +524,10 @@ func (b *back) owesComparison(ctx context.Context, record native.Transfer) nativ
 	})
 }
 
-var errStillAnother = errors.New("it names another last entry than the log does")
+var (
+	errStillAnother = errors.New("it names another last entry than the log does")
+	errLogReplaced  = errors.New("the log was replaced while it was read")
+)
 
 func (b *back) correct(ctx context.Context) (whom string, end *Result, err error) {
 	owed, known := b.record.Change.Start.Back.EndOwed, b.named
