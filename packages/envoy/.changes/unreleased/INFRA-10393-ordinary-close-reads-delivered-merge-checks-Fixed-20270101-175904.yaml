@@ -1,10 +1,12 @@
 kind: Fixed
 body: |-
-  A status write that takes an issue to done, with no close request, now runs the issue's `after_merge` and
-  `default_branch` checks at each merge that a task of its workflow delivered, also when no merged pull
-  request is attributed to the issue. Such a check passes only with a pass on a build proved to contain the
-  merge, as a verified close requires. Before, the write closed the issue without reading its Verification
-  document when its pull request's head row no longer named the issue.
+  A status write that takes an issue to done, with no close request, no longer skips the issue's Verification
+  checks when no merged pull request is attributed to the issue but a task of its workflow delivered a merge.
+  The write then runs every check of the Verification document, as it does for an issue with a merged pull
+  request, and judges each `after_merge` and `default_branch` check at the merges the tasks delivered: such a
+  check passes only with a pass on a build proved to contain each merge, as a verified close requires. A build
+  that GitHub cannot compare with a merge leaves the check unread (503, retry). Before, the write closed the
+  issue without reading its Verification document when its pull request's head row no longer named the issue.
 time: 2027-01-01T17:59:04Z
 custom:
   Issue: INFRA-10393
