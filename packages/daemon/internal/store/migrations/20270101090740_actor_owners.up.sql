@@ -1,4 +1,4 @@
--- 20270101045828_actor_owners.up.sql — the daemon's record of each Agent Substrate actor that it owns.
+-- 20270101090740_actor_owners.up.sql — the daemon's record of each Agent Substrate actor that it owns.
 --
 -- The daemon writes a row before each call to Agent Substrate that changes the actor. A row is keyed by
 -- its atespace and name, because it exists before CreateActor gives the actor its UID; actor_uid is
@@ -95,7 +95,7 @@
 --     end if;
 -- end $way_back$;
 -- drop table actor_owners;
--- delete from schema_version where version = 20270101045828;
+-- delete from schema_version where version = 20270101090740;
 -- commit;
 create table actor_owners (
     atespace              text        not null,

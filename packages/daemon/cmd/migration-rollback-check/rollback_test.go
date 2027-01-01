@@ -2325,9 +2325,9 @@ func TestEachShippedRecordAcceptsEachOfItsFindingsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	accepted := map[int]int{20261230032324: 6, 20270101045828: 2}
+	accepted := map[int]int{20261230032324: 6, 20270101090740: 2}
 	if len(acceptedMigrations) != len(accepted) {
-		t.Fatalf("compiled-in records = %d, want %d: the records of 20261230032324_taskway_runs_and_turn_ends and 20270101045828_actor_owners",
+		t.Fatalf("compiled-in records = %d, want %d: the records of 20261230032324_taskway_runs_and_turn_ends and 20270101090740_actor_owners",
 			len(acceptedMigrations), len(accepted))
 	}
 	for _, record := range acceptedMigrations {

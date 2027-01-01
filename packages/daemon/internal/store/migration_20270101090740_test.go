@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-const actorOwnersVersion = 20270101045828
+const actorOwnersVersion = 20270101090740
 
 func TestTheActorOwnersMigrationKeepsOneLiveActorForEachOwnerAndItsWayBackDropsTheTable(t *testing.T) {
 	t.Parallel()

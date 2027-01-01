@@ -55,9 +55,9 @@ var acceptedMigrations = []acceptedMigration{{
 		"No release and no staging database has this migration: STAGE checked both staging databases on 2026-12-30. " +
 		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
 }, {
-	version:    20270101045828,
-	path:       daemon + "/internal/store/migrations/20270101045828_actor_owners.up.sql",
-	fileSHA256: "c916f4d229c561effa73ef4b37841413aa4353c3d22cf351be5680e32103baa5",
+	version:    20270101090740,
+	path:       daemon + "/internal/store/migrations/20270101090740_actor_owners.up.sql",
+	fileSHA256: "077fded30b490706a10f4dacaa684a96a046e3b1b556e8a6c15907473c5f1959",
 	previous: []string{"a4c3b9e628300a1794e1cf9e77d8766c781050b2", "0e0422dc4ed3b80670c5fdd4ed6e8e78ec32b370", "bb164fe089367e6ca7c188526caecd7e3d9907af", "73a2d3cac01f197d0b068a5dd17f817c20b49628", "fa79dfd4a4ebb066d4d73f4550288e935d950b5a",
 		"7bc5c6d528985d376b1b0535a88af174beedda98", "95f8f398165e3f6d269a1c041680f5a8faa83c88", "c17e150292ed69ec65047984001a967a535c8553",
 		"455f47731aee9c9fc04869f7570f4304b194dfd0", "2f7abf5fe083924b508b13a51b4e4392a1405da6", "6b009096ed4b6ceae2502091229418c93ac04b50", "8651a9fd6b8ba39c8c5bde552dbc90fc5be9337a",
