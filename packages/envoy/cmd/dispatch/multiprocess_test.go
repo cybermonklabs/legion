@@ -604,7 +604,7 @@ func waitForPassBehind(t *testing.T, pair *dispatchPair, holder pgx.Tx, what, fr
 }
 
 const (
-	referenceExcerptPassStatement = "cross join lateral (select 1 from refs r where r.from_kind = 'artifact' and r.from_id = a.id::text limit 1) mention"
+	referenceExcerptPassStatement = "select f.version from reference_excerpt_freshness f where f.artifact_id = "
 	blockIndexPassStatement       = "select n.artifact_id from document_block_versions n"
 )
 
