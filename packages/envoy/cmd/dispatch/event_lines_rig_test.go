@@ -673,11 +673,11 @@ func familyOf(caller string) string {
 }
 
 func ciLaneDurable(name infoName) bool {
-	return slices.ContainsFunc(ciLanes[:], func(lane ciIntakeLane) bool { return lane.name == name })
+	return slices.ContainsFunc(ciLanes, func(lane ciIntakeLane) bool { return lane.name == name })
 }
 
 func ciLaneStream(name infoName) bool {
-	return name.durable == "" && slices.ContainsFunc(ciLanes[:], func(lane ciIntakeLane) bool { return slices.Contains(lane.reads(), name) })
+	return name.durable == "" && slices.ContainsFunc(ciLanes, func(lane ciIntakeLane) bool { return slices.Contains(lane.reads(), name) })
 }
 
 func heldDurable(name infoName) bool {
