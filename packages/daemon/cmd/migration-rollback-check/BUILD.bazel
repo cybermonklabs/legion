@@ -10,6 +10,7 @@ go_library(
         "check.go",
         "main.go",
         "main_nocgo.go",
+        "names.go",
         "reads.go",
         "records.go",
         "replay.go",
