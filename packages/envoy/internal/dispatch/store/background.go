@@ -23,7 +23,7 @@ import (
 var BackgroundStepNames = []string{
 	"check-states", "delivery-sweep", "deploy-fan-out", "deployed-event", "edit-notices",
 	"issue-ask-repair", "merge-bot-tell", "pull-request-close", "pull-request-heads", "role-copies",
-	"stored-attribution", "tester-wait-notices",
+	"stored-attribution", "table-copies", "tester-wait-notices",
 }
 
 // BackgroundStep is one transaction of the server's own work that locks owners (Pool.InBackground).

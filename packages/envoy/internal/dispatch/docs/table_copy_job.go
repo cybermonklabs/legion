@@ -26,8 +26,11 @@ const (
 
 // TableCopy is the part that is its own of a one-time copy of old tables into a new one. Triggers take
 // each new write over, and the job does the rest. Each call is one step, in a transaction that holds the
-// row of the copy in table_copies and that the job commits. place is where the step before it went to,
-// and is empty at the start. The job logs the error of a step, so none holds a word of a text. Of a
+// row of the copy in table_copies and that the job commits. It is the opening of a store.BackgroundStep:
+// where the lock of an owner is busy, the job rolls the transaction back, waits for the lock without that
+// row and calls again. So a call changes nothing outside its transaction that a second call would miss,
+// and returns the error of a lock as it got it, wrapped or not. place is where the step before it went
+// to, and is empty at the start. The job logs the error of a step, so none holds a word of a text. Of a
 // PostgreSQL error it logs the names of the code, the column and the constraint, since the message can
 // quote a person's words.
 //
@@ -100,6 +103,7 @@ func (s *Service) newTableCopyJob(name string, copied TableCopy, now clock.Clock
 
 func (j *tableCopyJob) tick(ctx context.Context) time.Duration {
 	started := j.clock.Now()
+	ctx = store.WithBackgroundPass(ctx)
 	for {
 		more, err := j.step(ctx)
 		switch {
@@ -116,16 +120,24 @@ func (j *tableCopyJob) tick(ctx context.Context) time.Duration {
 	}
 }
 
+func (j *tableCopyJob) inBackground(ctx context.Context, opening, work func(ctx context.Context, tx pgx.Tx) error) error {
+	return j.service.store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "table-copies", Subject: j.name, Hold: -1,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error { return opening(ctx, tx) },
+		Work:    work,
+	})
+}
+
 func (j *tableCopyJob) step(ctx context.Context) (bool, error) {
 	if !j.clock.Now().Before(j.nextRound) {
 		if tried, err := j.tryOpenText(ctx); tried || err != nil {
 			return true, err
 		}
 	}
-	more := false
-	err := pgx.BeginFunc(ctx, j.service.store.Pool, func(tx pgx.Tx) error {
-		held, err := store.HoldTableCopy(ctx, tx, j.name)
-		if err != nil {
+	var more bool
+	var held store.TableCopy
+	err := j.inBackground(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		if held, err = store.HoldTableCopy(ctx, tx, j.name); err != nil {
 			return err
 		}
 		var place tableCopyPlace
@@ -143,14 +155,21 @@ func (j *tableCopyJob) step(ctx context.Context) (bool, error) {
 		if held.Place, err = json.Marshal(place); err != nil {
 			return fmt.Errorf("write the place of the copy %s: %w", j.name, err)
 		}
+		return nil
+	}, func(ctx context.Context, tx pgx.Tx) error {
+		if !more {
+			return nil
+		}
 		return held.Save(ctx, tx)
 	})
 	return more, err
 }
 
 func (j *tableCopyJob) tryOpenText(ctx context.Context) (bool, error) {
-	found := false
-	err := pgx.BeginFunc(ctx, j.service.store.Pool, func(tx pgx.Tx) error {
+	var found bool
+	var item store.OpenTableCopyItem
+	err := j.inBackground(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		found = false
 		if _, err := store.HoldTableCopy(ctx, tx, j.name); err != nil {
 			return err
 		}
@@ -158,19 +177,20 @@ func (j *tableCopyJob) tryOpenText(ctx context.Context) (bool, error) {
 		if err != nil || len(items) == 0 {
 			return err
 		}
-		found, j.round.after = true, items[0]
-		return j.copied.Again(ctx, tx, items[0])
-	})
+		found, item = true, items[0]
+		return j.copied.Again(ctx, tx, item)
+	}, func(context.Context, pgx.Tx) error { return nil })
 	if ctx.Err() != nil || !found && err != nil {
 		return false, err
 	}
 	if found {
+		j.round.after = item
 		if err != nil {
 			if j.round.left == nil {
 				j.round.left = map[string]int{}
 			}
 			j.round.left[tableCopyError(err)]++
-			j.round.last = j.round.after.Kind + " " + j.round.after.ID
+			j.round.last = item.Kind + " " + item.ID
 		}
 		return true, nil
 	}

@@ -705,6 +705,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A caller whose connection has no `SendBatchInOneTrip`, such as a plain transaction, runs the same statements one after another.
 
 - `text_links` holds each link of a document, a comment, a question or a message once, beside the five tables that hold them today (`refs`, `block_refs`, `comment_block_refs`, `ask_block_refs`, `message_block_refs`), and no answer reads it.
+  It is to replace all five.
+  The nearest of them, `block_refs`, cannot take the links of the other texts, because an older build reads it and would list each link of a comment twice.
   Triggers on the five tables make the rows of a text right at the commit, by reading the whole text again (`text_links_follow`), so the order of the writes in a transaction does not matter.
   No trigger stands on `graph_tuples` or `events`, from which a row takes its time and its cause: whoever changes the newest fact or the event of a link writes its row in the old table in the same transaction.
   A fault in that function refuses no save: it marks the text in `table_copy_open`, and the copy's job does the text again.
@@ -2149,7 +2151,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A write that publishes to an open document, or closes the room of one that it removed, keeps its turn until that is over (`store.HoldTurn`).
 
 - A step that the server starts by itself waits in `store.Pool.InBackground`: it lets each write of its process go first for 5 s, or for half of the time that its caller leaves it if that is less, then takes its place behind them, and its work is stopped when it keeps its locks for as long as it may.
-  Five steps have no such limit: `check-states`, `delivery-sweep`, `issue-ask-repair`, `edit-notices` and `tester-wait-notices`.
+  Six steps have no such limit: `check-states`, `delivery-sweep`, `issue-ask-repair`, `edit-notices`, `table-copies` and `tester-wait-notices`.
   A stopped step saves nothing and its next try does the same work again, so with a limit an issue with much to write would never be done.
   Their work waits for nothing outside the database, and as for each step, Dispatch logs and counts it when they have kept their locks for more than 5 s.
   A pass that runs one step after another lets the writes go first for 5 s in all, not at each step (`store.WithBackgroundPass`), so an item behind several busy ones waits for them only once.
