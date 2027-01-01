@@ -62,9 +62,7 @@ func composedDeps(modules []Module, deps core.Deps) core.Deps {
 	deps.Routes = routesOf(composed)
 	reads := make(map[string]core.Read, len(composed))
 	for _, route := range composed {
-		for _, answering := range route.Answering() {
-			reads[answering.Key()] = answering.Policy().Read
-		}
+		reads[route.Key()] = route.Policy().Read
 	}
 	deps.Reads = func(name string) core.Read { return reads[name] }
 	return deps

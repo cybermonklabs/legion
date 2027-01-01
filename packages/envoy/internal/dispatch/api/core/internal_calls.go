@@ -48,9 +48,6 @@ func (route ApiRoute) RowAddress() RowAddress {
 // CalledAddress is the method and the pattern that a refusal names: the ones the caller used, also
 // where the route is the entry of a case, which answers at no address of its own.
 func (route ApiRoute) CalledAddress() (method, pattern string) {
-	if route.Called != (RowAddress{}) {
-		return route.Called.Method, route.Called.Pattern
-	}
 	return route.Method, route.Pattern
 }
 

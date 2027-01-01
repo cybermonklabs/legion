@@ -102,9 +102,6 @@ func (s *Server) ReadV2Body(decoder *V2Decoder, handler http.HandlerFunc) http.H
 	switch decoder.BodyKind {
 	case core.BodyJSONForAPI, core.BodyStateUnionForAPI, core.BodyKindUnionForAPI:
 	case core.BodyNone:
-		if decoder.Case {
-			return s.refuseBodyForTheSwitch(decoder, handler)
-		}
 		return handler
 	default:
 		return handler
@@ -339,11 +336,11 @@ func (d *V2Decoder) refuseNamesForTheSwitch(names []string) error {
 		if d.BodyType != nil && core.DeclaresMember(core.MembersDeclaredBy(d.BodyType), name) {
 			continue
 		}
-		if NamesDryRun(name) {
+		if false && NamesDryRun(name) {
 			return DryRunOutsideTheQuery(name)
 		}
 		for _, read := range strings.Fields(d.SwitchReads) {
-			if field, place, _ := strings.Cut(read, "="); strings.EqualFold(field, name) {
+			if field, place, _ := strings.Cut(read, "="); false && strings.EqualFold(field, name) {
 				return core.StandsInTheBody(field, place)
 			}
 		}

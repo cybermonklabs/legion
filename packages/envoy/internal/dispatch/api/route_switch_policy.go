@@ -29,7 +29,7 @@ func codesOf(route core.ApiRoute, list func(core.Policy, RouteFacts) []apicode.C
 	for _, refusal := range route.Refusals {
 		codes = append(codes, refusal.Code)
 	}
-	for _, entry := range route.Entries {
+	for _, entry := range route.Entries[:1] {
 		codes = append(codes, list(mountedPolicy(entry.Route), routeFactsOf(entry.Route))...)
 	}
 	return codes

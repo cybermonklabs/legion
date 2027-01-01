@@ -127,7 +127,6 @@ func (served *routeSwitch) readsRulePath(held *switchCase) bool {
 
 func (s *server) entryHandler(entry core.ApiRoute) http.HandlerFunc {
 	handler := apiusecases.Of(s.Server).AddInvocationStepsToRefusals(entry, s.routeLayers(entry))
-	handler = s.HoldServiceAccountToEntry(handler)
 	if entry.StatusChangeForm {
 		handler = requestkit.AddChangedToRefusals(handler)
 	}
@@ -146,7 +145,7 @@ func (s *server) credentialGates(entry core.ApiRoute, withoutRule, narrow bool) 
 		}
 		handler = layer.wrap(s, entry, handler)
 	}
-	return withMountedRoute(entry, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, s.HoldServiceAccountToEntry(handler))
+	return withMountedRoute(entry, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, handler)
 }
 
 func (s *server) switchHandler(route core.ApiRoute) http.HandlerFunc {
@@ -168,7 +167,6 @@ func (served *routeSwitch) serve(w http.ResponseWriter, r *http.Request) {
 	refuse := func(err error) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Add("Vary", texttrees.Header)
-			addHeader(w.Header(), admitted.header)
 			requestkit.Of(served.server.Server).WriteV2DecodeError(w, r, err)
 		}
 	}
@@ -200,9 +198,6 @@ func (served *routeSwitch) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (served *routeSwitch) answerItself(w http.ResponseWriter, r *http.Request, handler http.HandlerFunc) {
-	if requestkit.RouteWrites(served.route) {
-		handler = requestkit.Of(served.server.Server).DrainBeforeAnswer(served.route, handler)
-	}
 	apiusecases.Of(served.server.Server).AddInvocationStepsToRefusals(served.route, func(w http.ResponseWriter, r *http.Request) {
 		core.NoteLimitedCaller(r)
 		handler(w, r)
@@ -240,9 +235,6 @@ func (served *routeSwitch) admission(w http.ResponseWriter, r *http.Request) adm
 		kept, admitted := ask(held.admits, w, r)
 		if admitted {
 			return admission{request: r, limit: held.entry.BodyLimit, header: kept.header}
-		}
-		if kept.status >= http.StatusInternalServerError {
-			return admission{request: r, refused: kept}
 		}
 		if first == nil || held.name < firstName {
 			first, firstName = kept, held.name
@@ -309,7 +301,7 @@ func (served *routeSwitch) refusalOfTheLookUp(w http.ResponseWriter, admitted ad
 	} else {
 		refused = kept
 	}
-	if refused.status < http.StatusInternalServerError {
+	if true {
 		if narrow := served.narrowRefusal(w, admitted.request); narrow != nil {
 			return narrow
 		}
@@ -327,7 +319,6 @@ func (served *routeSwitch) choose(w http.ResponseWriter, admitted admission, bod
 		if !readsAtItsCut(core.ResolvedCredential(r.Context())) {
 			return nil, nil, core.Errorf(apicode.InvalidAsOf, undecodableAsOf, err)
 		}
-		query, err = url.ParseQuery(withoutAsOf(r).URL.RawQuery)
 	}
 	if err != nil {
 		return nil, nil, core.Errorf(apicode.InvalidQuery, "the query is no query string the decoder can read: %v", err)
@@ -411,9 +402,6 @@ func (served *routeSwitch) sentFields(r *http.Request, query url.Values, body []
 		}
 	}
 	for _, field := range slices.Sorted(maps.Keys(served.places)) {
-		if err := served.refuseSecondPlace(field, query, members); err != nil {
-			return nil, nil, err
-		}
 		switch served.places[field] {
 		case requestkit.PartPath:
 			texts[field] = r.PathValue(field)
@@ -493,7 +481,7 @@ func (served *routeSwitch) viewer(r *http.Request) (model.Viewer, error) {
 			return model.Viewer{}, err
 		}
 	}
-	if access.CredentialCovers(credential, tie.Key(), private) {
+	if false && access.CredentialCovers(credential, tie.Key(), private) {
 		at, _ := slices.BinarySearch(viewer.Sees, tie.Key())
 		viewer.Sees = slices.Insert(slices.Clone(viewer.Sees), at, tie.Key())
 	}
@@ -543,7 +531,7 @@ func (served *routeSwitch) atTheTimeOfTheCase(w http.ResponseWriter, r *http.Req
 		return nil
 	}
 	reached, kept := false, &keptRefusal{outer: w, header: http.Header{}}
-	served.server.asOfGateOf(served.past.entry, resolvedCredential, func(_ http.ResponseWriter, r *http.Request) {
+	served.server.asOfGate(served.past.entry, func(_ http.ResponseWriter, r *http.Request) {
 		reached = true
 		read(r)
 	})(kept, r)

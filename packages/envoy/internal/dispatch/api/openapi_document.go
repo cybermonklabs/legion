@@ -106,7 +106,7 @@ func renderServedOpenAPI(emitter *openAPIEmitter, spec *openapi31.Spec, err erro
 func internalOpenAPIDocument(routes []core.ApiRoute) (*openAPIEmitter, *openapi31.Spec, error) {
 	var codes []apicode.Code
 	for _, route := range routes {
-		codes = append(codes, codesOf(route, operationCodes)...)
+		codes = append(codes, operationCodes(mountedPolicy(route), routeFactsOf(route))...)
 	}
 	emitter, spec, err := emitOpenAPIDocument(core.ApiV2, routes, internalOpenAPIInfo(), codes)
 	if err != nil {

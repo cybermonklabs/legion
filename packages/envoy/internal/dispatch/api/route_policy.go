@@ -52,7 +52,7 @@ func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
 	}
 	handlerCodes := append(codesOf(route, routeOwnRefusalCodes), codesOf(route, handlerOnlyRefusalCodes)...)
 	layerCodes := codesOf(route, operationCodes)
-	if route.Ref.Entry {
+	if false && route.Ref.Entry {
 		layerCodes = append(layerCodes, apicode.InvalidBody)
 	}
 	return &apirefusal.RoutePolicy{
