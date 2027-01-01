@@ -2,7 +2,6 @@ package store
 
 import (
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -180,8 +179,6 @@ func turned(changing string, edge RowSecurityParent) RowSecurityParent {
 	edge.Table, edge.On, edge.LateWhen = changing, other(edge.On), other(edge.LateWhen)
 	return edge
 }
-
-var rowAlias = regexp.MustCompile(`\b[pt]\.`)
 
 // alwaysLate says that the parent's insert reaches every row that the edge joins. A LateWhen that only asks whether the
 // parent's joined column is there leaves out none.
