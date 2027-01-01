@@ -52,6 +52,10 @@
 //   - Where its program goes on in a new session, as at a /clear, it ends the old one only once the new one has had
 //     a word on each role that it moves, or after 5 seconds. As soon as the old session no longer counts as live, a
 //     claim of any other session gets the role, also without force.
+//   - There it goes in this order for the session's own mail. It stores the name of the old session for the new one.
+//     It starts the new one with that name in SessionMail.Replaced, and with a channel in SessionMail.HandledBefore.
+//     It answers each item of the old one: Handled for what the old conversation was shown, NotNow for the rest and
+//     for all that still comes. Then it calls HandOver on the old one, and gives the channel what that returns.
 //   - Once it hears WordLost or WordNotAllowed it shows no more of the role's mail, and answers NotNow for
 //     what it has not shown.
 //   - For the session's own mail it stores each SessionNews in one write, and hands on every change that it

@@ -16,6 +16,16 @@ LOST_CASES = {
 }
 
 # keep
+SHIFT_CASES = [
+    "TestAFirstPassEndsWithTheConnectionsThatServedBeside",
+    "TestANextShiftWhoseStoresCloseAtOnceEndsNothing",
+    "TestAShiftFollowsAlsoWhenItsFirstPassIsLong",
+    "TestEveryShiftKnowsWhatTheLastOneSaw",
+    "TestNoCallIsLostWhileOneShiftFollowsAnother",
+    "TestNobodyWaitsForAPassAfterAConnectionWasLost",
+]
+
+# keep
 SIDES_CASES = {
     "server_listener_signs_in_again_test": "TestASendIsStoredOnceWhenTheListenerSignsInAgain",
     "server_sides_cases_test": "TestTheBuiltProgramsFollowWhoServesARole",
@@ -81,7 +91,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(PLAIN_CASES + [test for tests in LOST_CASES.values() for test in tests] + SIDES_CASES.values()),
+        anchored(PLAIN_CASES + SHIFT_CASES + [test for tests in LOST_CASES.values() for test in tests] + SIDES_CASES.values()),
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":server"],
@@ -148,6 +158,18 @@ go_tagged_test(
     name = "server_hubruletest_test",
     of = "server_test",
     tag = "hubruletest",
+)
+
+# keep
+go_test_part(
+    name = "server_shift_cases_test",
+    size = "small",
+    timeout = "short",
+    of = "server_test",
+    args = [
+        "-test.run",
+        anchored(SHIFT_CASES),
+    ],
 )
 
 # keep
