@@ -4,8 +4,8 @@
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
 @@ -592,6 +592,9 @@
- 		return Decision{}, refuse(labelWatchUnplaced, watchUnplacedReason)
  	}
+ 	decision := serviceDecision(*entry, req.User, grant, layout)
  	decision.Expires, decision.Labels = caller.Expiry, labels
 +	if entry.Kind == config.NATSDaemon {
 +		decision.Labels = nil
