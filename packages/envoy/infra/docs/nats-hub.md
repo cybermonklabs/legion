@@ -659,6 +659,12 @@ With `--set native` it makes none of them, and with `--stores` only where `--set
 The grant holds no other create on that stream, and the Job never writes the stream's configuration.
 On a hub that has no such stream yet, run the Job again once the stream stands.
 
+With `--set native` or `--set one` the Job also makes `ENVOY_MAILBOXES`, the stream of the sessions' mail, and its reader `catchup-old-mail`.
+Before that run, each auth service that answers the hub's sign-ins runs a release that declares the stream, since the Job's rights come from the auth service that answers it.
+An older one that answers refuses the Job, and the run fails with the refused call in its error.
+At [login level](#the-login-level) 8 or higher, no auth service that offers only lower levels can answer.
+With [`accountLayout: native`](#the-layout-of-new-servers) the Job also waits for an auth service whose release carries that layout, since this release's refuses each sign-in there with `layout_unknown`.
+
 **What the callout alone does not change.** While the hub has a `sessionUser`, a TCP client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:
 publish to every `_INBOX.` subject and subscribe to every session's relay subject
