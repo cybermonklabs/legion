@@ -399,7 +399,7 @@ export function PlanFilterBody({
         </PlanChart>
       )}
       {reads.state === "runs-again" ? (
-        <LoadingLine className="mt-2.5 text-sm" {...pageChrome}>
+        <LoadingLine className="mt-2 text-sm" {...pageChrome}>
           {ANSWER_LINES.steps_loading}
         </LoadingLine>
       ) : null}

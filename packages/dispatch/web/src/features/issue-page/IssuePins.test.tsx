@@ -258,3 +258,46 @@ test("after the connection is lost, one refused batch of event pins leaves the o
     reads.mockRestore();
   }
 });
+
+test("an event pin the history does not hold says that its reader may no longer see it, and a pin of no event says nothing", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(historyLogKey(KEY), { pageParams: [null], pages: [[]] });
+  const reads = spyOn(api, "getIssueEvents").mockResolvedValue([
+    {
+      actor: { id: "dispatch", kind: "system" },
+      created_at: "2026-11-05T01:00:00Z",
+      id: 7,
+      issue_key: KEY,
+      notify: false,
+      payload: {},
+      seq: 3,
+      type: "event.withheld",
+    },
+  ] as unknown as DispatchEvent[]);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <IssuePins
+          dismissed={[7, 8].map((id) => pinnedItemMarker(eventItemId({ id })))}
+          issueKey={KEY}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  try {
+    const pin = (id: number) => {
+      const row = view.container.querySelector(`[data-pin="${eventItemId({ id })}"]`);
+      if (!(row instanceof HTMLElement)) throw new Error(`the pin of event ${id} is not drawn`);
+      return within(row);
+    };
+    await waitFor(() => expect(pin(7).queryByText(ANSWER_LINES.pin_event_loading)).toBeNull());
+    expect(pin(7).queryByText(ANSWER_LINES.pin_event_withheld)).not.toBeNull();
+    expect(pin(8).queryByText(ANSWER_LINES.pin_event_withheld)).toBeNull();
+    expect(pin(8).queryByText(ANSWER_LINES.pin_event_loading)).toBeNull();
+  } finally {
+    view.unmount();
+    reads.mockRestore();
+  }
+});

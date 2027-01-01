@@ -169,7 +169,7 @@ export async function fetchPinnedEvents(
   const events = await Promise.all(
     pinnedEventBatches(ids).map((batch) => listIssueEvents(issueKey, { ids: batch.join(",") }))
   );
-  return shownEvents(events.flat()).sort((left, right) => left.seq - right.seq);
+  return events.flat().sort((left, right) => left.seq - right.seq);
 }
 
 export function pinnedEventQueries(issueKey: string, ids: readonly string[]) {
@@ -450,7 +450,9 @@ export function useMarginItems(
     queries:
       issueKey !== undefined && tab === "pinned" ? pinnedEventQueries(issueKey, pinnedIds) : [],
     combine: (reads) => ({
-      events: reads.flatMap(({ data }) => data ?? []).sort((left, right) => left.seq - right.seq),
+      events: shownEvents(reads.flatMap(({ data }) => data ?? [])).sort(
+        (left, right) => left.seq - right.seq
+      ),
       loading: reads.some(({ data, isError }) => data === undefined && !isError),
     }),
   });
