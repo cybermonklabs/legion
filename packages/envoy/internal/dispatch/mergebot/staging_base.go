@@ -37,6 +37,9 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile 
 		t.log().Warn("cannot list full builds on main at the base", "repo", s.Repo, "base", s.BaseSHA, "error", err)
 		return nil
 	}
+	if len(main) == 0 {
+		plantStartBaseRun(ctx, t, s)
+	}
 	var accepted BuildRunRef
 	var result BuildRead
 	for _, ref := range main {

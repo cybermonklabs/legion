@@ -752,6 +752,7 @@ func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s
 }
 
 func (b *Bot) endBuildFailure(ctx context.Context, s Staging, push StagingPush, cause Cause, dbNow time.Time) (bool, error) {
+	plantPushBase(ctx, b, s, cause)
 	record, verdict := runCauseOf(RunCause{Repo: s.Repo, Run: push.Run, Attempt: max(push.N, 1), GroupSHA: s.SHA, At: dbNow}, cause)
 	switch verdict {
 	case CauseLands:
