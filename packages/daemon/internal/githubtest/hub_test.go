@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -116,6 +117,25 @@ func TestHubTrustsOnlyItsCA(t *testing.T) {
 			}
 		})
 	}
+	// The foreign server above has a CA no store trusts, so it shows only that the Hub's CA is
+	// trusted. Go reads SSL_CERT_FILE and SSL_CERT_DIR instead of the host's roots, so under the
+	// Hub's environment its root pool must be the Hub's CA alone. Without those two settings the
+	// pool differs, which shows the comparison can fail.
+	pool := func(env []string) (string, error) {
+		c := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTrustClientProcess$")
+		c.Env = append(env[:len(env):len(env)], "HUB_TEST_GO_POOL="+h.CAFile())
+		out, err := c.CombinedOutput()
+		return string(out), err
+	}
+	if out, err := pool(env); err != nil {
+		t.Fatalf("Go's root pool under the Hub's environment is not the Hub's CA alone: %v\n%s", err, out)
+	}
+	host := slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		return strings.HasPrefix(kv, "SSL_CERT_FILE=") || strings.HasPrefix(kv, "SSL_CERT_DIR=")
+	})
+	if out, err := pool(host); err == nil {
+		t.Fatalf("the root pool check passed without the Hub's CA settings, so it cannot fail: %s", out)
+	}
 }
 
 func TestTrustClientProcess(t *testing.T) {
@@ -125,6 +145,23 @@ func TestTrustClientProcess(t *testing.T) {
 			t.Fatal(err)
 		}
 		res.Body.Close()
+	}
+	if caFile := os.Getenv("HUB_TEST_GO_POOL"); caFile != "" {
+		roots, err := x509.SystemCertPool()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(caFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := x509.NewCertPool()
+		if !want.AppendCertsFromPEM(data) {
+			t.Fatalf("%s holds no certificate", caFile)
+		}
+		if !roots.Equal(want) {
+			t.Fatal("Go's root pool holds more or other certificates than the Hub's CA")
+		}
 	}
 }
 
