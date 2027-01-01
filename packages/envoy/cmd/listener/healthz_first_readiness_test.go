@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -207,7 +208,7 @@ func firstReadySelectionReadError(t *testing.T) {
 	granted := testnats.GrantedUsersConfig(testnats.StaticUser{NKey: public, Publish: []string{">"}, Subscribe: []string{">"}})
 	server, uri := testnats.StartConfig(t, granted, []string{"-js"}, false)
 	rig := newReceiverRigAs(t, uri, uri, seed, "first-ready-selection-error", "pod-only", nil, testReceiveTiming(), productionLeaseConfig(), bus.WithConsumerNames(consumernames.ModeFresh))
-	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), rig.client.Connection(), bus.ConnRequester{Conn: rig.client.Connection()}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), rig.client.Connection(), bustest.ConnRequester{Conn: rig.client.Connection()}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	fake := newFakeLeaseClock()
