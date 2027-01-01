@@ -136,6 +136,8 @@ func (w *keptWalks) beginLocked(leader bus.StreamLeader) {
 		}
 		w.known.stream = leader.Stream
 	}
+	// A walk that passed a bad block is safe only while led names that block under the walk's own leader.
+	w.walks = slices.DeleteFunc(w.walks, func(walk *keptCopyWalk) bool { return !walk.leader.Is(leader) })
 	w.led = keptUnderLeader{leader: leader, subjects: map[string][]uint64{}}
 }
 
@@ -265,7 +267,7 @@ func (w *keptWalks) forgetUnread(leader bus.StreamLeader) {
 		_, passed := w.led.next(walk.leader, max(walk.from, 1)-1, walk.through)
 		return passed || walk.running
 	})
-	w.beginLocked(bus.StreamLeader{})
+	w.beginLocked(leader)
 	w.reopened = true
 	w.tellLocked()
 }

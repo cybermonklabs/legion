@@ -35,6 +35,10 @@ body: |-
   is stored. Before, the listener answered `202` where no session was known to have the message, as it can be for a
   repeat after a lost answer. A Legion daemon does not know that answer to such a send: it repeated the message and
   held back each later one to the same role.
+
+  A kept message in a part of the stream that the server cannot read is no longer passed over in silence where a former
+  leader of the stream still answers. Before, its role's later messages could go out with no `ERROR` line for the part
+  that was left out, and the message was not sent once the part could be read again.
 time: 2026-12-31T23:30:00Z
 custom:
   Issue: INFRA-9913
