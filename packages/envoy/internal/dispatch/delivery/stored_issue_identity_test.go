@@ -710,7 +710,7 @@ func TestAFirstParentReadThroughKeepsTheForkWhenItsCreditIsOvertaken(t *testing.
 	}
 
 	seedProjectRepositoryID(t, r.ctx, r.pool, deliveryProject, forkRepo, 0)
-	if written, err := StoreCommitPulls(r.ctx, r.pool, broker, pulls); err != nil || written != 1 {
+	if written, err := StoreCommitPulls(r.ctx, r.pool, broker, pulls, StoredCommitPulls{}); err != nil || written != 1 {
 		t.Fatalf("store the overtaken read: wrote %d rows, %v, want one", written, err)
 	}
 	if row := r.row(p.repo, p.number); !row.found || row.issue != "" || row.complete || row.read || row.readVia != forkRepo {

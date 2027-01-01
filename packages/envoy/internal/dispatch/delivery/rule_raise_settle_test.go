@@ -133,16 +133,19 @@ func TestRule21KeepsMainGitHubReadEligibility(t *testing.T) {
 	now := time.Now()
 	checkedAt := now.Add(-2 * ParentPullRequestReadEvery)
 	parentID, forkID := testRepositoryID(parentRepo), testRepositoryID(forkRepo)
+	// main's rule is AttributionGitHubReadRule (22): main reads again a merged row judged under an
+	// older rule and no merged row judged under its own, and reads an open row that lacks its read
+	// inputs digest under either rule.
 	rows := []struct {
 		name, state, readVia string
 		number, rule, reads  int
 	}{
-		{name: "checked installed parent", state: "merged", number: 907, rule: 20},
-		{name: "installed parent under an older rule", state: "merged", number: 908, rule: 19, reads: 1},
-		{name: "checked parent through a fork", state: "merged", readVia: forkRepo, number: 909, rule: 20},
-		{name: "parent through a fork under an older rule", state: "merged", readVia: forkRepo, number: 910, rule: 19, reads: 1},
-		{name: "rule 20 open head missing its inputs digest", state: "open", number: 911, rule: 20, reads: 1},
-		{name: "rule 21 open head missing its inputs digest", state: "open", number: 912, rule: 21, reads: 1},
+		{name: "checked installed parent", state: "merged", number: 907, rule: AttributionGitHubReadRule},
+		{name: "installed parent under an older rule", state: "merged", number: 908, rule: AttributionGitHubReadRule - 1, reads: 1},
+		{name: "checked parent through a fork", state: "merged", readVia: forkRepo, number: 909, rule: AttributionGitHubReadRule},
+		{name: "parent through a fork under an older rule", state: "merged", readVia: forkRepo, number: 910, rule: AttributionGitHubReadRule - 1, reads: 1},
+		{name: "open head at main's rule missing its inputs digest", state: "open", number: 911, rule: AttributionGitHubReadRule, reads: 1},
+		{name: "open head at this build's rule missing its inputs digest", state: "open", number: 912, rule: AttributionRuleVersion, reads: 1},
 	}
 	pulls := make(map[string]map[string]any, len(rows))
 	for _, row := range rows {

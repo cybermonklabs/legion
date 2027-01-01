@@ -79,7 +79,7 @@ func TestIndependentEitherReadThroughCanAgreeWithItsLockedPredecessor(t *testing
 				t.Fatalf("read through %s: %+v, %v", second, y, err)
 			}
 			for i, pulls := range []CommitPulls{x, y} {
-				if n, err := StoreCommitPulls(r.ctx, r.pool, b, pulls); err != nil || n != 1 {
+				if n, err := StoreCommitPulls(r.ctx, r.pool, b, pulls, StoredCommitPulls{}); err != nil || n != 1 {
 					t.Fatalf("write %d: %d, %v", i+1, n, err)
 				}
 				r.check(fmt.Sprintf("write %d", i+1), p, writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerForkID, commits: 0})
