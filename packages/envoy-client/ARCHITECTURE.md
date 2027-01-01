@@ -1531,8 +1531,11 @@ A reference that cannot be read is an unreadable message as any other, or the ev
 | `message` | The host gets it with its text |
 | `too_large`, `ended` | The host gets the reference with `ciWithoutText` and that reason |
 | A `status` of a later release, or an answer that names its request and cannot be read further | As `ended`: the same lookup would be answered the same again, and would hold all mail behind it |
-| `not_for_you` | It is finished without a word to the host, so the place goes over it, and no receipt names it in `handled` |
+| `not_for_you` | That copy is finished without a word to the host, so the place goes over it, and no receipt names it in `handled` |
 
+`not_for_you` and `ended` are about the copy that the request names, and never about the event.
+A session that reads the mailbox of a replaced one can have a copy of the same event in each, and its own can be owed to it all the same.
+So after either answer the library asks for the other copy, and a copy that comes only after `not_for_you` is new.
 Each of these is a result, and only a result says that the store of the CI events answers.
 From the first lookup without one, references wait 30 seconds together, and then the first goes to the host as `unavailable`.
 Later ones go so at once and without a lookup, but for one a minute, which waits five seconds (`silent`).
@@ -1540,10 +1543,10 @@ No refusal, new connection or change of rights begins the 30 seconds anew, or a 
 A result that comes after its event has gone without the text gives the host nothing more, and still ends the outage.
 
 Within its wait a lookup goes again after the pauses of every call, and after the wait that an `unavailable` names.
-An older try counts as long as no result has come, since the service refuses a repeat that meets it.
+An older try counts as long as no result has come for its event, since the service refuses a repeat that meets it.
 After `other_mailbox` the copy comes again by a page of the present mailbox, and its lookup keeps the pause that runs, so two copies of the service that differ cannot send the library round.
 A `bad_request` is told once (`call-unfit`), and the next lookup waits for the regular heartbeat.
-The bound of the calls knows no lookup, because a result ends its event and every other answer has a pause.
+The bound of the calls knows no lookup, because a result ends its event, or the copy that it named, and every other answer has a pause.
 
 The text stays in memory while the host puts the message off.
 Where a page brings the message again, it brings the reference, and the text is fetched again.
