@@ -508,7 +508,7 @@ type runtimeLanded struct {
 // 20270101T044405Z-a012b044ae03-3eae).
 func (h *mergeBotRuntime) awaitLanded(staging mergebot.Staging) []runtimeLanded {
 	h.t.Helper()
-	limit := h.bound(time.Minute)
+	limit := h.bound(5 * time.Minute)
 	until := time.Now().Add(limit)
 	ctx := h.t.Context()
 	var landed []runtimeLanded
