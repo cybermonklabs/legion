@@ -77,8 +77,10 @@ Where [the upgrade guide](../../../docs/site/src/content/docs/dispatch/running-d
 
 4. Start `legion-envoy-v51.1.1` with `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml pull dispatch` and then `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml up -d --no-deps dispatch`.
 
-5. Once the guide's query answers `0`, start the deployer's service again, and let it start with the host.
-   `compose/.env` names another image than the newest one, so the deployer takes a dump, replaces `legion-envoy-v51.1.1` and records the new image.
+5. Once the guide's query answers `0`, set `ENVOY_IMAGE_TAG=79.6.0` in `compose/.env`, start that release with the two commands of step 4, and run its `envoy-dispatch backfill-graph-store` as the guide says.
+
+6. Once that command has finished, start the deployer's service again, and let it start with the host.
+   `compose/.env` names another image than the newest one, so the deployer takes a dump, replaces `legion-envoy-v79.6.0` and records the new image.
 
 The deployer compares the newest image with `compose/.env`, never with the container that runs.
 While that file names the newest image, a pass starts nothing, but once a newer one is published, a pass starts Dispatch.

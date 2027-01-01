@@ -342,9 +342,8 @@ func storeKinds() []StoreKind {
 	}, {
 		Name: "artifact_removed", MovedBy: movedHere, Tuples: 1,
 		Driver: "artifact.removed events in the window whose document's row is gone, and " + model.DocumentRetiredEventType +
-			" events: the removed or retired document's node stated gone, by the release that removed it, by the" +
-			" block-index tick's orphan sweep (StateOrphanedGone), or by docs' RetireDocument; a delete that keeps" +
-			" the row and marks it states nothing of the node",
+			" events: the removed or retired document's node stated gone, by the release that removed it or by" +
+			" docs' RetireDocument; a delete that keeps the row and marks it states nothing of the node",
 		count: `(select count(*) from events e where e.created_at > ` + sizingWindow + `
 			and (e.type = '` + model.DocumentRetiredEventType + `' or (e.type = 'artifact.removed'
 				and not exists (select 1 from artifacts a where a.id::text = e.payload->'artifact'->>'id'))))`,

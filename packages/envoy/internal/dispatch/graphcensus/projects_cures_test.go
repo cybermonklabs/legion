@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -57,13 +58,39 @@ func TestTheProjectCensusNamesAFileBetweenARefusedPartyMissing(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	seedIdentityIssue(t, database, created, alice)
 	facts.LetRowsDiffer(t, database.Pool)
-	var badRef string
+	var bad, badRef string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into artifacts (session_id, slug, name, kind, created_by, created_at)
 		values ('ses bad', 'notes-md', 'Notes', 'file', '{"kind":"session","id":"ses bad"}', $1)
-		returning ref_key
-	`, created).Scan(&badRef); err != nil {
+		returning id::text, ref_key
+	`, created).Scan(&bad, &badRef); err != nil {
 		t.Fatalf("write the conversation file whose session holds white space: %v", err)
+	}
+	var refused, good string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into comments (artifact_id, author, body) values ($1::uuid, '{"kind":"session","id":"ses bad"}', 'A remark.')
+		returning id::text
+	`, bad).Scan(&refused); err != nil {
+		t.Fatalf("write the comment on it: %v", err)
+	}
+	if err := database.Pool.QueryRow(ctx, `
+		insert into comments (issue_key, author, body) values ('IDEN-1', '{"kind":"user","id":"alice"}', 'A remark.')
+		returning id::text
+	`).Scan(&good); err != nil {
+		t.Fatalf("write the comment on the issue: %v", err)
+	}
+	badSession := "ses bad"
+	partyless := movedPost{id: uuid.NewString(), author: alice, createdAt: created, directSession: &badSession}
+	writeMovedPost(t, database, partyless)
+	writePartylessCommentNode(t, database, partyless.id, alice, created, graphstore.NoEvent)
+
+	if rows, more, err := WriteOwedCommentNodes(ctx, database, 0); err != nil || rows != 1 || more {
+		t.Errorf("the comment pass answered %d row(s), more %t (%v), want the issue's comment written and each comment between a refused party skipped", rows, more, err)
+	}
+	requireCommentScope(t, database, good, "the comment on the issue", "IDEN")
+	requireCommentScope(t, database, partyless.id, "the direct post to the session that holds white space", "")
+	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindComment, refused); err != nil || held {
+		t.Errorf("the node of the comment on the conversation file is %+v (held %t, %v), want none", node, held, err)
 	}
 	incomplete, err := ProjectComplete(ctx, database.Pool)
 	if err != nil {

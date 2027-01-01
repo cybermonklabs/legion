@@ -505,7 +505,7 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 			('CORE-1', 7, 'ask.follower_added', '{"kind":"session","id":"ses_sized"}',
 			 jsonb_build_object('ask_id', $2::text, 'session_id', 'ses_sized'), false, now()),
 			-- The removal of an untouched scratch document by a release before this one, whose row
-			-- went with it and whose node the release or the orphan sweep states gone.
+			-- went with it and whose node the release states gone.
 			('CORE-1', 8, 'artifact.removed', '{"kind":"user","id":"alice"}',
 			 jsonb_build_object('artifact', jsonb_build_object('id', $3::text)), false, now()),
 			-- An artifact.removed of the document as this build's delete appends one, whose row

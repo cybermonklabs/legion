@@ -11,8 +11,11 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
 const rollSession = "ses_rolled_conversation"
@@ -106,13 +109,7 @@ func TestTheObjectPassDebtCrossesProcessesAndClearsOnceThePassFinishes(t *testin
 	`, commentPassBatches*batch+over); err != nil {
 		t.Fatalf("write more comments naming no node than one pass writes: %v", err)
 	}
-	if _, err := database.Pool.Exec(context.Background(), `
-		update comment_block_state set owed_at = null;
-		delete from refs_grammar_owed;
-		delete from block_grammar_owed
-	`); err != nil {
-		t.Fatalf("settle every other debt of the comments: %v", err)
-	}
+	settleEveryOtherDebtOfTheComments(t, database)
 	appendIssueEvent(t, database)
 	joined := awaitedBlockIndexTick(t, first)
 	if joined.PassComments != commentPassBatches*batch || !joined.Full || objectNodesOwed(t, database) == nil {
@@ -163,6 +160,17 @@ func TestTheFirstTickWithAProvenHorizonOwesTheObjectPassThoughATickBeforeAnyHori
 	requireMovedComments(t, database, nil, "after the first tick with a proven horizon")
 }
 
+func settleEveryOtherDebtOfTheComments(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		update comment_block_state set owed_at = null;
+		delete from refs_grammar_owed;
+		delete from block_grammar_owed
+	`); err != nil {
+		t.Fatalf("settle every other debt of the comments: %v", err)
+	}
+}
+
 func sendAsThePreviousRelease(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var message string
@@ -210,5 +218,81 @@ func requireMovedComments(t *testing.T, database *store.Store, want []string, wh
 	slices.Sort(expected)
 	if !slices.Equal(got, expected) {
 		t.Fatalf("moved comments naming no node %s are %q, want %q", when, got, expected)
+	}
+}
+
+func requireTheRollTicksCommentPassLockOrder(t *testing.T) {
+	database, _ := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	now := time.Now()
+	comment, created := commentAsThePreviousRelease(t, database, alice, "", "A remark the previous release wrote.")
+	settleEveryOtherDebtOfTheComments(t, database)
+	registerProcess(t, database, previousReleaseCommit)
+
+	ticker := storetest.SingleConnection(t, database)
+	service := blockIndexProcess(t, ticker, "")
+	var pid uint32
+	if err := ticker.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the tick's backend: %v", err)
+	}
+	awaited, cancelAwait := context.WithTimeout(ctx, time.Minute)
+	defer cancelAwait()
+	if _, err := service.blockIndexHorizon().Await(awaited); err != nil {
+		t.Fatalf("await the event log's safe horizon: %v", err)
+	}
+
+	owner := lockstep.HoldOwner(t, database, &lockstep.Hold{
+		Name: "issue CORE-1's owner lock", Step: lockstep.StepOwner, Taken: true,
+		Statement: lockstep.OwnerLockStatement,
+		Unlocked:  []string{"graph_nodes", "graph_tuples", "block_index_event_cursors", "document_block_versions"},
+	}, store.IssueOwner("CORE-1"))
+	node := lockstep.Hold{
+		Name: "the comment's node row", Step: lockstep.StepNode, Taken: true,
+		Kind: graphstore.KindComment, ID: comment, Statement: "insert into graph_nodes (",
+	}
+	lockstep.Begin(t, database, &node)
+	if err := graphstore.Write(ctx, node.Tx, []graphstore.Node{{
+		Kind: graphstore.KindComment, ID: comment, Supertag: graphstore.KindComment,
+		Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: "CORE",
+		MadeAt: now, MadeBy: alice, SourceEvent: graphstore.NoEvent,
+	}}, nil); err != nil {
+		t.Fatalf("hold %s: %v", node.Name, err)
+	}
+	state := lockstep.Hold{Name: "the comment's state tuple", Step: lockstep.StepTuple, Taken: true, Statement: "with written as ("}
+	lockstep.Begin(t, database, &state)
+	if err := graphstore.Write(ctx, state.Tx, nil, []graphstore.Tuple{{
+		FromKind: graphstore.KindComment, FromID: comment, Kind: graphstore.AttributeState,
+		ToKind: graphstore.KindValue, ToID: graphstore.StateLive,
+		At: now, Who: alice, SourceEvent: created, Asserted: true,
+	}}); err != nil {
+		t.Fatalf("hold %s: %v", state.Name, err)
+	}
+	project := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "project CORE's row", Step: lockstep.StepEvent},
+		`select 1 from projects where key = $1 for update`, "CORE")
+
+	running, stop := context.WithTimeout(ctx, 2*lockstep.Wait)
+	defer stop()
+	done := make(chan error, 1)
+	var tick BlockIndexTick
+	go func() {
+		var err error
+		tick, err = service.ReconcileBlockIndex(running, BlockIndexCursors{}, liveAheadDocuments{})
+		done <- err
+	}()
+	lockstep.Follow(t, database, "the roll tick's comment pass", pid, done, []*lockstep.Hold{owner, &node, &state, project})
+
+	if !tick.AnotherBuild || tick.Comments != 0 || tick.PassComments != 1 {
+		t.Errorf("the roll tick's event read wrote %d comment node(s), its pass %d, and it found another build %t, want the comment's node from the pass and another build",
+			tick.Comments, tick.PassComments, tick.AnotherBuild)
+	}
+	if cursor := blockIndexEventCursor(t, database, ""); cursor == 0 {
+		t.Errorf("the tick's event read left no cursor: the pass was not followed after the event read's transaction")
+	}
+	held, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindComment, comment)
+	if err != nil || !found || held.State != graphstore.StateLive || held.Project != "CORE" || held.SourceEvent != created {
+		t.Errorf("the node of comment %s is %+v (held %t, %v), want it live in CORE under event %d: the run the test followed is not one that committed",
+			comment, held, found, err, created)
 	}
 }

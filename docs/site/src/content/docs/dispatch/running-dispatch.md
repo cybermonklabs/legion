@@ -1877,16 +1877,18 @@ A failed release pass fails `migrate` or that start in the same way, and during 
 This version reads the node and tuple store as complete and has no command that fills it.
 A database that `legion-envoy-v65.6.0` or a later release created needs no fill.
 The command was `envoy-dispatch backfill-graph-store`: `legion-envoy-v79.6.0` has it, as does each later release before this one.
-Before you upgrade any other database, upgrade it to one of those releases, and once every server runs that release, run the command.
+Before you upgrade any other database to one of those releases, stop the auto-deployer's service, where one runs ([its steps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#auto-deployer)), and keep it stopped until the command has finished: its next pass replaces that release with the newest image, which has no such command.
+Then upgrade to that release, and once every server runs it, run the command.
 Run it again until it exits 0, or until another run leaves its `skipped=` and `remaining=` counts as they were, since the store refuses a row that names an empty party or one that holds white space.
-After that, upgrade.
+After that, upgrade, or start the auto-deployer's service again, which does it for you.
 
 This version reads what ten one-time fills of earlier releases wrote as complete, runs none of them, and drops the tables that recorded them.
 A database that `legion-envoy-v51.5.9` or a later release created has no older rows and needs no fill, whatever the query below answers.
 Before you upgrade any other database that still has those tables, stop the auto-deployer's service, where one runs ([its steps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#auto-deployer)): its next pass replaces an older release with the newest image, which drops the tables even while the fills are unfinished.
 Then take a backup of the database and run the query on it.
 If it does not answer `0`, run `legion-envoy-v51.1.1` on the database until it does: that release still runs the fills, and it starts with or without `pg_textsearch`.
-After that, upgrade, or start the auto-deployer's service again, which does it for you.
+After that, upgrade to `legion-envoy-v79.6.0` or a later release that has `envoy-dispatch backfill-graph-store`, and run that command as above, with the auto-deployer's service still stopped.
+Only then upgrade to this version, or start the auto-deployer's service again, which does it for you.
 Give `legion-envoy-v51.1.1` only settings that it knows: its `migrate` stops at an unknown `DISPATCH_` setting, such as `DISPATCH_ROLES`, before it opens the database.
 A database running an older release must first upgrade to `legion-envoy-v51.1.1` and wait for `0` before upgrading further.
 That release, like every later one before this version, also gives the asks and followers of older releases their nodes before it serves.
