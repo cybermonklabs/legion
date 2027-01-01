@@ -44,6 +44,19 @@ func copyHolding(node *Node, children []*Node) *Node {
 	}
 }
 
+// ValidateEdit answers for next, which an edit made of d, what ValidateDocument does, and checks no top-level
+// block that d holds too, since d is valid. A zero d holds none.
+func (d ValidDocument) ValidateEdit(next *Node, operation string) (ValidDocument, error) {
+	if d.doc == nil || next == nil || next.Type != "doc" {
+		return ValidateDocument(next, operation)
+	}
+	schema := active.Load()
+	if err := d.validateChanged(next); err != nil {
+		return ValidDocument{}, err
+	}
+	return ValidDocument{doc: next, schema: schema}, nil
+}
+
 func (d ValidDocument) validateChanged(out *Node) error {
 	if d.schema != active.Load() {
 		return out.Validate()
