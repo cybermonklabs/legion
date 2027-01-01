@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  PostgreSQL vacuums `search_text_versions`, the texts that a search at a past time reads, once 2 % of its rows
+  are dead or new, and not after 20 %. So a read that an index of the table can answer alone seldom has to
+  read the table too. The migration `20270101164000_search_text_versions_autovacuum` sets this. The first
+  vacuum after it starts by itself. It can read every index of the table once.
+time: 2027-01-01T16:40:00Z
+custom:
+  Issue: INFRA-7377
