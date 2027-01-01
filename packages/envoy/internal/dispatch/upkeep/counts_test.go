@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -77,7 +78,7 @@ func (f *fixture) writeBesideTheKeptTriggers(t *testing.T) {
 	md := "Text in the current window."
 	tx = begin(t, f, pgx.ReadCommitted)
 	must(t, store.LockOwners(t.Context(), tx, store.IssueOwner(issue.Key)))
-	must(t, refs.WriteDocumentWindows(t.Context(), tx, issue.PrimaryArtifactID, md,
+	must(t, refsindex.WriteDocumentWindows(t.Context(), tx, issue.PrimaryArtifactID, md,
 		[]pmdoc.BlockOffset{{ID: "b1", Type: "paragraph", From: 0, To: len(md)}}))
 	must(t, tx.Commit(t.Context()))
 	drain(t, w, f)
