@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -66,9 +67,14 @@ func movePastEveryPause(t *testing.T, fake *clocktest.Fake) {
 
 func watchReadsTheWait(t *testing.T, store *Store, fake *clocktest.Fake, relation, mode string) {
 	t.Helper()
-	waitForQueuedLock(t, store, migrationLockKey, relation, mode)
+	pid := waitForQueuedLock(t, store, migrationLockKey, relation, mode)
+	var waitStart *time.Time
+	_ = store.Pool.QueryRow(context.Background(), "select min(waitstart) from pg_locks where pid = $1 and not granted", int32(pid)).Scan(&waitStart)
+	fmt.Fprintf(os.Stderr, "DIAGT %s pid=%d queue seen, waitstart=%v\n", time.Now().UTC().Format("15:04:05.000000"), pid, waitStart)
 	armed := fake.AwaitArmed(t, "the lock watch's first tick", 1)
+	fmt.Fprintf(os.Stderr, "DIAGT %s pid=%d armed %v\n", time.Now().UTC().Format("15:04:05.000000"), pid, armed)
 	fake.Set(armed[0])
+	fmt.Fprintf(os.Stderr, "DIAGT %s pid=%d set\n", time.Now().UTC().Format("15:04:05.000000"), pid)
 }
 
 func everyAttemptTimesOut(t *testing.T, store *Store, fake *clocktest.Fake, relation, mode string) {
