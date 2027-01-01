@@ -1841,6 +1841,9 @@ func (s *Server) runHedgedMeaningSearch(ctx context.Context, parameters SearchPa
 			}
 			if !s.Hooks.KeepsLosingKeywordRead() {
 				cancelKeyword()
+				if parameters.rerank {
+					<-read
+				}
 			}
 		}
 		return response, err
