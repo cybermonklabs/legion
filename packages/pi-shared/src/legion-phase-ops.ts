@@ -184,6 +184,9 @@ function pullRequestRefusal(issues: z.ZodError["issues"]): string {
     ...[...wrong].map((field) => {
       if (field === "pull_request") return "Correct pull_request, or omit it if you opened none.";
       if (field === "repository" || field === "number") return `Correct ${field}.`;
+      if (field === "merge_commit") {
+        return "Correct merge_commit, or omit it if you report no merge.";
+      }
       return `Correct ${field}, or omit it.`;
     }),
   ].join(" ");

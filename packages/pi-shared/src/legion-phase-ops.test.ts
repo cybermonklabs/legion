@@ -1428,7 +1428,7 @@ test("a report's pull request refusal names each field to remove and each value 
     [{ ...pull, number: 0, head }, "Remove every other field: head. Correct number."],
     [
       { ...pull, head, merge_commit: null },
-      "Remove every other field: head. Correct merge_commit, or omit it.",
+      "Remove every other field: head. Correct merge_commit, or omit it if you report no merge.",
     ],
     [
       { repository: "widgets", number: 70, pull_id: null },
