@@ -1347,4 +1347,42 @@ func TestMergeBotRehearsalLiveGuard(t *testing.T) {
 	if !slices.Equal(env, []string{"HOME=/h", "GIT_CONFIG_KEY_0=a", "GIT_CONFIG_VALUE_0=b", "GIT_CONFIG_COUNT=3", "GIT_CONFIG_KEY_2=http.extraHeader", "GIT_CONFIG_VALUE_2=Authorization: Basic x"}) {
 		t.Errorf("git config env = %q", env)
 	}
+	// The live mode shows Dispatch, of GitHub's pull requests, only those the run opened (#140): the
+	// spike's others (#102, #119) are never Dispatch's to judge, stage, post on or merge, in the
+	// open pages of a GraphQL census and in a REST list alike.
+	other, own, another := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/graphql" {
+			_, _ = io.WriteString(w, `{"data":{"repository":{"nameWithOwner":"`+repo+`","pullRequests":{"totalCount":3,"pageInfo":{"hasNextPage":false,"endCursor":"c3"},"nodes":[`+
+				`{"number":102,"headRefOid":"`+other+`"},{"number":140,"headRefOid":"`+own+`"},{"number":119,"headRefOid":"`+another+`"}]}}},"rateLimit":{"cost":1}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `[{"number":102,"head":{"sha":"`+other+`"}},{"number":140,"head":{"sha":"`+own+`"}}]`)
+	}))
+	defer upstream.Close()
+	live := &runtimeLive{runtimeLiveTarget: runtimeLiveTarget{repo: repo, id: id, write: "ghs_write", checks: "ghs_checks", api: upstream.URL}, run: run, client: upstream.Client(),
+		members: map[int]int{140: 1}, opened: []runtimeLiveOpened{{Number: 140, Branch: "rehearsal/" + run + "/feature-1", Member: 1}}}
+	census := `{"query":"query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:100,after:$cursor){totalCount pageInfo{hasNextPage endCursor} nodes{number headRefOid}}}rateLimit{cost}}",` +
+		`"variables":{"owner":"cybermonklabs","name":"merge-queue-spike","cursor":null}}`
+	status, answer := live.answer(&mergeBotRuntime{t: t}, httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/graphql", strings.NewReader(census)), []byte(census))
+	var page struct {
+		Data struct {
+			Repository struct {
+				PullRequests struct {
+					TotalCount int                 `json:"totalCount"`
+					Nodes      []runtimeLiveOpened `json:"nodes"`
+				} `json:"pullRequests"`
+			} `json:"repository"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(answer, &page); status != http.StatusOK || err != nil || page.Data.Repository.PullRequests.TotalCount != 1 ||
+		!slices.EqualFunc(page.Data.Repository.PullRequests.Nodes, []int{140}, func(o runtimeLiveOpened, n int) bool { return o.Number == n }) {
+		t.Errorf("the open pull requests of GitHub's census that the live mode shows Dispatch: HTTP %d %s, want #140 alone, totalCount 1", status, answer)
+	}
+	path := "/repos/" + repo + "/commits/" + own + "/pulls"
+	status, answer = live.answer(&mergeBotRuntime{t: t}, httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil), nil)
+	var pulls []runtimeLiveOpened
+	if err := json.Unmarshal(answer, &pulls); status != http.StatusOK || err != nil || !slices.EqualFunc(pulls, []int{140}, func(o runtimeLiveOpened, n int) bool { return o.Number == n }) {
+		t.Errorf("the pull requests of GET %s that the live mode shows Dispatch: HTTP %d %s, want #140 alone", path, status, answer)
+	}
 }
