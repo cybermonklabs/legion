@@ -1,10 +1,12 @@
-import { type ReactNode, type RefObject, useState } from "react";
+import { type RefObject, useState } from "react";
 
 import { type AskOptionDraft, type SeededMention, withoutOpeningSeeds } from "./composer-draft";
 import { hasUnsavedInput } from "./composer-model";
 import type { SentDraft } from "./send-request";
 
-interface DraftHost {
+export interface DraftHost {
+  readonly asking: "box" | "dialog" | null;
+  readonly onAsk: (asking: boolean) => void;
   readonly onDiscard: () => void;
 }
 
@@ -19,7 +21,7 @@ interface ComposerMovesInput extends SentDraft {
   readonly lastFocusedFieldRef: RefObject<HTMLElement | null>;
   readonly onCancelReply: ((draft: SentDraft) => void) | undefined;
   readonly onClose: (byReader: boolean, emptyEscape?: boolean) => void;
-  readonly outline: { readonly target?: ReactNode; readonly end: () => void } | undefined;
+  readonly outline: { readonly aimed: boolean; readonly end: () => void } | undefined;
   readonly sendingNow: () => boolean;
   readonly setConfirmingDiscard: (confirming: boolean) => void;
 }
@@ -48,12 +50,12 @@ export function useComposerMoves({
     onCancelReply?.({ body, replacement });
   };
   const endTarget = () => {
-    if (outline?.target !== undefined) setCancels((count) => count + 1);
+    if (outline?.aimed === true) setCancels((count) => count + 1);
     outline?.end();
   };
   const closeOrAsk = (trigger?: "escape") => {
     if (host !== undefined && sendingNow()) return;
-    if (confirmingDiscard && host !== undefined) {
+    if (host !== undefined && host.asking !== null) {
       host.onDiscard();
       return;
     }

@@ -5,6 +5,8 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
@@ -33,6 +35,8 @@ import {
   renderCard,
   thread,
 } from "./ask-card-fixture";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -926,7 +930,7 @@ for (const { name, open, pick, words } of [
       await askBackWithB(pick, words);
       await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
       const alert = await screen.findByRole("alert");
-      expect(alert).toHaveTextContent(ASK_FORM_WORDS.clarification_failed);
+      expect(alert).toHaveTextContent("Dispatch refused this comment.");
       await answerHeldOverQuestionBack(answerAsk, pick, words);
 
       const landed = Promise.withResolvers<Comment>();
@@ -944,6 +948,49 @@ for (const { name, open, pick, words } of [
       page.unmount();
     }
   });
+
+  for (const edited of [true, false]) {
+    test(`a refused question back from b, ${name}, sent again with Retry ${edited ? "after the reader changed the box, leaves the new words and the caret" : "with the box unchanged, empties the box"}`, async () => {
+      answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+      const landed = Promise.withResolvers<Comment>();
+      const posted = answerIssueComments()
+        .mockRejectedValueOnce(new ApiError(409, { error: "Dispatch refused this comment." }))
+        .mockReturnValue(landed.promise);
+      const typed = "The EU region has the capacity.";
+      const client = signedInClient();
+      const page = render(keyedPage(client, open));
+      try {
+        const user = userEvent.setup();
+        await askBackWithB(pick, words);
+        const alert = await screen.findByRole("alert");
+        expect(alert).toHaveTextContent("Dispatch refused this comment.");
+        const box = within(screen.getByTestId("ask-ask-1")).getByLabelText<HTMLTextAreaElement>(
+          ASK_FORM_WORDS.your_answer
+        );
+        if (edited) {
+          await user.clear(box);
+          await user.type(box, typed);
+          box.setSelectionRange(4, 4);
+        }
+        await user.click(within(alert).getByRole("button", { name: "Retry" }));
+        await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+        expect(posted.mock.calls[1]?.[1]).toEqual({ ask_id: open.id, body: words });
+        await act(async () => landed.resolve({} as Comment));
+        await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+        await afterFrameAndTasks();
+        expect(posted).toHaveBeenCalledTimes(2);
+        const after = screen.getByLabelText<HTMLTextAreaElement>(
+          /^(Your answer|Ask a question back)$/
+        );
+        expect(after).toHaveValue(edited ? typed : "");
+        expect(answerDraft(open.id)).toBe(edited ? typed : "");
+        if (edited) expect([after.selectionStart, after.selectionEnd]).toEqual([4, 4]);
+      } finally {
+        act(() => writesOf(client).clear());
+        page.unmount();
+      }
+    });
+  }
 
   test(`an edit of the words of a refused question back from b, ${name}, lets Answer take them`, async () => {
     const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));

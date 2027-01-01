@@ -30,6 +30,7 @@ readonly stamp
 readonly session="parent-pull-requests-$stamp"
 readonly project=PPR
 readonly fork=acme/fork parent=acme-upstream/widgets
+readonly fork_id=4242
 readonly h1=a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 m1=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1
 readonly h8=a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8 m8=b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8
 readonly check_control="A wrong head leaves no pass standing."
@@ -122,8 +123,9 @@ heads_of() {
 }
 
 
-jq -cn --arg f "$fork" --arg p "$parent" --arg h "$h1" \
-  '{($f): {installation_id: 1, contents: "read", pull_requests: "read", visibility: "PUBLIC", commits: [$h], parent: $p},
+jq -cn --arg f "$fork" --arg p "$parent" --arg h "$h1" --argjson id "$fork_id" \
+  '{($f): {installation_id: 1, contents: "read", pull_requests: "read", visibility: "PUBLIC", database_id: $id,
+           commits: [$h], parent: $p},
     ($p): {installation_missing: true, installation_id: 2, contents: "read", visibility: "PUBLIC"}}' \
   >"$work/fixture.json"
 
@@ -330,8 +332,9 @@ SQL
   pass "$row" "stored $(<"$work/psql.out")"
   await_value "$row" "no row of pull request 8 is under $fork, and the one under $parent is merged, read via $fork" \
     "$parent#8 read_via=$fork state=merged" "$(heads_of 8)"
-  moved="$(grep -F "dispatch delivery: a parent's pull request moved to its own repository" "$server_log" |
-    grep -E '(^| )number=8( |$)')" ||
+  moved="$(jq -Rr --arg message "dispatch delivery: a parent's pull request moved to its own repository" \
+    "$entry_fields"'. as $raw | line_fields | select(.message == $message and (.number | tostring) == "8") | $raw' \
+    "$server_log")" && [[ -n "$moved" ]] ||
     fail "$row" "the server's log holds \"a parent's pull request moved to its own repository\" with number=8" \
       "its lines of the move: $(grep -F 'moved to its own repository' "$server_log" || printf 'none')"
   pass "$row" "the server's log holds the move: $moved"

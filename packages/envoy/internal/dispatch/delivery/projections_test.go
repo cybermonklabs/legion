@@ -131,12 +131,14 @@ func TestAHeadAndACheckStatesWriteAreTimed(t *testing.T) {
 	if _, err := pool.Exec(ctx, "update pull_request_heads set state = 'merged' where repo = 'acme/widgets' and number = 7"); err != nil {
 		t.Fatalf("merge the pull request: %v", err)
 	}
-	intake.mergedHeadRecords = &failingFirstRecords{first: noHeadRecord{errors.New("the test refuses the first read")}, then: noHeadRecord{}, atFirst: func() {}}
+	held := windowLegacyRead(func() (cirecord.State, bool, error) { return cirecord.State{}, true, nil })
+	refused := errors.New("the test refuses the first read")
+	intake.mergedHeadRecords = &failingFirstRecords{first: noHeadRecord{refused}, then: held, atFirst: func() {}}
 	settled := encodedEnvelope(t, map[string]string{"kind": "checks", "repo": "acme/widgets", "number": "7", "sha": "d8"})
 	marked := projectionSample{"checks", projectionCheckStatesOwed}
 	before, _ := projectionSeries(t, registry)
-	if _, err := intake.route(withWebhook(ctx, timedWebhook{timer: timer, stored: time.Now().Add(-age)}), &settings, settled); !errors.Is(err, errMergedHeadCINotKept) {
-		t.Fatalf("a settlement whose merged head's record is not read: route = %v, want %v", err, errMergedHeadCINotKept)
+	if _, err := intake.route(withWebhook(ctx, timedWebhook{timer: timer, stored: time.Now().Add(-age)}), &settings, settled); !errors.Is(joined(err), refused) {
+		t.Fatalf("a settlement whose merged head's record is not read: route = %v, want %v", err, refused)
 	}
 	if counts, _ := projectionSeries(t, registry); counts[marked] != before[marked] {
 		t.Fatalf("a settlement handed back added %v samples, want none until its redelivery", counts[marked]-before[marked])
@@ -275,7 +277,7 @@ func TestTheCIIntakeTimesTheCheckStatesItMarks(t *testing.T) {
 	if err := json.Unmarshal([]byte(checkRunBodyAt(803, head, "success")), &body); err != nil {
 		t.Fatal(err)
 	}
-	r.awaitAckFloor(r.publish(contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+	r.awaitRepairFloor(r.publish(contracts.GithubCIRepairEnvelope(contracts.RepairInput{
 		Kind: contracts.GithubCheckRun, Repo: "octo-org/octo-repo", ObjectID: 803, Need: "1", HeadSHA: head,
 		Reason: contracts.RepairOverdue, Boundary: r.consumer().AckFloor.Stream, BoundaryEpoch: r.streamEpoch(), ReadAt: time.Now(),
 		Phase: contracts.RepairPhaseObject, Status: 200, Body: body.Run,
@@ -284,7 +286,7 @@ func TestTheCIIntakeTimesTheCheckStatesItMarks(t *testing.T) {
 
 	replayed := windowLaneEnvelope(t, windowLaneRun{repo: "octo-org/octo-repo", sha: head, name: "build", id: 804, app: 15368,
 		status: "completed", conclusion: "failure"}, "delivery-804")
-	r.awaitAckFloor(r.publish(contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+	r.awaitRepairFloor(r.publish(contracts.GithubCIRepairEnvelope(contracts.RepairInput{
 		Kind: contracts.GithubCheckRun, Repo: "octo-org/octo-repo", Reason: contracts.RepairReplay, Delivery: replayed.SourceEventID,
 		ReplayOf: &contracts.ReplayOf{PublishedAt: time.Now().Add(-time.Hour), StreamEpoch: r.streamEpoch(), StreamSeq: r.consumer().AckFloor.Stream + 1},
 		Body:     json.RawMessage(replayed.Payload),

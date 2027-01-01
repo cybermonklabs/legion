@@ -9,6 +9,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import {
   keptBeforeReload,
   keptWriteOf,
@@ -46,6 +47,8 @@ import {
   takeFormRefusalFocus,
   useRefusalSurface,
 } from "./form-refusals";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -2399,7 +2402,7 @@ for (const moved of [false, true]) {
     const doc = artifact({ latest_version: 3, state: "awaiting" });
     const { key, kept } = await keptBeforeReload({
       label: "Approval on Design notes",
-      request: createArtifactReviewRequest(doc.id, { state: "approved" }),
+      request: createArtifactReviewRequest(doc.id, { state: "approved", version: 3 }),
       subject: `review:${doc.id}`,
     });
     const retried = Promise.withResolvers<ArtifactReview>();
@@ -2490,6 +2493,64 @@ for (const state of ["live", "moved", "superseded", "uncaptured", "sibling"] as 
       if (state === "sibling") original.unmount();
       replacement.unmount();
       view.unmount();
+    }
+  });
+}
+
+for (const moved of [false, true]) {
+  const outcome = moved
+    ? "no form after the reader moved outside it"
+    : "the form that held it, and not to the form beside it";
+  test(`a refused press whose surface has gone gives the focus to ${outcome}`, async () => {
+    const key = "ask:ask-1";
+    const user = userEvent.setup();
+    const draw = (approve: boolean) => (
+      <>
+        <form aria-label="Holder">
+          {approve ? <button type="button">Approve</button> : null}
+          {approve ? null : <button type="submit">Send</button>}
+        </form>
+        <form aria-label="Beside">
+          <button type="submit">Answer</button>
+        </form>
+        <button type="button">Elsewhere</button>
+      </>
+    );
+    const holder = renderHook(useRefusalSurface);
+    const beside = renderHook(useRefusalSurface);
+    const pressed = renderHook(useRefusalSurface);
+    const view = render(draw(true));
+    const forms = {
+      beside: view.getByRole("form", { name: "Beside" }),
+      holder: view.getByRole("form", { name: "Holder" }),
+    };
+    const takes = (surface: number, root: Element) =>
+      takeFormRefusalFocus(key, surface, root, { kind: "answerForm", restoreDisabled: false });
+    try {
+      const approve = view.getByRole("button", { name: "Approve" });
+      await user.click(approve);
+      const press = pressOn(
+        pressed.result.current,
+        undefined,
+        (node) => approve.contains(node),
+        undefined,
+        forms.holder
+      );
+      if (moved) await user.click(view.getByRole("button", { name: "Elsewhere" }));
+      setFormRefusal(key, { error: specFormRefusal(), press });
+      expect(takes(holder.result.current, forms.holder)).toBe(false);
+
+      pressed.unmount();
+      view.rerender(draw(false));
+      if (!moved) expect(document.activeElement).toBe(document.body);
+      expect(takes(beside.result.current, forms.beside)).toBe(false);
+      expect(takes(holder.result.current, forms.holder)).toBe(!moved);
+      expect(takes(holder.result.current, forms.holder)).toBe(false);
+    } finally {
+      pressed.unmount();
+      view.unmount();
+      beside.unmount();
+      holder.unmount();
     }
   });
 }

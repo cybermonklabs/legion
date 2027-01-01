@@ -3,6 +3,7 @@ package cireconcile
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -11,10 +12,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 type slowThenDropped struct {
@@ -256,14 +259,14 @@ func TestAQuickStorageFailureIsDueAtTheNextPass(t *testing.T) {
 		bound := clocktest.New(time.Now())
 		h.reconciler.passClock = bound
 		opened := h.reconciler.Open
-		outcome := cistore.RetirementStopped
+		outcome := cirecord.RetirementStopped
 		h.reconciler.Open = func() (Writer, error) {
 			writer, err := opened()
 			return slowRefusedRetirement{Writer: writer, bound: bound, outcome: &outcome}, err
 		}
 		h.verifyPass()
 		failed, held := h.reconciler.heldVerifyFailure(request)
-		if outcome != cistore.RetirementRefused || !held || failed.failures != 0 || !failed.retryAt.After(h.reconciler.clock()) {
+		if outcome != cirecord.RetirementRefused || !held || failed.failures != 0 || !failed.retryAt.After(h.reconciler.clock()) {
 			t.Fatalf("the refused retirement left outcome %v and failure %+v (held %v), want a successful hold with a future retry", outcome, failed, held)
 		}
 		h.reconciler.Open = opened
@@ -322,13 +325,13 @@ func TestASlowGuardedRetirementRefusalDoesNotLimitTheRequest(t *testing.T) {
 	bound := clocktest.New(time.Now())
 	h.reconciler.passClock = bound
 	opened := h.reconciler.Open
-	outcome := cistore.RetirementStopped
+	outcome := cirecord.RetirementStopped
 	h.reconciler.Open = func() (Writer, error) {
 		writer, err := opened()
 		return slowRefusedRetirement{Writer: writer, bound: bound, outcome: &outcome}, err
 	}
 	h.verifyPass()
-	if outcome != cistore.RetirementRefused {
+	if outcome != cirecord.RetirementRefused {
 		t.Fatalf("the slow guarded retirement answered %v, want a successful refusal", outcome)
 	}
 	if failed, held := h.reconciler.heldVerifyFailure(request); !held || failed.limited() || failed.failures != 0 {
@@ -535,6 +538,55 @@ func TestASuccessfulRequestDeletionClearsStorageFailures(t *testing.T) {
 			}
 			if !held || !failed.gaveUp || failed.storageFailed || failed.limited() {
 				t.Fatalf("the successful delete changed its give-up tombstone or kept a storage failure: %+v, held %v", failed, held)
+			}
+		})
+	}
+}
+
+func TestARequestWhoseDeletesLookupFailedIsDeletedAtTheNextPass(t *testing.T) {
+	t.Parallel()
+	pull := head(833)
+	for _, row := range []struct {
+		name, key, warning string
+		ask                func(h *harness)
+		left               func(h *harness) int
+	}{
+		{
+			"read deletion", readRequestKey(ciHeadOf(pull)), "ci verify did not delete a read request",
+			func(h *harness) { h.askRead(pull) },
+			func(h *harness) int { return len(h.readRequests()) },
+		},
+		{
+			"verify deletion", verifyRequestKey(ciHeadOf(pull)), "ci verify did not delete a verify request",
+			func(h *harness) { h.askVerify(h.ciBucket(), pull) },
+			func(h *harness) int { return len(h.requests()) },
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			lookups := testnats.StartFailedLookups(t, testnats.URL(t), "$KV."+cievidence.BucketName+"."+row.key)
+			h := newVerifyHarnessOn(t, verdictAppID, lookups.URL())
+			advance := h.clockAt(harnessStart)
+			bound := clocktest.New(time.Now())
+			h.reconciler.passClock = bound
+			row.ask(h)
+
+			lookups.Fail()
+			h.verifyPass()
+			lookups.Mend(t)
+
+			lines := h.lines(row.warning)
+			if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["sha"] != pull.sha || !strings.Contains(fmt.Sprint(lines[0]["error"]), testnats.LookupFailed) {
+				t.Fatalf("the pass whose delete's lookup failed logged %v, want one WARN naming the head and %q:\n%s", lines, testnats.LookupFailed, h.logs.String())
+			}
+			if left := row.left(h); left != 1 {
+				t.Fatalf("after the delete whose lookup failed %d requests are listed, want the one that stays", left)
+			}
+			advance(VerifyInterval)
+			bound.Advance(VerifyInterval)
+			h.verifyPass()
+			if left := row.left(h); left != 0 {
+				t.Fatalf("the next pass left %d requests, want none:\n%s", left, h.logs.String())
 			}
 		})
 	}

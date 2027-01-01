@@ -1,8 +1,4 @@
 {
-  "DELETE v1 document: no matching topic": {
-    "status": 404,
-    "body": "{\"code\":\"SUBSCRIBER_NOT_FOUND\",\"error\":\"session is not subscribed\"}\n"
-  },
   "DELETE v1 issue of another stored project": {
     "status": 202,
     "body": "{\"write_recipients\":{\"known\":false,\"items\":[],\"event_ids\":[8]}}\n"
@@ -15,13 +11,17 @@
     "status": 202,
     "body": "{\"write_recipients\":{\"known\":false,\"items\":[],\"event_ids\":[9]}}\n"
   },
+  "DELETE v2 document: no matching topic": {
+    "status": 404,
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#subscriber_not_found\",\"title\":\"Not Found\",\"status\":404,\"detail\":\"session is not subscribed\",\"code\":\"SUBSCRIBER_NOT_FOUND\",\"error\":\"session is not subscribed\"}\n"
+  },
   "DELETE v2 issue: every issue of the project alone": {
     "status": 409,
-    "body": "{\"code\":\"NOT_REMOVABLE\",\"error\":\"session is subscribed only via a broader topic (notifications.dispatch.issue.TEST.\\u003e); removing it would affect every other issue and document\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#not_removable\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"session is subscribed only via a broader topic (notifications.dispatch.issue.TEST.\\u003e); removing it would affect every other issue and document\",\"code\":\"NOT_REMOVABLE\",\"error\":\"session is subscribed only via a broader topic (notifications.dispatch.issue.TEST.\\u003e); removing it would affect every other issue and document\"}\n"
   },
   "DELETE v2 issue: notifications.dispatch.> alone": {
     "status": 409,
-    "body": "{\"code\":\"NOT_REMOVABLE\",\"error\":\"session is subscribed only via a broader topic (notifications.dispatch.\\u003e); removing it would affect every other issue and document\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#not_removable\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"session is subscribed only via a broader topic (notifications.dispatch.\\u003e); removing it would affect every other issue and document\",\"code\":\"NOT_REMOVABLE\",\"error\":\"session is subscribed only via a broader topic (notifications.dispatch.\\u003e); removing it would affect every other issue and document\"}\n"
   },
   "GET v1 document": {
     "status": 200,

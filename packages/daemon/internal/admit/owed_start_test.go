@@ -98,13 +98,13 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour,
 		Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
-		Title: "root", Tree: root, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", LastDispatchSeq: 1})
+		Title: "root", Tree: root, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", HandedOver: handed, LastDispatchSeq: 4})
 	confirmNeverMerged(t, pool, root)
 	midPhaseChild(t, pool, root, testing_, phase.Testing, "in_progress")
 	midPhaseChild(t, pool, root, retro, phase.Retro, "retro")
 
-	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: "root", Rank: "A", HandedOver: handed}, engine)
+	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
+		Status: "todo", StatusChanged: true, Title: "root", Rank: "A", HandedOver: handed}, engine)
 
 	if again := issue(t, pool, root); again.Generation != 2 || again.Phase != phase.Admitted || again.Status != "in_progress" {
 		t.Fatalf("the re-admitted root = %#v, want generation 2 at admitted, in_progress", again)

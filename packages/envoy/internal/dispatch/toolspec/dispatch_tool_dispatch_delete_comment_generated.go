@@ -5,14 +5,11 @@ package toolspec
 
 import "encoding/json"
 
-var tool_dispatch_delete_comment = dispatchToolEntry{
-	next: &tool_dispatch_message,
-	tool: DispatchTool{
-		Name:        "dispatch_delete_comment",
-		Description: "Delete a comment or suggestion you wrote, even on a closed issue. Use dispatch edit-comment for a correction. Use dispatch resolve-comment for addressed feedback. The thread keeps the comment ID and replies. Reads, including history, show the deletion and omit the body and block text. Deletion does not erase stored bodies. Earlier events may still show previews of the deleted text. Search stops matching it. Dispatch marks pending mention sends as failed and removes pending replacements from live documents. Accepted replacements stay. A suggestion in a retired document stays visible there. Dispatch writes no new version of that document. If you get DELETE_CONTENDED or EDIT_LOST_TO_CONCURRENT_CHANGE, nothing changed. Run the same command again.",
-		Arguments: []ToolField{
-			{Name: "comment", Kind: ToolFieldString, Required: true, Description: "Comment id (uuid), or a dispatch://KEY/comment/<id> or dispatch://PROJECT/artifact/<slug>/comment/<id> reference; a reference accepts an 8+ character id prefix that is unique on its owner."},
-		},
-		Example: json.RawMessage("{\"comment\":\"01234567-0000-4000-8000-000000000001\"}"),
+var _ = declareTool(2000, DispatchTool{
+	Name:        "dispatch_delete_comment",
+	Description: "Delete a comment or suggestion you wrote, even on a closed issue. Use dispatch edit-comment for a correction. Use dispatch resolve-comment for addressed feedback. The thread keeps the comment ID and replies. Reads, including history, show the deletion and omit the body and block text. Deletion does not erase stored bodies. Earlier events may still show previews of the deleted text. Search stops matching it. Dispatch marks pending mention sends as failed and removes pending replacements from live documents. Accepted replacements stay. A suggestion in a retired document stays visible there. Dispatch writes no new version of that document. If you get DELETE_CONTENDED or EDIT_LOST_TO_CONCURRENT_CHANGE, nothing changed. Run the same command again.",
+	Arguments: []ToolField{
+		{Name: "comment", Kind: ToolFieldString, Required: true, Description: "Comment id (uuid), or a dispatch://KEY/comment/<id> or dispatch://PROJECT/artifact/<slug>/comment/<id> reference; a reference accepts an 8+ character id prefix that is unique on its owner."},
 	},
-}
+	Example: json.RawMessage("{\"comment\":\"01234567-0000-4000-8000-000000000001\"}"),
+})

@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Name the person {email} on the project's list, as its owner or an administrator (DISPATCH_ADMINS), each a full member; an administrator's agent credential writes only a project its own list names. The person sees the project from then on, a restricted member included, once they have signed in. A person the list names already stays as they were. An email that names nobody is 400 PROJECT_ACCESS_INPUT, and a list of 500 already is 409 ACCESS_LIST_FULL. Appends project.access_changed naming the caller, and answers the project's access.",
+    "description": "Name the person {email} on the project's list, as its owner or an administrator (DISPATCH_ADMINS), each a full member; an administrator's agent credential writes only a project its own list names. The person sees the project from then on, a restricted member included, once they have signed in. A person the list names already stays as they were, and nothing is written. An email that names nobody is 400 PROJECT_ACCESS_INPUT, and a list of 500 already is 409 ACCESS_LIST_FULL. Adding a person appends project.access_changed naming the caller. Answers the project's access.",
     "operationId": "putApiV1ProjectsByKeyAccessPersonsByEmail",
     "parameters": [
       {
@@ -31,6 +31,15 @@
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -41,6 +50,15 @@
       },
       "200": {
         "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -51,6 +69,15 @@
       },
       "400": {
         "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -106,6 +133,15 @@
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -116,6 +152,15 @@
       },
       "200": {
         "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -126,6 +171,15 @@
       },
       "400": {
         "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {

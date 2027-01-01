@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,7 +27,7 @@ func applyRankedFact(t testing.TB, ctx context.Context, pool store.TxPool, sourc
 	t.Helper()
 	pool = testpg.ForProject(pool)
 	applied, through := asTheDaemon(t, ctx, pool, id, fact, handlers)
-	result, err := intake.ApplyFact(ctx, pool, source, id, applied, through...)
+	result, err := intake.ApplyFact(ctx, pool, source, id, applied, append(slices.Clone(through), &lateAdmission{t: t})...)
 	if err == nil && !pg.CommitScoped(ctx) {
 		for _, h := range handlers {
 			if a, ok := h.(*Admission); ok {
@@ -41,12 +42,17 @@ func applyUnsettled(t testing.TB, pool store.TxPool, source, id string, fact int
 	t.Helper()
 	pool = testpg.ForProject(pool)
 	applied, through := asTheDaemon(t, context.Background(), pool, id, fact, handlers)
-	if _, err := intake.ApplyFact(context.Background(), pool, source, id, applied, through...); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), pool, source, id, applied, append(slices.Clone(through), &lateAdmission{t: t})...); err != nil {
 		t.Fatalf("apply %s/%s: %v", source, id, err)
 	}
 }
 
 func asTheDaemon(t testing.TB, ctx context.Context, pool store.TxPool, id string, fact intake.Fact, handlers []intake.Handler) (intake.Fact, []intake.Handler) {
+	t.Helper()
+	return asTheDaemonOn(t, ctx, pool, record.NewStore(), id, fact, handlers)
+}
+
+func asTheDaemonOn(t testing.TB, ctx context.Context, pool store.TxPool, records record.Store, id string, fact intake.Fact, handlers []intake.Handler) (intake.Fact, []intake.Handler) {
 	t.Helper()
 	completion, ok := fact.(intake.HandoffComplete)
 	if !ok {
@@ -58,7 +64,7 @@ func asTheDaemon(t testing.TB, ctx context.Context, pool store.TxPool, id string
 			if err != nil {
 				t.Fatalf("build completion %s as the route does: %v", id, err)
 			}
-			runner := workflowcore.Runner(pool.(corerun.Pool), workflowcore.New(record.NewStore(), engine)).WithClock(engine)
+			runner := workflowcore.Runner(pool.(corerun.Pool), workflowcore.New(records, engine)).WithClock(engine)
 			return built, append([]intake.Handler{workflowcore.Completion(runner, id)}, handlers...)
 		}
 	}

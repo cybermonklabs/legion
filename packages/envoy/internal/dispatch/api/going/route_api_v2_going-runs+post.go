@@ -1,0 +1,36 @@
+package going
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+var goingRunMissingRefusal = apicode.Refusal{Condition: apicode.GoingRunMissing, Code: apicode.GoingRunNotFound}
+
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/going-runs", Caller: core.CallerRule{Kind: core.CallerPersonalCredentialForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight:      core.SightOwnForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerChecksGoingRunLimits, store.OwnerRecordsGoingRunGrant},
+		Description: "Queue a command-bar run with the caller's own sign-in or personal token. A follow-up must name the caller's latest ended run in that conversation. " +
+			"Once a project is private, a context that names a project or an issue which doesn't exist, or which the caller doesn't see, gets 404 PROJECT_NOT_FOUND or 404 ISSUE_NOT_FOUND and records nothing.",
+		Handler: (&Server{Server: s}).createGoingRun, Resource: "going-runs", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: goingRunInput{}},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: goingrun.Run{}},
+		Scope: core.ScopeDeploymentForAPI,
+		Refusals: []apicode.Refusal{
+			core.UndeclaredKeyRefusal, goingWordsBlankRefusal, core.ValuePastBoundRefusal, bodyProjectMalformedRefusal, goingRunMissingRefusal,
+			core.ProjectMissingRefusal, core.IssueMissingRefusal, core.ActingSessionMismatchRefusal,
+			{Condition: apicode.RunCredentialNotPersonal, Code: apicode.RunNeedsPersonCredential},
+			{Condition: apicode.RunStartWithoutPersonScope, Code: apicode.OAuthScopeRequired},
+			{Condition: apicode.GoingRunModeUnknown, Code: apicode.RunModeUnknown},
+			{Condition: apicode.GoingRunPredecessorNotLatest, Code: apicode.GoingRunNotLatest},
+			{Condition: apicode.GoingRunPredecessorNotEnded, Code: apicode.GoingRunNotEnded},
+			{Condition: apicode.GoingRunQueueAtLimit, Code: apicode.GoingRunQueueFull},
+		},
+	}
+})

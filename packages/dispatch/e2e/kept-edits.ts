@@ -14,15 +14,19 @@ import {
   type Route,
 } from "@playwright/test";
 
-import { baseUrl, userHeaders } from "./api";
+import { baseUrl, createIssue, createIssueArtifact, createProject, userHeaders } from "./api";
 import {
   connectedDot,
+  type DocumentTransport,
   documentEditor,
   documentTransport,
   holdFirstRequest,
   typeAtEnd,
 } from "./editor";
 import { sql } from "./psql";
+import type { IssueDocument } from "./safe-delete";
+
+export const SHOWS = "Written before the edits.";
 
 export interface StoredEditRow {
   readonly artifactId: string;
@@ -30,6 +34,7 @@ export interface StoredEditRow {
   readonly seq: number;
   readonly at: number;
   readonly update: readonly number[];
+  readonly kind?: "recovery";
   readonly login?: string;
   readonly parked?: boolean;
 }
@@ -333,6 +338,39 @@ export interface SavedEditDocument {
   readonly shows: string;
 }
 
+export async function savedEditDocument(
+  name: string,
+  project = "KEPT"
+): Promise<SavedEditDocument & IssueDocument> {
+  await createProject({ key: project, name: "Kept edits" });
+  const issue = await createIssue({ project, title: "Kept edits" });
+  const { artifact } = await createIssueArtifact(issue.key, {
+    content: `# ${name}\n\n${SHOWS}\n`,
+    name,
+  });
+  return {
+    artifact,
+    id: artifact.id,
+    key: issue.key,
+    path: `/issues/${issue.key}/artifacts/${artifact.slug}`,
+    shows: SHOWS,
+  };
+}
+
+export async function unparked(
+  page: Page,
+  id: string,
+  rows: readonly StoredEditRow[]
+): Promise<{ missing: string[]; notParked: string[] }> {
+  const names = new Set(rows.map(rowName));
+  return {
+    missing: await missingRows(page, id, rows),
+    notParked: (await storedRows(page, id))
+      .filter((row) => names.has(rowName(row)) && row.parked !== true)
+      .map(rowName),
+  };
+}
+
 export async function openWritable(page: Page, document: SavedEditDocument): Promise<void> {
   await page.goto(document.path);
   await expect(documentEditor(page)).toContainText(document.shows);
@@ -358,13 +396,17 @@ export async function typeRows(page: Page, id: string, text: string): Promise<St
 export async function openedOffline(
   context: BrowserContext,
   document: SavedEditDocument
-): Promise<{ page: Page; type: (text: string) => Promise<StoredEditRow[]> }> {
+): Promise<{
+  page: Page;
+  transport: DocumentTransport;
+  type: (text: string) => Promise<StoredEditRow[]>;
+}> {
   const page = await context.newPage();
   const transport = await documentTransport(page);
   await openWritable(page, document);
   transport.hold();
   await transport.sever();
-  return { page, type: (text) => typeRows(page, document.id, text) };
+  return { page, transport, type: (text) => typeRows(page, document.id, text) };
 }
 
 export async function typedOffline(
@@ -379,7 +421,9 @@ export async function typedOffline(
 export async function removeDocumentRow(id: string): Promise<void> {
   if (!/^[0-9a-f-]{36}$/u.test(id)) throw new Error(`${id} is not a document id`);
   const removed = await sql(`
-    with versions as (delete from artifact_versions where artifact_id = '${id}'),
+    with versions as (delete from artifact_versions where artifact_id = '${id}' returning id),
+         forms as (delete from artifact_version_forms f using versions where f.version_id = versions.id),
+         owed as (delete from artifact_version_pass_owed where artifact_id = '${id}'),
          updates as (delete from doc_updates where artifact_id = '${id}'),
          snapshots as (delete from doc_snapshots where artifact_id = '${id}'),
          checkpoints as (delete from doc_checkpoints where artifact_id = '${id}'),

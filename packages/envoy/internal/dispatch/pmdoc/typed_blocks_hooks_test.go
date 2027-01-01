@@ -362,7 +362,7 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 			after, err := SetBlockBody(live, "timed-1", []*Node{paragraph}, nil)
 			holds("the edit beside duration "+row.Written, after, err)
 			if err == nil {
-				if err := RefuseMisreadWrite(live, after); err != nil {
+				if err := RefuseMisreadWrite(live, after, nil); err != nil {
 					t.Errorf("the edit beside duration %q reads back otherwise: %v", row.Written, err)
 				}
 				if err := RefuseMisreadDocument(after); err != nil {
@@ -387,12 +387,12 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 						_, err := ParseForWrite(markdown, live)
 						return err
 					},
-					"ParseWritten": func() error { _, _, err := ParseWritten(markdown, nil); return err },
+					"ParseWritten": func() error { _, _, _, err := ParseWritten(markdown, nil); return err },
 					"ParseWrittenAsReplacement": func() error {
 						_, _, err := ParseWrittenAsReplacement(markdown)
 						return err
 					},
-					"ParseFragment": func() error { _, err := ParseFragment(markdown, true, NewWriteBudget()); return err },
+					"ParseFragment": func() error { _, err := ParseFragmentHolding(markdown, true, NewWriteBudget(), nil); return err },
 					"ParseFragmentHolding": func() error {
 						_, err := ParseFragmentHolding(markdown, false, NewWriteBudget(), live)
 						return err
@@ -410,7 +410,7 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 			}
 			_, err = ParseForWrite(rendering, nil)
 			refused(t, "the write of "+rendering+" over no document", err)
-			_, err = ParseFragment(rendering, true, NewWriteBudget())
+			_, err = ParseFragmentHolding(rendering, true, NewWriteBudget(), nil)
 			refused(t, "the fragment "+rendering, err)
 			other, err := Parse(block("45", "Body."))
 			if err != nil {

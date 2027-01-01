@@ -105,6 +105,7 @@ const askWrite = /* @__PURE__ */ lazySchema("askWrite", () =>
     urgency: z.string(),
     waiting_on_person: z.string().optional(),
     advice: caughtAdvice,
+    under: z.string().optional(),
   })
 );
 
@@ -117,6 +118,7 @@ const documentComment = /* @__PURE__ */ lazySchema("documentComment", () => ({
   ...threadComment,
   ask_waiting_on: z.string().optional(),
   advice,
+  under: z.string().optional(),
 }));
 
 const suggestion = /* @__PURE__ */ lazySchema("suggestion", () => writeObject(threadComment));
@@ -166,10 +168,6 @@ const actor = InboundActorSchema;
 
 const STORE_NOTHING = new WeakSet<z.ZodType>();
 
-/** `row`, marked as the row of a route that stores nothing (`rowStores`). Each row is a lazy
- *  schema, built at its route's first answer, and the mark is kept on the value `WRITE_ROWS`
- *  holds, which is the one a caller hands `rowStores`: a mark inside a builder would be on
- *  another object (`@legion/contracts/lazy-schema`). */
 function storesNothing<Row extends z.ZodType>(row: Row): Row {
   STORE_NOTHING.add(row);
   return row;
@@ -178,6 +176,10 @@ function storesNothing<Row extends z.ZodType>(row: Row): Row {
 export function rowStores(row: z.ZodType): boolean {
   return !STORE_NOTHING.has(row);
 }
+
+const emptied = /* @__PURE__ */ lazySchema("emptied", () =>
+  z.union([z.undefined(), writeObject({ value: z.looseObject({}).nullable() })])
+);
 
 const advance = /* @__PURE__ */ lazySchema("advance", () =>
   z.looseObject(issueFields.advances.unwrap().unwrap().element.unwrap().shape)
@@ -327,10 +329,7 @@ export const WRITE_ROWS = {
     })
   ),
   syncArchitectureSources: /* @__PURE__ */ lazySchema("WRITE_ROWS.syncArchitectureSources", () =>
-    z.union([z.array(architectureSource), writeObject({ value: z.array(architectureSource) })])
-  ),
-  syncArchitectureSource: /* @__PURE__ */ lazySchema("WRITE_ROWS.syncArchitectureSource", () =>
-    architectureSource.extend(writeRecipientFields)
+    writeObject({ items: z.array(architectureSource).nullable() })
   ),
   requestApproval: /* @__PURE__ */ lazySchema("WRITE_ROWS.requestApproval", () =>
     writeObject({
@@ -352,14 +351,12 @@ export const WRITE_ROWS = {
   ),
   recordDeploy: /* @__PURE__ */ lazySchema("WRITE_ROWS.recordDeploy", () =>
     writeObject({
-      deploy: z.looseObject({
-        program: z.string(),
-        commit: z.string(),
-        deployed_at: z.string(),
-        source: z.string(),
-        url: z.string(),
-        recorded_by: actor,
-      }),
+      program: z.string(),
+      commit: z.string(),
+      deployed_at: z.string(),
+      source: z.string(),
+      url: z.string(),
+      recorded_by: actor,
     })
   ),
   reviewArtifact: /* @__PURE__ */ lazySchema("WRITE_ROWS.reviewArtifact", () =>
@@ -377,10 +374,8 @@ export const WRITE_ROWS = {
   dryRunCarryResult: checkResultDryRun,
   retractResult: /* @__PURE__ */ lazySchema("WRITE_ROWS.retractResult", () =>
     writeObject({
-      result_id: z.string(),
-      reason: z.string(),
-      created_at: z.string(),
-      actor,
+      id: z.string(),
+      retracted: z.looseObject({ reason: z.string(), created_at: z.string(), actor }),
     })
   ),
   recordSpecCheckResult: /* @__PURE__ */ lazySchema("WRITE_ROWS.recordSpecCheckResult", () =>
@@ -391,6 +386,17 @@ export const WRITE_ROWS = {
         predicate: z.looseObject({ check: z.string(), verdict: z.string() }),
       }),
     })
+  ),
+  reportUnsubscribeRequest: /* @__PURE__ */ lazySchema("WRITE_ROWS.reportUnsubscribeRequest", () =>
+    z.unknown()
+  ),
+  followAsk: /* @__PURE__ */ lazySchema("WRITE_ROWS.followAsk", () =>
+    writeObject({ session_id: z.string(), since: z.string() })
+  ),
+  unfollowAsk: emptied,
+  deleteArtifact: emptied,
+  writePersonWait: /* @__PURE__ */ lazySchema("WRITE_ROWS.writePersonWait", () =>
+    writeObject({ id: z.string() })
   ),
   comment: /* @__PURE__ */ lazySchema("WRITE_ROWS.comment", () =>
     writeObject({ ...documentComment, issue_key: commentFields.issue_key })
@@ -412,6 +418,9 @@ export const WRITE_ROWS = {
     writeObject({ id: messageFields.id, advice })
   ),
   editMessage: /* @__PURE__ */ lazySchema("WRITE_ROWS.editMessage", () =>
+    writeObject({ id: messageFields.id, issue_key: messageFields.issue_key })
+  ),
+  deleteMessage: /* @__PURE__ */ lazySchema("WRITE_ROWS.deleteMessage", () =>
     writeObject({ id: messageFields.id, issue_key: messageFields.issue_key })
   ),
   agentMessage: /* @__PURE__ */ lazySchema("WRITE_ROWS.agentMessage", () =>
@@ -467,9 +476,6 @@ export const WRITE_ROWS = {
       token: z.string().optional(),
       advice: caughtAdvice,
     })
-  ),
-  nameArtifactVersion: /* @__PURE__ */ lazySchema("WRITE_ROWS.nameArtifactVersion", () =>
-    writeObject({})
   ),
   renameArtifact: /* @__PURE__ */ lazySchema("WRITE_ROWS.renameArtifact", () =>
     writeObject({
@@ -537,6 +543,13 @@ export const WRITE_ROWS = {
       lens: z.string(),
       visibility: z.string(),
       prevented_by: z.array(z.string()).nullable(),
+    })
+  ),
+  conversationNodes: /* @__PURE__ */ lazySchema("WRITE_ROWS.conversationNodes", () =>
+    writeObject({
+      nodes: z.array(
+        z.looseObject({ address: z.string(), state: z.string(), revision: z.string() })
+      ),
     })
   ),
   writeConstraint: /* @__PURE__ */ lazySchema("WRITE_ROWS.writeConstraint", () =>

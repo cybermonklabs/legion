@@ -9,9 +9,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -54,7 +54,7 @@ func newRankWorld(t *testing.T) rankWorld {
 func (w rankWorld) announcer(commit string) *Announcer {
 	return New(Deps{
 		Pool: w.database.Pool, Commit: commit, TupleKinds: func() []string { return nil },
-		Agreed: api.DeliveryRankCutover(api.Deps{Store: w.database, Events: w.broker}, commit),
+		Agreed: issues.DeliveryRankCutover(core.Deps{Store: w.database, Events: w.broker}, commit),
 	})
 }
 
@@ -188,16 +188,19 @@ func requireCutover(t *testing.T, w rankWorld, before rankState, what string) {
 	}
 }
 
-func received(stream <-chan model.Event) []string {
+func (w rankWorld) received(t *testing.T, stream <-chan model.Event) []string {
+	t.Helper()
+	const marker = "test.marker"
+	w.broker.Publish(model.Event{Type: marker})
 	var got []string
-	for {
-		select {
-		case event := <-stream:
-			got = append(got, fmt.Sprintf("%s %s", event.Type, event.Project))
-		case <-time.After(200 * time.Millisecond):
+	for event := range stream {
+		if event.Type == marker {
 			return got
 		}
+		got = append(got, fmt.Sprintf("%s %s", event.Type, event.Project))
 	}
+	t.Fatalf("the broker ended the subscription after %v, before the marker", got)
+	return nil
 }
 
 func TestTheDeliveryRankCutoverIsMadeOnceTheFleetAgreesOnTheBuild(t *testing.T) {
@@ -217,7 +220,7 @@ func TestTheDeliveryRankCutoverIsMadeOnceTheFleetAgreesOnTheBuild(t *testing.T) 
 	untouched := w.state(t)
 	first.pass(ctx)
 	requireCutover(t, w, untouched, "the pass that finds the cutover's release alone")
-	if got := received(stream); !slices.Equal(got, []string{"project.updated ALSO", "project.updated ELDER", "project.updated PLAIN", "project.updated WIRED"}) {
+	if got := w.received(t, stream); !slices.Equal(got, []string{"project.updated ALSO", "project.updated ELDER", "project.updated PLAIN", "project.updated WIRED"}) {
 		t.Errorf("the broker was handed %v, want the cutover's four project.updated events, one for each project in key order", got)
 	}
 	if rows := announcements(t, w.database); len(rows) != 1 || rows[0].commit != rankFirst {
@@ -247,7 +250,7 @@ func TestTheDeliveryRankCutoverIsMadeOnceTheFleetAgreesOnTheBuild(t *testing.T) 
 		t.Fatalf("a restart and a later build of the release made the cutover again: %d project.updated events and last_seq %v, want %d and %v",
 			len(again.updates), again.lastSeq, len(made.updates), made.lastSeq)
 	}
-	if got := received(stream); len(got) != 0 {
+	if got := w.received(t, stream); len(got) != 0 {
 		t.Errorf("a later agreement handed the broker %v, want nothing", got)
 	}
 	if rows := announcements(t, w.database); len(rows) != 2 || rows[1].commit != rankLater {
@@ -269,7 +272,7 @@ func TestADeliveryRankRollbackHoldsAcrossRestartsUntilTheReleaseBeforeServes(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.database.Pool.Exec(ctx, string(down)); err != nil {
+	if err := storetest.RunScript(ctx, w.database.Pool, string(down)); err != nil {
 		t.Fatalf("run the down migration: %v", err)
 	}
 	rolledBack := w.state(t)
@@ -330,7 +333,7 @@ func TestNoDeliveryRankCutoverIsMadeOverTheNarrowedCheckOfAnEmptyDatabase(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.database.Pool.Exec(ctx, string(down)); err != nil {
+	if err := storetest.RunScript(ctx, w.database.Pool, string(down)); err != nil {
 		t.Fatalf("run the down migration: %v", err)
 	}
 
@@ -345,7 +348,7 @@ func TestNoDeliveryRankCutoverIsMadeOverTheNarrowedCheckOfAnEmptyDatabase(t *tes
 	if rows := announcements(t, w.database); len(rows) != 0 {
 		t.Fatalf("a refused cutover left the announcements %+v, want none", rows)
 	}
-	if got := received(stream); len(got) != 0 {
+	if got := w.received(t, stream); len(got) != 0 {
 		t.Fatalf("a refused cutover handed the broker %v, want nothing", got)
 	}
 
@@ -392,7 +395,7 @@ func TestADeliveryRankCutoverWhoseEventAppendFailsChangesNothing(t *testing.T) {
 	if rows := announcements(t, w.database); len(rows) != 0 {
 		t.Fatalf("a cutover whose event append failed left the announcements %+v, want none", rows)
 	}
-	if got := received(stream); len(got) != 0 {
+	if got := w.received(t, stream); len(got) != 0 {
 		t.Fatalf("a cutover whose event append failed handed the broker %v, want nothing", got)
 	}
 

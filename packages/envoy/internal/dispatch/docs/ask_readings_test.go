@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func shipAsk(blockID string) string {
@@ -226,7 +227,7 @@ func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
 								t.Fatal(err)
 							}
 							if path.table {
-								_, err = service.prevalidateLiveOperations(joined, tx, artifactID, ops, precondition, actor)
+								_, err = service.prevalidateLiveOperations(joined, tx, artifactID, ops, precondition, actor, notInTransaction)
 							} else {
 								_, err = service.ApplyOps(joined, artifactID, ops, actor, nil)
 							}
@@ -554,9 +555,9 @@ func TestPlacementQualificationKeepsItsWrappedRefusal(t *testing.T) {
 				{Op: "insert", After: "block:r1", Markdown: fragment}}
 			var wrapped error
 			err := joinedWrite(service, func(ctx context.Context) error {
-				return service.applyLiveOperation(ctx, document, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, liveWriteOptions{},
+				return service.applyLive(ctx, document, model.Actor{Kind: "session", ID: "session-0123456789abcdef"},
 					func(_ *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
-						_, err := applyBatch(validatedBatchTree(current), ops, nil, "")
+						_, err := applyBatch(validatedBatchTree(current), ops, nil, "", notInTransaction)
 						wrapped = errors.Join(errors.New("batch context"), err)
 						return wrapped
 					})
@@ -1177,6 +1178,7 @@ func unchangedAskDocument(t *testing.T, service *Service, artifactID, askBlock s
 func TestAReadingInAnAnsweredAskWhoseRowNamesNoNodeIsTaken(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedShipAsk(t, "ship")
+	facts.LetRowsDiffer(t, service.store.Pool)
 	ctx := context.Background()
 	if tag, err := service.store.Pool.Exec(ctx, `
 		update asks set node_kind = null, node_address = null where block_artifact_id = $1 and block_id = 'ship'
@@ -1395,26 +1397,10 @@ func answerAsRecorded(t *testing.T, service *Service, artifactID, blockID string
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	answer := model.AskAnswer{User: alice.ID, Selected: selected, At: time.Now().UTC()}
 	joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
-		owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
-		if err != nil {
+		if _, err := settleAsk(ctx, tx, service.events, artifactID, ask.ID, asks.NowAnswered(answer, alice, nil)); err != nil {
 			return err
 		}
-		var held graphstore.Uncaused
-		change := asks.Answered(answer)
-		change.Who, change.At, change.Held = alice, answer.At, &held
-		settled, err := asks.Settle(ctx, tx, ask.ID, change)
-		if err != nil {
-			return err
-		}
-		ask.State, ask.Answer, ask.Resolution = settled.State, settled.Answer, settled.Resolution
-		appended, err := service.events.Append(ctx, tx, documentAskEvent(owner, artifactID, "ask.answered", alice,
-			model.NewAskEventPayload(ask, model.ReferenceChanges{}, artifactID)))
-		if err != nil {
-			return err
-		}
-		if err := graphstore.Caused(ctx, tx, held, appended.ID); err != nil {
-			return err
-		}
+		ask.State, ask.Answer = asks.StateAnswered, &answer
 		return service.KeepAskBlockInStep(ctx, ask, alice)
 	})
 }
@@ -1435,18 +1421,20 @@ func retractAnswered(t *testing.T, service *Service, artifactID, blockID string)
 			return err
 		}
 		resolution := model.AskResolution{
-			Kind: "retracted", Reason: fmt.Sprintf("%s %d", SettlementRetractionReason, version), Actor: SettlementActor, At: time.Now().UTC(),
+			Kind: "retracted", Reason: fmt.Sprintf("%s %d", asks.SettlementRetractionReason, version), Actor: SettlementActor, At: time.Now().UTC(),
 		}
 		var held graphstore.Uncaused
 		change := asks.Recorded(asks.StateResolved, nil, &resolution)
 		change.Who, change.At, change.Held = SettlementActor, resolution.At, &held
-		settled, err := asks.Settle(ctx, tx, ask.ID, change)
+		settled, err := asks.SettleAtOnce(ctx, tx, ask.ID, change)
 		if err != nil {
 			return err
 		}
 		ask.State, ask.Answer, ask.Resolution = settled.State, settled.Answer, settled.Resolution
-		appended, err := service.events.Append(ctx, tx, documentAskEvent(owner, artifactID, "ask.resolved", SettlementActor,
-			model.NewAskEventPayload(ask, model.ReferenceChanges{}, artifactID)))
+		ask.BlockArtifact = &model.AskBlockArtifact{ID: artifactID, Slug: owner.Slug, Primary: owner.Primary}
+		resolved := documentOwnerEvent(model.AskResolved, owner, artifactID, SettlementActor,
+			model.NewAskEventPayload(ask.Wire(), model.ReferenceChanges{}, artifactID))
+		appended, err := service.events.Append(ctx, tx, resolved)
 		if err != nil {
 			return err
 		}

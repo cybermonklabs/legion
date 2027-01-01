@@ -199,7 +199,7 @@ func TestARefusedFrameWhoseSessionIsHandedOverIsLoggedWithTheReason(t *testing.T
 		"naks":             float64(1),
 		"refused_ms":       float64(1200),
 		"delivered":        float64(1),
-		"end":              "binding_lost",
+		"end":              "term_ended",
 		"classes":          "",
 	})
 	logs := rig.harness.logs.String()
@@ -232,7 +232,7 @@ func TestARefusedFrameWhoseSessionGoesWhileItsRelayPausesIsLoggedWithTheReason(t
 		"naks":       float64(1),
 		"refused_ms": float64((relayReceiptWait + 500*time.Millisecond).Milliseconds()),
 		"delivered":  float64(1),
-		"end":        "binding_lost",
+		"end":        "term_ended",
 	})
 	logs := rig.harness.logs.String()
 	for _, line := range strings.Split(logs, "\n") {
@@ -263,7 +263,8 @@ func TestARefusedFrameOfARelayThatEndedOnItsOwnIsLoggedWhenTheSessionLeaves(t *t
 	retry := fake.Now().Add(relayRetryFirst)
 	fake.AwaitArmedAt(t, "the relay's retry after its pull ended", retry)
 	fake.Set(retry)
-	awaitLines(t, rig, "session relay paused: the session has no consumer; its next registration creates one", sessionID, 1)
+	outlastMissingConsumer(t, fake, retry)
+	awaitLines(t, rig, relayPausedWithNoConsumer, sessionID, 1)
 	if !rig.relays.runs.wait(testwait.Context(t)) {
 		t.Fatalf("the relay of session %s did not return once it found no consumer", sessionID)
 	}
@@ -279,9 +280,9 @@ func TestARefusedFrameOfARelayThatEndedOnItsOwnIsLoggedWhenTheSessionLeaves(t *t
 	requireRecord(t, lines[0], map[string]any{
 		"stream_seq": float64(seq),
 		"naks":       float64(1),
-		"refused_ms": float64((900*time.Millisecond + relayRetryFirst).Milliseconds()),
+		"refused_ms": float64((900*time.Millisecond + relayRetryFirst + relayMissingBound).Milliseconds()),
 		"delivered":  float64(1),
-		"end":        "binding_lost",
+		"end":        "term_ended",
 	})
 }
 
@@ -354,7 +355,7 @@ func TestARefusedMessageTheRelayCopiesToItsRolesKeptLaneIsLoggedThen(t *testing.
 	rig.relays.setOwned(false)
 
 	lines := awaitLines(t, rig, refusedFrameEndLine, sessionID, 2)
-	if len(lines) != 2 || lines[1]["stream_seq"] != float64(markerSeq) || lines[1]["end"] != "binding_lost" {
+	if len(lines) != 2 || lines[1]["stream_seq"] != float64(markerSeq) || lines[1]["end"] != "term_ended" {
 		t.Fatalf("the refused-frame lines of session %s are %v, want the role message's and then the marker's at the loss (stream_seq %d)", sessionID, lines, markerSeq)
 	}
 }
@@ -380,9 +381,9 @@ func TestARefusedMessageTheEdgeWithholdsAndAcknowledgesIsLoggedThen(t *testing.T
 	fake.Advance(250 * time.Millisecond)
 	agent := contracts.LegacyAgentSubject(sessionID)
 	acked := &countingAcker{}
-	m.acknowledgeWithheld(sessionID, streamID, bus.SessionMessage{SessionAcker: acked, Subject: agent, StreamSeq: 7}, "not_in_project")
+	m.acknowledgeWithheld(sessionID, streamID, bus.SessionMessage{SessionAcker: acked, Subject: agent, StreamSeq: 7}, frameDrops("not_in_project"))
 	refusedAck := &failingAcker{}
-	m.acknowledgeWithheld(sessionID, streamID, bus.SessionMessage{SessionAcker: refusedAck, Subject: agent, StreamSeq: 8}, "not_in_project")
+	m.acknowledgeWithheld(sessionID, streamID, bus.SessionMessage{SessionAcker: refusedAck, Subject: agent, StreamSeq: 8}, frameDrops("not_in_project"))
 
 	if acked.acks.Load() != 1 || refusedAck.acks.Load() != 1 {
 		t.Fatalf("the withheld messages were acknowledged %d and %d times, want once each", acked.acks.Load(), refusedAck.acks.Load())
@@ -484,10 +485,12 @@ func TestARefusalSummaryOnAFrameTheRelayAwaitsIsLoggedWithEveryField(t *testing.
 
 func TestARefusalSummaryTheRelayCannotTieToOneAwaitedFrameWritesNoLine(t *testing.T) {
 	t.Parallel()
-	rig, _ := newRefusalRig(t, time.Hour)
+	rig, _ := newRefusalRigUnowned(t, time.Hour)
 	sessionID, standIn := startRefusalSession(t, rig, "ses_refusal_refused_")
 	first, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	second, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	leaveUnconfirmed(t, rig.consumers, sessionID, 2)
+	rig.relays.setOwned(true)
 	frames := standIn.receive(t, 2)
 	requireFrames(t, frames, first, second)
 	held, marker := frames[0], frames[1]
@@ -731,14 +734,14 @@ func TestALateReplyOfAnOldRunLeavesTheRefusedMessageWithItsReplacement(t *testin
 		t.Fatalf("the old run's settle wrote %v, want nothing: its replacement owns the session's refused messages", lines)
 	}
 	lost, cancelLost := context.WithCancelCause(context.Background())
-	cancelLost(relayCancelBindingLost)
+	cancelLost(relayCancelTermEnded)
 	m.settleRefusals(lost, replacement, false, relayCancelUnknown)
 	lines := linesIn(logs.String(), refusedFrameEndLine, nil)
 	if len(lines) != 2 {
 		t.Fatalf("%d refused-frame lines, want 2, the replacement's:\n%v", len(lines), lines)
 	}
-	requireRecord(t, lines[0], map[string]any{"stream_seq": float64(10), "naks": float64(2), "end": "binding_lost"})
-	requireRecord(t, lines[1], map[string]any{"stream_seq": float64(11), "naks": float64(1), "classes": "busy", "end": "binding_lost"})
+	requireRecord(t, lines[0], map[string]any{"stream_seq": float64(10), "naks": float64(2), "end": "term_ended"})
+	requireRecord(t, lines[1], map[string]any{"stream_seq": float64(11), "naks": float64(1), "classes": "busy", "end": "term_ended"})
 }
 
 func TestARefusedClassWithNoNakEndsWithNoLine(t *testing.T) {
@@ -803,7 +806,7 @@ func TestAnOldRunsSettleLeavesTheRefusedMessagesItsReplacementOwns(t *testing.T)
 		heldUnitFrame(m, replacement, "TOKENOFTHENEWRUNSFRAMETAKEN0", "stream-1", 10, 1)
 		replyUnit(m, sessionID, "TOKENOFTHENEWRUNSFRAMETAKEN0", bus.RelayReplyDone)
 		lost, cancelLost := context.WithCancelCause(context.Background())
-		cancelLost(relayCancelBindingLost)
+		cancelLost(relayCancelTermEnded)
 		if !m.lines.wait(testwait.Context(t)) {
 			t.Fatal("the relay is still writing its lines off the reply callback")
 		}
@@ -813,7 +816,7 @@ func TestAnOldRunsSettleLeavesTheRefusedMessagesItsReplacementOwns(t *testing.T)
 			t.Fatalf("%d refused-frame lines, want 2, both the replacement's:\n%v", len(lines), lines)
 		}
 		requireRecord(t, lines[0], map[string]any{"stream_seq": float64(10), "naks": float64(2), "end": "done"})
-		requireRecord(t, lines[1], map[string]any{"stream_seq": float64(11), "naks": float64(1), "end": "binding_lost"})
+		requireRecord(t, lines[1], map[string]any{"stream_seq": float64(11), "naks": float64(1), "end": "term_ended"})
 	})
 	t.Run("a run whose restart never adopted", func(t *testing.T) {
 		t.Parallel()
@@ -847,7 +850,7 @@ func TestAnOldRunsSettleLeavesTheRefusedMessagesItsReplacementOwns(t *testing.T)
 		m.settleRefusals(epoch, replacement, false, relayCancelUnknown)
 
 		lost, cancelLost := context.WithCancelCause(context.Background())
-		cancelLost(relayCancelBindingLost)
+		cancelLost(relayCancelTermEnded)
 		m.settleRefusals(lost, old, false, relayCancelUnknown)
 		if lines := linesIn(logs.String(), refusedFrameEndLine, nil); len(lines) != 0 {
 			t.Fatalf("the old run's settle wrote %v, want nothing: a newer run that returned owns the message", lines)
@@ -990,6 +993,6 @@ func TestARefusedRoleMessageTheRelayGivesBackKeepsItsEntry(t *testing.T) {
 		"stream_seq": float64(ack.Sequence),
 		"naks":       float64(1),
 		"refused_ms": float64(600),
-		"end":        "binding_lost",
+		"end":        "term_ended",
 	})
 }

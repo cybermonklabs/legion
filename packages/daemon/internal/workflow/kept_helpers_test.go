@@ -284,17 +284,6 @@ func newWaitRig(t *testing.T, role claim.Role) *waitRig {
 	return newWaitRigOn(t, migratedPool(t), role)
 }
 
-func nextChangeOf43(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	const child = "LEGION-209"
-	issue := issueRecord(t, pool, child)
-	if issue.Generation != 4 || issue.Phase != phase.Admitted || issue.Status != "todo" || issue.NextChange != 4 || issue.NextChanges != 1 ||
-		issue.NextChangeFollows != 43 || issue.NextChangeFollowsRepo != "sjawhar/legion" || issue.Merge.Number != 43 || issue.Merge.SHA != "merge-43" {
-		t.Fatalf("premise: %s set back to todo = %+v, want its next change (generation 4) at admitted with todo, its one change open, following #43 at merge-43: "+
-			"a request for new work on a closed issue whose work merged starts one next change of it", child, issue)
-	}
-}
-
 type outboxRow struct {
 	id      int64
 	nextAt  time.Time

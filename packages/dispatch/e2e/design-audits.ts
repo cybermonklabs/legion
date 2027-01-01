@@ -12,6 +12,47 @@ export const CONTROL_HEIGHT = { coarse: 36, fine: 28 } as const;
 
 export const NOTHING_READ = "nothing read:";
 
+const COVERED = /'s press square(?: \(\d+ times\))?$/u;
+
+export async function coveredPresses(page: Page, roots: string): Promise<string[]> {
+  return (await designFindings(page, roots, "presses")).filter(
+    (finding) => finding.startsWith(NOTHING_READ) || COVERED.test(finding)
+  );
+}
+
+export const wordsUnder = (note: Locator): Promise<string[]> =>
+  note.evaluate((element, nothingRead) => {
+    element.scrollIntoView({ behavior: "instant", block: "nearest" });
+    const box = element.getBoundingClientRect();
+    if (box.width === 0 || box.height === 0) return [`${nothingRead} the note draws no box`];
+    const out = Math.max(-box.left, -box.top, box.right - innerWidth, box.bottom - innerHeight);
+    if (out > 1) return [`${nothingRead} the note stands outside the window`];
+    const found: string[] = [];
+    let read = 0;
+    const range = document.createRange();
+    const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+      const words = (text.textContent ?? "").trim();
+      const parent = text.parentElement;
+      if (words === "" || parent === null || element.contains(text)) continue;
+      if (parent.closest(".sr-only") !== null) continue;
+      if (!parent.checkVisibility({ visibilityProperty: true })) continue;
+      read += 1;
+      range.selectNodeContents(text);
+      const crosses = [...range.getClientRects()].some((line) => {
+        const [left, right] = [Math.max(line.left, box.left), Math.min(line.right, box.right)];
+        const [top, bottom] = [Math.max(line.top, box.top), Math.min(line.bottom, box.bottom)];
+        if (right - left <= 0.5 || bottom - top <= 0.5) return false;
+        const under = document
+          .elementsFromPoint((left + right) / 2, (top + bottom) / 2)
+          .find((at) => !element.contains(at));
+        return under === undefined || under.contains(parent) || parent.contains(under);
+      });
+      if (crosses) found.push(words);
+    }
+    return read === 0 ? [`${nothingRead} the page draws no other words`] : found;
+  }, NOTHING_READ);
+
 export async function expectFieldRow(row: Locator): Promise<void> {
   const box = await row.boundingBox();
   expect(Math.round(box?.height ?? 0)).toBe(CONTROL_HEIGHT.coarse);
@@ -36,6 +77,70 @@ export async function expectFieldRow(row: Locator): Promise<void> {
     return misses;
   }, PRESS_SQUARE);
   expect(misses).toEqual([]);
+}
+
+export function pressFaults(control: Locator, neighbours: string): Promise<string[]> {
+  return control.evaluate(
+    (element, { neighbours, nothing, side }) => {
+      element.scrollIntoView({ block: "center" });
+      const words = (one: Element) => (one.textContent ?? "").trim().slice(0, 30) || one.tagName;
+      const pressed = (one: Element): DOMRect => {
+        const box = one.getBoundingClientRect();
+        let { height, width } = box;
+        for (const part of ["::before", "::after"]) {
+          const style = getComputedStyle(one, part);
+          if (style.content === "none" || style.position !== "absolute") continue;
+          height = Math.max(height, Number.parseFloat(style.height) || 0);
+          width = Math.max(width, Number.parseFloat(style.width) || 0);
+        }
+        return new DOMRect(
+          box.x + box.width / 2 - width / 2,
+          box.y + box.height / 2 - height / 2,
+          width,
+          height
+        );
+      };
+      const faults: string[] = [];
+      const face = element.getBoundingClientRect();
+      const own = pressed(element);
+      const size = `${Math.round(own.width)} by ${Math.round(own.height)} px`;
+      if (
+        Math.abs(own.width - Math.max(face.width, side)) > 0.5 ||
+        Math.abs(own.height - Math.max(face.height, side)) > 0.5
+      ) {
+        faults.push(
+          `its press area is ${size} round a face of ${Math.round(face.width)} by ${Math.round(face.height)} px`
+        );
+      }
+      const edge = element.clientLeft + 1;
+      for (const x of [own.left + edge, own.left + own.width / 2, own.right - edge]) {
+        for (const y of [own.top + 1, own.top + own.height / 2, own.bottom - 1]) {
+          const hit = document.elementFromPoint(x, y);
+          if (hit === null || !element.contains(hit)) {
+            faults.push(
+              `a press at ${Math.round(x - own.left)}, ${Math.round(y - own.top)} of ${size} lands on ${hit === null ? "nothing" : words(hit)}`
+            );
+          }
+        }
+      }
+      let read = 0;
+      for (const near of document.querySelectorAll(neighbours)) {
+        if (near.contains(element) || element.contains(near) || !near.checkVisibility()) continue;
+        const box = near.getBoundingClientRect();
+        if (box.width === 0 || box.height === 0) continue;
+        read += 1;
+        const other = pressed(near);
+        const across = Math.min(own.right, other.right) - Math.max(own.left, other.left);
+        const down = Math.min(own.bottom, other.bottom) - Math.max(own.top, other.top);
+        if (across > 0.5 && down > 0.5) {
+          faults.push(`its press area covers ${words(near)} by ${down.toFixed(1)} px`);
+        }
+      }
+      if (read === 0) faults.push(`${nothing} no neighbour matches ${neighbours}`);
+      return faults;
+    },
+    { neighbours, nothing: NOTHING_READ, side: PRESS_SQUARE }
+  );
 }
 
 export type DesignAudit =
@@ -74,13 +179,32 @@ const CONTROLS = [
   '[role="tab"]',
 ].join(", ");
 
+export const PRESS_AREAS: readonly string[] = [
+  ".ds-control:is(a, button, label, [role])::before",
+  ".ds-press::before",
+  '[class~="any-pointer-coarse:before:min-w-[min(44px,2.75rem)]"]::before',
+  '[data-control="control-row"] :is(button, a[href])::after',
+  '[class~="max-md:after:w-11"]::after',
+];
+
 export async function designFindings(
   page: Page,
   roots: string,
   audit: DesignAudit
 ): Promise<string[]> {
   return page.evaluate(
-    ({ audit, controls, heights, iconSize, nothing, pressSquare, roots, scale, sizes }) => {
+    ({
+      audit,
+      controls,
+      heights,
+      iconSize,
+      nothing,
+      pressAreas,
+      pressSquare,
+      roots,
+      scale,
+      sizes,
+    }) => {
       const counts = new Map<string, number>();
       const report = (line: string) => counts.set(line, (counts.get(line) ?? 0) + 1);
 
@@ -128,7 +252,7 @@ export async function designFindings(
         element.matches("input, select, textarea") &&
         element.parentElement?.matches("label.ds-control, .bar-control") === true;
       const markInput = (element: Element) =>
-        element instanceof HTMLInputElement && ["checkbox", "radio"].includes(element.type);
+        element.matches('input[type="checkbox"], input[type="radio"], [role="checkbox"]');
 
       if (audit === "controls") {
         const measured = new Set(
@@ -186,8 +310,10 @@ export async function designFindings(
             const x = face.left + face.width / 2;
             const y = face.top + face.height / 2;
             const footer = scroller.querySelector(":scope > :last-child:not([role=listbox])");
-            const floor = footer?.getBoundingClientRect().top ?? scroller.getBoundingClientRect().bottom;
-            const ceiling = scroller.querySelector(":scope > label")?.getBoundingClientRect().bottom ??
+            const floor =
+              footer?.getBoundingClientRect().top ?? scroller.getBoundingClientRect().bottom;
+            const ceiling =
+              scroller.querySelector(":scope > label")?.getBoundingClientRect().bottom ??
               scroller.getBoundingClientRect().top;
             for (const dy of [1 - pressSquare / 2, 0, pressSquare / 2 - 1]) {
               if (y + dy < ceiling || y + dy >= floor) continue;
@@ -343,10 +469,21 @@ export async function designFindings(
 
       if (audit === "overflow") {
         if (boxes.length === 0) return [`${nothing} no drawn box under ${roots}`];
+        const noPressAreas = document.createElement("style");
+        noPressAreas.textContent = `${pressAreas} { display: none; }`;
+        document.head.append(noPressAreas);
+        let past: Map<Element, number>;
+        try {
+          past = new Map(
+            boxes.map((element) => [element, element.scrollWidth - element.clientWidth])
+          );
+        } finally {
+          noPressAreas.remove();
+        }
         for (const element of boxes) {
-          const over = element.scrollWidth - element.clientWidth;
-          if (element.clientWidth === 0 || over <= 2) continue;
           const { overflowX } = getComputedStyle(element);
+          const over = past.get(element) ?? 0;
+          if (element.clientWidth === 0 || over <= 2) continue;
           if (overflowX === "visible") {
             report(
               `${nameOf(element)}: draws ${over} px past its box ${element.clientWidth} px wide`
@@ -458,6 +595,7 @@ export async function designFindings(
       heights: CONTROL_HEIGHT,
       iconSize: ICON_SIZE,
       nothing: NOTHING_READ,
+      pressAreas: PRESS_AREAS.join(", "),
       pressSquare: PRESS_SQUARE,
       roots,
       scale: [...SPACING_SCALE],

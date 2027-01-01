@@ -28,12 +28,13 @@ func TestListenerGrantsHoldNoTaskBucketSubjects(t *testing.T) {
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
 	for name, grant := range map[string]natsgrant.Permissions{
-		"Listener":            natsgrant.Listener(id),
-		"ListenerHost":        natsgrant.ListenerHost(id),
-		"WebhookListener":     natsgrant.WebhookListener(id),
-		"WebhookListenerHost": natsgrant.WebhookListenerHost(id),
+		"Listener":            natsgrant.Listener(id, storeWords),
+		"ListenerHost":        natsgrant.ListenerHost(id, storeWords),
+		"WebhookListener":     natsgrant.WebhookListener(id, storeWords),
+		"WebhookListenerHost": natsgrant.WebhookListenerHost(id, storeWords),
 		"Host":                natsgrant.Host(id),
-		"Dispatch":            natsgrant.Dispatch(id),
+		"Dispatch":            natsgrant.Dispatch(id, storeWords),
+		"DispatchListener":    natsgrant.DispatchListener(id, storeWords),
 		"SessionPattern":      natsgrant.SessionPattern(),
 		"Session":             session,
 		"Edge":                edge(t, id, "OTHER", "PRIV"),

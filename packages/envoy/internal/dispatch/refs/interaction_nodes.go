@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,8 +30,13 @@ var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadI
 // at excerptRunes as every edge's excerpt is, and a read of the run's own address answers every
 // word of them as the node's Text (Node, resolvedNode's wholeText), through the same predicate.
 //
-// A short answer is visible only to the credential that asked it. A command-bar run is visible
-// to credentials that prove its own person and hold the person scope. A gone node is absent.
+// The words of a question are visible to the credential that asked it, where every personal token of
+// a person counts as one: a second token that sees the question's project reads them. The answer to
+// the question is held closer (interactionFrames). The node of a command-bar run holds none of the
+// run's words, and is visible to credentials that prove the run's own person and hold the person
+// scope. Both also ask for the node's project, or, where it has none, for the rule of an unplaced
+// question (access.StoreNodeClause). Who reads the run itself is goingrun's to say (visibleRun). A
+// gone node is absent.
 //
 // The loader reads no frame of a run: an edge whose far end is a run - the authored_by of every
 // run a person asked, the changed_by_run of every node a run changed - carries the run's excerpt
@@ -37,27 +44,22 @@ var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadI
 // paging. Only a read of the run's own address answers them (Node, interactionFrames). A run is
 // readable for one hour; then the sweep states its node gone (api's sweepGoingRequests), and every
 // read here answers it as absent.
-func loadInteractionNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
-	args := []any{graphstore.KindInteraction, ids, graphstore.StateGone, VisibilityArg(who)}
-	readable, err := heldAccess(&args, who, graphstore.KindInteraction, "held.id", false)
+func loadInteractionNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+	args := []any{graphstore.KindInteraction, ids, graphstore.StateGone, VisibilityArg(read.who)}
+	readable, err := heldAccess(&args, read.who, graphstore.KindInteraction, "held.id", false)
 	if err != nil {
 		return err
 	}
-	rows, err := q.Query(ctx, `
+	load := read.queue(graphstore.KindInteraction, `
 		select id, made_by, made_at, state, visibility, project_key, coalesce(attributes->>'`+graphstore.AttributeWords+`', '')
 		from graph_nodes held
-		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindInteraction, "held", "$4")+readable, args...)
-	if err != nil {
-		return fmt.Errorf("load interaction nodes: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
+		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindInteraction, "held", "$4")+readable, args, func(row pgx.CollectableRow) error {
 		node := model.GraphNode{Kind: graphstore.KindInteraction}
 		var madeBy []byte
 		var madeAt time.Time
 		var project *string
 		var words string
-		if err := rows.Scan(&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility, &project, &words); err != nil {
+		if err := row.Scan(&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility, &project, &words); err != nil {
 			return fmt.Errorf("scan interaction node: %w", err)
 		}
 		node.Ref = StoreRef(graphstore.KindInteraction, node.ID)
@@ -68,8 +70,10 @@ func loadInteractionNodes(ctx context.Context, q store.Queryer, who model.Actor,
 			return err
 		}
 		nodes[[2]string{graphstore.KindInteraction, node.ID}] = resolvedNode{GraphNode: node, text: words, wholeText: true}
-	}
-	return rows.Err()
+		return nil
+	})
+	load.identity = rowIs(graphstore.KindInteraction, `node_id, _, _, _, _, node_project`)
+	return nil
 }
 
 // interactionWithdrawalSequence is the sequence the stream writes the withdrawal of the run whose
@@ -100,7 +104,9 @@ func interactionFramesFor(viewer func() string) string {
 // graphstore.FrameValueSQL wrote, decoded with its numbers kept as written. They are read through
 // the run's own predicate over its row, as the loader reads the run, so a reader the run is not
 // answered to reads none of them. The stream reads the same frames from going_events, their
-// projection (`GET /api/v1/going/requests/{id}/stream`, under the same whole-credential test).
+// projection (`GET /api/v2/going-requests/{id}/stream`, under the same whole-credential test). Once
+// a project is private, a personal token reads them only of a run that it asked itself: the
+// credential test takes every personal token of a person for one.
 //
 // A run's saved answer can quote an input without citing it. A deleted post or a source
 // the current viewer cannot read therefore withdraws every frame, using the stream's
@@ -125,6 +131,11 @@ func interactionFrames(ctx context.Context, q store.Queryer, who model.Actor, id
 		args = append(args, argument)
 		framesOf = heldInteractionFramesOf()
 	}
+	asked := ""
+	if mark := access.TokenMark(who); mark != nil && who.Viewer.AnyPrivate {
+		args = append(args, *mark)
+		asked = ` and exists (select 1 from going_requests asked where asked.id = run.id and asked.asked_by = $` + strconv.Itoa(len(args)) + `)`
+	}
 	var frames *string
 	err = q.QueryRow(ctx, `
 		select (`+framesOf+`)::text
@@ -132,7 +143,7 @@ func interactionFrames(ctx context.Context, q store.Queryer, who model.Actor, id
 		cross join lateral (select `+store.CanonicalUUID("held.id")+` as id) run
 		where held.kind = $1 and held.id = $2 and held.state <> $3
 			and held.attributes->>'`+graphstore.AttributeSource+`' is distinct from '`+graphstore.InteractionSourceAgentRun+`'
-			and `+VisibleKindRow(graphstore.KindInteraction, "held", "$4"), args...).Scan(&frames)
+			and `+VisibleKindRow(graphstore.KindInteraction, "held", "$4")+asked, args...).Scan(&frames)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

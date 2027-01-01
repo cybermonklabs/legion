@@ -441,6 +441,10 @@ test.skipIf(skip)(
     const pageOf = await host.watchSubagents();
     await host.prompt(delegate);
     await host.says({ kind: "none" });
+    const { LEGION_TEST_OMP_ROW: release } = process.env;
+    const pinned = release === undefined ? "" : await Bun.file(release).text();
+    const major = /^github:cybermonklabs\/oh-my-pi@(\d+)\./.exec(pinned)?.[1];
+    if (major !== undefined && Number(major) < 19) expect(consults).toBe(true);
 
     const worker = await pageOf("Worker");
     expect(JSON.stringify(worker.frames)).toContain("Say one word.");

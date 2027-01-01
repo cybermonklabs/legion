@@ -104,8 +104,7 @@ func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 		}
 	})
 
-	apply(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true}, admission.engine)
+	apply(t, pool, admission, "handover", handOverEvent(child, root, 2), admission.engine)
 
 	if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 || got.Phase != phase.Merging {
 		t.Fatalf("the handed-over child = %#v, want its own tree at generation 2, still merging", got)

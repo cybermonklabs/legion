@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package embed
 
 import (
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"golang.org/x/time/rate"
 )
 
 type countingEmbedder struct {
@@ -39,6 +42,13 @@ func (c *countingEmbedder) Embed(_ context.Context, texts []string, _ InputType)
 		return nil, err
 	}
 	return make([][]float32, len(texts)), nil
+}
+
+func (r *RateLimitedEmbedder) setInterval(d time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.interval = d
+	r.limiter.SetLimitAt(r.clock.Now(), rate.Every(d))
 }
 
 var paceStart = time.Date(2026, time.November, 5, 3, 0, 0, 0, time.UTC)

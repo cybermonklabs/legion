@@ -393,7 +393,7 @@ test("Send hands the focus on once its write lands", async () => {
     await act(async () => read.resolve({ ...store.replies, rows: [] }));
     await expectCount(0);
     await afterFrameAndTasks();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dashboard control" }));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Waiting on you" }));
   } finally {
     save.resolve();
     read.resolve(store.replies);
@@ -462,7 +462,7 @@ test.each([
     }
     await tick(2_000);
     expect(item).not.toBeInTheDocument();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dashboard control" }));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Waiting on you" }));
   } finally {
     resumeReads();
     realClock();
@@ -516,7 +516,7 @@ test("Send whose reply lands past the write deadline hands the focus on once the
     await act(async () => read.resolve({ ...store.replies, rows: [] }));
     await tick(2_000);
     expect(item).not.toBeInTheDocument();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dashboard control" }));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Waiting on you" }));
   } finally {
     save.resolve();
     read.resolve(store.replies);
@@ -548,7 +548,7 @@ test("Hand this question to hands the focus on when an earlier read of the asks 
     act(() => item.focus());
     await user.keyboard("{Enter}");
     const people = await screen.findByRole("dialog", { name: ASK_HAND_ON_WORDS.hand_to });
-    const bob = await within(people).findByRole("button", { name: /^bob\b/ });
+    const bob = await within(people).findByRole("option", { name: "bob" });
     act(() => bob.focus());
     const read = client.getQueryCache().findAll({ queryKey: ["asks"], type: "active" })[0];
     if (read === undefined) throw new Error("no asks read is drawn");
@@ -590,7 +590,7 @@ test("Hand this question to hands the focus on once its write lands", async () =
     await user.click(picker);
     await user.click(await screen.findByRole("menuitem", { name: "Hand this question to…" }));
     const people = await screen.findByRole("dialog", { name: ASK_HAND_ON_WORDS.hand_to });
-    await user.click(await within(people).findByRole("button", { name: /^bob\b/ }));
+    await user.click(await within(people).findByRole("option", { name: "bob" }));
     await waitFor(() => expect(handOn).toHaveBeenCalledTimes(1));
     const reread = spyOn(api, "listIssueAsks").mockReturnValue(read.promise);
     await afterFrameAndTasks();

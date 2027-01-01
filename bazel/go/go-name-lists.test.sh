@@ -175,8 +175,7 @@ check_names() {
 
 rule() {
   local IFS=$'\t' field
-  local -a fields=("${RULE_SRCS-}" "${RULE_ENV-}" "${RULE_TEST-}" "${RULE_SERVICE-}" "${RULE_BINARIES-}"
-    "${RULE_GOTAGS-}" "$@")
+  local -a fields=("${RULE_ENV-}" "${RULE_TEST-}" "${RULE_SERVICE-}" "${RULE_GOTAGS-}" "$@")
   for field in "${fields[@]}"; do
     if [[ $field == *$'\t'* || $field == *$'\n'* ]]; then
       printf 'Go name-list fixture fields must not contain tabs or newlines: %q\n' "$field" >&2
@@ -195,13 +194,11 @@ def listed(text):
     return [] if text == "-" else text.split(",")
 
 for line in sys.stdin:
-    sources, env, test, service, binaries, gotags, label, kind, race, tags, data, *args = (
+    env, test, service, gotags, label, kind, race, tags, data, *args = (
         line.removesuffix("\n").split("\t")
     )
     attributes = [{"name": "args", "stringListValue": args}, {"name": "tags", "stringListValue": listed(tags)},
                   {"name": "data", "stringListValue": listed(data)}]
-    if sources:
-        attributes.append({"name": "srcs", "stringListValue": listed(sources)})
     if race != "-":
         attributes.append({"name": "race", "stringValue": race})
     if env:
@@ -210,9 +207,8 @@ for line in sys.stdin:
     for name, text in (("test", test), ("service", service)):
         if text:
             attributes.append({"name": name, "stringValue": text})
-    for name, text in (("binaries", binaries), ("gotags", gotags)):
-        if text:
-            attributes.append({"name": name, "stringListValue": text.split(",")})
+    if gotags:
+        attributes.append({"name": "gotags", "stringListValue": gotags.split(",")})
     print(json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attributes}}))
 PY
 }
@@ -288,26 +284,8 @@ run_check() {
 
 if [[ $group == all || $group == query-graph ]]; then
 
-echo "case: shard inventory does not count as another Go test runner"
-defaults
-extra="$(RULE_SRCS='//bazel/go:shard-partition-check.sh' rule "$pkg:daemon_shards_test" \
-  sh_test - - "$pkg:daemon_test_inner" "\$(rootpath :daemon_test_inner)" 8)"$'\n'
-run_check shard_inventory
-check "the shard inventory is not a second Go test target" "$(is "$status:$out" '0:')"
-status=0
-out=$(cd "$root" && PYTHONPATH=bazel/go python3 - "$work/shard_inventory.jsonl" "$pkg" <<'PY'
-import sys
-
-from go_name_lists import go_tests
-
-graph, package = sys.argv[1:]
-targets = go_tests(graph)
-print(package + ":daemon_test" in targets, package + ":daemon_shards_test" in targets)
-PY
-) || status=$?
-check "the ordinary target is present but the shard inventory target is not" "$(is "$status:$out" '0:True False')"
-
 echo "case: a wrapper's --test names the one test its inner runs, unless the inner's own -test.run replaces it"
+defaults
 inner='$(rootpath :daemon_test_inner)'
 named_rules() {
   local name=$1
@@ -1091,46 +1069,20 @@ check "exits 0" "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
 check "asks one query, of every rule" "$(is "$(cat "$work/pass.log")" '//...')"
 
-echo "case: a rig's test, a test outside //packages and //tools and no Go test class are no targets"
+echo "case: a test outside //packages and //tools and a non-Go test class are no targets"
 defaults
 ghost=(go_test auto - "$pkg:all_files" -test.run '^(TestGhostTarget)$$')
-extra="$(RULE_BINARIES="$pkg:daemon_rig_test" rule "$pkg:daemon_rig" rig_binaries - - -)
-$(rule "$pkg:daemon_rig_test" "${ghost[@]}")
-$(rule //docs/research:ghost_test "${ghost[@]}")
+extra="$(rule //docs/research:ghost_test "${ghost[@]}")
 $(rule "$pkg:daemon_py_test" py_test - - "$pkg:all_files" -test.run '^(TestGhostTarget)$$')
 "
 run_check outside
 check "exits 0" "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
-extra="$(rule "$pkg:daemon_rig_test" "${ghost[@]}")
-$(rule //tools/lint:ghost_test "${ghost[@]}")
+extra="$(rule //tools/lint:ghost_test "${ghost[@]}")
 "
 run_check inside
-check "the rig's test without its collector is a target, which fails naming it" \
-  "$(contains "$out" "^$pkg:daemon_rig_test: its -test.run names TestGhostTarget")"
 check "a test under //tools is a target, which fails naming it" \
   "$(contains "$out" "^//tools/lint:ghost_test: its -test.run names TestGhostTarget")"
-extra=
-
-echo "case: a service test a rig collector holds takes its runner out with it"
-defaults
-rig_service() {
-  RULE_BINARIES="$pkg:daemon_rig_service_test" rule "$pkg:daemon_rig" rig_binaries - - -
-  RULE_TEST="$pkg:daemon_rig_service_test_run" rule "$pkg:daemon_rig_service_test" service_test - manual \
-    "$pkg:daemon_rig_service_test_inner"
-  rule "$pkg:$1" sh_test - "manual,ci-service-inner" "$pkg:daemon_rig_service_test_inner"
-  rule "$pkg:daemon_rig_service_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files"
-}
-extra="$(rig_service daemon_rig_service_test_run)"$'\n'
-run_check rig_service
-check "exits 0" "$(is "$status" 0)"
-check "says nothing" "$(is "$out" "")"
-extra="$(rig_service daemon_rig_other_run)"$'\n'
-run_check rig_service_control
-check "the control: exits 1 with a runner the held service test does not name" "$(is "$status" 1)"
-check "the control names that runner as a wrapper that hides what it passes its inner" \
-  "$(contains "$out" "^$pkg:daemon_rig_other_run: its data holds the inner test $pkg:daemon_rig_service_test_inner, and its args name it in no \$(rootpath ...) and its env in no LEGION_WRAPPED_TEST")"
-check "the control names nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
 extra=
 
 echo "case: with --rules naming a file of the graph, the check asks Bazel nothing"
@@ -1168,6 +1120,35 @@ check "the failure produces no build-tag flags" "$(is "$out" "")"
 expected="refusing-go: tool dist list
 go_build_tags.py: in $root/packages/daemon, go tool dist list ... exited 7; its standard error is above"
 check "Go's diagnostic precedes the helper's explanation" "$(is "$(cat "$work/refusing-go.err")" "$expected")"
+
+echo "case: --covers names each file that only another choice of tags builds, and each tag of no file"
+covered="$work/covered"
+mkdir -p "$covered"
+printf 'module example.com/covered\n\ngo 1.21\n' > "$covered/go.mod"
+printf 'package covered\n' > "$covered/plain.go"
+printf '//go:build smoke\n\npackage covered\n' > "$covered/smoke.go"
+printf '//go:build smoke && live\n\npackage covered\n' > "$covered/both.go"
+printf '//go:build !smoke\n\npackage covered\n' > "$covered/without.go"
+printf '//go:build linux && live\n\npackage covered\n' > "$covered/elsewhere.go"
+covers() { # <set>...: sets status and out
+  status=0
+  out=$("$python_bin" "$script_dir/go_build_tags.py" "$covered" darwin arm64 --covers "$@" 2>&1) || status=$?
+}
+covers "" live,smoke
+check "sets that build every file pass, though no set builds linux's on darwin" "$(is "$status" 0)"
+covers "" smoke
+check "a set less one tag fails" "$(is "$status" 1)"
+check "names the file, its tags and the sets that do cover" "$(is "$out" \
+  "go_build_tags.py: no tag set of this vet builds $covered/both.go, whose build constraint names live, smoke
+go_build_tags.py: these tag sets cover the module's files:
+  live,smoke
+  live")"
+covers live,smoke
+check "names the file that only the set without a tag builds" \
+  "$(contains "$out" "^go_build_tags.py: no tag set of this vet builds $covered/without.go, whose build constraint names smoke")"
+covers "" live,smoke,typo
+check "a tag that no file names fails" "$(is "$status" 1)"
+check "names that tag" "$(contains "$out" "^go_build_tags.py: this vet's tag sets name typo, which no build constraint of the module names")"
 
 echo "case: rule 2 fails naming a plugin-pack test the plugin-pack wrapper does not run"
 defaults

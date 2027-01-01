@@ -12,10 +12,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -323,7 +323,10 @@ func TestAStatementFetchesNoCountButThoseOfTheWordsItChanges(t *testing.T) {
 			{"an update of every word", update, []any{"changed", wordsOf("new", words)}, 2 * words},
 			{"a delete", remove, []any{"changed"}, 2 * words},
 		} {
-			exec(`savepoint before`)
+			before, err := tx.Begin(ctx)
+			if err != nil {
+				t.Fatalf("%s, %s at the analyze: begin a savepoint: %v", mode, seen, err)
+			}
 			scannedBefore, fetchedBefore := reads()
 			exec(row.statement, row.args...)
 			scanned, fetched := reads()
@@ -331,7 +334,9 @@ func TestAStatementFetchesNoCountButThoseOfTheWordsItChanges(t *testing.T) {
 				t.Errorf("%s under %s, %s at the analyze, read %d rows of search_word_counts by scans of the table and fetched %d by its key, want 0 and %d",
 					row.name, mode, seen, scanned, fetched, row.fetched)
 			}
-			exec(`rollback to savepoint before`)
+			if err := before.Rollback(ctx); err != nil {
+				t.Fatalf("%s, %s at the analyze: roll back %s: %v", mode, seen, row.name, err)
+			}
 		}
 	}
 	for _, mode := range explaintest.PlanCacheModes {
@@ -552,6 +557,7 @@ func TestTheWordCountsHoldThroughTheWorkerAndTheWalk(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	fixture := seedSearchItems(t, database)
 	seedSearchItemsIssue(t, database, 2, "The second issue")
 	seedSearchItemsIssue(t, database, 3, "The third issue")
@@ -562,12 +568,12 @@ func TestTheWordCountsHoldThroughTheWorkerAndTheWalk(t *testing.T) {
 	drain := func(step string) {
 		t.Helper()
 		for batch := range 100 {
-			taken, _, _, err := database.drainSearchItemsQueueBatch(ctx, versions.HeadForm, 3, false)
+			drained, _, _, err := database.drainSearchItemsQueueBatch(ctx, versions.HeadForm, SearchItemsAsk{Rows: 3, Files: 3}, false)
 			if err != nil {
 				t.Fatalf("%s, worker batch %d: %v", step, batch, err)
 			}
 			check(fmt.Sprintf("%s, worker batch %d", step, batch))
-			if taken == 0 {
+			if drained.Taken == 0 {
 				requireSearchItems(t, storedSearchItems(t, database), expectedSearchItems(t, database))
 				return
 			}
@@ -597,21 +603,21 @@ func TestTheWordCountsHoldThroughTheWorkerAndTheWalk(t *testing.T) {
 	requireWordCount(t, database, "SRCH", "okapi", 0)
 
 	for _, step := range []struct {
-		name, statement string
-		args            []any
+		name, id   string
+		statements []string
 	}{
-		{"a comment's deletion", `delete from comments where id = $1`, []any{fixture.documentComment}},
-		{"an ask's deletion", `delete from asks where id = $1`, []any{fixture.issueAsk}},
-		{"a message's deletion", `delete from messages where id = $1`, []any{fixture.issueMessage}},
-		{"a document's deletion", `delete from artifact_versions where artifact_id = $1`, []any{fixture.issueDocument}},
-		{"an issue's deletion", `delete from issues where key = 'SRCH-2'`, nil},
+		{"a comment's deletion", fixture.documentComment, []string{`delete from comments where id = $1`}},
+		{"an ask's deletion", fixture.issueAsk, []string{`delete from asks where id = $1`}},
+		{"a message's deletion", fixture.issueMessage, []string{`delete from messages where id = $1`}},
+		{"a document's deletion", fixture.issueDocument, []string{
+			`delete from artifact_versions where artifact_id = $1`,
+			`delete from document_search where artifact_id = $1`,
+			`delete from artifacts where id = $1`,
+		}},
+		{"an issue's deletion", "SRCH-2", []string{`delete from issues where key = $1`}},
 	} {
-		seedSearchItemsExec(t, database, step.name, step.statement, step.args...)
-		if step.name == "a document's deletion" {
-			seedSearchItemsExec(t, database, "the document's search row deleted",
-				`delete from document_search where artifact_id = $1`, fixture.issueDocument)
-			seedSearchItemsExec(t, database, "the document's deletion",
-				`delete from artifacts where id = $1`, fixture.issueDocument)
+		for _, statement := range step.statements {
+			seedSearchItemsExec(t, database, step.name+": "+statement, statement, step.id)
 		}
 		drain(step.name)
 	}
@@ -776,8 +782,8 @@ func TestAWalkStartsEachKindAtOneRowAndWarnsOnceOfARelistWhileItRuns(t *testing.
 		},
 		6: func() { warnedMidWalk = warned() },
 	}}
-	walk := &Store{Pool: tracedProcessPool(t, store, 1, seen),
-		locking: pgmigrate.Locking{Clock: clocktest.New(time.Unix(0, 0).UTC())}}
+	walk := &Store{Pool: tracedProcessPool(t, store, 1, seen)}
+	walk.locking.Clock = clocktest.New(time.Unix(0, 0).UTC())
 	relistsWarned := map[string]int{}
 	if _, err := walk.FillSearchWordCounts(ctx, relistsWarned); err != nil {
 		t.Fatalf("walk: %v", err)

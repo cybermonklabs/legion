@@ -25,13 +25,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -1676,7 +1678,7 @@ func TestTheLoadClientSendsEachFormsHeadersAndReadsItsBody(t *testing.T) {
 		t.Errorf("%d answers are counted 2xx, want the two whole listings of the forms and the route's: an early end is none", summary.OK2xx)
 	}
 
-	if bound := dispatchapi.DefaultIssueStreamBound; a.forms.Timeout != issueListTimeout || issueListTimeout <= bound || a.client.Timeout != 30*time.Second {
+	if bound := apiMoveIssues.DefaultIssueStreamBound; a.forms.Timeout != issueListTimeout || issueListTimeout <= bound || a.client.Timeout != 30*time.Second {
 		t.Fatalf("the forms' client waits %v (issueListTimeout %v) and every other route's %v, want above the stream's %v bound (api.DefaultIssueStreamBound), and 30 s", a.forms.Timeout, issueListTimeout, a.client.Timeout, bound)
 	}
 }
@@ -1732,6 +1734,12 @@ func (s *pageServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(page.status)
 	_, _ = w.Write(page.body)
+}
+
+func (s *pageServer) RoundTrip(r *http.Request) (*http.Response, error) {
+	answer := httptest.NewRecorder()
+	s.ServeHTTP(answer, r)
+	return answer.Result(), nil
 }
 
 func (s *pageServer) sent() ([]string, []time.Time) {
@@ -1825,52 +1833,45 @@ func TestTheLoadClientSendsTheNextCursorFromChangedThrough(t *testing.T) {
 				at = append(at, next.Sub(st.start))
 				return true
 			})
-			apart := len(at) >= 6
-			for k := 1; k < len(at) && apart; k++ {
-				apart = at[k]-at[k-1] >= 300*time.Millisecond
-			}
-			if apart {
+			if len(at) >= 6 {
 				cfg, slots = c, at
 			}
 		}
 		if slots == nil {
-			t.Fatal("no rng seed of 1 to 1000 gives six requests 300 ms apart in 7 s at 1 a second")
+			t.Fatal("no rng seed of 1 to 1000 gives six requests in 7 s at 1 a second")
 		}
 		t.Logf("rng seed %d: %d slots in 7 s at 1 a second, at %v", cfg.rngSeed, len(slots), slots)
-		server := &pageServer{pages: pages}
-		srv := httptest.NewServer(server)
-		defer srv.Close()
-		st := newStep(cfg, sf, lg, 0)
-		p := st.pops[0]
-		st.openWindow(time.Now())
-		var done <-chan struct{}
-		p.reqs, done = st.runRequests(ctx, newAPI(srv.URL, "token", 4), p)
-		<-done
+		synctest.Test(t, func(t *testing.T) {
+			server := &pageServer{pages: pages}
+			st := newStep(cfg, sf, lg, 0)
+			p := st.pops[0]
+			st.openWindow(time.Now())
+			var done <-chan struct{}
+			client := &http.Client{Transport: server}
+			p.reqs, done = st.runRequests(ctx, &api{base: "http://dispatch.example", client: client, forms: client}, p)
+			<-done
 
-		sent, at := server.sent()
-		if len(sent) != len(slots) {
-			t.Fatalf("the line sent %d requests over its %d slots, want one a slot: a read on from an incomplete page goes in the next slot, never beside it", len(sent), len(slots))
-		}
-		want := []string{seed}
-		for k := 1; k < len(slots); k++ {
-			want = append(want, strconv.FormatInt(pages[min(k-1, len(pages)-1)].through, 10))
-		}
-		if !slices.Equal(sent, want) {
-			t.Fatalf("the line sent changed_after %v, want %v: the previous page's changed_through in each slot", sent, want)
-		}
-		for k, offset := range slots {
-			slot := st.start.Add(offset)
-			if at[k].Before(slot) {
-				t.Errorf("request %d came %v before its slot", k, slot.Sub(at[k]))
+			sent, at := server.sent()
+			if len(sent) != len(slots) {
+				t.Fatalf("the line sent %d requests over its %d slots, want one a slot: a read on from an incomplete page goes in the next slot, never beside it", len(sent), len(slots))
 			}
-			if k+1 < len(slots) && !at[k].Before(st.start.Add(slots[k+1])) {
-				t.Errorf("request %d came at the next slot or after it, %v past its own", k, at[k].Sub(slot))
+			want := []string{seed}
+			for k := 1; k < len(slots); k++ {
+				want = append(want, strconv.FormatInt(pages[min(k-1, len(pages)-1)].through, 10))
 			}
-		}
-		rs := summarizeRequests(p.reqs.recs.snapshot(), 0, nil, 0, 0).Routes[mix.Routes[0].Name]
-		if rs.Count != len(slots) || rs.Cursor == nil || *rs.Cursor != (cursorSummary{Pages: len(slots)}) {
-			t.Fatalf("the window recorded %d requests (cursor %+v), want all %d, each a page", rs.Count, rs.Cursor, len(slots))
-		}
+			if !slices.Equal(sent, want) {
+				t.Fatalf("the line sent changed_after %v, want %v: the previous page's changed_through in each slot", sent, want)
+			}
+			for k, offset := range slots {
+				if came := at[k].Sub(st.start); came != offset {
+					t.Errorf("request %d came %v after the start, want it at its slot, %v", k, came, offset)
+				}
+			}
+			rs := summarizeRequests(p.reqs.recs.snapshot(), 0, nil, 0, 0).Routes[mix.Routes[0].Name]
+			if rs.Count != len(slots) || rs.Cursor == nil || *rs.Cursor != (cursorSummary{Pages: len(slots)}) {
+				t.Fatalf("the window recorded %d requests (cursor %+v), want all %d, each a page", rs.Count, rs.Cursor, len(slots))
+			}
+		})
 	})
 }
 
@@ -2009,6 +2010,90 @@ func holdV1BigProjectBytes(t *testing.T, db *store.Store, read issuelistseed.Cor
 		t.Errorf("the /api/v1 list of %s answers %d bytes an issue (%d in all), want 1,100 to 1,350", corpus.LargestProject, perIssue, res.bytes)
 	}
 	t.Logf("the /api/v1 list of %s: %d bytes, %d an issue", corpus.LargestProject, res.bytes, res.bytes/int64(len(items)))
+}
+
+// TestTheIssueListSeedsPlanIsRefusedWithNoDatabase holds `loadgen seed-issue-lists -plan-only`, by
+// which stack.sh asks whether a corpus can be written before it drops a seed: LOADTEST_ROOT names no
+// stack, so a call that read one would fail where the plan can be written.
+func TestTheIssueListSeedsPlanIsRefusedWithNoDatabase(t *testing.T) {
+	t.Setenv("LOADTEST_ROOT", t.TempDir())
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-issues", "178440"}, ""},
+		{[]string{"-profile", "tenfold"}, ""},
+		{nil, ""},
+		{[]string{"-issues", "400000"}, "the most whose ranks keep their numbers' order"},
+		{[]string{"-profile", "tenfold", "-issues", "178440"}, "takes no -profile tenfold"},
+		{[]string{"-profile", "nosuch"}, `-profile "nosuch" is none of`},
+	} {
+		err := runSeedIssueLists(append([]string{"-plan-only"}, c.args...))
+		if (err == nil) != (c.want == "") || (err != nil && !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("seed-issue-lists -plan-only %v ended with %v, want %q", c.args, err, c.want)
+		}
+	}
+}
+
+// TestTheIssueListSeedWritesTheProfileItIsAsked holds `loadgen seed-issue-lists --issues <n>`
+// (issueListProfile, then seedIssueLists): with no --issues it seeds the profile -profile names,
+// Production by default, with a positive count issuelistseed.ProductionAt of that count, and a
+// negative count, or a count beside -profile tenfold, is refused. Seeded at --issues 1000, the
+// counts it reads back by SQL hold production's 25 projects, each at its size scaled from 17,502 to
+// 1,000, within one, summing to 1,000, the largest P01, as the corpus it answers and the corpus file
+// it writes both say.
+func TestTheIssueListSeedWritesTheProfileItIsAsked(t *testing.T) {
+	production, tenfold := issuelistseed.Production.String(), issuelistseed.Tenfold.String()
+	if profile, err := issueListProfile(production, 0); err != nil || profile != issuelistseed.Production {
+		t.Errorf("seed-issue-lists with no --issues takes %s (%v), want Production", profile, err)
+	}
+	if profile, err := issueListProfile(tenfold, 0); err != nil || profile != issuelistseed.Tenfold {
+		t.Errorf("seed-issue-lists -profile tenfold takes %s (%v), want Tenfold", profile, err)
+	}
+	if profile, err := issueListProfile(production, -1); err == nil {
+		t.Errorf("seed-issue-lists --issues -1 took %s, want a refusal", profile)
+	}
+	if profile, err := issueListProfile(tenfold, 100); err == nil {
+		t.Errorf("seed-issue-lists -profile tenfold --issues 100 took %s, want a refusal", profile)
+	}
+	const issues = 1000
+	profile, err := issueListProfile(production, issues)
+	if err != nil || profile != issuelistseed.ProductionAt(issues) {
+		t.Fatalf("seed-issue-lists --issues %d takes %s (%v), want ProductionAt(%d)", issues, profile, err, issues)
+	}
+	ctx := context.Background()
+	db := storetest.Open(t)
+	out := filepath.Join(t.TempDir(), issueListCorpusFileName)
+	corpus, counts, err := seedIssueLists(ctx, db.Pool, profile, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range counts.lines(corpus) {
+		t.Logf("seed-issue-lists: %s", line)
+	}
+	sizes := []int{7558, 2816, 2397, 2243, 1094, 1050, 108, 49, 39, 25, 22, 22, 17, 12, 12, 9, 8, 6, 5, 4, 2, 2, 1, 1, 0}
+	if len(counts.Projects) != len(sizes) || len(corpus.Projects) != len(sizes) {
+		t.Fatalf("the corpus names %d projects and %d read back, want production's %d", len(corpus.Projects), len(counts.Projects), len(sizes))
+	}
+	for i, size := range sizes {
+		got, scaled := counts.Projects[i], size*issues/17502
+		if got.Issues < scaled || got.Issues > scaled+1 || got != corpus.Projects[i] {
+			t.Errorf("project %s holds %d issues (%d open), want production's %d scaled to %d, within one, as the corpus says (%+v)", got.Key, got.Issues, got.Open, size, scaled, corpus.Projects[i])
+		}
+	}
+	if counts.Issues != issues || corpus.Issues != issues || counts.Events != corpus.Events || counts.Open != corpus.Open {
+		t.Errorf("%d issues (%d open) and %d events read back, want %d and the corpus's %d open and %d events", counts.Issues, counts.Open, counts.Events, issues, corpus.Open, corpus.Events)
+	}
+	if corpus.LargestProject != "P01" || counts.Projects[0].Key != "P01" {
+		t.Errorf("the corpus names %s its largest project and %s holds the most issues, want P01", corpus.LargestProject, counts.Projects[0].Key)
+	}
+	read, err := readIssueListCorpus(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.Profile != "production-at(1000)" || read.Issues != issues || !slices.Equal(read.Projects, corpus.Projects) {
+		t.Errorf("the corpus file names the profile %q of %d issues in %+v, want production-at(1000) of %d in the corpus's %+v", read.Profile, read.Issues, read.Projects, issues, corpus.Projects)
+	}
 }
 
 // TestTheIssueListSeedReadsBackItsCorpus seeds Tenth's corpus, Production's shape at a tenth of

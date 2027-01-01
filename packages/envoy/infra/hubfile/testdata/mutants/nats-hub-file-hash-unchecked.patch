@@ -1,0 +1,15 @@
+# nats-hub-file-hash-unchecked: a ConfigMap whose name does not hold the hash of its text is taken.
+# package: ./infra/hubfile/
+# must fail: TestAFileThatIsNotOneWholeFileIsRefused/a_hash_of_another_text
+# must fail: TestAFileThatIsNotOneWholeFileIsRefused/a_name_of_another_StatefulSet
+--- a/packages/envoy/infra/hubfile/hubfile.go
++++ b/packages/envoy/infra/hubfile/hubfile.go
+@@ -193,7 +193,7 @@
+ 		if err != nil {
+ 			return File{}, fmt.Errorf("%s: %w", auth.object, err)
+ 		}
+-		if auth.configMap != name {
++		if name == "" {
+ 			return File{}, fmt.Errorf("%s is not named %s, and its name does not hold the hash of its %s", auth.object, shared, authConf)
+ 		}
+ 	}

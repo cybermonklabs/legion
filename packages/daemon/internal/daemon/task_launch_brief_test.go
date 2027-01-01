@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -29,7 +31,8 @@ func TestTaskLaunchDeliversSelectedBriefAndExactEvidence(t *testing.T) {
 			 "inputs":[{"attempt":"input"}],"findings":["review-finding","test-finding","missing-finding","review-finding"]},
 			{"id":"input","task":"prepare","task_key":"default/prepare","report":{"id":"input-report","run":"input","commit":"0123456789abcdef0123456789abcdef01234567","summary":"Prepared the exact input."}},
 			{"id":"review","task":"review","task_key":"default/review","report":{"id":"review-finding","run":"review","commit":"1111111111111111111111111111111111111111","summary":"Review found an early retry.","body":"The caller retries before observing cancellation."}},
-			{"id":"test","task":"test","task_key":"default/test","report":{"id":"test-finding","run":"test","commit":"1111111111111111111111111111111111111111","summary":"Test found a dropped timeout.","body":"The second timeout disappears."}},
+			{"id":"test","task":"test","task_key":"default/test","tested_commit":"3333333333333333333333333333333333333333","checks_not_passed":["a-proof","c-proof"],
+			 "report":{"id":"test-finding","run":"test","summary":"Test found a dropped timeout.","body":"The second timeout disappears."}},
 			{"id":"other","task":"other","task_key":"default/other","report":{"id":"other-finding","run":"other","summary":"Unrelated report must stay out."}}
 		],
 		"pull_requests":[{"repository":"acme/widgets","number":17,"head":"2222222222222222222222222222222222222222"}],
@@ -50,6 +53,8 @@ func TestTaskLaunchDeliversSelectedBriefAndExactEvidence(t *testing.T) {
 		"review-finding", "The caller retries before observing cancellation.", "The second timeout disappears.", "missing-finding",
 		"/api/v2/issues/LEGION-209/runs/review/reports/review-finding",
 		"/api/v2/issues/LEGION-209/runs/test/reports/test-finding",
+		"Report test-finding from task default/test at revision 3333333333333333333333333333333333333333.",
+		"Checks that did not pass: `a-proof`, `c-proof`.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("worker brief omitted %q:\n%s", want, got)
@@ -74,6 +79,80 @@ func TestTaskLaunchDeliversSelectedBriefAndExactEvidence(t *testing.T) {
 	}
 	if gotCount := strings.Count(got, "Review found an early retry."); gotCount != 1 {
 		t.Errorf("worker saw the named review %d times, want once:\n%s", gotCount, got)
+	}
+}
+
+func TestTaskLaunchBriefNamesTheSelectedHandoff(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-209"
+	const body = "{\"summary\":\"The original tester report.\"}\n"
+	const handoffLine = "Handoff 2ce08798-7bd6-4626-9cc1-30e70533b004 from session ses-original-tester. " +
+		"Read it with `dispatch handoff-read --issue LEGION-209 --phase test --version 3`."
+	original := report.Receipt{
+		ID: "test-receipt", Issue: issue, Run: "test-attempt", Launch: 2, Session: "ses-original-tester",
+		HandoffID: "2ce08798-7bd6-4626-9cc1-30e70533b004", HandoffVersion: 3,
+		Facts: report.Facts{Summary: "The checks pass.", Body: body},
+	}
+	for _, tc := range []struct {
+		name      string
+		receipt   report.Receipt
+		reference bool
+	}{
+		{"retained handoff", original, true},
+		{"version unknown", report.Receipt{ID: original.ID, Issue: issue, Run: original.Run, Launch: 2,
+			Session: original.Session, HandoffID: original.HandoffID, Facts: original.Facts}, false},
+		{"no handoff ID", report.Receipt{ID: original.ID, Issue: issue, Run: original.Run, Launch: 2,
+			Session: original.Session, HandoffVersion: 3, Facts: original.Facts}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			attempt := dispatch.WorkflowAttempt{ID: "review-attempt", TaskKey: "default/review",
+				Definition: dispatch.WorkflowTask{Role: "reviewer"}, Inputs: []dispatch.WorkflowInput{{Attempt: original.Run, Attests: true}}}
+			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Attempts: []dispatch.WorkflowAttempt{{
+				ID: original.Run, TaskKey: "default/test", Definition: dispatch.WorkflowTask{Role: "tester"}, Report: &tc.receipt,
+			}}}
+			got, err := renderTaskLaunchBrief(snapshot, attempt, store.SavedTaskLaunch{},
+				report.Confirmation{Placement: &report.Placement{}}, taskTextOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(got, body) {
+				t.Fatalf("the selected report body changed:\n%s", got)
+			}
+			reference := briefParagraphWith(t, got, "Input report test-receipt (attempt test-attempt, launch 2).", strings.TrimSuffix(body, "\n"))
+			if tc.reference {
+				if !slices.Contains(strings.Split(reference, "\n"), handoffLine) {
+					t.Fatalf("the selected report lacks the exact handoff reference %q:\n%s", handoffLine, reference)
+				}
+			} else if strings.Contains(reference, "handoff-read") {
+				t.Fatalf("the report without a complete handoff reference gained a command:\n%s", reference)
+			}
+		})
+	}
+}
+
+func TestTaskLaunchBriefNamesTheBranchOfTheTasksId(t *testing.T) {
+	t.Parallel()
+	const input = `{
+		"issue":"LEGION-209", "project":"LEGION", "open":true,
+		"plan":{"version":1,"generation":1,"tasks":[
+			{"id":"a","role":"implementer","agent":"brief-worker","model":"saved-model"},
+			{"id":"b","role":"implementer","agent":"brief-worker","model":"saved-model"}
+		]},
+		"attempts":[
+			{"id":"a73401a7-e801-46bd-b838-598b80b0cae1","task":"b","task_key":"default/b",
+			 "definition":{"id":"b","role":"implementer","agent":"brief-worker","model":"saved-model","repository":"acme/widgets"}}
+		]
+	}`
+	got := deliverTaskBriefForTest(t, input, claim.RoleImplementer)
+	for _, want := range []string{
+		"Your task's branch is `legion/LEGION-209.b`.",
+		"run `\"$(which legion)\" working-copy --branch legion/LEGION-209.b",
+		`"branch":"legion/LEGION-209.b"`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the brief of task b, which started first, omitted %q:\n%s", want, got)
+		}
 	}
 }
 
@@ -153,7 +232,7 @@ func TestRepeatReviewBriefUsesTheConfirmedReceipt(t *testing.T) {
 		proved                  *bool
 		imported                bool
 	}{
-		{name: "proved ancestor", previous: prior, proved: new(true), command: "run `legion review-read diff " + prior + "`"},
+		{name: "proved ancestor", previous: prior, proved: new(true), command: "run `\"$(which legion)\" review-read diff " + prior + "`"},
 		{name: "proved divergence", previous: prior, proved: new(false), command: "Do not pass a preceding revision"},
 		{name: "missing ancestry", previous: prior, command: "Do not pass a preceding revision"},
 		{name: "earlier report from another pull", command: "Do not pass a preceding revision"},

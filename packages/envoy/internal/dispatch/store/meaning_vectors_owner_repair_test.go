@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func repairCount(t *testing.T, db *Store, sql string, args ...any) int {
@@ -112,19 +116,19 @@ func TestMeaningVectorOwnerRepairPreparedTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	gid := fmt.Sprintf("meaning_owner_repair_%d", tx.Conn().PgConn().PID())
+	gid := fmt.Sprintf("meaning_owner_repair_%d", BackendPID(tx))
 	if _, err := tx.Exec(ctx, `select pg_current_xact_id()`); err != nil {
 		t.Fatal(err)
 	}
 	execFixture(t, ctx, db, "enqueue repair", `insert into meaning_vectors_owner_repairs(kind,owner_id) values ('issue','missing')`)
 	repairRun(t, db, 10, 0)
-	if _, err := tx.Exec(ctx, `prepare transaction '`+gid+`'`); err != nil {
+	if _, err := pgxConnOf(tx).Exec(ctx, `prepare transaction '`+gid+`'`); err != nil {
 		t.Fatal(err)
 	}
 	prepared := true
 	t.Cleanup(func() {
 		if prepared {
-			execFixture(t, ctx, db, "roll back prepared transaction", `rollback prepared '`+gid+`'`)
+			execScript(t, ctx, db, "roll back prepared transaction", `rollback prepared '`+gid+`'`)
 		}
 	})
 	var preparedAfterObservation bool
@@ -136,7 +140,7 @@ func TestMeaningVectorOwnerRepairPreparedTransaction(t *testing.T) {
 	if n := repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs`); n != 1 {
 		t.Fatalf("prepared transaction lost queue row: %d", n)
 	}
-	execFixture(t, ctx, db, "commit prepared transaction", `commit prepared '`+gid+`'`)
+	execScript(t, ctx, db, "commit prepared transaction", `commit prepared '`+gid+`'`)
 	prepared = false
 	repairRun(t, db, 10, 1)
 }
@@ -187,6 +191,91 @@ func TestMeaningVectorOwnerRepairSkipsNewerPinnedHorizon(t *testing.T) {
 		t.Fatal(err)
 	}
 	repairRun(t, db, 1, 1)
+}
+
+func beginWithoutAStart(t *testing.T, ctx context.Context, session interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
+}) pgx.Tx {
+	t.Helper()
+	tx, err := session.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
+	if _, err := tx.Exec(ctx, `set local track_activities = off`); err != nil {
+		t.Skipf("cannot hide the start of a transaction: %v", err)
+	}
+	return tx
+}
+
+func TestAClaimLooksAgainAtATransactionWithoutAStart(t *testing.T) {
+	t.Parallel()
+	beforeTheSecondLook := func(t *testing.T, db *Store, act func()) *Pool {
+		looks := 0
+		return tracedPool(t, db, func(sql string) {
+			if sql != `select pg_stat_clear_snapshot()` {
+				return
+			}
+			if looks++; looks == 2 {
+				act()
+			}
+		})
+	}
+	t.Run("and goes on once it hides none", func(t *testing.T) {
+		t.Parallel()
+		db := openLabelTestStore(t)
+		ctx := testwait.Context(t)
+		beginning := beginWithoutAStart(t, ctx, db.Pool)
+		seedOwnerToRepair(t, ctx, db, repairedDocument, 1)
+		pool := beforeTheSecondLook(t, db, func() { endFixture(t, ctx, beginning) })
+		if repaired, err := RepairMeaningVectorOwners(ctx, pool, 10); err != nil || repaired != 1 {
+			t.Errorf("beside a transaction without a start in the first look alone the pass repaired %d owners, %v; want 1", repaired, err)
+		}
+	})
+	for _, session := range []struct {
+		name string
+		same bool
+	}{{"another session", false}, {"the same session", true}} {
+		t.Run("and takes no entry that was seen since, beside a later transaction of "+session.name, func(t *testing.T) {
+			t.Parallel()
+			db := openLabelTestStore(t)
+			ctx := testwait.Context(t)
+			first, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = first.Close(context.WithoutCancel(ctx)) })
+			beginning := beginWithoutAStart(t, ctx, first)
+			var later pgx.Tx
+			pool := beforeTheSecondLook(t, db, func() {
+				endFixture(t, ctx, beginning)
+				if session.same {
+					later = beginWithoutAStart(t, ctx, first)
+				} else {
+					later = beginWithoutAStart(t, ctx, db.Pool)
+				}
+				seedOwnerToRepair(t, ctx, db, repairedDocument, 1)
+			})
+			if repaired, err := RepairMeaningVectorOwners(ctx, pool, 10); err != nil || repaired != 0 {
+				t.Errorf("beside a transaction without a start that began after the first look the pass repaired %d owners, %v; want none and no error", repaired, err)
+			}
+			if later == nil {
+				t.Fatal("control: the claim looked only once")
+			}
+			if queued := queuedOwners(t, ctx, db); !slices.Equal(queued, []string{repairedDocument}) {
+				t.Errorf("after that pass the queue is %q, want the owner that was seen after the first look", queued)
+			}
+			endFixture(t, ctx, later)
+			repairRun(t, db, 10, 1)
+		})
+	}
+}
+
+func endFixture(t *testing.T, ctx context.Context, tx pgx.Tx) {
+	t.Helper()
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestMeaningVectorOwnerRepairRejectsUnknownActivity(t *testing.T) {

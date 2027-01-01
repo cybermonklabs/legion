@@ -1,38 +1,31 @@
 import { Button } from "@legion/design/ui";
-import { hashKey, type MutationKey } from "@tanstack/react-query";
+import { hashKey, type MutationKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import type { Actor, Suggestion } from "../../api/types";
+import { api } from "../../api/client";
+import type { Actor } from "../../api/types";
 import { ownStopOf } from "../../components/focus-place";
-import { armHeldClick, heldPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
-import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useSending } from "../../hooks/useSending";
 import {
-  calloutSuccessBorder,
-  dangerHoverText,
   inlineWarningText,
   quoteAccentBorder,
   quoteBodyText,
   selectedCardBg,
   selectedCardBorder,
-  successHoverText,
-  successText,
-  suggestionAddedBg,
-  suggestionAddedText,
-  suggestionRemovedBg,
-  suggestionRemovedText,
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
   borderDefault,
-  calloutDangerBorder,
   card,
   dangerText,
+  pressClearance,
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -47,21 +40,25 @@ import type { SaveCommentEdit } from "../conversation/send-request";
 import { useUnsentDrafts } from "../conversation/unsent-drafts";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { MarkdownBody } from "../refs/MarkdownBody";
 import { PostBody, PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildProjectPath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import { ReferenceHostIs } from "../refs/reference-host";
 import { issueArtifactItemPath, itemRoute, type PagedReferenceRoute } from "../refs/routes";
-import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
+import { sameDisplayTree } from "../refs/tree-fragment";
 import { quoteInto, useQuoteTarget } from "../threads/quote-reply";
 import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { useMargin } from "./margin-context";
-import { type CommentActionFailure, useHeldDocumentRead } from "./useCommentActionQueue";
+import { SuggestionDiff } from "./SuggestionDiff";
+import {
+  type CommentActionFailure,
+  offeredActions,
+  useHeldDocumentRead,
+} from "./useCommentActionQueue";
 import {
   composerOwner,
   type MarginItemAction,
@@ -71,54 +68,6 @@ import {
 } from "./useMarginItems";
 
 const COMMENT_EDIT_SEND_KEY: MutationKey = ["comment-edit"];
-
-const suggestionActionButton =
-  "min-h-11 rounded-lg border px-3 py-2 text-xs font-semibold disabled:cursor-not-allowed xl:min-h-8 xl:py-1";
-
-function SuggestionDiff({
-  clamp,
-  firstText = false,
-  quote,
-  suggestion,
-}: {
-  clamp: boolean;
-  firstText?: boolean;
-  quote: string | undefined;
-  suggestion: Suggestion;
-}): ReactNode {
-  const clampClass = clamp ? "line-clamp-2" : "";
-  const { elementtiming } = useTurnFirstScreen();
-  const mark = firstText ? elementtiming : undefined;
-  const quoteMark = mark !== undefined && quote?.trim() ? mark : undefined;
-  return (
-    <ReferenceHostIs host="diff">
-      {quote === undefined ? null : (
-        <del
-          className={`block rounded px-2 py-1 ${clampClass} ${suggestionRemovedBg} ${suggestionRemovedText}`}
-          {...{ elementtiming: quoteMark }}
-        >
-          <MarkdownBody
-            markdown={quote}
-            surface="margin-suggestion-diff"
-            taskComments={EMPTY_CUT}
-            variant="inline"
-          />
-        </del>
-      )}
-      <ins
-        className={`block rounded px-2 py-1 ${clampClass} ${suggestionAddedBg} ${suggestionAddedText}`}
-        {...{ elementtiming: quoteMark === undefined ? mark : undefined }}
-      >
-        <MarkdownBody
-          taskComments={WHOLE_TEXT}
-          markdown={suggestion.replace_with}
-          surface="margin-suggestion-diff"
-          variant="inline"
-        />
-      </ins>
-    </ReferenceHostIs>
-  );
-}
 
 const NO_REPLY_SEND: MutationKey = ["thread-card", "no-reply-composer"];
 
@@ -424,7 +373,7 @@ export function ThreadCard({
     tree: ThreadComment["body_tree"];
   }>();
   const proseIsWordless =
-    wordlessProse?.body === root.body && wordlessProse.tree === root.body_tree;
+    wordlessProse?.body === root.body && sameDisplayTree(wordlessProse.tree, root.body_tree);
   const onTextPaint = (hasWords: boolean) => {
     if (hasWords) {
       if (wordlessProse !== undefined) setWordlessProse(undefined);
@@ -443,19 +392,31 @@ export function ThreadCard({
       ? root.anchor !== null
       : Boolean(root.anchor?.quote.trim() || rootSuggestion.replace_with.trim()));
   const terminalSuggestion = rootSuggestion !== null && rootSuggestion.accepted !== null;
-  const actionableSuggestion =
-    !isClosed &&
-    rootSuggestion !== null &&
-    rootSuggestion.accepted === null &&
-    !thread.resolved &&
-    root.anchor?.orphaned !== true;
-  useHeldDocumentRead(actionableSuggestion ? root.anchor?.artifact_id : undefined);
+  const offered = isClosed ? [] : offeredActions(root, actionFailure);
+  useHeldDocumentRead(offered.includes("reject") ? root.anchor?.artifact_id : undefined);
   const resolutionLabel =
     rootSuggestion?.accepted === true
       ? "Accepted"
       : rootSuggestion?.accepted === false
         ? "Rejected"
         : "Resolved";
+  const decisionRead = useQuery({
+    enabled: expanded && terminalSuggestion && rootDeleted === null && !pendingAction,
+    queryKey:
+      owner.kind === "issue"
+        ? ["comments", owner.key, "suggestion-decision", root.id]
+        : ["artifact", owner.artifactId, "comments", "suggestion-decision", root.id],
+    queryFn: async ({ signal }) =>
+      (await api.get("/api/v2/comments/{id}", { id: root.id }, undefined, { signal, trees: false }))
+        .suggestion_decision ?? null,
+    staleTime: (query) => (query.state.data ? "static" : 0),
+  });
+  const decision = decisionRead.data;
+  const resolutionIsDecision =
+    decision != null &&
+    decision.at === root.resolved_at &&
+    decision.actor.kind === root.resolved_by?.kind &&
+    decision.actor.id === root.resolved_by?.id;
   const newestReply = thread.replies.at(-1);
   const markRead = useMarkThreadRead({
     enabled: expanded,
@@ -523,34 +484,41 @@ export function ThreadCard({
   const replyClosed = useRef(false);
   const expandButton = useRef<HTMLButtonElement>(null);
   const replyLeft = useFocusHandOff(() => expandButton.current, replyClosed);
+  const cardUnlessPressed = (left: HTMLElement) => stopUnlessPressed(left, articleRef.current);
+  const replyTaken = useFocusHandOff((left) =>
+    expandButton.current === null ? cardUnlessPressed(left) : undefined
+  );
+  const failureLeft = useFocusHandOff(cardUnlessPressed);
   const closeReply = (byReader: boolean) => {
     replyClosed.current = byReader;
     onToggle();
   };
   const replyComposer =
     expanded && rootDeleted === null && !decidedWithNoSend ? (
-      <div className="contents" hidden={hideReplyComposer} ref={replyLeft}>
-        <MentionComposer
-          box="margin-thread-reply"
-          closed={isClosed}
-          finishing={terminalSuggestion}
-          frame={composerClassName}
-          inline
-          kind="comment"
-          mutationKey={replyMutationKey}
-          onCancelReply={() => closeReply(true)}
-          onClose={closeReply}
-          onSent={() => {}}
-          owner={composerOwner(owner)}
-          replyParent={root}
-          replyTo={{
-            actor: root.author,
-            excerpt: "",
-            id: root.id,
-            parentKind: "comment",
-            questionDocument: root.question_document,
-          }}
-        />
+      <div className="contents" ref={replyTaken}>
+        <div className="contents" hidden={hideReplyComposer} ref={replyLeft}>
+          <MentionComposer
+            box="margin-thread-reply"
+            closed={isClosed}
+            finishing={terminalSuggestion}
+            frame={composerClassName}
+            inline
+            kind="comment"
+            mutationKey={replyMutationKey}
+            onCancelReply={() => closeReply(true)}
+            onClose={closeReply}
+            onSent={() => {}}
+            owner={composerOwner(owner)}
+            replyParent={root}
+            replyTo={{
+              actor: root.author,
+              excerpt: "",
+              id: root.id,
+              parentKind: "comment",
+              questionDocument: root.question_document,
+            }}
+          />
+        </div>
       </div>
     ) : null;
   const keptReply =
@@ -655,26 +623,32 @@ export function ThreadCard({
         {rootSuggestion === null ? null : (
           <header className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <Pill>Suggestion</Pill>
-            {actionableSuggestion ? (
+            {offered.includes("reject") ? (
               <span className="flex items-center gap-2">
-                {root.anchor === null ? null : (
-                  <button
+                {offered.includes("accept") ? (
+                  <Button
                     aria-label="Accept suggestion"
-                    className={`${suggestionActionButton} ${calloutSuccessBorder} ${successText} ${successHoverText}`}
-                    {...heldPress(pendingAction, () => onAction(root.id, "accept"))}
-                    type="button"
+                    onClick={(event) => {
+                      armHeldClick(event);
+                      onAction(root.id, "accept");
+                    }}
+                    pending={pendingAction}
+                    variant="success-outline"
                   >
                     Accept
-                  </button>
-                )}
-                <button
+                  </Button>
+                ) : null}
+                <Button
                   aria-label="Reject suggestion"
-                  className={`${suggestionActionButton} ${calloutDangerBorder} ${dangerText} ${dangerHoverText}`}
-                  {...heldPress(pendingAction, () => onAction(root.id, "reject"))}
-                  type="button"
+                  onClick={(event) => {
+                    armHeldClick(event);
+                    onAction(root.id, "reject");
+                  }}
+                  pending={pendingAction}
+                  variant="danger-outline"
                 >
                   Reject
-                </button>
+                </Button>
               </span>
             ) : null}
           </header>
@@ -707,13 +681,16 @@ export function ThreadCard({
               </>
             )}
             {isClosed ? null : (
-              <div className="mt-2 flex flex-wrap items-center gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3">
-                {actionableSuggestion ? null : thread.resolved && !terminalSuggestion ? (
-                  <Button onClick={() => onAction(root.id, "reopen")} variant="link">
+              <div
+                className={`mt-2 flex flex-wrap items-center gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3 ${pressClearance}`}
+              >
+                {offered.includes("reopen") ? (
+                  <Button key="reopen" onClick={() => onAction(root.id, "reopen")} variant="link">
                     Reopen
                   </Button>
-                ) : !thread.resolved ? (
+                ) : offered.includes("resolve") ? (
                   <Button
+                    key="resolve"
                     onClick={(event) => {
                       armHeldClick(event);
                       onAction(root.id, "resolve");
@@ -732,9 +709,24 @@ export function ThreadCard({
                 ) : null}
               </div>
             )}
-            {thread.resolved && root.resolved_by !== null && root.resolved_at !== null ? (
+            {terminalSuggestion ? (
               <p className={`mt-2 text-xs xl:any-pointer-coarse:mt-3 ${textMutedOnSurfaceMuted}`}>
-                {resolutionLabel} by <AgentName actor={root.resolved_by} inline /> ·{" "}
+                {resolutionLabel}
+                {decision == null ? null : (
+                  <>
+                    {" "}
+                    by <AgentName actor={decision.actor} inline /> · <Timestamp at={decision.at} />
+                  </>
+                )}
+              </p>
+            ) : null}
+            {root.resolved &&
+            (!terminalSuggestion || !decisionRead.isPending) &&
+            !resolutionIsDecision &&
+            root.resolved_by !== null &&
+            root.resolved_at !== null ? (
+              <p className={`mt-2 text-xs xl:any-pointer-coarse:mt-3 ${textMutedOnSurfaceMuted}`}>
+                Resolved by <AgentName actor={root.resolved_by} inline /> ·{" "}
                 <Timestamp at={root.resolved_at} />
               </p>
             ) : null}
@@ -878,7 +870,7 @@ export function ThreadCard({
         {composerFirst ? null : replyComposer}
         {expanded ? null : renderDeliveries?.(root)}
         {actionFailure === undefined ? null : (
-          <div className="mt-2">
+          <div className="mt-2" ref={failureLeft}>
             <QueryError
               message={actionFailure.message}
               onRetry={actionFailure.retryable ? onRetryAction : undefined}

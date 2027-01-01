@@ -44,9 +44,11 @@ import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets, settledScrollTop } from "./frames";
 import { captureControl } from "./held-press";
 import { focusRow, rowWords } from "./issue-page-g";
+import { openView } from "./issue-views";
 import { drawnLiveViews } from "./live-views";
 import { expectRailAgents, openAgentFromRail, railAgentRow } from "./rail";
 import { expandedComment } from "./reference-surfaces";
+import { settingsDrawn } from "./settings-drawn";
 import { settledState, settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { centerOf, touchDrag } from "./touch";
@@ -512,7 +514,7 @@ test("document and issue row agent links replace the last focused pane", async (
   await expect(right).toBeFocused();
 
   await issueLink.click();
-  await tabs.getByRole("tab", { exact: true, name: "Spec" }).click();
+  await openView(page, "Spec");
   const editor = documentEditor(page);
   await expect(connectedDot(page)).toHaveText("connected");
   const pageLink = editor.getByRole("link", { exact: true, name: "Open by its page" });
@@ -523,7 +525,7 @@ test("document and issue row agent links replace the last focused pane", async (
   await expect(right).toBeFocused();
 
   await issueLink.click();
-  await tabs.getByRole("tab", { exact: true, name: "Spec" }).click();
+  await openView(page, "Spec");
   await expect(connectedDot(page)).toHaveText("connected");
   const documentLink = editor.getByRole("link", { exact: true, name: "Open from the document" });
   await expect(documentLink).toHaveAttribute("data-dispatch-href", reference);
@@ -534,6 +536,7 @@ test("document and issue row agent links replace the last focused pane", async (
   await expect(right).toBeFocused();
 
   await navigation(page).getByRole("link", { exact: true, name: "Settings" }).click();
+  await settingsDrawn(page);
   await page.getByRole("checkbox", { exact: true, name: "New issue page" }).check();
   await issueLink.click();
   await page
@@ -1167,6 +1170,40 @@ test("a timed-out Stop hands focus to Delivery mode when the workspace turn ends
   }
 });
 
+// SLOW(>=2s): open two live conversations, then focus each message box and read the outline drawn on its four sides.
+test("the outline of a focused message box is whole on each side in both panes @webkit", async ({
+  page,
+}) => {
+  const [first, second] = await seedWorkspaceAgents(2);
+  await page.goto(liveAddress(first, second));
+  await expectPane(pane(page, "left"), first);
+  await expectPane(pane(page, "right"), second);
+  const pixel = async (x: number, y: number) => {
+    const clip = { height: 1, width: 1, x: Math.floor(x), y: Math.floor(y) };
+    const png = await page.screenshot({ animations: "disabled", clip, scale: "css" });
+    return png.toString("base64");
+  };
+
+  for (const side of ["left", "right"] as const) {
+    const box = composer(pane(page, side));
+    await box.focus();
+    await expect(box).toBeFocused();
+    const at = await box.boundingBox();
+    if (at === null) throw new Error(`The ${side} message box must have a box`);
+    const middle = { x: at.x + at.width / 2, y: at.y + at.height / 2 };
+    const above = await pixel(middle.x, at.y - 3);
+    expect(above, `${side} pane: the outline is drawn`).not.toBe(await pixel(middle.x, at.y - 7));
+    expect(
+      {
+        below: (await pixel(middle.x, at.y + at.height + 3)) === above,
+        left: (await pixel(at.x - 3, middle.y)) === above,
+        right: (await pixel(at.x + at.width + 3, middle.y)) === above,
+      },
+      `${side} pane: the sides that have the outline`
+    ).toEqual({ below: true, left: true, right: true });
+  }
+});
+
 // SLOW(>=2s): read back in a streamed transcript, then disable a row action by resize and Shift+S.
 test("Jump to latest and disabled row actions return focus to the pane @webkit", async ({
   page,
@@ -1536,6 +1573,9 @@ test("an empty composer keeps a populated transcript still when another tab remo
     const right = pane(page, "right");
     await expectPane(left, first);
     await expectPane(right, second);
+    const originalWidth = await left.evaluate((node) => node.clientWidth);
+    await paneDivider(page).press("ArrowLeft");
+    await expect.poll(() => left.evaluate((node) => node.clientWidth)).toBeLessThan(originalWidth);
     const thread = left.getByTestId("agent-thread");
     await expect(thread.locator("[data-message-id]")).toHaveCount(40);
     await expect(right.locator("[data-message-id]")).toHaveCount(0);
@@ -1583,6 +1623,8 @@ test("an empty composer keeps a populated transcript still when another tab remo
     await nextFrames(page);
     const offsets = await scrollOffsets(page);
     const before = await offsets();
+    const header = left.getByTestId("agent-view-header");
+    const headerBefore = await header.evaluate((node: HTMLElement) => node.offsetHeight);
 
     await showInOther.click();
     await expect(page.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
@@ -1598,7 +1640,7 @@ test("an empty composer keeps a populated transcript still when another tab remo
       page,
       offsets,
       before,
-      "another tab removed the other pane beside the populated transcript"
+      `another tab removed the other pane beside the populated transcript (header ${headerBefore} → ${await header.evaluate((node: HTMLElement) => node.offsetHeight)} px)`
     );
     await expect.poll(inputHeight).toBe(emptyHeight);
     await expect

@@ -72,7 +72,11 @@ each of the nine or so starts the driver makes serves on a copy of that one list
 
 The script drops every inherited `DISPATCH_*`, `ENVOY_*` and `NATS_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
 Bun runs with `--no-env-file`, for both the checkout driver and its bundle, so a working-directory `.env` cannot restore those connection-routing variables.
-It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on, on a port the kernel picks and a loopback address natsd claims, both read back from its log), provisions it with the buckets a listener copies (`internal/testnats/cmd/fixturebuckets`; no listener creates one, and a listener that finds one missing answers `/healthz` 503 `waiting` until it appears), `cmd/dev-oidc-issuer` (`lib/dispatch-identity.sh`), which gives Dispatch the identity a listener takes a role-marked send from, and the real listener with that issuer's audience and principal.
+The rig starts its own JetStream server using `internal/testnats/cmd/natsd` and reads the server's chosen loopback address and port from its log.
+It runs `internal/testnats/cmd/fixturebuckets` to provision the operator-managed buckets before starting the listener.
+The listener reports `/healthz` 503 `waiting` while a required bucket is missing.
+The rig starts `cmd/dev-oidc-issuer` through `lib/dispatch-identity.sh` to give Dispatch an identity accepted for role-marked sends.
+It starts the real listener with that issuer's audience and principal.
 The server itself is the driver's: `dispatch-delivery-intents.ts` starts it with the environment the script wrote for it and nothing else, `SIGKILL`s it where a case asks for that, and starts it again on the keeper's socket, which is the same port every time.
 That environment sets `DISPATCH_NATIVE_REMOVAL_STEP=off`, as every launcher of the server in this repository does: a build that reads it refuses to start in server mode without it, and an older one accepts it and reads none of it.
 
@@ -110,7 +114,7 @@ Each item below names a case and how it is driven, then what each session's cons
 
 - `message-direct-during-registration` — the driver leaves a direct message pending, adds a live row to `server_processes` whose signing keys no server of the run holds, restarts Dispatch with `DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_PROCESS_HEARTBEAT=2s` (a live window of three heartbeats, 6 s, and a wait of 8 s after the first refusal), keeps that row's heartbeat fresh until the server logs `a live server process refuses this one's signing keys`, then sets it 4 s old, so it lapses about 2 s later inside that wait, and sends a second direct message to the retained listening socket while the server waits at admission
 
-  no publisher hold and no send before admission: the refusal line comes first (a server that reaches admission without waiting there fails the case); until the server logs `dispatch: registered this server process`, the outbox's `dispatch-outbox` row in `duty_holds` does not appear (none stands when the server starts) and the log holds no `dispatch outbox: took the publisher hold` line before it; after it both appear, the second create's attempt settles `sent`, and `dintents-a` gets one copy of each message, `dintents-b` none.
+  no publisher hold and no send before admission: the refusal line comes first (a server that reaches admission without waiting there fails the case); no `dispatch-outbox` row stands in `duty_holds` when the server starts, the log holds no `dispatch outbox: took the publisher hold` line before `dispatch: registered this server process` (one queue writes both lines, in the order the server logged them), and neither a `dispatch-outbox` row nor a copy of the pending message is there before the server's own row stands in `server_processes`; after the registration the hold's row and its line appear, the second create's attempt settles `sent`, and `dintents-a` gets one copy of each message, `dintents-b` none.
   The server is held where its outbox already stands built, so the case does not rest on which boot step takes the registry lock first.
   The case judges what it read inside the window before the create's answer:
   a hold taken there fails it with `the outbox took the publisher hold before registration` (`… took the publisher hold and tried to send before registration` when the message from before the restart also arrived), and an early copy alone with `the outbox tried to send before registration`
@@ -120,7 +124,7 @@ Each item below names a case and how it is driven, then what each session's cons
   one copy for `dintents-a`:
   the copy the killed process relayed is not sent a second time
 
-- `broadcast` — the person broadcasts to both sessions (`POST /api/v1/broadcasts`)
+- `broadcast` — the person broadcasts to both sessions (`POST /api/v2/broadcasts`)
 
   one copy each
 

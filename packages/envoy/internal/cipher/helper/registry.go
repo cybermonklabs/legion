@@ -101,26 +101,39 @@ func newSession(pid int, ticks uint64, runtimeID, sessionID string, key *ecdsa.P
 	}, nil
 }
 
-func (s *Session) rename(sessionID, runtimeID string, key *ecdsa.PrivateKey, enrollmentID, reason string) bool {
+// rename names the session sessionID, as got gives it: its runtime id, the key it signs with
+// where got has one, the enrollment that key already holds, and the enrollments to revoke before
+// it enrolls under the name (takeLapsedLocked). It does all of this in one critical section, so
+// no reader of the session's identity sees the new name without the enrollment it must revoke
+// first: an enroll attempt tells a rename by the generation alone. It returns the ids that found
+// no slot, for the caller to revoke, and reports false, changing nothing, for a session that has
+// a name already.
+func (s *Session) rename(sessionID, reason string, got reclaimed) ([]string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.sessionID != "" {
-		return false
+		return nil, false
 	}
-	s.sessionID, s.runtimeID, s.generation = sessionID, runtimeID, s.generation+1
-	if key != nil {
-		tp, err := proof.Thumbprint(&key.PublicKey)
+	enrollmentID := got.EnrollmentID
+	s.sessionID, s.runtimeID, s.generation = sessionID, got.RuntimeID, s.generation+1
+	if got.Key != nil {
+		tp, err := proof.Thumbprint(&got.Key.PublicKey)
 		if err != nil {
 			enrollmentID = ""
 		} else {
-			s.key, s.thumbprint = key, tp
+			s.key, s.thumbprint = got.Key, tp
 		}
 	}
 	s.lapseLocked(reason)
+	select {
+	case <-s.refused:
+		s.refused = make(chan struct{})
+	default:
+	}
 	if enrollmentID != "" {
 		s.inheritLocked(enrollmentID)
 	}
-	return true
+	return s.takeLapsedLocked(got.Revoke, got.Blocking), true
 }
 
 func (s *Session) wakeEnroll() {
@@ -195,6 +208,15 @@ func (s *Session) setEnrolledAt(id string, generation uint64) bool {
 	return true
 }
 
+func (s *Session) retired() bool {
+	select {
+	case <-s.stop:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Session) settleConfirm(id string, generation uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -209,21 +231,41 @@ func (s *Session) readyCh() <-chan struct{} {
 	return s.ready
 }
 
+func (s *Session) refusedCh() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.refused
+}
+
 func (s *Session) setError(msg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lastError = msg
 }
 
-func (s *Session) refuse(reason string) {
+// refuseAt ends the session's enrolling under its identity at generation, the identity the broker
+// refused for good, with reason as its last error, where the session is still at generation; it
+// reports whether it did. A session renamed since (Session.rename) asked under its old identity:
+// the refusal answers that one, so the session keeps what the rename gave it, as setEnrolledAt
+// keeps no enrollment that arrives for an old identity. A session named after its refusal
+// enrolls under its new name (awaitRename), as Session.rename opens a new refused channel. A
+// refused session keeps no enrollment id, so it signs nothing under one it came back holding,
+// which the broker no longer honoured when it was refused.
+func (s *Session) refuseAt(reason string, generation uint64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.generation != generation {
+		return false
+	}
 	s.lastError = reason
+	s.enrollmentID, s.confirmed = "", false
+	s.settleLocked()
 	select {
 	case <-s.refused:
 	default:
 		close(s.refused)
 	}
+	return true
 }
 
 func (s *Session) markLapsed(reason string) string {
@@ -256,9 +298,7 @@ func (s *Session) lapseLocked(reason string) {
 	}
 }
 
-func (s *Session) swapLapsed(id string) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Session) swapLapsedLocked(id string) string {
 	displaced := s.lapsedID
 	s.lapsedID = id
 	if displaced == id {
@@ -270,6 +310,10 @@ func (s *Session) swapLapsed(id string) string {
 func (s *Session) adoptLapsed(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.adoptLapsedLocked(id)
+}
+
+func (s *Session) adoptLapsedLocked(id string) bool {
 	if s.lapsedID != "" {
 		return false
 	}
@@ -484,16 +528,27 @@ type reclaimed struct {
 	Blocking     bool
 }
 
+// takeLapsed is takeLapsedLocked for a session whose lock the caller does not hold: a session
+// no enroll loop runs for yet, as a register or Recover builds one.
 func takeLapsed(s *Session, ids []string, blocking bool) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.takeLapsedLocked(ids, blocking)
+}
+
+// takeLapsedLocked takes ids as enrollments the session revokes before it enrolls, and returns
+// those that found no slot, for the caller to revoke. Where blocking, the first id takes the slot
+// and displaces what it held; each other id takes the slot only if it is empty.
+func (s *Session) takeLapsedLocked(ids []string, blocking bool) []string {
 	var orphans []string
 	for i, id := range ids {
 		if i == 0 && blocking {
-			if displaced := s.swapLapsed(id); displaced != "" {
+			if displaced := s.swapLapsedLocked(id); displaced != "" {
 				orphans = append(orphans, displaced)
 			}
 			continue
 		}
-		if !s.adoptLapsed(id) {
+		if !s.adoptLapsedLocked(id) {
 			orphans = append(orphans, id)
 		}
 	}
@@ -514,8 +569,7 @@ func (r *Registry) ClaimName(s *Session, sessionID string, take func(rec Record,
 	}
 	rec, kept := r.dormant[sessionID]
 	got := take(rec, kept)
-	renamed := s.rename(sessionID, got.RuntimeID, got.Key, got.EnrollmentID,
-		"this session has been named "+sessionID+"; enrolling it under that name")
+	orphans, renamed := s.rename(sessionID, "this session has been named "+sessionID+"; enrolling it under that name", got)
 	if !renamed {
 		r.mu.Unlock()
 		return claim{}
@@ -523,7 +577,6 @@ func (r *Registry) ClaimName(s *Session, sessionID string, take func(rec Record,
 	if kept {
 		delete(r.dormant, sessionID)
 	}
-	orphans := takeLapsed(s, got.Revoke, got.Blocking)
 	r.mu.Unlock()
 	s.wakeEnroll()
 	return claim{Named: true, Orphans: orphans}

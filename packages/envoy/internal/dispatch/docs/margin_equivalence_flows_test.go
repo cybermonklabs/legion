@@ -125,8 +125,8 @@ func (r *flowRun) eventBoundary() *int {
 func (r *flowRun) project(markID string, record MarkRecord, path marginPath) error {
 	return r.operation("ProjectMark", func() (any, error) {
 		var kept *pmdoc.Node
-		if write := joinedLiveWrite(r.ctx, r.ids.artifact); write != nil {
-			kept = write.tree
+		if write := joinedLiveWrite(r.ctx, r.ids.artifact); write != nil && write.renderingStored {
+			kept = write.rendered.Tree
 		}
 		err := r.side.write(r.ctx, r.side.service, r.ids.artifact, markID, record, flowActor)
 		if err != nil {
@@ -135,7 +135,7 @@ func (r *flowRun) project(markID string, record MarkRecord, path marginPath) err
 		r.marginWrites++
 		if r.side.margin {
 			took := readRendering
-			if kept != nil && joinedLiveWrite(r.ctx, r.ids.artifact).tree == kept {
+			if kept != nil && joinedLiveWrite(r.ctx, r.ids.artifact).rendered.Tree == kept {
 				took = reusedRendering
 			}
 			if took != path {
@@ -174,7 +174,7 @@ func (r *flowRun) anchoredComment(body string, lateEdit bool) error {
 		r.side.applyBrowserEdit(r.t, r.ids.artifact, r.document.lateEdit, lateEditor)
 	}
 	return r.project(newCommentID, MarkRecord{
-		Kind: "comment", By: ActorRef(flowActor), CreatedAt: flowAt.Format(time.RFC3339Nano), Text: body, Replies: []MarkReply{},
+		Kind: "comment", By: MarkAuthorOf(flowActor), CreatedAt: flowAt.Format(time.RFC3339Nano), Text: body, Replies: []MarkReply{},
 	}, reusedRendering)
 }
 
@@ -184,7 +184,7 @@ func (r *flowRun) reply(body string) error {
 		return err
 	}
 	record := root.record()
-	record.Replies = []MarkReply{{By: ActorRef(flowActor), Text: body, At: repliedAt.Format(time.RFC3339Nano)}}
+	record.Replies = []MarkReply{{By: MarkAuthorOf(flowActor), Text: body, At: repliedAt.Format(time.RFC3339Nano)}}
 	return r.project(root.id, record, readRendering)
 }
 
@@ -232,7 +232,7 @@ func (r *flowRun) accept() error {
 		return err
 	}
 	if err := r.operation("AcceptSuggestion", func() (any, error) {
-		_, err := r.side.service.AcceptSuggestion(r.ctx, r.ids.artifact, target.id, suggestedWording, flowActor)
+		_, err := r.side.service.AcceptSuggestion(r.ctx, r.ids.artifact, "", target.id, suggestedWording, flowActor)
 		return nil, err
 	}); err != nil {
 		return err

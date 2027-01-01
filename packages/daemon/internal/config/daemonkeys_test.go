@@ -1,13 +1,20 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials/endpointcreds"
+
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 )
 
 const noKeyOfItsOwnFile = `project: DEMO
@@ -257,8 +264,289 @@ func TestDaemonKeyFilesNamesEachKeyTheDaemonRead(t *testing.T) {
 	}
 }
 
+// Not parallel: the SDK snapshots its default paths at package init, so the test replaces them for its temporary home.
+func TestDaemonKeyFilesIncludesSNSCredentials(t *testing.T) {
+	home := t.TempDir()
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(name, "AWS_") {
+			t.Setenv(name, "")
+		}
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+
+	write := func(path string) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	defaultConfig := write(awsconfig.DefaultSharedConfigFilename())
+	defaultCredentials := write(awsconfig.DefaultSharedCredentialsFilename())
+	originalConfigFiles := awsconfig.DefaultSharedConfigFiles
+	originalCredentialsFiles := awsconfig.DefaultSharedCredentialsFiles
+	t.Cleanup(func() {
+		awsconfig.DefaultSharedConfigFiles = originalConfigFiles
+		awsconfig.DefaultSharedCredentialsFiles = originalCredentialsFiles
+	})
+	awsconfig.DefaultSharedConfigFiles = []string{defaultConfig}
+	awsconfig.DefaultSharedCredentialsFiles = []string{defaultCredentials}
+
+	customCredentials := write(filepath.Join(home, "alert-credentials.ini"))
+	customConfig := write(filepath.Join(home, "alert-config.ini"))
+	webToken := write(filepath.Join(home, "workload-token"))
+	containerToken := write(filepath.Join(home, "container-token"))
+	const webIdentity = "fixture-publisher-identity"
+	const staleIdentity = "fixture-stale-identity"
+	staleWebToken := write(filepath.Join(home, "stale-workload-token"))
+	for path, token := range map[string]string{webToken: webIdentity, staleWebToken: staleIdentity} {
+		if err := os.WriteFile(path, []byte(token), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const topic = "arn:aws:sns:us-west-2:111122223333:alerts"
+	const role = "arn:aws:iam::111122223333:role/test-alerts"
+	profileConfig := write(filepath.Join(home, "named-profiles.ini"))
+	ssoToken := write(filepath.Join(home, ".aws", "sso", "cache", "d12208e38164f558a1d06c99432ab77dbb346c45.json"))
+	legacySSOToken := write(filepath.Join(home, ".aws", "sso", "cache", "488d68ea5a9c7c4d10abd8f2af5202acf67f6883.json"))
+	loginToken := write(filepath.Join(home, "login-cache", "c00abbe95f62e4f1bbf0bdfb7013cfae8348e597df701fb9bf60fc464fa207d5.json"))
+	sharedFiles := []string{defaultConfig, defaultCredentials, customConfig, customCredentials, profileConfig}
+
+	if err := os.WriteFile(profileConfig, fmt.Appendf(nil, `[default]
+role_arn = %[1]s
+web_identity_token_file = %[3]s
+
+[profile alerts]
+role_arn = %[1]s
+source_profile = identity
+
+[profile identity]
+role_arn = %[1]s
+web_identity_token_file = %[2]s
+
+[profile workforce]
+sso_session = test-sso
+sso_account_id = 111122223333
+sso_role_name = Alerts
+
+[sso-session test-sso]
+sso_start_url = https://test.awsapps.example/start
+sso_region = us-west-2
+
+[profile legacy]
+sso_start_url = https://test.awsapps.example/start
+sso_region = us-west-2
+sso_account_id = 111122223333
+sso_role_name = Alerts
+
+[profile interactive]
+login_session = test-login
+`, role, webToken, staleWebToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name      string
+		env       map[string]string
+		token     string
+		identity  string
+		accessKey string
+	}{
+		{name: "disabled alerts leave AWS files unused"},
+		{name: "default profile files", env: map[string]string{alertline.SNSTopicVariable: topic}},
+		{name: "the credentials override leaves the default file unused", env: map[string]string{
+			alertline.SNSTopicVariable: topic, "AWS_SHARED_CREDENTIALS_FILE": customCredentials,
+		}},
+		{name: "an explicit web identity leaves the container token unused", env: map[string]string{
+			alertline.SNSTopicVariable:               topic,
+			"AWS_SHARED_CREDENTIALS_FILE":            customCredentials,
+			"AWS_CONFIG_FILE":                        customConfig,
+			"AWS_ROLE_ARN":                           role,
+			"AWS_WEB_IDENTITY_TOKEN_FILE":            webToken,
+			"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/test-role",
+			"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": containerToken,
+		}, token: webToken, identity: webIdentity},
+		{name: "an environment web identity wins over the selected profile token", env: map[string]string{
+			alertline.SNSTopicVariable:    topic,
+			"AWS_CONFIG_FILE":             profileConfig,
+			"AWS_PROFILE":                 "identity",
+			"AWS_ROLE_ARN":                role,
+			"AWS_WEB_IDENTITY_TOKEN_FILE": staleWebToken,
+		}, token: staleWebToken, identity: staleIdentity},
+		{name: "static keys leave the readable stale token files unused", env: map[string]string{
+			alertline.SNSTopicVariable:               topic,
+			"AWS_ACCESS_KEY_ID":                      "fixture-access-key",
+			"AWS_SECRET_ACCESS_KEY":                  "fixture-secret-key",
+			"AWS_ROLE_ARN":                           role,
+			"AWS_WEB_IDENTITY_TOKEN_FILE":            staleWebToken,
+			"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/test-role",
+			"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": containerToken,
+		}, accessKey: "fixture-access-key"},
+		{name: "a container endpoint selects its token file", env: map[string]string{
+			alertline.SNSTopicVariable:               topic,
+			"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/test-role",
+			"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": containerToken,
+		}, token: containerToken},
+		{name: "a missing default-profile alias still selects the container token", env: map[string]string{
+			alertline.SNSTopicVariable:               topic,
+			"AWS_DEFAULT_PROFILE":                    "missing-profile",
+			"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/test-role",
+			"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": containerToken,
+		}, token: containerToken},
+		{name: "without a container endpoint its token is unused", env: map[string]string{
+			alertline.SNSTopicVariable:               topic,
+			"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": containerToken,
+		}},
+		{name: "the default profile selects its own web identity token", env: map[string]string{
+			alertline.SNSTopicVariable: topic, "AWS_CONFIG_FILE": profileConfig,
+		}, token: staleWebToken, identity: staleIdentity},
+		{name: "a private role profile links to the readable web identity token", env: map[string]string{
+			alertline.SNSTopicVariable: topic, "AWS_CONFIG_FILE": profileConfig, "AWS_DEFAULT_PROFILE": "alerts",
+		}, token: webToken, identity: webIdentity},
+		{name: "a single sign-on profile selects its named session cache", env: map[string]string{
+			alertline.SNSTopicVariable: topic, "AWS_CONFIG_FILE": profileConfig, "AWS_PROFILE": "workforce",
+		}, token: ssoToken},
+		{name: "the legacy single sign-on cache follows the start URL", env: map[string]string{
+			alertline.SNSTopicVariable: topic, "AWS_CONFIG_FILE": profileConfig, "AWS_PROFILE": "legacy",
+		}, token: legacySSOToken},
+		{name: "an AWS login profile uses its configured cache directory", env: map[string]string{
+			alertline.SNSTopicVariable: topic, "AWS_CONFIG_FILE": profileConfig, "AWS_PROFILE": "interactive",
+			"AWS_LOGIN_CACHE_DIRECTORY": filepath.Dir(loginToken),
+		}, token: loginToken},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			keys := DaemonKeyFiles(Config{DispatchURL: "https://dispatch.example.test"}, func(name string) (string, bool) {
+				if name == "HOME" || name == "USERPROFILE" {
+					return home, true
+				}
+				value, ok := tc.env[name]
+				return value, ok
+			})
+			var paths []string
+			processEnvironment := fmt.Sprintf("/proc/%d/environ", os.Getpid())
+			for _, key := range keys {
+				if key.Path != processEnvironment {
+					paths = append(paths, key.Path)
+				}
+			}
+			if tc.env[alertline.SNSTopicVariable] == "" {
+				if len(paths) != 0 {
+					t.Fatalf("files presented to the pane-user probe with SNS disabled = %q, want none", paths)
+				}
+				return
+			}
+
+			for name, value := range tc.env {
+				t.Setenv(name, value)
+			}
+			var identity string
+			client := snsCredentialHTTPClient(func(req *http.Request) (*http.Response, error) {
+				if err := req.ParseForm(); err != nil {
+					return nil, err
+				}
+				if req.Form.Get("Action") == "AssumeRoleWithWebIdentity" {
+					identity = req.Form.Get("WebIdentityToken")
+				}
+				return nil, fmt.Errorf("fixture stopped the AWS request to %s", req.URL.Host)
+			})
+			ctx := t.Context()
+			options := []func(*awsconfig.LoadOptions) error{
+				awsconfig.WithRegion("us-west-2"),
+				awsconfig.WithRetryMaxAttempts(1),
+				awsconfig.WithHTTPClient(client),
+				awsconfig.WithEndpointCredentialOptions(func(o *endpointcreds.Options) { o.HTTPClient = client }),
+			}
+			sdk, err := awsconfig.LoadDefaultConfig(ctx, options...)
+			if err != nil {
+				t.Fatalf("load the SDK configuration: %v", err)
+			}
+
+			var sdkPaths []string
+			for _, path := range sharedFiles {
+				withSNSFixtureDirectory(t, path, func() {
+					_, err := awsconfig.LoadDefaultConfig(ctx, options...)
+					if err == nil {
+						return
+					}
+					var loadErr awsconfig.SharedConfigLoadError
+					if !errors.As(err, &loadErr) || loadErr.Filename != path {
+						t.Fatalf("SDK load with a directory at %q = %v, want success or a shared config load error for that path", path, err)
+					}
+					sdkPaths = append(sdkPaths, loadErr.Filename)
+				})
+			}
+			if len(sdkPaths) != 2 {
+				t.Fatalf("SDK shared files observed = %q, want one config file and one credentials file", sdkPaths)
+			}
+
+			if tc.accessKey != "" {
+				got, err := sdk.Credentials.Retrieve(ctx)
+				if err != nil || got.AccessKeyID != tc.accessKey {
+					t.Fatalf("SDK access key = %q, %v, want %q with stale tokens present", got.AccessKeyID, err, tc.accessKey)
+				}
+			}
+			if tc.token != "" {
+				if !t.Run("the SDK must read the selected token file", func(t *testing.T) {
+					withSNSFixtureDirectory(t, tc.token, func() {
+						_, err := sdk.Credentials.Retrieve(t.Context())
+						if err == nil || !strings.Contains(err.Error(), " "+tc.token+":") || identity != "" {
+							t.Fatalf("SDK credential retrieval = %v, web identity request token = %q, want a local read error for %q", err, identity, tc.token)
+						}
+					})
+				}) {
+					return
+				}
+				if tc.identity != "" {
+					_, err := sdk.Credentials.Retrieve(ctx)
+					if identity != tc.identity {
+						t.Fatalf("SDK web identity request carried %q, want %q: %v", identity, tc.identity, err)
+					}
+				}
+				sdkPaths = append(sdkPaths, tc.token)
+			}
+			slices.Sort(paths)
+			slices.Sort(sdkPaths)
+			if !slices.Equal(paths, sdkPaths) {
+				t.Fatalf("files presented to the pane-user probe = %q, SDK read %q", paths, sdkPaths)
+			}
+		})
+	}
+}
+
+func withSNSFixtureDirectory(t *testing.T, path string, probe func()) {
+	t.Helper()
+	saved := filepath.Join(t.TempDir(), "fixture")
+	if err := os.Rename(path, saved); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Error(err)
+		}
+		if err := os.Rename(saved, path); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	probe()
+}
+
+type snsCredentialHTTPClient func(*http.Request) (*http.Response, error)
+
+func (c snsCredentialHTTPClient) Do(req *http.Request) (*http.Response, error) {
+	return c(req)
+}
+
 func TestEachKeySaysWhenItIsRequiredInTheFormTheDocsSiteReads(t *testing.T) {
-	form := regexp.MustCompile(`^(yes|no|when .+)$`)
+	form := regexp.MustCompile(`^(yes|no|when [^\n\r\x{2028}\x{2029}]+)$`)
 	for _, key := range ConfigReference() {
 		if !form.MatchString(key.Required) {
 			t.Errorf("%s is required %q, which docs/site/generators/lib/reference.ts refuses", key.Name, key.Required)

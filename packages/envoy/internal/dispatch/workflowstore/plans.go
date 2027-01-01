@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -59,8 +58,13 @@ const PlansChannel = "dispatch_workflow_plans"
 // tied to another issue is refused ErrPlanOtherIssue.
 //
 // A higher document version replaces the source, document, version and tasks together (planFact).
-// A default plan has no document and counts as version zero, so an owner's plan replaces it
-// and a default plan cannot replace an owner's plan. A lower version leaves the fact intact.
+// A default plan has no document and counts as version zero, so an owner's plan replaces it.
+// Without PassesOverOwner, a write of a lower version leaves the fact intact.
+// A default plan replaces an owner's plan only when the write sets PassesOverOwner, and then it
+// replaces the fact, the plan group and the production check role. The plan route sets it only on
+// the issue daemon's write of the default steps of plan group default over an owner's plan of
+// tasks whose group is neither default nor owner-alone, when the write names that plan's current
+// version and its generation and the issue holds no task attempt and no recorded step.
 // A write of the same version, source and document can fill a recorded task's missing block ID
 // or attesters without changing its other fields (fillPlanTaskMetadata). This lets the daemon
 // record missing metadata without taking a new plan version.
@@ -93,7 +97,10 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 			if write.TextEditBaseVersion != nil && heldVersion != *write.TextEditBaseVersion {
 				return nil, ErrTaskStale
 			}
-			maySetProductionRole = version >= heldVersion
+			maySetProductionRole = version >= heldVersion || write.PassesOverOwner
+			if write.PassesOverOwner {
+				return append(slices.Clone(planFact), AttributePlanGroup, AttributeProductionCheckRole), nil
+			}
 			if version > heldVersion {
 				return append(slices.Clone(planFact), AttributeProductionCheckRole, attributePlanTextEditReceipt), nil
 			}
@@ -156,9 +163,9 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 	if strings.TrimSpace(write.Issue) == "" {
 		return "", nil, refusal(ErrPlanInput, "issue is required: the key of the issue plan %s is part of", id)
 	}
-	stated := []attribute{{AttributeIssue, write.Issue, write.Issue}}
+	stated := []attribute{textAttribute(AttributeIssue, write.Issue)}
 	if write.Project != nil && *write.Project != "" {
-		stated = append(stated, attribute{AttributeProject, *write.Project, *write.Project})
+		stated = append(stated, textAttribute(AttributeProject, *write.Project))
 	}
 
 	if write.Generation == nil {
@@ -167,7 +174,7 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 	if generation := *write.Generation; generation < 1 {
 		return "", nil, refusal(ErrPlanInput, "generation %d is no run of an issue: an issue's generation counts from 1", generation)
 	}
-	stated = append(stated, attribute{AttributeGeneration, *write.Generation, strconv.FormatInt(*write.Generation, 10)})
+	stated = append(stated, numberAttribute(AttributeGeneration, *write.Generation))
 
 	if write.Source == nil || *write.Source == "" {
 		return "", nil, refusal(ErrPlanInput, "source is required: one of %s", strings.Join(planSources, ", "))
@@ -176,7 +183,7 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 	if !slices.Contains(planSources, source) {
 		return "", nil, refusal(ErrPlanInput, "source %q is not a source of a plan: one of %s", source, strings.Join(planSources, ", "))
 	}
-	stated = append(stated, attribute{AttributeSource, source, source})
+	stated = append(stated, textAttribute(AttributeSource, source))
 
 	document := write.Document
 	switch source {
@@ -188,8 +195,8 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 			return "", nil, refusal(ErrPlanInput, "version names the version of the document an owner gave, and a plan of source %s has none", source)
 		}
 		stated = append(stated,
-			attribute{AttributeArtifactID, "", ""},
-			attribute{AttributeVersion, int64(0), "0"})
+			textAttribute(AttributeArtifactID, ""),
+			numberAttribute(AttributeVersion, 0))
 	case PlanSourceOwner:
 		if document.ArtifactID == "" {
 			return "", nil, refusal(ErrPlanInput, "artifact_id is required of a plan of source %s: the document its owner gave", source)
@@ -206,8 +213,8 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 		}
 		canonical := artifact.String()
 		stated = append(stated,
-			attribute{AttributeArtifactID, canonical, canonical},
-			attribute{AttributeVersion, int64(document.Version), strconv.Itoa(document.Version)})
+			textAttribute(AttributeArtifactID, canonical),
+			numberAttribute(AttributeVersion, int64(document.Version)))
 	}
 
 	if write.Tasks == nil {
@@ -227,16 +234,16 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 				return "", nil, refusal(ErrPlanInput, "invalid plan experiment group %q", write.Group)
 			}
 			if write.Group == "owner-alone" && !ownerOnlyPlan(write.Tasks) {
-				return "", nil, refusal(ErrPlanInput, "the owner-alone plan requires implementation and acceptance by the architect")
+				return "", nil, refusal(ErrPlanInput, "the owner-alone plan requires implementation and acceptance by the architect, or for an issue opened from a pull request the architect's acceptance that merges it")
 			}
-			stated = append(stated, attribute{AttributePlanGroup, write.Group, write.Group})
+			stated = append(stated, textAttribute(AttributePlanGroup, write.Group))
 		}
 		if write.ProductionCheckRole != nil {
 			role := *write.ProductionCheckRole
 			if role != "" && role != "tester" {
 				return "", nil, refusal(ErrPlanInput, "production_check_role must be tester or empty")
 			}
-			stated = append(stated, attribute{AttributeProductionCheckRole, role, role})
+			stated = append(stated, textAttribute(AttributeProductionCheckRole, role))
 		}
 		if write.TextEditBaseVersion != nil {
 			base := *write.TextEditBaseVersion
@@ -248,7 +255,7 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 			if err != nil {
 				return "", nil, err
 			}
-			stated = append(stated, attribute{attributePlanTextEditReceipt, receipt, string(body)})
+			stated = append(stated, encodedAttribute(attributePlanTextEditReceipt, body))
 		}
 		tasks, err := planTasksAttribute(id, write.Tasks)
 		if err != nil {
@@ -324,7 +331,7 @@ func planTasksAttribute(id string, tasks []PlanTask) (attribute, error) {
 	if err != nil {
 		return attribute{}, fmt.Errorf("encode the tasks of plan %s: %w", id, err)
 	}
-	return attribute{AttributeTasks, json.RawMessage(text), string(text)}, nil
+	return encodedAttribute(AttributeTasks, text), nil
 }
 
 type storedPlanTask struct {
@@ -446,7 +453,14 @@ func planFrom(id string, attributes []byte) (Plan, error) {
 }
 
 func ownerOnlyPlan(tasks []PlanTask) bool {
-	return len(tasks) == 2 &&
-		slices.ContainsFunc(tasks, func(task PlanTask) bool { return task.Role == "implementer" && task.Agent == "owner" }) &&
-		slices.ContainsFunc(tasks, func(task PlanTask) bool { return task.Role == "acceptance" && task.Agent == "owner" })
+	owners := func(role string) func(PlanTask) bool {
+		return func(task PlanTask) bool { return task.Role == role && task.Agent == "owner" }
+	}
+	switch len(tasks) {
+	case 1:
+		return owners("acceptance")(tasks[0]) && tasks[0].Merges != nil && *tasks[0].Merges && tasks[0].PullRequest != 0
+	case 2:
+		return slices.ContainsFunc(tasks, owners("implementer")) && slices.ContainsFunc(tasks, owners("acceptance"))
+	}
+	return false
 }

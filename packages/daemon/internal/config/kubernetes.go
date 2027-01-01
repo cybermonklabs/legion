@@ -568,6 +568,10 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 	if err := checkWriterAudienceAgainstRoleTokens(block); err != nil {
 		return nil, err
 	}
+	if block.SessionStore.Kind == ompsessions.StoreRDSIAM {
+		return nil, fmt.Errorf("%s: Agent Sandbox refuses %s, which requires the Agent Substrate runtime with a peer-admitted session proxy",
+			sessionStoreKey, block.SessionStore.Kind)
+	}
 	return block, nil
 }
 
@@ -692,6 +696,7 @@ func readCacheBucket(fields map[string]*yaml.Node, key string, pod PodConfig) (b
 	if tokenShaped(account) {
 		named = ""
 	}
+	s3Bucket, isS3 := strings.CutPrefix(bucket, "s3://")
 	switch {
 	case bucket == "" && account == "":
 		return "", "", nil
@@ -699,7 +704,9 @@ func readCacheBucket(fields map[string]*yaml.Node, key string, pod PodConfig) (b
 		return "", "", fmt.Errorf("%s.bucket needs %s.service_account: the cache pods alone write the bucket, and they run as a ServiceAccount no other pod runs as to hold its grant alone", key, key)
 	case bucket == "":
 		return "", "", fmt.Errorf("%s.service_account needs %s.bucket: the cache pods run as a ServiceAccount of their own only to write the bucket", key, key)
-	case !workspace.ValidBucketName(bucket):
+	case isS3 && !workspace.ValidS3BucketName(s3Bucket):
+		return "", "", fmt.Errorf("%s must be an Amazon S3 bucket in the form s3://<bucket>", wordNamed(key+".bucket", bucket))
+	case !isS3 && !workspace.ValidBucketName(bucket):
 		return "", "", fmt.Errorf("%s must be a Cloud Storage bucket's name: 3 to 222 lowercase letters, digits, dashes, underscores and dots, beginning and ending with a letter or a digit, with 1 to 63 of them between two dots", wordNamed(key+".bucket", bucket))
 	case podAccount != "" && account == podAccount:
 		return "", "", fmt.Errorf("%s.service_account%s must differ from %s.service_account, the account the issue pods run as: the bucket's grant to it would reach every issue pod", key, named, podKey)
@@ -1933,18 +1940,18 @@ func readSessionStore(store, dsnSecret, database *yaml.Node) (ompsessions.Store,
 		kind = ompsessions.StoreKind(*name)
 	}
 	switch kind {
-	case ompsessions.StorePostgres, ompsessions.StoreCloudSQLIAM:
+	case ompsessions.StorePostgres, ompsessions.StoreCloudSQLIAM, ompsessions.StoreRDSIAM:
 	case ompsessions.StoreVolume:
 		return ompsessions.Store{}, errors.New(sessionStoreKey + " must name a store that keeps sessions in a database, and is required (INFRA-80):" +
 			" an issue pod's disk is the pod's own ephemeral volume, deleted with the pod, so a session kept as a file on it ('pvc', also what an omitted session_store means) dies with it," +
 			" and the next launch finds no session to resume, so the claim starts a fresh agent without that conversation (internal/supervise's startFresh)")
 	default:
-		return ompsessions.Store{}, errors.New(sessionStoreKey + " must be 'postgres' or 'cloudsql-iam'")
+		return ompsessions.Store{}, fmt.Errorf("%s must name a supported database store: 'postgres' or 'cloudsql-iam'", wordNamed(sessionStoreKey, string(kind)))
 	}
 	if dsnSecret != nil && kind != ompsessions.StorePostgres {
 		return ompsessions.Store{}, inertSessionKey(sessionDSNKey, kind)
 	}
-	if database != nil && kind != ompsessions.StoreCloudSQLIAM {
+	if database != nil && kind == ompsessions.StorePostgres {
 		return ompsessions.Store{}, inertSessionKey(sessionDatabaseKey, kind)
 	}
 	settled := ompsessions.Store{Kind: kind}
@@ -1959,6 +1966,10 @@ func readSessionStore(store, dsnSecret, database *yaml.Node) (ompsessions.Store,
 		}
 	case ompsessions.StoreCloudSQLIAM:
 		if settled.Database, err = readSessionDatabase(database); err != nil {
+			return ompsessions.Store{}, err
+		}
+	case ompsessions.StoreRDSIAM:
+		if settled.Database, err = readRDSSessionDatabase(database); err != nil {
 			return ompsessions.Store{}, err
 		}
 	}
@@ -1977,7 +1988,7 @@ func readSessionDatabase(value *yaml.Node) (ompsessions.Database, error) {
 	if value.Kind != yaml.MappingNode {
 		return ompsessions.Database{}, errors.New(sessionDatabaseKey + " must be a mapping")
 	}
-	fields, err := describedMembers(value, sessionDatabaseKey, sessionDatabaseKey)
+	fields, err := sessionDatabaseMembers(value, false)
 	if err != nil {
 		return ompsessions.Database{}, err
 	}
@@ -2032,6 +2043,63 @@ func readSessionDatabase(value *yaml.Node) (ompsessions.Database, error) {
 		return ompsessions.Database{}, fmt.Errorf("%s.user must be %q: Cloud SQL's IAM login for the service account impersonate_service_account names is its email without .gserviceaccount.com", sessionDatabaseKey, login)
 	}
 	return database, nil
+}
+
+func readRDSSessionDatabase(value *yaml.Node) (ompsessions.Database, error) {
+	if value == nil {
+		return ompsessions.Database{}, errors.New(sessionDatabaseKey +
+			" is required with runtime.kubernetes.session_store rds-iam")
+	}
+	if value.Kind != yaml.MappingNode {
+		return ompsessions.Database{}, errors.New(sessionDatabaseKey + " must be a mapping")
+	}
+	fields, err := sessionDatabaseMembers(value, true)
+	if err != nil {
+		return ompsessions.Database{}, err
+	}
+	var database ompsessions.Database
+	for _, field := range []struct {
+		name string
+		dest *string
+	}{
+		{"host", &database.Host},
+		{"region", &database.Region},
+		{"name", &database.Name},
+		{"user", &database.User},
+		{"ca_file", &database.CAFile},
+	} {
+		if *field.dest, err = requiredString(fields[field.name], sessionDatabaseKey+"."+field.name, ""); err != nil {
+			return ompsessions.Database{}, err
+		}
+	}
+	port, err := readInt(fields["port"], sessionDatabaseKey+".port")
+	if err != nil {
+		return ompsessions.Database{}, err
+	}
+	if port != nil && *port > 0 && *port <= 65535 {
+		database.Port = uint16(*port)
+	}
+	if err := database.ValidateRDS(); err != nil {
+		return ompsessions.Database{}, fmt.Errorf("%s.%w", sessionDatabaseKey, err)
+	}
+	return database, nil
+}
+
+func sessionDatabaseMembers(value *yaml.Node, rds bool) (map[string]*yaml.Node, error) {
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		key := value.Content[i]
+		switch key.Value {
+		case "host", "port", "region", "ca_file":
+			if !rds {
+				return nil, unknownKeyError{sessionDatabaseKey, key}
+			}
+		case "instance", "impersonate_service_account", "writer_audience":
+			if rds {
+				return nil, unknownKeyError{sessionDatabaseKey, key}
+			}
+		}
+	}
+	return describedMembers(value, sessionDatabaseKey, sessionDatabaseKey)
 }
 
 func readQuantity(value *yaml.Node, key string) (string, error) {

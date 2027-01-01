@@ -17,6 +17,7 @@ import {
   MOD_KEY_LABEL,
   PANEL_ATTRIBUTE,
   type ShortcutEffect,
+  takesPageKeys,
   useKeymap,
 } from "./keymap";
 
@@ -494,6 +495,26 @@ test("a checkbox, radio or button takes no text, so single keys still fire while
   }
 });
 
+test.each([
+  ["a native checkbox", '<input type="checkbox">', true],
+  ["a native radio", '<input type="radio">', true],
+  ["a text box", '<input type="text">', true],
+  ["the shared checkbox", '<button role="checkbox"></button>', true],
+  ["the shared radio", '<button role="radio"></button>', false],
+  ["the shared switch", '<button role="switch"></button>', false],
+  ["a button", "<button></button>", false],
+  ["a tab", '<button role="tab"></button>', false],
+])("%s takes the keys that act on the whole page: %p", (_name, markup, takes) => {
+  const holder = document.createElement("div");
+  holder.innerHTML = markup;
+  expect(takesPageKeys(holder.firstElementChild)).toBe(takes);
+});
+
+test("the page keeps its keys while nothing has the focus", () => {
+  expect(takesPageKeys(null)).toBe(false);
+  expect(takesPageKeys(document.body)).toBe(false);
+});
+
 function openPanel(): { controls: HTMLElement[]; panel: HTMLElement; radio: HTMLInputElement } {
   const panel = document.createElement("div");
   panel.setAttribute(PANEL_ATTRIBUTE, "");
@@ -903,6 +924,32 @@ test("a fallback binding takes the press only where no other binding of its scop
   rowHeld = false;
   expect(press("Escape")).toBe(true);
   expect(ran).toEqual(["back", "close"]);
+});
+
+test("a fallback in an inner scope takes a letter that begins an outer scope's chord, with no conflict; in its own scope it still conflicts", () => {
+  const { keymap, press } = harness();
+  const inbox = binding("go-inbox", "g i");
+  const letters = binding("letters", ["g", "i"], { fallback: true });
+  keymap.register("global", [inbox.definition]);
+  expect(() => keymap.register("tree", [letters.definition])).not.toThrow();
+  keymap.pushScope("tree");
+  expect(press("g")).toBe(true);
+  expect(press("i")).toBe(true);
+  expect(letters.fired()).toBe(2);
+  expect(inbox.fired()).toBe(0);
+  expect(keymap.pending()).toBe("");
+  expect(() =>
+    keymap.register("global", [binding("global-letters", "g", { fallback: true }).definition])
+  ).toThrow(/prefix/);
+});
+
+test("describe() leaves out a binding marked help: false", () => {
+  const { keymap } = harness();
+  keymap.register("tree", [
+    binding("next", "j").definition,
+    binding("letters", ["b", "c"], { fallback: true, help: false }).definition,
+  ]);
+  expect(keymap.describe().map(({ id }) => id)).toEqual(["next"]);
 });
 
 test("conflicts counts in a text field only the bindings that fire in one", () => {

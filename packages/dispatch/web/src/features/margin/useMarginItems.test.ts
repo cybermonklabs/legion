@@ -12,7 +12,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { artifactBlocksQuery, liveTextQueryOptions } from "../../api/queries";
+import { artifactBlocksQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type {
   Artifact,
@@ -27,6 +27,7 @@ import type {
   IssueDecisions,
 } from "../../api/types";
 import type { DecisionDocuments } from "../decision-card/change-anchor";
+import { liveTextQueryOptions } from "../doc/live-text";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { DOCUMENT_STILL_READ } from "./useCommentActionQueue";
@@ -260,6 +261,16 @@ test("pinned lookup chunks 51 ids and combines results by sequence", async () =>
 
   expect(requests).toEqual([ids.slice(0, 50), ids.slice(50)]);
   expect(events.map(({ seq }) => seq)).toEqual(ids.map(Number));
+});
+
+test("a pin of an event its reader may no longer see finds no event", async () => {
+  const events = await fetchPinnedEvents(
+    async () =>
+      [event("1"), { ...event("2"), payload: {}, type: "event.withheld" }] as DispatchEvent[],
+    "CORE-1",
+    ["1", "2"]
+  );
+  expect(events.map(({ seq }) => seq)).toEqual([1]);
 });
 
 test("unanchored comments and their replies leave the margin; replies to anchored roots stay", () => {
@@ -761,7 +772,7 @@ test("a document's older open ask with a reply newer than a later ask's asking s
 });
 
 function ActionButtons() {
-  const { mutateItem, pendingActionIds, actionFailure } = useMarginItems(
+  const { mutateItem, pendingActionIds, actionFailures } = useMarginItems(
     { key: "CORE-1", kind: "issue" },
     "comments",
     artifact,
@@ -769,6 +780,7 @@ function ActionButtons() {
     new Map(),
     undefined
   );
+  const [actionFailure] = actionFailures.values();
   return createElement(
     "div",
     null,
@@ -1659,6 +1671,39 @@ test("an action the reader stopped says Retry makes it again, not that it failed
       }),
       retryable: true,
     });
+  } finally {
+    unmount();
+    acceptComment.mockRestore();
+    listComments.mockRestore();
+    realClock();
+  }
+});
+
+test("an action the reader stopped says nothing more once a new read shows the suggestion decided", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const acceptComment = spyOn(api, "acceptComment").mockRejectedValue(
+    new NetworkError("/api/v1/comments/A/accept", new TypeError("Failed to fetch"))
+  );
+  const { listComments, queryClient, unmount } = renderActionButtons();
+  const open: Comment = {
+    ...comment("A", "m-a", "2026-09-09T00:00:00Z"),
+    suggestion: { accepted: null, replace_with: "new words" },
+  };
+  const commentsKey = issueMarginCommentsKey("CORE-1", artifact.id);
+  try {
+    act(() => queryClient.setQueryData(commentsKey, [open]));
+    listComments.mockResolvedValue(commentThreadPage([open]));
+    await user.click(screen.getByRole("button", { name: "Accept A" }));
+    await stopTheLateWrite(queryClient);
+    expect(actionFailureShown()?.retryable).toBe(true);
+
+    act(() =>
+      queryClient.setQueryData(commentsKey, [
+        { ...open, resolved: true, suggestion: { accepted: false, replace_with: "new words" } },
+      ])
+    );
+    expect(actionFailureShown()).toBeNull();
   } finally {
     unmount();
     acceptComment.mockRestore();

@@ -1,14 +1,15 @@
-# nats-listener-kept-session-admitted: a listener's issued grant admits a role's kept session lane, which the role service alone writes.
+# nats-listener-kept-session-admitted: a listener's issued grant admits a role's kept session lane, which no identity writes.
 # package: ./internal/cipher/natscallout/
 # must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/first-hold
 # must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -67,7 +67,6 @@
- 		family(envoyLane + "mark.*.*"),
- 		family(envoyLane+"ownerwake.>", writerFanout, writerRoleService),
+@@ -91,7 +91,7 @@
  		family(topology.ControlPrefix+">", writerCatchupStore, writerFanout),
--		family(bus.KeptSessionPrefix+">", writerRoleService),
- 		family(bus.KeptDaemonPrefix+">", writerRoleService),
- 		listenerWritten(bus.KeptTopicPrefix+"fence.>", []string{writerRoleService}, nil),
- 		listenerWritten(envoyLane+"notice.>", []string{writerCatchupStore}, nil),
+ 		family(topology.ControlPrefix+"catchup.>", writerCatchupStore),
+ 		family(topology.ControlPrefix+"fanout.>", writerFanout),
+-		family(bus.KeptTopicPrefix + "session.>"),
++
+ 		family(bus.KeptDaemonPrefix+">", writerRoleStorage, writerRoleMove),
+ 		family(bus.KeptTopicPrefix+roleCutoffs, writerRoleMove),
+ 		listenerWritten(bus.KeptTopicPrefix + "fence.>"),

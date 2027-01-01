@@ -149,7 +149,7 @@ func stopWithAnUnconfirmedHandBack(t *testing.T, options ...envoybustest.Connect
 		})
 	}
 	delivery := subscribedDelivery(holder.intake)
-	delivery.beforeHandBackPublish.Store(&hook)
+	setBeforeHandBackPublish(t, delivery, &hook)
 	row.from = row.recorded.count()
 	stopped := make(chan struct{})
 	row.stopped = stopped
@@ -194,12 +194,12 @@ func closedChannel(ch <-chan struct{}) bool {
 
 func holdReleased(t *testing.T, pool *store.Pool) bool {
 	t.Helper()
-	var gone bool
-	if err := pool.QueryRow(t.Context(), "select not exists (select 1 from duty_holds where name = $1)",
-		intakeHoldName(consumernames.DispatchDeliveryDurable)).Scan(&gone); err != nil {
+	var free bool
+	if err := pool.QueryRow(t.Context(), "select not exists (select 1 from duty_holds where name = $1 and expires_at > now())",
+		intakeHoldName(consumernames.DispatchDeliveryDurable)).Scan(&free); err != nil {
 		t.Fatalf("read the delivery durable's hold: %v", err)
 	}
-	return gone
+	return free
 }
 
 func writeFiller(conn *natsgo.Conn) error {
@@ -459,7 +459,7 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 		reached.Do(func() { close(admitted) })
 		<-letPublishGo
 	}
-	earlier.afterHandBackAdmitted.Store(&hook)
+	setAfterHandBackAdmitted(t, earlier, &hook)
 
 	stopping, endStop := context.WithCancel(context.Background())
 	defer endStop()
@@ -566,7 +566,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 		reached.Do(func() { close(admitted) })
 		<-letPublishGo
 	}
-	earlier.afterHandBackAdmitted.Store(&hook)
+	setAfterHandBackAdmitted(t, earlier, &hook)
 	go earlier.handBackOwn(msg, time.Hour)
 	testwait.Receive(t, "the first delivery's hand-back to be admitted (control)", admitted)
 	durable.StopDelivering(cancelled())
@@ -609,7 +609,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 
 	answered := make(chan struct{})
 	answer := sync.OnceFunc(func() { close(answered) })
-	durable.tuning.beforeRelease.Store(&answer)
+	setBeforeRelease(t, durable.tuning, &answer)
 	relay.Move()
 	testwait.Receive(t, "a flush of the stop's finalizer to answer once the link moves", answered)
 	waitFor(t, func() bool { return !holdLive(t, pool, durable.holder) }, func() string {

@@ -41,6 +41,7 @@ export interface EnvoyStackOptions {
   readonly listenerEnv?: Readonly<Record<string, string>>;
   readonly natsConfig?: string;
   readonly portChosen?: PortChosen;
+  readonly privateProjectsSynced?: boolean;
   readonly signal?: AbortSignal;
 }
 
@@ -83,19 +84,43 @@ export interface GoBuild {
   readonly signal?: AbortSignal;
 }
 
+const NATS_SERVER_COMMANDS = new Set(
+  ["natsd", "fixturebuckets"].map((name) => STACK_COMMANDS[name])
+);
+
+function natsServerStamp(module: string): string[] {
+  const helper = path.join(module, "scripts", "nats-server-stamp.sh");
+  const result = Bun.spawnSync([helper], { stdout: "pipe", stderr: "pipe" });
+  if (result.exitCode !== 0) {
+    throw new Error(
+      `cannot read the stamp rule's flags from ${helper}: ${result.stderr.toString()}`
+    );
+  }
+  return result.stdout.toString().trim().split("\n");
+}
+
 export async function buildGoBinaries(build: GoBuild): Promise<void> {
   if (Bun.which("go") === null) {
     throw new Error(`the ${build.stack} stack needs go on PATH to build ${build.binaries}`);
   }
   const module = build.module ?? ENVOY_MODULE;
-  const args = ["build", "-tags", "testhooks", "-o", `${build.bin}${path.sep}`, ...build.packages];
+  const servers = build.packages.filter((pkg) => NATS_SERVER_COMMANDS.has(pkg));
+  const builds: { flags: string[]; packages: string[] }[] = [
+    { flags: [], packages: build.packages.filter((pkg) => !NATS_SERVER_COMMANDS.has(pkg)) },
+    { flags: servers.length > 0 ? natsServerStamp(module) : [], packages: servers },
+  ].filter(({ packages }) => packages.length > 0);
   let failure: unknown;
   try {
-    await goOutput(args, {
-      cwd: module,
-      ...(build.env === undefined ? {} : { env: build.env }),
-      ...(build.signal === undefined ? {} : { signal: build.signal }),
-    });
+    for (const { flags, packages } of builds) {
+      await goOutput(
+        ["build", "-tags", "testhooks", ...flags, "-o", `${build.bin}${path.sep}`, ...packages],
+        {
+          cwd: module,
+          ...(build.env === undefined ? {} : { env: build.env }),
+          ...(build.signal === undefined ? {} : { signal: build.signal }),
+        }
+      );
+    }
   } catch (error) {
     failure = error;
   }
@@ -434,8 +459,10 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
     const ciEvidence =
       // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
       options.listenerEnv?.["ENVOY_GITHUB_CI_COPIES"] === "on" ? ["-ci-evidence"] : [];
+    const privateProjects =
+      options.privateProjectsSynced === true ? ["-private-projects-synced"] : [];
     const provision = Bun.spawn(
-      [path.join(bin, "fixturebuckets"), "-url", natsUrl, ...ciEvidence],
+      [path.join(bin, "fixturebuckets"), "-url", natsUrl, ...ciEvidence, ...privateProjects],
       {
         env: {
           PATH,

@@ -1,0 +1,10 @@
+# nats-mailrules-implausible-base-repeats-gap: a whole retry repeats a noted implausible base.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAnImplausibleBaseDoesNotRepeatAnOpenGapOrAWholeSignIn
+--- a/packages/envoy/internal/catchup/mailrules/list_base.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base.go
+@@ -82,3 +82,3 @@
+-	if tooHigh && f.Start && !f.Whole && !f.OpenLostGap {
++	if tooHigh {
+ 		gap = gap.join(unknownListGap(f.Now))
+ 	}
