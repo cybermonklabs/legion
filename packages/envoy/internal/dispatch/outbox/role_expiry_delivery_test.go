@@ -319,6 +319,73 @@ func TestAKeptDeliverysExpiryEndsTheSendToTheSessionThatHeldItsRole(t *testing.T
 	}
 }
 
+// TestTheEndOfAKeptDeliveryAfterAnAttemptThatMayHaveArrivedSaysSo holds the comment on the end of a copy that Envoy
+// kept for the role to what an earlier attempt of the post says (readUndeliveredPost in
+// internal/dispatch/api/conversations). After an attempt whose copy's forward to the holder was not confirmed, whose
+// failure ends with contracts.KeptForwardUnconfirmedCause and holds no rolesend.PossiblyDeliveredWords, the comment
+// says that Dispatch does not know whether the post arrived, as after an attempt whose send the role service did not
+// confirm (rolesend.UnconfirmedCause). After an attempt whose copy's hour ended, it says that Dispatch did not deliver
+// the post. An earlier attempt that a row seeds failed with no copy to carry it. With the failure of the forward read
+// by rolesend.PossiblyDeliveredWords alone, the first row fails.
+func TestTheEndOfAKeptDeliveryAfterAnAttemptThatMayHaveArrivedSaysSo(t *testing.T) {
+	for _, kind := range keptDeliveryKinds {
+		role := "kept-delivery-earlier-" + kind.post
+		unconfirmed := "The listener deferred the message, and its forward to the holder of role:" + role + " was not confirmed. " +
+			contracts.KeptForwardUnconfirmedCause
+		for _, tc := range []struct {
+			name               string
+			forwardUnconfirmed bool
+			seeded, failure    string
+			want               string
+		}{
+			{name: "an earlier copy's forward was not confirmed", forwardUnconfirmed: true, failure: unconfirmed, want: mayBeThere},
+			{name: "an earlier try's send was not confirmed", seeded: rolesend.UnconfirmedCause, failure: rolesend.UnconfirmedCause, want: mayBeThere},
+			{name: "an earlier copy's hour ended", failure: hourEndedFailure(role), want: notDelivered},
+		} {
+			t.Run(kind.post+", "+tc.name, func(t *testing.T) {
+				rig := newRoleRig(t)
+				seedIssue(t, rig.database, "T-1", nil)
+				post := seedRolePost(t, rig.database, kind.post, role)
+				earlierCopy, laterCopy := keepDelivery(t, rig, role, post), keepDelivery(t, rig, role, post)
+				earlier := roleAttempt{
+					attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, earlierCopy).EventID,
+					state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
+				}
+				if tc.seeded != "" {
+					earlier.envelope, earlier.state, earlier.failure = sqlNull, model.DeliveryStateFailed, tc.seeded
+				}
+				later := roleAttempt{
+					attempt: 2, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, laterCopy).EventID,
+					state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
+				}
+				seedRoleAttempts(t, rig.database, post, role, earlier, later)
+				outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+				if tc.seeded == "" {
+					notice := expiryNoticeOf(t, role, earlierCopy)
+					notice.ForwardUnconfirmed = tc.forwardUnconfirmed
+					if err := rig.client.PublishKeptCopyExpiry(context.Background(), notice); err != nil {
+						t.Fatalf("store the expiry notice of the earlier copy: %v", err)
+					}
+					passExpiries(t, outbox)
+					earlier = expiredAttemptWith(earlier, tc.failure)
+				}
+				before := len(undeliveredComments(t, rig.database))
+				expire(t, rig.client, role, laterCopy)
+
+				passExpiries(t, outbox)
+
+				if got, want := roleAttempts(t, rig.database, post), []roleAttempt{earlier, expiredAttempt(later, role)}; !slices.Equal(got, want) {
+					t.Fatalf("%s %s's attempts are %+v, want %+v", post.Kind, post.ID, got, want)
+				}
+				told := undeliveredComments(t, rig.database)
+				if len(told) != before+1 || !strings.HasPrefix(told[len(told)-1].body, tc.want) {
+					t.Errorf("after the later copy's end the comments are %+v, want %d, the last one opening with %q", told, before+1, tc.want)
+				}
+			})
+		}
+	}
+}
+
 func TestAKeptDeliverysExpiryNoticeReadAgainSettlesNothingMore(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		t.Run(kind.post, func(t *testing.T) {
