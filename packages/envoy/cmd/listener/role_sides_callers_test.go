@@ -562,13 +562,29 @@ func TestASendThatNamesNoSessionAndIsNotKeptHearsWhoHoldsTheRole(t *testing.T) {
 	t.Parallel()
 	rig := onlyService(t)
 	later := rig.serviceOnAClock(t)
-	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
-	sends := func(key, session string, keep bool) *httptest.ResponseRecorder {
+	token := rig.register(t, sidesHolder, "epoch-1", "INFRA", "PRIV")
+	sendsTo := func(role, key, session string, keep bool) *httptest.ResponseRecorder {
 		t.Helper()
 		return rig.callShared(t, http.MethodPost, publishRoute, jsonOf(t, map[string]any{
-			"topic": contracts.RoleTopicPrefix + sidesRole, "message": "from nobody", "dedupe_key": key, "source_session": session, "keep": keep,
+			"topic": contracts.RoleTopicPrefix + role, "message": "from nobody", "dedupe_key": key, "source_session": session, "keep": keep,
 		}))
 	}
+	sends := func(key, session string, keep bool) *httptest.ResponseRecorder {
+		t.Helper()
+		return sendsTo(sidesRole, key, session, keep)
+	}
+	requirePrivate := func(what string) {
+		t.Helper()
+		answer := sendsTo(sidesPrivate, what, "", false)
+		requireStatus(t, answer, http.StatusForbidden, what)
+		if said := answer.Body.String(); strings.Contains(said, "no holder") || strings.Contains(said, sidesHolder) {
+			t.Errorf("%s answered %s, want nothing said about a holder", what, said)
+		}
+	}
+	rig.makePrivate(t, "PRIV")
+	requirePrivate("a send to a private project's role that nobody holds")
+	rig.takes(t, token, sidesHolder, sidesPrivate)
+	requirePrivate("a send to a private project's role with a live holder")
 
 	unheld := sends("unheld", "", false)
 	if refused := roleRefusalOf(t, "a send to a role that nobody holds", unheld); refused.Reason != roles.Unclaimed || refused.Holder != "" || strings.Contains(refused.Error, "nothing was kept") {
@@ -590,6 +606,9 @@ func TestASendThatNamesNoSessionAndIsNotKeptHearsWhoHoldsTheRole(t *testing.T) {
 	if copies := rig.mailOf(t, sidesRole); copies != 1 {
 		t.Errorf("the mailbox holds %d copies, want the one that was delivered", copies)
 	}
+
+	rig.atCall(2, func() { rig.stopService(t) })
+	requireTryAgain(t, sends("unasked", "", false), "a send whose holder the service no longer names", listenerwire.CodeNotSent, notSentPrefix, "no role service took the call")
 	if t.Failed() {
 		t.Logf("the role service: %s", rig.serviceLogs)
 	}

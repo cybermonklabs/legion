@@ -126,14 +126,14 @@ func (s *roleSend) pass(r *http.Request, request listenerwire.PublishRequest, si
 		return
 	}
 	if answer.Outcome == native.RoleSendOutcomeRefused && answer.Reason == native.RoleSendRefusalNoSourceSession {
-		s.passedForNobody(&caller, side)
+		s.passedForNobody(side)
 		return
 	}
 	s.answerPassed(answer)
 }
 
-func (s *roleSend) passedForNobody(caller *roleCaller, side roleSide) {
-	held, err := s.d.resolveAtService(s.ctx, caller, s.role, side)
+func (s *roleSend) passedForNobody(side roleSide) {
+	held, err := s.d.resolveAtService(s.ctx, nil, s.role, side)
 	if err != nil {
 		s.notPassed(err)
 		return
@@ -141,7 +141,12 @@ func (s *roleSend) passedForNobody(caller *roleCaller, side roleSide) {
 	if held.State == roles.Live {
 		held.State, held.HolderState = roles.Lapsed, session.Unresponsive
 	}
-	held = s.shownHolder(held)
+	shown := s.shownHolder(held)
+	if shown.State == roles.Unclaimed && held.State != roles.Unclaimed {
+		s.notPassed(s.d.sides.later(s.role, 0, "it cannot say now who holds the role"))
+		return
+	}
+	held = shown
 	s.holder, s.holderEpoch, s.shown = held.Holder, held.HolderEpoch, held
 	outcome := sendHolderLapsed
 	var sameName []string
