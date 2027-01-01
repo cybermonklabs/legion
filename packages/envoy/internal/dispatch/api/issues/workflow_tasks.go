@@ -563,7 +563,8 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		if !assigned.MatchesIdentity(prepared.RepositoryID, prepared.PullID) {
 			return nil, preparedPullRefusal(prepared.PullRequest, "the assigned pull identity differs from the prepared placement")
 		}
-		replay := sameBinding && (boundLegacyOpening == nil || legacyReplay)
+		replay := sameBinding && (boundLegacyOpening == nil || legacyReplay ||
+			saved.Placement != nil && boundLegacyOpening.MatchesIdentity(saved.Placement.RepositoryID, saved.Placement.PullID))
 		return preparedTaskLaunchPlacement(workflow.Issue, a, input, pullHead, boundLegacyOpening, replay)
 	}
 	if boundLegacyOpening != nil {
@@ -719,8 +720,10 @@ func preparedTaskLaunchPlacement(issue string, attempt *workflowstore.TaskAttemp
 		return nil, err
 	}
 	proved := current.InRepository != nil && *current.InRepository
+	legacyExact := current.LegacyOwnRepositoryObservation && current.Identified() &&
+		current.RepositoryID == placement.RepositoryID && current.PullRequestID == placement.PullID
 	replaysUnread := replay && current.InRepository == nil &&
-		(boundOpening != nil || current.RepositoryID == 0 && current.PullRequestID == 0)
+		(boundOpening != nil || legacyExact || current.RepositoryID == 0 && current.PullRequestID == 0)
 	if current.Repository != "" {
 		switch {
 		case current.Ambiguous:

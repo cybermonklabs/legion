@@ -889,3 +889,52 @@ func preparePlacementPullCheck(t *testing.T, rig testserver.TaskWorkflowRig) {
 	}), http.StatusOK)
 	servePreparedPullGitHub(t, rig, "legion/"+issue+".d", time.Now().UTC().Truncate(time.Second), preparedPullGitHubCase{})
 }
+
+func TestPreparedPlacementReplaysItsPreMigrationConfirmation(t *testing.T) {
+	f := newPreparedPlacementFixture(t)
+	f.body["plan"].(map[string]any)["tasks"].([]map[string]any)[1]["role"] = "implementer"
+	f.Github.RejectRequests(t)
+	want := f.want
+	want.RepositoryID, want.PullID = apitest.TestPullIDs(want.Repository, want.PullRequest)
+	f.queued["prepared_placement"] = want
+	f.importWorkflow(t, 1)
+	f.observePullWithIDs(t, want.Repository, want.Revision, "open", &f.Issue.Key, true, want.RepositoryID, want.PullID)
+	binding := f.binding(t)
+	binding.Session = f.Worker(t, "session-pre-migration-launch").Token
+	path := "/runs/" + f.attempt + "/launches/1" + apitest.DurableReportBind
+	confirm := func(step string) {
+		t.Helper()
+		response := apitest.WantStatus(t, step, f.Call(t, http.MethodPut, path, f.Daemon, binding), http.StatusOK)
+		if got := apitest.DecodeBody[report.Confirmation](t, response); got.Placement == nil || *got.Placement != want {
+			t.Fatalf("%s: placement = %+v, want %+v", step, got.Placement, want)
+		}
+	}
+	confirm("confirm the identified prepared launch")
+	apitest.SeedExec(t, f.Database, "restore only the pre-migration repository observation", `
+		update pull_request_heads set verified_repository_pull_repository_id = null, verified_repository_pull_request_id = null
+		where repo = $1 and number = $2`, want.Repository, want.PullRequest)
+	confirm("replay the exact confirmation with pre-migration proof")
+	apitest.SeedExec(t, f.Database, "leave the head repository unanswered", `
+		update pull_request_heads set verified_head_repository = null
+		where repo = $1 and number = $2`, want.Repository, want.PullRequest)
+	apitest.WantStatus(t, "refuse replay without the old repository observation",
+		f.Call(t, http.MethodPut, path, f.Daemon, binding), http.StatusConflict)
+	apitest.SeedExec(t, f.Database, "record a deleted head repository for the exact pull", `
+		update pull_request_heads set verified_head_repository = '',
+			verified_repository_pull_repository_id = pull_repository_id,
+			verified_repository_pull_request_id = pull_request_id
+		where repo = $1 and number = $2`, want.Repository, want.PullRequest)
+	apitest.WantStatus(t, "refuse replay of a deleted head repository",
+		f.Call(t, http.MethodPut, path, f.Daemon, binding), http.StatusConflict)
+	f.launchCount(t, 1)
+
+	var savedBinding, savedSession string
+	var savedPlacement report.Placement
+	err := f.Database.Pool.QueryRow(t.Context(), `select binding_id::text, session, placement
+		from workflow_run_launches where issue_key = $1 and run_id = $2 and launch = 1`, f.Issue.Key, f.attempt).
+		Scan(&savedBinding, &savedSession, &savedPlacement)
+	if err != nil || savedBinding != binding.BindingID || savedSession != binding.Session || savedPlacement != want {
+		t.Fatalf("stored replay binding/session/placement = %q/%q/%+v, want %q/%q/%+v: %v",
+			savedBinding, savedSession, savedPlacement, binding.BindingID, binding.Session, want, err)
+	}
+}

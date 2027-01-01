@@ -26,6 +26,7 @@ type TaskPullHead struct {
 	EventAt, FactsAt                        *time.Time
 	InRepository                            *bool
 	AttributionComplete, Ambiguous          bool
+	LegacyOwnRepositoryObservation          bool
 	// RepositoryID and PullRequestID are GitHub's ids of the pull request, 0 where none is stored.
 	RepositoryID, PullRequestID int64
 }
@@ -73,7 +74,10 @@ const taskPullHeadFields = `
 		       coalesce(h.pull_request_author, (select d.author from delivery_pull_requests d
 		         where lower(d.repo) = lower(h.repo) and d.number = h.number
 		         order by (d.repo = h.repo) desc, d.repo collate "C" limit 1), ''),
-		       h.state, h.attribution_complete`
+		       h.state, h.attribution_complete,
+		       coalesce(lower(h.verified_head_repository) = lower(h.repo)
+		         and h.verified_repository_head_sha = h.head_sha and h.verified_repository_event_at = h.event_at
+		         and h.verified_repository_pull_repository_id is null and h.verified_repository_pull_request_id is null, false)`
 
 var taskPullHeadIdentityFields = `,
 		       case when ` + commitReadMarked("h") + ` then 0 else coalesce(h.pull_repository_id, 0) end,
@@ -83,7 +87,8 @@ var taskPullHeadIdentityFields = `,
 func scanTaskPullHead(row pgx.Row) (TaskPullHead, error) {
 	var current TaskPullHead
 	err := row.Scan(&current.Repository, &current.Head, &current.Branch, &current.Issue,
-		&current.EventAt, &current.FactsAt, &current.InRepository, &current.Author, &current.State, &current.AttributionComplete, &current.Ambiguous,
+		&current.EventAt, &current.FactsAt, &current.InRepository, &current.Author, &current.State, &current.AttributionComplete,
+		&current.LegacyOwnRepositoryObservation, &current.Ambiguous,
 		&current.RepositoryID, &current.PullRequestID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
