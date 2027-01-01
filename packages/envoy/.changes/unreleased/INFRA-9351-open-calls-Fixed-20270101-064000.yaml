@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A person who loses a project, becomes a limited member or is put on hold loses what was already
+  under way at the secrets broker. Their open calls through the airlock end within ten seconds,
+  tunnels and plain forwards among them, and their Slack posts follow the change of the allowed
+  channels in the same time. A release that took more than five seconds is checked again before its
+  values go out. An open call whose grant the broker cannot read ends after ten minutes.
+time: 2027-01-01T06:40:00Z
+custom:
+  Issue: INFRA-9351
