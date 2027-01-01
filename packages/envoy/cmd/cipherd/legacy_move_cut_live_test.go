@@ -141,7 +141,7 @@ type unmovingCopy struct {
 }
 
 // legacyMoveCopies is how the copies of a legacy move stand run: build makes them, and uncut has them cut no
-// connection, as production runs them.
+// connection, as a stack without the cut runs them.
 type legacyMoveCopies struct {
 	build cmdtest.Command
 	uncut bool
@@ -336,7 +336,7 @@ func (s *legacyMoveStand) subjectsOf(t *testing.T, p pathSession, conn *nats.Con
 func (s *legacyMoveStand) requireMail(t *testing.T, p pathSession, conn *nats.Conn) {
 	t.Helper()
 	to, from := s.subjectsOf(t, p, conn)
-	nativeMail{
+	sessionMail{
 		to:   startMail(t, "the first mail to "+p.name, to, s.outsider, conn),
 		from: startMail(t, "the first mail from "+p.name, from, conn, s.outsider),
 	}.requireFlows(t, p.name)

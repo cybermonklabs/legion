@@ -371,10 +371,9 @@ func newStoppedCutStand(t *testing.T, build cmdtest.Command, machines ...string)
 	return s
 }
 
-// withoutTheCut has the copies run as production runs them, with natsConnectionCut "false" in agent-infra's
-// broker stack: BROKER_NATS_SERVICES lists no connection-cut entry, and neither BROKER_NATS_SERVER_NAMES nor
-// the cut's own login token is set. No copy then cuts a connection, and one whose right ended stays until
-// its login at the hub ends.
+// withoutTheCut has the copies run as a stack without the cut runs them: BROKER_NATS_SERVICES lists no
+// connection-cut entry, and neither BROKER_NATS_SERVER_NAMES nor the cut's own login token is set. No copy
+// then cuts a connection, and one whose right ended stays until its login at the hub ends.
 func (s *cutStand) withoutTheCut() {
 	s.env = slices.DeleteFunc(s.env, func(setting string) bool {
 		return strings.HasPrefix(setting, "BROKER_NATS_SERVER_NAMES=") || strings.HasPrefix(setting, natscred.ServiceTokenFileEnvVar+"=")
@@ -435,7 +434,8 @@ func (s *cutStand) serverWithoutSignIns(t *testing.T) (alone, beside *testnats.H
 	return nil, nil
 }
 
-type nativeMail struct{ to, from *mail }
+// sessionMail is mail that runs to and from one connection of a session, on whichever path it is.
+type sessionMail struct{ to, from *mail }
 
 func (p pathSession) nativeSubjects(t *testing.T, conn *nats.Conn) (to, from string) {
 	t.Helper()
@@ -454,16 +454,16 @@ func (p pathSession) nativeSubjects(t *testing.T, conn *nats.Conn) (to, from str
 	return answers + ".mail", heartbeat
 }
 
-func (s *cutStand) nativeMail(t *testing.T, p pathSession, conn *nats.Conn) nativeMail {
+func (s *cutStand) nativeMail(t *testing.T, p pathSession, conn *nats.Conn) sessionMail {
 	t.Helper()
 	to, from := p.nativeSubjects(t, conn)
-	return nativeMail{
+	return sessionMail{
 		to:   startMail(t, "the first mail to "+p.name+" on its native path", to, s.outsider, conn),
 		from: startMail(t, "the first mail from "+p.name+" on its native path", from, conn, s.outsider),
 	}
 }
 
-func (m nativeMail) requireFlows(t *testing.T, whose string) {
+func (m sessionMail) requireFlows(t *testing.T, whose string) {
 	t.Helper()
 	to, from := m.to.sent.Load(), m.from.sent.Load()
 	testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "mail to and from "+whose, func() bool {
