@@ -57,7 +57,8 @@ import {
 import { sessionDirectory as dispatchSessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
 import {
-  nativeInbound,
+  type PathServers,
+  pathServers,
   REGISTRATION_SETTLE_MS,
   SHUTDOWN_SETTLE_MS,
 } from "@legion/envoy-client/envoy-settings"
@@ -223,7 +224,6 @@ import type { CameBy } from "./came-by-move"
 import {
   admittingMoves,
   type ChannelInbound,
-  type ChannelNatsSettings,
   channelReopener,
   closeUnstartedConnection,
   dialChannelInbound,
@@ -6507,12 +6507,12 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
   }
   const nativeOptions = (
     path: NativeBuild,
-    nats: ChannelNatsSettings,
+    servers: PathServers,
     name: string,
   ): NativeSessionOptions => ({
     ...path,
+    servers,
     ...nativeDial({
-      nats,
       name,
       listenerUrl: envoy.url,
       signal: booting.signal,
@@ -6556,14 +6556,14 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
         bundlePath,
         packageName,
       )
-      const nats = nativeInbound(inbound)
+      const servers = pathServers(inbound)
       const native =
         nativePath !== undefined &&
         hostRecords !== undefined &&
         pane === undefined &&
         inboxSocket === undefined &&
-        nats !== undefined
-          ? nativeOptions(nativePath, nats, natsName)
+        servers !== undefined
+          ? nativeOptions(nativePath, servers, natsName)
           : undefined
       const dialled: ChannelInbound | undefined =
         native !== undefined
