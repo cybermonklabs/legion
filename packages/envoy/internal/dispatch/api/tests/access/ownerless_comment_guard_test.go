@@ -387,6 +387,7 @@ func TestEveryCommentRouteAnswersACommentThatHasAnOwner(t *testing.T) {
 func TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing(t *testing.T) {
 	t.Parallel()
 	thread := newOwnerlessThread(t)
+	thread.tour.ShareCommentIssue(t)
 	walk := newOwnerlessWalk(t, thread)
 	ownerlessBefore, walkFrom := thread.walkStart(t)
 	walk.answerShortIDs(t)
