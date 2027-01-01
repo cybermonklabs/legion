@@ -41,7 +41,7 @@ const fullRecord = `{"v":1,"mailbox_id":"m-1","log_id":"log-a.1","records_id":"r
 "others_place":{"seq":36,"log_seq":896,"log_id":"log-gone","future":12},
 "others_passed_unseen":{"seq":35,"by":"ses_b","future":13},
 "maybe_up_to":{"mailbox_id":"m-0","seq":34,"future":14},
-"place_set_for":7,"first_list_open":true,"move_lost":7,"future":15}`
+"place_set_for":7,"first_list_open":true,"move_lost":7,"former_handled":{"log_id":"log-gone","log_seq":906,"future":16},"future":15}`
 
 func record(t *testing.T, body string) stores.Session {
 	t.Helper()
@@ -72,6 +72,7 @@ func TestEachNumberOfARecordComesBack(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, mailrules.MailboxNumbers{
 		MailboxID: "m-1", Place: gone(40, 900), OthersPlace: gone(36, 896), MaybeUpTo: mailrules.MailboxSeq{MailboxID: "m-0", Seq: 34},
+		FormerHandled: mailrules.LogPosition{LogID: "log-gone", LogSeq: 906},
 		Gaps: []mailrules.Gap{
 			{ID: gapA, Kind: "lost", Session: "ses_a", MailboxID: "m-1", LastLost: 39, Since: 1798525300000, OpenStart: true, Reason: newReason},
 			{ID: gapB, Kind: "went_to", Session: "ses_a", MailboxID: "m-1", Since: 1798525300001, To: "ses_b"},
@@ -122,7 +123,7 @@ func TestEachNumberOfARecordComesBack(t *testing.T) {
 	require.NoError(t, forms.PutNumbers(&stored, empty))
 	require.JSONEq(t, with(t, fullRecord, fields{
 		"mailbox_id": `"m-2"`, "place": `{"seq":48,"log_seq":99,"future":1}`, "gaps": ``, "passed_unseen": ``, "refused": ``, "withheld": ``, "noted_lost": ``,
-		"must_ask": ``, "late": ``, "given_again": ``, "others_place": ``, "others_passed_unseen": ``, "maybe_up_to": ``, "move_lost": ``,
+		"must_ask": ``, "late": ``, "given_again": ``, "others_place": ``, "others_passed_unseen": ``, "maybe_up_to": ``, "move_lost": ``, "former_handled": ``,
 	}), recordText(t, stored))
 	again, err := forms.Numbers("ses_a", stored)
 	require.NoError(t, err)
@@ -247,6 +248,7 @@ func TestADamagedNumberLeavesTheRecordAlone(t *testing.T) {
 		"others_place":         func(r *stores.Session, raw json.RawMessage) { r.OthersPlace = raw },
 		"others_passed_unseen": func(r *stores.Session, raw json.RawMessage) { r.OthersPassedUnseen = raw },
 		"maybe_up_to":          func(r *stores.Session, raw json.RawMessage) { r.MaybeUpTo = raw },
+		"former_handled":       func(r *stores.Session, raw json.RawMessage) { r.FormerHandled = raw },
 	} {
 		t.Run(name, func(t *testing.T) {
 			damaged := good
