@@ -4,6 +4,7 @@ package conversations_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -193,5 +194,66 @@ func TestTheTranscriptKeepsTheSightWordOfTheHistory(t *testing.T) {
 	}
 	if status, code := read(apitest.SightRestricted); status != http.StatusForbidden || code != apicode.RestrictedMember.Name() {
 		t.Errorf("%s is answered %d %s, want 403 %s", apitest.SightRestricted, status, code, apicode.RestrictedMember.Name())
+	}
+}
+
+func TestTheTranscriptAnswersAProbeAsTheHistoryDoes(t *testing.T) {
+	t.Parallel()
+	const unsupported = `{"v":1,"kind":"history","session_id":"` + apitest.PlannerSessionID + `","frames":[],"supported":false}`
+	source := agentstream.NewMemory()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source})
+	for _, address := range []string{"/api/v2" + apitest.AgentHistoryPath, transcriptPath} {
+		target := address + "?before=" + contracts.AgentStreamHistoryProbe
+		source.SetHistory(apitest.PlannerSessionID, contracts.AgentStreamHistoryProbe, nil)
+		silent := historyRequest(t, handler, target, "true")
+		if silent.Code != http.StatusOK || strings.TrimSpace(silent.Body.String()) != unsupported || silent.Header().Get("Cache-Control") != "private, no-store" {
+			t.Errorf("%s with the header and no answer: %d %s with %v, want 200 %s, private, no-store", target, silent.Code, silent.Body, silent.Header(), unsupported)
+		}
+		requireHistoryRefusal(t, historyRequest(t, handler, target), apicode.AgentHistoryNoAnswer)
+		requireHistoryRefusal(t, historyRequest(t, handler, address+"?before=cursor", "true"), apicode.AgentHistoryNoAnswer)
+		source.SetHistory(apitest.PlannerSessionID, contracts.AgentStreamHistoryProbe, agentstream.Frame(apitest.AgentHistoryEmptyPage))
+		apitest.RequireHistoryPage(t, historyRequest(t, handler, target, "true"), apitest.AgentHistoryEmptyPage)
+		apitest.RequireHistoryPage(t, historyRequest(t, handler, target), apitest.AgentHistoryEmptyPage)
+	}
+}
+
+func TestTheTranscriptGivesAPictureInPiecesAsTheHistoryDoes(t *testing.T) {
+	t.Parallel()
+	source := agentstream.NewMemory()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source})
+	cursor := func(offset string) string {
+		body := `~` + offset + `:["call_1+/=& é",0,"digest_-"].`
+		return body + strings.Repeat("s", contracts.AgentStreamHistoryCursorBytes-len(body))
+	}
+	half := strings.Repeat("QUJD", (contracts.AgentStreamHistoryBytes-1024)/4)
+	piece := func(data, next string) string {
+		image := map[string]string{"data": data}
+		if next != "" {
+			image["next"] = next
+		}
+		held, err := json.Marshal(map[string]any{"v": contracts.AgentStreamProtocol, "kind": "history", "session_id": apitest.PlannerSessionID, "frames": []any{}, "image": image})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(held)
+	}
+	pieces := map[string]string{cursor("0"): piece(half, cursor("2")), cursor("2"): piece("REVG", "")}
+	for before, held := range pieces {
+		source.SetHistory(apitest.PlannerSessionID, before, agentstream.Frame(held))
+	}
+	for _, address := range []string{"/api/v2" + apitest.AgentHistoryPath, transcriptPath} {
+		picture, reads := "", 0
+		for before := cursor("0"); before != "" && reads < len(pieces); reads++ {
+			response := historyRequest(t, handler, address+"?before="+url.QueryEscape(before))
+			apitest.RequireHistoryPage(t, response, pieces[before])
+			answer := apitest.DecodeBody[struct {
+				Image struct{ Data, Next string } `json:"image"`
+			}](t, response)
+			picture += answer.Image.Data
+			before = answer.Image.Next
+		}
+		if picture != half+"REVG" || reads != len(pieces) {
+			t.Errorf("%s gives a picture of %d characters in %d pieces, want %d in %d", address, len(picture), reads, len(half)+4, len(pieces))
+		}
 	}
 }
