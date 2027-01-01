@@ -57,6 +57,7 @@ import {
   versionApprovalLine,
 } from "./document-targets";
 import { dispatchAnswered, endedSentence, refusalWithCode, unansweredDryRun } from "./failures";
+import { indexOwedLines } from "./index-owed";
 import { comparedByMeaning } from "./meaning-check";
 import { attributeValueText } from "./one-line-json";
 import { openAnchoredThreads, waitsOnPerson } from "./render-item";
@@ -590,7 +591,11 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
       : [
           `Coverage of ${resolved.artifact.name}: ${gaps.map((gap) => `${gap}.`).join(" ")}${blocksAdvised ? " Mark each requirement the spec states with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts." : ""}`,
         ];
-  const trailing = [...approvalFormLines(result, resolved.artifact.name), ...coverageLines];
+  const trailing = [
+    ...approvalFormLines(result, resolved.artifact.name),
+    ...coverageLines,
+    ...indexOwedLines(result.index_owed),
+  ];
   if (result.ask === null) {
     return withWriteRecipients(
       {
