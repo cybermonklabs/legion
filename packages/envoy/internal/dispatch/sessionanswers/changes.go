@@ -480,7 +480,13 @@ var (
 // reads in one repeatable-read snapshot, which every event at or below upTo is in, so the next
 // position's Unsettled covers each row this read did not see settled, but for the one late write
 // that Position names.
-func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, after Position, upTo int64, floor time.Time, commandOutcomes bool) (Change, error) {
+//
+// hidden says that the caller found the session out of viewer's sight (Unfound). Such a read answers the next position alone, as one of a
+// session that leaves viewer's sight before the snapshot does (OutOfSight).
+func Changes(
+	ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, hidden bool, after Position, upTo int64, floor time.Time,
+	commandOutcomes bool,
+) (Change, error) {
 	upTo = max(upTo, after.ID)
 	var change Change
 	err := pool.InSnapshot(ctx, func(tx pgx.Tx) error {
@@ -491,8 +497,11 @@ func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session
 		if change.Next, err = PositionAt(ctx, tx, viewer, upTo, floor); err != nil {
 			return err
 		}
-		hidden, err := OutOfSight(ctx, tx, viewer, session)
-		if err != nil || hidden {
+		unseen := hidden
+		if !unseen {
+			unseen, err = OutOfSight(ctx, tx, viewer, session)
+		}
+		if err != nil || unseen {
 			return err
 		}
 		touched, err := readTouched(ctx, tx, session, after, upTo, floor)
