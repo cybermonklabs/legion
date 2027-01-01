@@ -6,7 +6,10 @@
  * throws at the row's first line.
  */
 import { type FakeSession, getBusEvents, getBusFrames, setLiveSessions } from "./agents";
-import { createAsk, createIssue, createProject, getAsk } from "./api";
+import { createAsk, createComment, createIssue, createProject, getAsk } from "./api";
+import { expectNoneOf } from "./none-of";
+import { sql } from "./psql";
+import { sqlLiteral } from "./seed";
 import { sessionIds } from "./session-ids";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -29,7 +32,7 @@ const BYSTANDER = {
 
 const WORDS = "Audit first; the mirror is stale.";
 
-async function takeBacks(askId: string, session: string) {
+async function takeBackCopies(askId: string, session?: string) {
   return (await getBusEvents(session))
     .filter((event) => event.type === "ask.opened" && event.payload?.id === askId)
     .flatMap((event) => {
@@ -38,8 +41,30 @@ async function takeBacks(askId: string, session: string) {
         | undefined;
       return withdrawn === undefined
         ? []
-        : [{ selected: withdrawn.selected, text: withdrawn.text }];
+        : [{ selected: withdrawn.selected, session: event.session, text: withdrawn.text }];
     });
+}
+
+async function takeBacks(askId: string, session: string) {
+  return (await takeBackCopies(askId, session)).map(({ selected, text }) => ({ selected, text }));
+}
+
+async function takeBackPublished(askId: string): Promise<boolean> {
+  const published = await sql(`
+    select coalesce(bool_and(
+      (case when d.id is not null then d.published_at else e.published_at end) is not null
+    ), false)
+    from events e left join event_delivery_state d on d.id = e.id
+    where e.type = 'ask.opened' and e.payload->>'id' = ${sqlLiteral(askId)}
+      and e.payload ? 'withdrawn_answer'
+  `);
+  return published === "t";
+}
+
+async function threadReplies(askId: string, session: string): Promise<unknown[]> {
+  return (await getBusEvents(session))
+    .filter((event) => event.type === "comment.created" && event.payload?.ask_id === askId)
+    .map((event) => event.payload?.id);
 }
 
 // SLOW(>=2s): it answers an ask in the Inbox and takes the answer back in the Conversation tab.
@@ -87,8 +112,24 @@ test("an answer taken back reaches the session that asked as the ask opened agai
       message: `the take-backs the bus carried to ${ASKER.title}, who asked`,
     })
     .toEqual([{ selected: ["Run it first"], text: WORDS }]);
-  expect(
-    await takeBacks(ask.id, BYSTANDER.session_id),
-    `the take-backs the bus carried to ${BYSTANDER.title}, who does not follow the ask`
-  ).toEqual([]);
+  await expect
+    .poll(() => takeBackPublished(ask.id), {
+      message: "the outbox's record that it published every copy of the take-back",
+    })
+    .toBe(true);
+  const after = await createComment(issue.key, {
+    ask_id: ask.id,
+    body: "Noted: the audit runs after the move.",
+  });
+  await expect
+    .poll(() => threadReplies(ask.id, ASKER.session_id), {
+      message: `the reply the bus carried to ${ASKER.title} after the take-back, which the listener reads only after every earlier frame`,
+    })
+    .toEqual([after.id]);
+  expectNoneOf(await takeBackCopies(ask.id), {
+    amongAtLeast: 1,
+    are: (copy) => copy.session === BYSTANDER.session_id,
+    matched: `copies for ${BYSTANDER.title}, who does not follow the ask`,
+    measured: "copies of the take-back the bus carried",
+  });
 });
