@@ -46,7 +46,8 @@ type answered[A any] struct {
 
 // NewTogether has ask answer the questions, one answer for each and in their order, at most atOnce times
 // at the same moment and each time on a connection of pool. Questions join also while the connection is
-// waited for.
+// waited for, unless fewer than atOnce are under way: a connection that hangs while it opens would else hold
+// up each new question, though another one is free.
 func NewTogether[Q, A any](pool *pgxpool.Pool, atOnce int, ask func(ctx context.Context, conn *pgxpool.Conn, questions []Q) ([]A, error)) *Together[Q, A] {
 	return &Together[Q, A]{atOnce: atOnce, send: func(ctx context.Context, take func() []Q) ([]A, error) {
 		conn, err := pool.Acquire(ctx)
@@ -74,7 +75,7 @@ func (t *Together[Q, A]) Ask(ctx context.Context, question Q) (A, error) {
 func (t *Together[Q, A]) join(question Q) *asked[Q, A] {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.next == nil {
+	if t.next == nil || t.next.claimed && t.running < t.atOnce {
 		t.next = &batch[Q, A]{}
 		t.next.ctx, t.next.end = context.WithCancel(context.Background())
 		if t.running < t.atOnce {
