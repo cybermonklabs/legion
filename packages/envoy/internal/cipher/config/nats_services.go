@@ -23,6 +23,7 @@ type NATSServiceKind string
 
 const (
 	NATSDispatch          NATSServiceKind = natsgrant.KindDispatch
+	NATSDispatchListener  NATSServiceKind = natsgrant.KindDispatchListener
 	NATSListener          NATSServiceKind = natsgrant.KindListener
 	NATSWebhookListener   NATSServiceKind = natsgrant.KindWebhookListener
 	NATSIntakeReceiver    NATSServiceKind = natsgrant.KindIntakeReceiver
@@ -48,18 +49,19 @@ const (
 	NATSAuditRead         NATSServiceKind = natsgrant.KindAuditRead
 	NATSAuditDrill        NATSServiceKind = natsgrant.KindAuditDrill
 	NATSAuditDrillControl NATSServiceKind = natsgrant.KindAuditDrillControl
+	NATSConnectionCut     NATSServiceKind = natsgrant.KindConnectionCut
 	NATSSessionMove       NATSServiceKind = natsgrant.KindSessionMove
 )
 
 var natsServiceMachines = map[NATSServiceKind]bool{
-	NATSDispatch: true, NATSListener: true, NATSWebhookListener: true, NATSEdgeListener: true,
+	NATSDispatch: true, NATSDispatchListener: true, NATSListener: true, NATSWebhookListener: true, NATSEdgeListener: true,
 	NATSIntakeReceiver: false, NATSDaemon: false, NATSMeasure: false, NATSJSRead: false,
 	NATSCatchupStore: false, NATSCatchupAnswer: false,
 	NATSProofFrontier: false, NATSStepDown: false, NATSOSSVFind: false, NATSOSSVFindConsumers: false,
 	NATSOperator: false, NATSProbe: false, NATSTopology: false, NATSConsumerAge: false,
 	NATSConsumerDrill: false, NATSCaptureRead: false, NATSSessionMove: false, NATSRoleService: false,
-	NATSRoleStorage: false,
-	NATSAuditRead:   false, NATSAuditDrill: false, NATSAuditDrillControl: false,
+	NATSRoleStorage: false, NATSConnectionCut: false,
+	NATSAuditRead: false, NATSAuditDrill: false, NATSAuditDrillControl: false,
 	NATSBrokerWake: false,
 }
 
@@ -68,7 +70,7 @@ func NATSServiceKinds() []NATSServiceKind { return slices.Sorted(maps.Keys(natsS
 func (kind NATSServiceKind) RequiresKubernetes() bool {
 	switch kind {
 	case NATSProofFrontier, NATSCaptureRead, NATSAuditRead, NATSAuditDrill, NATSAuditDrillControl,
-		NATSCatchupStore, NATSCatchupAnswer:
+		NATSCatchupStore, NATSCatchupAnswer, NATSConnectionCut:
 		return true
 	default:
 		return false
@@ -104,7 +106,7 @@ func (s NATSService) User() string {
 		return natscred.CatchupStoreUser
 	case NATSCatchupAnswer:
 		return natscred.CatchupAnswerUser
-	case NATSCaptureRead, NATSAuditDrill, NATSAuditDrillControl:
+	case NATSCaptureRead, NATSAuditDrill, NATSAuditDrillControl, NATSConnectionCut:
 		return string(s.Kind)
 	case NATSRoleService:
 		return natscred.RoleServiceUser
@@ -259,6 +261,8 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q holds the audit reader to its exchange projects, which its grant cannot be held to: it reads the audit event of every project's JetStream API answers, so write *", NATSServicesVariable, text)
 		case NATSAuditDrill, NATSAuditDrillControl:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the %s to its exchange projects, which its grant cannot be held to: it names one stream that cannot exist and no project's messages, so write *", NATSServicesVariable, text, entry.Kind)
+		case NATSConnectionCut:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the login that ends connections to its exchange projects, which its grant cannot be held to: it lists every connection of the hub, so write *", NATSServicesVariable, text)
 		case NATSSessionMove:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the move tool to its exchange projects, which its entry cannot be held to: a session's mail path belongs to no project, so write *", NATSServicesVariable, text)
 		case NATSOperator, NATSProbe:

@@ -3,6 +3,10 @@
 A control of the listener compiles and links its own copy of a large test binary, so together they
 take a part of their own. The list of required tests gives labels and no rule class, so a name tells
 a control there. The plan has no list and no file contents: it sees the patches that controls apply.
+
+The Dispatch command's memory tests each take the whole runner, so they run one after another. In
+the plans that MEMORY_PLANS lists, they and the command's results rules tests have a part of their
+own, and neither needs the earlier releases that others of its tests build.
 """
 
 import json
@@ -25,7 +29,10 @@ BUS = ENVOY + '/internal/bus'
 TELEMETRY = ENVOY + '/internal/dispatch/telemetry'
 CONTROLS = f'//{PROGRAMS}/listener:control_'
 CONTROL_PATCHES = PROGRAMS + '/listener/faults/'
-PARTS = {'layout', 'web', 'scripts', 'infra', 'writer', 'client', 'tools', 'plugins', 'programs', 'api', 'events', 'vets', 'dispatch', 'controls', 'other'}
+MEMORY = tuple(f'//{PROGRAMS}/dispatch:{name}' for name in ('dispatch_full_margin_memory_', 'dispatch_memory_', 'results_rules_'))
+MEMORY_PLANS = [{*names.split(), 'programs', 'other'} for names in
+                ('tools', 'vets', 'tools vets', 'layout web vets', 'layout web tools vets')]
+PARTS = {'layout', 'web', 'scripts', 'infra', 'writer', 'client', 'tools', 'plugins', 'programs', 'api', 'events', 'vets', 'dispatch', 'memory', 'controls', 'other'}
 
 
 def inside(package, root):
@@ -39,11 +46,13 @@ def plan(packages):
     dispatch = PROGRAMS + '/dispatch' in packages
     if dispatch and touches(API):
         packages = packages | {API}
+    plugins = {'packages/pi-envoy', 'packages/claude-envoy'} <= packages
     if WEB in packages and not touches(ENVOY):
+        if plugins and {'', 'scripts', CLIENT} <= packages:
+            return ['layout', 'web', 'plugins', 'other']
         if any(not inside(package, WEB) for package in packages):
             return ['layout', 'web', 'other']
         return ['layout', 'other']
-    plugins = {'packages/pi-envoy', 'packages/claude-envoy'} <= packages
     mixed_scripts = 'scripts' in packages and (dispatch or (plugins and {'packages/daemon', ENVOY} <= packages))
     infra_subpackage = any(package.startswith(INFRA + '/') for package in packages)
     mixed_listener = PROGRAMS + '/listener' in packages and (
@@ -68,12 +77,22 @@ def plan(packages):
             return ['programs', 'vets', 'other']
         if {PROGRAMS + '/listener', BUS, ENVOY + '/internal/dispatch/delivery'} <= packages:
             return ['programs', 'other']
+        if {PROGRAMS + '/listener', ENVOY + '/internal/dispatch/accesslog', ENVOY + '/internal/dispatch/auth'} <= packages:
+            return ['programs', 'vets', 'other']
         if plugins and {'', 'scripts', CLIENT, BUS} <= packages:
             return ['plugins', 'other']
+        if (CLIENT not in packages and not touches(INFRA) and
+                {'packages/daemon', 'packages/daemon/internal/daemon', ENVOY} <= packages):
+            return ['vets', 'other']
         if {'', 'packages/daemon/internal/daemon', INFRA + '/gcp'} <= packages:
             return ['tools', 'other']
+        if ({ENVOY, ENVOY + '/internal/dispatch/docs', API + '/tests/routes'} <= packages and
+                packages & {API + '/tests/' + name for name in ('issues', 'issuelists', 'issuestate', 'projects')}):
+            return ['api', 'vets', 'other']
         if {CLIENT, API, 'packages/pi-legion'} <= packages:
             return ['client', 'vets', 'other']
+        if not dispatch and {'packages/contracts', ENVOY + '/internal/dispatch/text', TELEMETRY} <= packages:
+            return ['client', 'tools', 'events', 'vets', 'other']
         return []
     parts = []
     if WEB in packages:
@@ -100,7 +119,7 @@ def plan(packages):
         parts.append('api')
     if server and BUS in packages and TELEMETRY in packages:
         parts.append('events')
-    if server and ENVOY in packages:
+    if ENVOY in packages and (server or (plugins and parts == ['layout', 'web', 'client'])):
         parts.append('vets')
     return parts + ['other'] if parts else []
 
@@ -121,6 +140,8 @@ def assign(label, parts, *, separate_listener, listener_on_tools, share_tools):
                                                '//packages/dispatch:e2e_multiprocess_dashboard_')):
         return 'layout'
     if 'vets' in parts and label.startswith('//packages/envoy:go_vet_'):
+        return 'vets'
+    if parts == ['vets', 'other'] and label.startswith('//packages/daemon:go_vet_'):
         return 'vets'
     if 'events' in parts and (inside(package, BUS) or inside(package, TELEMETRY)):
         return 'events'
@@ -153,7 +174,7 @@ def divide(labels, parts):
         sys.exit('Duplicate target in the required selection.')
     separate_listener = ('programs' in parts and ('api' in parts or 'vets' in parts) and
                          any(label.startswith(f'//{PROGRAMS}/dispatch:') for label in labels))
-    rest = [name for name in parts if name != 'controls']
+    rest = [name for name in parts if name not in ('memory', 'controls')]
     share_api = (separate_listener and set(rest) == {'tools', 'programs', 'vets', 'other'} and
                  {ENVOY + '/loadtest', ENVOY + '/internal/dispatch/store'} <=
                  {label[2:].partition(':')[0] for label in labels})
@@ -170,6 +191,8 @@ def divide(labels, parts):
             sys.exit(f'Expected an explicit test label, got {label!r}.')
         if 'controls' in parts and label.startswith(CONTROLS):
             part = 'controls'
+        elif 'memory' in parts and label.startswith(MEMORY):
+            part = 'memory'
         elif share_root and label.startswith(('//:ci_', '//:release_')):
             part = 'layout'
         elif share_api and inside(match[1], API):
@@ -185,6 +208,8 @@ def planned_parts(base, head):
     selector = runpy.run_path(str(Path(__file__).with_name('ci-required.py')))
     _, packages, modules, _, paths = selector['owners'](base, head)
     parts = plan(packages | modules)
+    if PROGRAMS + '/dispatch' in packages and set(parts) in MEMORY_PLANS:
+        parts = [*parts[:-1], 'memory', 'other']
     if PROGRAMS + '/listener' in packages and any(
             path.startswith(CONTROL_PATCHES) and path.endswith('.patch') for path in paths):
         if not parts and PROGRAMS + '/dispatch' in packages:
@@ -200,7 +225,7 @@ def receipt(name, labels):
 
 
 def check(parts, directory):
-    expected = {f"bazel-bep-part-{os.environ['GITHUB_RUN_ATTEMPT']}-{name}": name for name in parts}
+    expected = {f"ci-report-part-{os.environ['GITHUB_RUN_ATTEMPT']}-{name}": name for name in parts}
     if {path.name for path in directory.iterdir()} != expected.keys():
         sys.exit(f'Expected exactly these test artifacts: {sorted(expected)}')
     for folder, name in expected.items():

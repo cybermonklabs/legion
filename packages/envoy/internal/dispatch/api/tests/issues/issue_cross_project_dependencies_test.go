@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -194,7 +195,7 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer gate.Rollback(context.Background())
-				if err := apiMoveCore.LockDeploymentIssueDependenciesForTest(context.Background(), gate); err != nil {
+				if err := issuekit.LockDeploymentIssueDependenciesForTest(context.Background(), gate); err != nil {
 					t.Fatal(err)
 				}
 				responses := make(chan *httptest.ResponseRecorder, len(writes))
@@ -257,7 +258,7 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
 		createProject := func(key string) {
 			t.Helper()
-			response := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": key})
+			response := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": key, "name": key})
 			if response.Code != http.StatusCreated {
 				t.Fatalf("create project %s: status=%d body=%s", key, response.Code, response.Body.String())
 			}
@@ -475,7 +476,7 @@ func TestAnAcceptanceWriteTakesTheDependencyLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gate.Rollback(context.Background())
-	if err := apiMoveCore.LockDeploymentIssueDependenciesForTest(context.Background(), gate); err != nil {
+	if err := issuekit.LockDeploymentIssueDependenciesForTest(context.Background(), gate); err != nil {
 		t.Fatal(err)
 	}
 	plain := make(chan *httptest.ResponseRecorder, 1)
@@ -574,9 +575,9 @@ func TestParentCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 			apitest.CreateIssueUnder(t, handler, project, "Link "+strconv.Itoa(link)+" of a chain over two projects", chain[link-1], nil)).Key)
 	}
 	deeper := apitest.CreateIssueUnder(t, handler, "ALPHA", "One link past the cap", chain[32], nil)
-	if deeper.Code != http.StatusConflict || !strings.Contains(deeper.Body.String(), `"code":"PARENT_INPUT"`) ||
+	if deeper.Code != http.StatusConflict || !strings.Contains(deeper.Body.String(), `"code":"PARENT_TOO_DEEP"`) ||
 		!strings.Contains(deeper.Body.String(), "at most 32 links") {
-		t.Fatalf("a create 33 links below its root: status=%d body=%s, want 409 PARENT_INPUT", deeper.Code, deeper.Body.String())
+		t.Fatalf("a create 33 links below its root: status=%d body=%s, want 409 PARENT_TOO_DEEP", deeper.Code, deeper.Body.String())
 	}
 	lifted := patchIssueParent(t, handler, chain[0], alpha[0])
 	if lifted.Code != http.StatusConflict || !strings.Contains(lifted.Body.String(), `"code":"PARENT_INPUT"`) ||
@@ -592,7 +593,7 @@ func TestRacingReparentsAcrossProjectsCommitNoRing(t *testing.T) {
 	beta := apitest.CreateListedIssues(t, handler, "BETA", 1)[0]
 	parentOf := func(key string) string {
 		t.Helper()
-		return valueOrNone(apitest.ReadTestIssue(t, handler, key).Parent)
+		return valueOrNone(apitest.ReadIssue(t, handler, key, "alice").Parent)
 	}
 	clearParent := func(key string) {
 		t.Helper()
@@ -643,7 +644,7 @@ func TestAProjectScopedCallerNamesAParentOrABlockedByTargetOfAnotherProject(t *t
 			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{DuplicateBound: apitest.NearCopyVerdictBound(t), Settle: time.Hour})
 			caller := testserver.NewBrokerCaller(t)
 			for _, project := range []string{"ALPHA", "BETA"} {
-				if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
+				if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
 					t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
 				}
 			}
@@ -738,7 +739,7 @@ func TestAProjectScopedCallerRecordsAndRetractsOnAnotherProjectsCheck(t *testing
 	rig := testserver.NewBrokerTokenRig(t)
 	caller := testserver.NewBrokerCaller(t)
 	for _, project := range []string{"ALPHA", "BETA"} {
-		if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
+		if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
 		}
 	}
@@ -766,7 +767,7 @@ func TestAProjectScopedCallerRecordsAndRetractsOnAnotherProjectsCheck(t *testing
 	record := func(what, issue string) displaymodel.CheckResult {
 		t.Helper()
 		before := resultsOn(approved)
-		recorded := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/results", token,
+		recorded := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/results", token,
 			apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, nil)))
 		if recorded.Code != http.StatusCreated {
 			t.Fatalf("%s: status=%d body=%s, want 201", what, recorded.Code, recorded.Body.String())
@@ -778,11 +779,11 @@ func TestAProjectScopedCallerRecordsAndRetractsOnAnotherProjectsCheck(t *testing
 	}
 
 	result := record("a scoped result on another project's check, through its own project's issue", underAlpha)
-	retracted := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/results/"+result.ID+"/retract", token, map[string]any{
-		"reason": "The run was against the wrong commit.",
+	retracted := rig.Serve(caller.Presenting(t, http.MethodPut, "/api/v2/results/"+result.ID+"/state", token, map[string]any{
+		"state": "retracted", "reason": "The run was against the wrong commit.",
 	}))
-	if retracted.Code != http.StatusCreated {
-		t.Fatalf("a scoped retraction on another project's check: status=%d body=%s, want 201", retracted.Code, retracted.Body.String())
+	if retracted.Code != http.StatusOK {
+		t.Fatalf("a scoped retraction on another project's check: status=%d body=%s, want 200", retracted.Code, retracted.Body.String())
 	}
 	if _, held := apitest.StoredRetraction(t, rig.Database, result.ID); !held {
 		t.Fatalf("the scoped retraction left no retraction of %s", result.ID)
@@ -797,7 +798,7 @@ func TestInheritedValuesStopAtTheProjectEdge(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	for _, project := range []string{"ALPHA", "BETA"} {
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 			"key": project, "name": project,
 		}, "alice"); response.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, response.Code, response.Body.String())
@@ -918,7 +919,7 @@ func TestInheritedValuesStopAtTheProjectEdge(t *testing.T) {
 		{alphaChild, "ALPHA", "a child of its own project's issue", "acme/alpha", alphaRoot, true, "inherited"},
 		{alphaGrandchild, "ALPHA", "a grandchild of its own project's issue", "acme/alpha", alphaRoot, true, "inherited"},
 	} {
-		issue := apitest.ReadTestIssue(t, handler, want.key)
+		issue := apitest.ReadIssue(t, handler, want.key, "alice")
 		if repo := valueOrNone(issue.ResolvedRepo); repo != want.repo {
 			t.Errorf("%s, %s: resolved_repo = %s, want %s", want.key, want.is, repo, want.repo)
 		}
@@ -949,7 +950,7 @@ func TestInheritedValuesStopAtTheProjectEdge(t *testing.T) {
 	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+betaChild, withRepo("acme/beta1"), "alice"); response.Code != http.StatusOK {
 		t.Fatalf("give %s values of its own: status=%d body=%s", betaChild, response.Code, response.Body.String())
 	}
-	grandchild := apitest.ReadTestIssue(t, handler, betaGrandchild)
+	grandchild := apitest.ReadIssue(t, handler, betaGrandchild, "alice")
 	if repo := valueOrNone(grandchild.ResolvedRepo); repo != "acme/beta1" {
 		t.Errorf("%s under %s: resolved_repo = %s, want acme/beta1", betaGrandchild, betaChild, repo)
 	}

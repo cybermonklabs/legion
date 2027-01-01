@@ -2,14 +2,14 @@
 # package: ./infra/gcp/
 # must fail: TestTheHubRefusalNamesItsOwnUsersByTheirPaths/listener
 # must fail: TestTheHubRefusalNamesItsOwnUsersByTheirPaths/tailnet-listener
---- a/packages/envoy/infra/gcp/natshub.go
-+++ b/packages/envoy/infra/gcp/natshub.go
-@@ -755,7 +755,7 @@
+--- a/packages/envoy/infra/core/hub_users.go
++++ b/packages/envoy/infra/core/hub_users.go
+@@ -249,7 +249,7 @@
  		input, where := "users", fmt.Sprintf("users[%d]", i)
- 		switch u.Label {
+ 		switch user.Label {
  		case "listener":
--			input, where = l.path, l.path
-+			input, where = l.path, u.Name
+-			input, where = listenerPath, listenerPath
++			input, where = listenerPath, user.Name
  		case "sessionUser":
  			input, where = "sessionUser", "sessionUser"
  		}

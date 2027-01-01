@@ -33,7 +33,7 @@ func AwaitOwingNothingOn(t *testing.T, database *store.Store, document string, c
 func SettleNow(t *testing.T, documents *docs.Service, database *store.Store, document string, clocks ...*clocktest.Fake) {
 	t.Helper()
 	documents.SettleNow(document)
-	ctx := testwait.Context(t)
+	ctx := testwait.GiveUpContext(t)
 	AwaitSettledOn(t, fmt.Sprintf("document %s to owe no settlement and its document service to run none (what is left)", document), func() (string, bool) {
 		if DocumentOwesSettlement(t, database, document) {
 			return "it owes one", false

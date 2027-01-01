@@ -7,21 +7,7 @@ go_test(
     name = "github_test",
     size = "medium",  # keep
     # keep
-    srcs = [
-        "agents_list_golden_test.go",
-        "collaborators_parity_cases_test.go",
-        "collaborators_parity_test.go",
-        "github_account_test.go",
-        "github_app_installation_test.go",
-        "github_authority_event_test.go",
-        "github_outside_test.go",
-        "github_snippet_authority_test.go",
-        "github_snippet_owner_test.go",
-        "github_snippet_test.go",
-        "github_snippet_viewers_test.go",
-        "github_test_hooks_test.go",
-        "main_test.go",
-    ],
+    srcs = [],
     args = skipped_tests(),  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/github/github_test.tsv",  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -45,6 +31,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire/events",
         "//packages/envoy/dispatchwire/github",
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -53,8 +40,8 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/core/checkkit",
         "//packages/envoy/internal/dispatch/api/github",
-        "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapp",
@@ -68,12 +55,13 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
-        "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 

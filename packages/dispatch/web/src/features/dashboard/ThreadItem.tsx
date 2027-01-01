@@ -171,7 +171,13 @@ function ReplyThread({
     <EntryView
       entry={{ ...post, tree: post.body_tree }}
       key={post.id}
-      source={textSourceOf(parentKind, post.id, post.issue_key, post.question_document)}
+      source={textSourceOf(
+        parentKind,
+        post.id,
+        post.issue_key,
+        post.question_document,
+        post.author.kind
+      )}
     />
   );
   return (

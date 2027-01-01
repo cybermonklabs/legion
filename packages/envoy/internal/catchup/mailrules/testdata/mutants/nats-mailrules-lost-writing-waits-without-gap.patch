@@ -1,0 +1,10 @@
+# nats-mailrules-lost-writing-waits-without-gap: a stop before noted hides the gap throughout log regrowth.
+# package: ./internal/catchup/mailrules/
+# must fail: TestALostWritingNotesItsGapBeforeWaiting
+--- a/packages/envoy/internal/catchup/mailrules/list_write.go
++++ b/packages/envoy/internal/catchup/mailrules/list_write.go
+@@ -100,3 +100,3 @@
+-	if f.Lost && !f.GapNoted {
++	if f.Lost && !f.GapNoted && out.LogBehind == 0 {
+ 		out.NoteGap = true
+ 		return out

@@ -1,0 +1,11 @@
+# nats-mailrules-missing-project-access-is-open: only the unread word delays access while absent and unknown facts pass.
+# package: ./internal/catchup/mailrules/
+# must fail: TestRefusedTopics/missing_project_access
+# must fail: TestRefusedTopics/unknown_project_access
+--- a/packages/envoy/internal/catchup/mailrules/topics.go
++++ b/packages/envoy/internal/catchup/mailrules/topics.go
+@@ -89,3 +89,3 @@
+-	if f.ProjectAccess != "open" {
++	if f.ProjectAccess == "unread" {
+ 		out.Later = true
+ 		return out

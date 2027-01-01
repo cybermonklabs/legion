@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `@legion/contracts/agent-stream-constants` holds `AGENT_STREAM_WATCH_TTL_MS` and
+  `AGENT_STREAM_HISTORY_PROBE`, so a page can use them without loading the readers of
+  `@legion/contracts/agent-stream`, which still exports both.
+time: 2026-12-30T20:15:00Z
+custom:
+  Issue: INFRA-7366

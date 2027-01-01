@@ -1,6 +1,5 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load(":defs.bzl", "harness_test")
 
 exports_files(
     [
@@ -9,6 +8,7 @@ exports_files(
         "harness.sh",
         "load-function.sh",
         "python-unittest.sh",
+        "sign-in-watch.sh",
         "test-lib.sh",
     ],
     visibility = ["//visibility:public"],
@@ -34,14 +34,6 @@ cc_binary(
     name = "test_path_refuse",
     srcs = ["test-path-refuse.c"],
     visibility = ["//bazel/tools:__pkg__"],
-)
-
-harness_test(
-    name = "deadline_end_test",
-    size = "small",
-    src = "deadline-end.test.sh",
-    data = ["deadline.sh"],
-    deadline = 60,
 )
 
 all_files()

@@ -1,7 +1,6 @@
 package pmdoc_test
 
 import (
-	"bytes"
 	"fmt"
 	"testing"
 
@@ -39,40 +38,16 @@ func TestAWriteThatSkipsUnchangedRowsStoresTheSameUpdate(t *testing.T) {
 			store()
 		}
 
-		update := crdt.EncodeStateAsUpdateV1(stored, nil)
-		whole, skipping := crdt.New(crdt.WithClientID(2)), crdt.New(crdt.WithClientID(2))
-		for _, twin := range []*crdt.Doc{whole, skipping} {
-			if err := crdt.ApplyUpdateV1(twin, update, nil); err != nil {
-				t.Fatalf("seed %d: copy the stored table: %v", seed, err)
-			}
-		}
-		wholeFragment, skippingFragment := whole.GetXmlFragment("prosemirror"), skipping.GetXmlFragment("prosemirror")
+		twins := pmdoc.NewTwinDocuments(t, stored)
 		for turn := range editsOfEach {
-			before, err := pmdoc.ReadUnshared(skippingFragment)
-			if err != nil {
-				t.Fatalf("seed %d: read the stored table: %v", seed, err)
-			}
-			held := before.Node()
-			edited, edit := random.Edit(held.Children[1])
-			name := fmt.Sprintf("seed %d, edit %d, %s", seed, turn, edit)
-			after := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{held.Children[0], edited, held.Children[2]}}
-			want, err := pmdoc.ValidateDocument(after, "a test's edit")
-			if err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-			runs := (&pmdoc.RenderedDocument{Tree: held}).RunsTo(after)
-			if err := whole.TransactE(func(txn *crdt.Transaction) error {
-				return pmdoc.UpdateDocument(txn, wholeFragment, want, held)
-			}); err != nil {
-				t.Fatalf("%s: write with the whole compare: %v", name, err)
-			}
-			if err := skipping.TransactE(func(txn *crdt.Transaction) error {
-				return pmdoc.UpdateEditedDocument(txn, skippingFragment, before, runs, want, held)
-			}); err != nil {
-				t.Fatalf("%s: write without the unchanged rows: %v", name, err)
-			}
-			if !bytes.Equal(crdt.EncodeStateAsUpdateV1(whole, nil), crdt.EncodeStateAsUpdateV1(skipping, nil)) {
-				t.Fatalf("%s: the write without the unchanged rows stores another update than the whole compare", name)
+			name, edit := fmt.Sprintf("seed %d, edit %d", seed, turn), ""
+			want, _ := twins.Write(name, func(held *pmdoc.Node) *pmdoc.Node {
+				var edited *pmdoc.Node
+				edited, edit = random.Edit(held.Children[1])
+				return &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{held.Children[0], edited, held.Children[2]}}
+			})
+			if want == nil || t.Failed() {
+				t.Fatalf("%s, %s: the edited document is refused: %t", name, edit, want == nil)
 			}
 		}
 	}

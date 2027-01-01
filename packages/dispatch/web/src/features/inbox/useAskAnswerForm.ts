@@ -15,7 +15,7 @@ import {
 } from "react";
 
 import { ApiError, answerAskRequest, api, isSpecFormRefusal } from "../../api/client";
-import { inboxThreadsKey, whoAmIQuery } from "../../api/queries";
+import { inboxKey, inboxThreadsKey, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { holdReadThrough, readWithinBound } from "../../api/read-bound";
 import type {
@@ -31,7 +31,6 @@ import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/f
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { useFocusGrant } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
-import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
@@ -83,6 +82,7 @@ import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { clarificationSubject, keptClarificationText } from "./clarification-write";
 import { emptyDraftRefusal } from "./draft-store";
+import { drawnVersions } from "./held-press-words";
 import { readInboxAfterSend } from "./inbox-read-back";
 import {
   AskAnswerWritesContext,
@@ -95,10 +95,12 @@ import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
 import { clearReplyDraft, useReplyDraftSelected } from "./reply-drafts";
+import { type AskSubmitGuard, useAskSubmitGuard } from "./second-press";
 import { useAskThreadRead } from "./useAskThreadRead";
 
 interface UseAskAnswerFormOptions {
   ask: AskWithTrees;
+  drawsRequest?: boolean;
   findingsSend?: string;
   getAskThread: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
@@ -108,6 +110,7 @@ interface UseAskAnswerFormOptions {
   takeInitialChangeFocus?: () => boolean;
   onChangeEnd?: () => void;
   readThread?: boolean;
+  versionHeld?: boolean;
 }
 
 interface AnswerPress extends AskPress {
@@ -185,7 +188,7 @@ export interface AskAnswerForm {
   readonly sharedDraft: SharedDraft | undefined;
   readonly startChanging: () => void;
   readonly submit: (event: FormEvent<HTMLFormElement>, press?: Event) => void;
-  readonly submitGuard: SubmitGuard;
+  readonly submitGuard: AskSubmitGuard;
   readonly takeChangeFocus: () => boolean;
   readonly takeChoiceFocus: () => boolean;
   readonly takeFormRefusalFocus: (root: Element | null, restoreDisabled: boolean) => boolean;
@@ -234,6 +237,7 @@ function changeAnswerWords(): AnswerWords {
 
 export function useAskAnswerForm({
   ask,
+  drawsRequest = false,
   findingsSend,
   getAskThread,
   initialThread,
@@ -243,6 +247,7 @@ export function useAskAnswerForm({
   onChangeEnd,
   readThread = true,
   takeInitialChangeFocus,
+  versionHeld = false,
 }: UseAskAnswerFormOptions): AskAnswerForm {
   const queryClient = useQueryClient();
   const { host: inboxHost, inInbox, onAttach: onFormAttached } = useInboxAskForm();
@@ -312,7 +317,6 @@ export function useAskAnswerForm({
     [formRefusalKey, refusalSurface]
   );
   const initialChangeConsumed = useRef(false);
-  const submitGuard = useSubmitGuard();
   const threadQuery = useAskThreadRead({
     ask,
     enabled: readThread,
@@ -320,6 +324,16 @@ export function useAskAnswerForm({
     initialThread,
     initialThreadUpdatedAt,
   });
+  const threadAsk = threadQuery.data?.ask;
+  const readsThread = askChanged && !drawsRequest;
+  const displayedAsk =
+    threadAsk !== undefined && (readsThread || threadAsk.state !== "open") ? threadAsk : ask;
+  const submitGuard = useAskSubmitGuard(
+    ask.id,
+    false,
+    versionHeld ? undefined : displayedAsk.edited_at,
+    drawnVersions(displayedAsk.approval)
+  );
   const edits = threadQuery.data?.edits ?? [];
   const answers = threadQuery.data?.answers ?? [];
   const drawnFor = (press: AskPress) => press.ask.id === ask.id;
@@ -367,6 +381,7 @@ export function useAskAnswerForm({
         }));
       }
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", targetAsk.id] });
+      void queryClient.invalidateQueries({ queryKey: inboxKey });
       settlePress(at);
     }
     if (
@@ -575,9 +590,6 @@ export function useAskAnswerForm({
     subject: (press: ClarificationPress) => clarificationSubject(press.ask.id),
   });
 
-  const threadAsk = threadQuery.data?.ask;
-  const displayedAsk =
-    threadAsk !== undefined && (askChanged || threadAsk.state !== "open") ? threadAsk : ask;
   const formRefusal = useFormRefusal(formRefusalKey, formRefusalVersionsOf(displayedAsk));
   const pickedFor = useRef<ApiError | undefined>(undefined);
   useLayoutEffect(() => {
@@ -658,6 +670,7 @@ export function useAskAnswerForm({
     mutation.reset();
     setChanging(false);
     setCancelled(true);
+    submitGuard.cancelled();
   };
   useEffect(() => {
     if (!initiallyChanging || initialChangeConsumed.current) return;
@@ -762,7 +775,7 @@ export function useAskAnswerForm({
         : ASK_FORM_WORDS.placeholder.own_words;
   const sendAnswer = (text: string, event?: Event) => {
     if (answerRefusal !== null) return;
-    submitGuard.guard(() => {
+    submitGuard.guard("answer", () => {
       setKeptRefusal(null);
       setFormRefusal(formRefusalKey, undefined);
       const answerSelection = isApproval || hasOptions ? selected : [];
@@ -793,6 +806,7 @@ export function useAskAnswerForm({
   };
 
   const clearChoice = () => {
+    submitGuard.cancelled();
     setQuestionChoice(false);
     setSelected([]);
     setOtherSelected(false);
@@ -827,7 +841,7 @@ export function useAskAnswerForm({
   const sendClarification = () => {
     if (clarificationRefusal !== null) return;
     const text = words.read();
-    submitGuard.guard(() => {
+    submitGuard.guard("ask back", () => {
       markAnswerQuestionBack(ask.id, text);
       clarification.mutate({ ask, questionWords: question.line(), text });
     });
@@ -920,16 +934,19 @@ export function useAskAnswerForm({
           ...mutation,
           kept: {
             ...keptAnswer,
-            retry: () => {
-              keptRetryPress.current =
-                pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk), formPlaceAtPress(), {
-                  id: keptAnswer.id,
-                  queryClient,
-                }).handOff ?? null;
-              keptAnswer.retry();
-            },
+            retry: () =>
+              submitGuard.press("answer", () => {
+                keptRetryPress.current =
+                  pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk), formPlaceAtPress(), {
+                    id: keptAnswer.id,
+                    queryClient,
+                  }).handOff ?? null;
+                keptAnswer.retry();
+              }),
           },
         };
+
+  const keptQuestionBack = clarification.kept;
 
   return {
     answerFailure:
@@ -949,7 +966,16 @@ export function useAskAnswerForm({
     cancelChanging,
     changing,
     choiceShown: shown.choice,
-    clarification,
+    clarification:
+      keptQuestionBack === undefined
+        ? clarification
+        : {
+            ...clarification,
+            kept: {
+              ...keptQuestionBack,
+              retry: () => submitGuard.press("ask back", keptQuestionBack.retry),
+            },
+          },
     clarificationRefusal: shown.clarificationRefusal,
     closedByReader,
     completed,

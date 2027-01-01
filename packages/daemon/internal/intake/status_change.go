@@ -38,7 +38,7 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	if err := json.Unmarshal(raw, &event); err != nil {
 		return StatusChange{}, fmt.Errorf("decode Dispatch event: %w", err)
 	}
-	change := StatusChange{Seq: event.Seq, Actor: dispatch.Actor(event.Actor), DaemonActor: event.daemonActor()}
+	change := StatusChange{Seq: event.Seq, Actor: event.Actor.Actor, DaemonActor: event.daemonActor()}
 	if event.Type != "issue.updated" && event.Type != "issue.closed" {
 		return change, nil
 	}
@@ -90,9 +90,7 @@ func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, er
 	for i, raw := range events {
 		change, err := StatusChangeOf(raw)
 		if err != nil {
-			var event struct {
-				Seq int64 `json:"seq"`
-			}
+			var event dispatch.Event
 			_ = json.Unmarshal(raw, &event)
 			if event.Seq > upTo {
 				break
@@ -221,10 +219,7 @@ func TodoPeriodOpenedUpTo(events []json.RawMessage, upTo int64) (int64, error) {
 // up to upTo.
 func StopNoticeBetween(events []json.RawMessage, after, upTo int64) (bool, error) {
 	for i, raw := range events {
-		var head struct {
-			Seq  int64  `json:"seq"`
-			Type string `json:"type"`
-		}
+		var head dispatch.Event
 		if err := json.Unmarshal(raw, &head); err != nil {
 			return false, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)}
 		}

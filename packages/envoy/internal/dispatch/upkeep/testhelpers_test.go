@@ -57,6 +57,13 @@ func openFixture(t *testing.T, dropped bool) *fixture {
 	return f
 }
 
+const upkeepSwitch = 20261230232000
+
+func openBeforeUpkeepSwitch(t *testing.T) *fixture {
+	t.Helper()
+	return &fixture{Store: storetest.OpenWithout(t, upkeepSwitch)}
+}
+
 func (f *fixture) api(t *testing.T, configure ...func(*api.DepsInput)) {
 	t.Helper()
 	f.registerAPI(t, configure...)
@@ -312,6 +319,13 @@ func requireAudits(t *testing.T, f *fixture, want ...audit) {
 	}
 }
 
+func treatAsAutovacuum(t *testing.T, w *upkeep.TestWorker, tx pgx.Tx) {
+	t.Helper()
+	w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, application_name,
+			case when pid = %d then 'autovacuum worker' else backend_type end as backend_type
+		from pg_catalog.pg_stat_activity)`, txPID(t, tx)))
+}
+
 func begin(t *testing.T, f *fixture, level pgx.TxIsoLevel) pgx.Tx {
 	t.Helper()
 	tx, err := f.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: level})
@@ -356,5 +370,5 @@ func holdTitle(t *testing.T, f *fixture, title string, refuse bool) pgx.Tx {
 
 func txPID(t *testing.T, tx pgx.Tx) int32 {
 	t.Helper()
-	return int32(tx.Conn().PgConn().PID())
+	return int32(store.BackendPID(tx))
 }

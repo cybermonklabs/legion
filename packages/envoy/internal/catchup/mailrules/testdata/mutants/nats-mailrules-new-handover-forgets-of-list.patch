@@ -1,0 +1,10 @@
+# nats-mailrules-new-handover-forgets-of-list: a new handover has no number for the list it repeats.
+# package: ./internal/catchup/mailrules/
+# must fail: TestANewHandoverKeepsTheRepeatedListIdentity/list
+--- a/packages/envoy/internal/catchup/mailrules/list_write.go
++++ b/packages/envoy/internal/catchup/mailrules/list_write.go
+@@ -58,3 +58,3 @@
+ 		entry.OfWrite = listWriteName(f.Finished)
+-		entry.OfList = listName(f.Finished)
++		entry.OfList = 0
+ 		entry.OwnEnd = f.Finished.Kind == "session_end" || f.Finished.OwnEnd
