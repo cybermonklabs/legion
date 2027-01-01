@@ -17,6 +17,7 @@ It ends with `ErrLogChanged` when the reader gives a message of another log than
 ## Who calls what
 
 - `Join` is made for the slice's `Marked` call. It runs on the slice's goroutine and does not block.
+- `Run` calls `Read` for each message that the pass reads, before any copy of it, so that the slice compares its number and time with the log again. `Read` does not block.
 - `Run` calls `Owed`, `CaughtUp`, `Lost` and `History.At` on its own goroutine, and `RewriteBehind` on a second one, so a slow mark write holds up no reading.
 - The slice calls `done` on its goroutine once per handed message.
 - `Values` can be read from any goroutine.
@@ -29,7 +30,7 @@ It ends with `ErrLogChanged` when the reader gives a message of another log than
 - Each message is judged at its own log number, by the lists that counted there. The rights are asked at that time and never taken from the main reading.
 - A session with 1,000 copies read and not yet written leaves the pass. It gets a later one from the next number on, once those copies and their rows are stored.
 - A session whose rights cannot be read leaves the pass at that message, and the others go on. It comes back at the same message once the list of private projects can be read.
-- A mark moves at most once a minute, to the last message whose copies and rows are all stored, with the list that counted there.
+- A mark moves at most once a minute, to the last message whose copies and rows are all stored, with the list that counted there and that message's stored time.
 - When the reader is set back, each session leaves the pass as at its limit of unwritten copies. The next `Run` goes on behind the last message that this one has settled for it, also one that was not for it, and with the list that counted there. That position is kept in memory alone, so a new owner of the slice goes on at the stored mark.
 - A message that the slice gives back ends the session's turn. A later turn starts again from the mark, and answers to an earlier turn count for nothing.
 

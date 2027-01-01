@@ -1,0 +1,17 @@
+diff --git a/packages/envoy/internal/fanout/slice/sign.go b/packages/envoy/internal/fanout/slice/sign.go
+--- a/packages/envoy/internal/fanout/slice/sign.go
++++ b/packages/envoy/internal/fanout/slice/sign.go
+@@ -467,11 +467,8 @@
+ 		return nil, err
+ 	}
+ 	named := s.named()
+-	found, sign, err := compareAtStart(ctx, judge, named)
+-	if err == nil && sign == nil {
+-		s.compared, s.logLast, s.right = named, found.Store.Last, len(s.copies)
+-	}
+-	return sign, err
++	s.compared = named
++	return nil, nil
+ }
+ 
+ func signOfPlace(at look.Place, log look.Bounds, m *route.Message) *native.FanoutSign {

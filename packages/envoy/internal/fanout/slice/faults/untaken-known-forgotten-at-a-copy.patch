@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
 --- a/packages/envoy/internal/fanout/slice/session.go
 +++ b/packages/envoy/internal/fanout/slice/session.go
-@@ -198,7 +198,8 @@
+@@ -199,7 +199,8 @@
  		}
  		s.sent, o.flight = o, c.front.beginCopy()
  		if s.tell {

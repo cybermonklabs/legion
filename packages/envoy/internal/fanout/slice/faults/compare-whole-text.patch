@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/internal/fanout/slice/starting.go
 --- a/packages/envoy/internal/fanout/slice/starting.go
 +++ b/packages/envoy/internal/fanout/slice/starting.go
-@@ -116,7 +116,7 @@
+@@ -117,7 +117,7 @@
  
  func (c *core) markMove(s *session, st *starting, first uint64) {
  	from := st.list.Origin.From

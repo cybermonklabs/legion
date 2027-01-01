@@ -220,7 +220,11 @@ func (r *rig) identities(streamThrough, lossThrough uint64) (now string) {
 		r.t.Fatal(err)
 	}
 	drawn, revision := r.loss(native.FanoutLossStoreLog)
-	loss := native.FanoutLoss{Value: lossNow, Before: lossBefore, Through: lossThrough, At: uint64(time.Now().UnixMilli()), StreamID: drawn.StreamID}
+	at := time.Now()
+	if lossThrough > 0 {
+		at = r.lastAt(bus.Stream, lossThrough)
+	}
+	loss := native.FanoutLoss{Value: lossNow, Before: lossBefore, Through: lossThrough, At: uint64(at.UnixMilli()), StreamID: drawn.StreamID}
 	if answer, err := r.states.WriteLoss(r.ctx, native.FanoutLossStoreLog, loss, revision); err != nil || answer.Outcome != state.Stored {
 		r.t.Fatalf("the log's loss value: %+v %v", answer, err)
 	}
