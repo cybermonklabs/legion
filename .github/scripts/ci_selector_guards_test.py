@@ -25,11 +25,13 @@ Path('query').write_text('\n'.join(sys.argv[1:]) + '\n')
 with Path('queries').open('a') as log:
     log.write(json.dumps(sys.argv[1:]) + '\n')
 pool = re.search(r'set\(([^)]*)\)', sys.argv[-1])[1]
-for package in re.findall(r'//([^\s:]*):\*', pool):
-    print(json.dumps({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:BUILD.bazel'}}))
+for package, target in re.findall(r'//([^\s:]*):(\S+)', pool):
+    if target == '*':
+        print(json.dumps({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:BUILD.bazel'}}))
     for kind, name, tags in rules.get(package, []):
-        print(json.dumps({'type': 'RULE', 'rule': {'name': f'//{package}:{name}', 'ruleClass': kind,
-                                                   'attribute': [{'name': 'tags', 'stringListValue': tags}]}}))
+        if target in ('*', name):
+            print(json.dumps({'type': 'RULE', 'rule': {'name': f'//{package}:{name}', 'ruleClass': kind,
+                                                       'attribute': [{'name': 'tags', 'stringListValue': tags}]}}))
 for label, name, sizes in (('//:gazelle_test', 'gazelle', 'attr(size, "^small$"'),
                            ('//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test', 'notes',
                             'attr(size,')):
@@ -931,6 +933,16 @@ class NativeVetTest(RequiredFixture):
         result = self.select(with_go, build, fails=True)
         self.assertIn("Go module 'scripts/new-module' needs vet coverage", result.stderr)
         self.assertIn('scripts/new-module/real.go', result.stderr)
+
+    def test_a_root_module_asks_for_the_vets_of_the_go_trees_that_the_tree_holds(self):
+        self.write('go.mod', 'module example.com/root\n')
+        (self.root / 'go.work').unlink()
+        head = self.commit()
+        rows = 'source file //:BUILD.bazel\n'
+        self.comparison(rows)
+        labels = self.select(head, rows).stdout.splitlines()
+        self.assertIn('//packages/envoy:go_vet_linux', labels)
+        self.assertEqual([], [label for label in labels if label.startswith('//dispatch/')])
 
 
 class KeptGraphTest(RequiredFixture):
