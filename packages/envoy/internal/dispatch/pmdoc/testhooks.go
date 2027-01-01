@@ -56,7 +56,7 @@ func UseManifestForTest(manifest []byte) (restore func(), err error) {
 	}
 	previous := active.Load()
 	compiled.json = previous.json
-	compiled.succeed()
+	compiled.install()
 	return previous.install, nil
 }
 
@@ -168,7 +168,7 @@ func SetBlockSchemaForTest(value BlockSchema) (restore func(), err error) {
 		return nil, fmt.Errorf("test block schema: %w", err)
 	}
 	previous := active.Load()
-	compiled.succeed()
+	compiled.install()
 	return previous.install, nil
 }
 
@@ -205,4 +205,23 @@ func UseStagedBlockForTest(name string, creatable bool) (restore func(), err err
 		return nil, fmt.Errorf("encode the manifest staging the typed block %q: %w", name, err)
 	}
 	return UseManifestForTest(encoded)
+}
+
+var onSchemaRun atomic.Pointer[func()]
+
+func afterSchemaRun() {
+	if ran := onSchemaRun.Load(); ran != nil {
+		(*ran)()
+	}
+}
+
+// OnSchemaRunForTest calls ran after each run of UnderOneSchema's work, before the schema that run
+// began under is compared with the served one; nil calls nothing. A schema that ran installs
+// overtakes that run.
+func OnSchemaRunForTest(ran func()) {
+	if ran == nil {
+		onSchemaRun.Store(nil)
+		return
+	}
+	onSchemaRun.Store(&ran)
 }

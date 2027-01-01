@@ -81,7 +81,7 @@ func (refusal HeldV2Refusal) plain() ([]byte, error) {
 }
 
 func (refusal HeldV2Refusal) Holds(contract *TourContract, body []byte) error {
-	if apitest.OpenAPIAt(contract.Document, "paths", refusal.Pattern, strings.ToLower(refusal.Method)) == nil {
+	if apitest.OpenAPIAt(contract.At(refusal.Pattern).Document, "paths", refusal.Pattern, strings.ToLower(refusal.Method)) == nil {
 		return nil
 	}
 	header := http.Header{"Content-Type": {refusal.contentType}}

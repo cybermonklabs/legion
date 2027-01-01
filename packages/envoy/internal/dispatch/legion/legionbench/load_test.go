@@ -3,6 +3,7 @@ package legionbench
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -43,6 +44,8 @@ func versionBeforeIssueSessions(t *testing.T) int {
 	return before
 }
 
+const eventRecipientsMigration = "20261223090100_event_recipients"
+
 func openBeforeIssueSessions(t *testing.T) *store.Store {
 	t.Helper()
 	before := versionBeforeIssueSessions(t)
@@ -54,7 +57,18 @@ func openBeforeIssueSessions(t *testing.T) *store.Store {
 		}
 		storetest.WithBuildDeadline(database)
 		defer database.Pool.Close()
-		return storetest.MigrateThrough(ctx, database, before)
+		if err := storetest.MigrateThrough(ctx, database, before); err != nil {
+			return err
+		}
+		// The broker needs the recipient tables even when this fixture predates issue_sessions.
+		recipientTables, err := fs.ReadFile(store.Migrations(), "migrations/"+eventRecipientsMigration+".up.sql")
+		if err != nil {
+			return fmt.Errorf("read %s: %w", eventRecipientsMigration, err)
+		}
+		if _, err := database.Pool.Exec(ctx, string(recipientTables)); err != nil {
+			return fmt.Errorf("apply %s: %w", eventRecipientsMigration, err)
+		}
+		return nil
 	})
 }
 
