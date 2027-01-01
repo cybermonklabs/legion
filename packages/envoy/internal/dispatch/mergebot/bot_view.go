@@ -249,8 +249,8 @@ func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
 // the git worker has not answered clean or conflicting at the current main, unless the bot would
 // leave it out also where the worker answers clean: a head that GitHub's other facts, its own ci
 // or its issue keep out holds nothing whatever the worker answers next. An answer that read every
-// fact is kept in Takes, and given again while its digest stands (takeDigest) and the CI records its read
-// folded keep their version (Records), unless a check the listener's CI record could not decide
+// fact is kept in Takes, and given again while its digest stands (takeDigest) and the CI records
+// its read folded keep their version (Records), unless a check the listener's CI record could not decide
 // decided it (IssueResults.RecordUndecided). A read in the
 // event serving mode (Snapshot.EventCIEvidence) folds none of those records, so Records neither
 // keeps nor fences its answer, and an answer that rests on CI (IssueResults.DependsOnCI) is read
