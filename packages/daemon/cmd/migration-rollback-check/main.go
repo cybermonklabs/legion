@@ -123,7 +123,7 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 	if err != nil {
 		return fmt.Errorf("read the store migrations of previous release %s: %w", previous, err)
 	}
-	existing, err := previousNames(files)
+	names, err := previousNames(files)
 	if err != nil {
 		return err
 	}
@@ -140,7 +140,10 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 		if err != nil {
 			return err
 		}
-		part, err := classifyMigrationAfter(string(sql), lasting, checked, existing)
+		part, err := classifyMigrationAfter(string(sql), lasting, checked, names)
+		if part.names.public != nil {
+			names = part.names
+		}
 		if lasting == "" && part.lasting != "" {
 			lasting = part.lasting + " in " + filename
 		}
@@ -231,6 +234,8 @@ type migration struct {
 	// CHECK, under its name after this one, to the path of the migration that adds it, or to "" for
 	// this one.
 	checked map[column]string
+	// names are the names of the previous release and what is in public after this migration.
+	names releaseNames
 }
 
 func checkReferences(out io.Writer, previous string, loaded []migration, targets []columnChange) error {

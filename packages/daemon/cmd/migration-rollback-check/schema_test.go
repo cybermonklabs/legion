@@ -395,7 +395,9 @@ func TestAnIndexInASchemaOtherThanPublicRefusesBeforeTheReplay(t *testing.T) {
 // of its name, or DISCARD TEMP or DISCARD ALL, ends it: an index claims on a table of its name then
 // refuses, also after a rename of the temporary table, and so does one on a table of the name of a
 // temporary enum. A temporary table created as a query counts too, and DISCARD PLANS keeps one: an
-// index claims on either passes.
+// index claims on either passes. A name that the migration drops or renames away leaves public, so an
+// index re-created under its name passes, and so do an identity column's sequence and an enum of a name
+// the migration dropped. A DROP in another schema, or of a temporary namesake, leaves the name.
 func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 	const previous = "create table claims (token text primary key);\n" +
 		"create type claim_state as enum ('open');\n" +
@@ -521,6 +523,12 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 	const indexOfBoth = "create index kind_state on probe using hash (token);"
 	const tempProbe = "create temp table probe (token text);"
 	const tempProbeAsQuery = "create temp table probe as select 'a'::text as token;"
+	const dropIndex = "drop index claims_by_token;"
+	const recreateIndex = "create index claims_by_token on claims (token);"
+	const dropSideIndex = "drop index if exists side.claims_by_token;"
+	const renameIndex = "alter index claims_by_token rename to claims_by_token_old;"
+	const dropSequence = "drop sequence claim_numbers;"
+	const dropType = "drop type claim_state;"
 	type unqualified struct {
 		name, sql string
 		// listed holds the kind and the text of the statement whose finding a record lists.
@@ -636,6 +644,15 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 			tempProbe + "\ndiscard plans;\n" + hashIndex, [][2]string{{"DISCARD", "discard plans;"}}, nil},
 		{"control: a hash index claims on a temporary table created as a query",
 			tempProbeAsQuery + "\n" + hashIndex, [][2]string{{"CREATE TABLE AS", tempProbeAsQuery}}, nil},
+		{"control: an index of the name of an index that the migration dropped", dropIndex + "\n" + recreateIndex, [][2]string{{"DROP", dropIndex}}, nil},
+		{"control: a hash index of the name of an index that the migration renamed", probe + "\n" + renameIndex + "\n" + indexOfIndex, [][2]string{{"RENAME", renameIndex}}, nil},
+		{"control: an identity column whose sequence has the name of a sequence that the migration dropped",
+			dropSequence + "\ncreate table probe (id bigint generated always as identity (sequence name claim_numbers));", [][2]string{{"DROP", dropSequence}}, nil},
+		{"control: an enum of the name of an enum that the migration dropped", dropType + "\n" + enum, [][2]string{{"DROP", dropType}}, nil},
+		{"a hash index that takes the name of an index that the migration dropped only in another schema", probe + "\n" + dropSideIndex + "\n" + indexOfIndex,
+			[][2]string{{"DROP", dropSideIndex}}, []refusal{{"INDEX", indexOfIndex, takesName("claims_by_token")}}},
+		{"a table that takes the name claims after a DROP of its temporary namesake", "create temp table claims (token text);\ndrop table claims;\n" + table, nil,
+			[]refusal{{"CREATE", table, takesName("claims")}}},
 		{"a hash index that takes the name claims on a table of the name of a temporary enum",
 			"create type pg_temp.probe as enum ('a');\n" + probe + "\n" + hashIndex, nil, []refusal{{"INDEX", hashIndex, takesName("claims")}}},
 	} {
@@ -659,6 +676,45 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 				if want := refusedAs(listed[0], listed[1]) + "\naccepted by record: the probe's audit\n"; !strings.Contains(out.String(), want) {
 					t.Errorf("output = %q, want the record to accept %q", out.String(), want)
 				}
+			}
+			if len(tc.refused) == 0 {
+				if err != nil {
+					t.Errorf("check = %v with output %q, want no refusal", err, out.String())
+				}
+				return
+			}
+			assertRefusals(t, out.String(), err, tc.refused)
+		})
+	}
+}
+
+// TestAnEarlierNewMigrationCanFreeANameOfThePreviousRelease runs check on two new migrations. The first
+// drops the index claims_by_token of the previous release, with a record of its DROP. The second creates
+// an index of that name on a new table named with no schema, which PostgreSQL then creates in public,
+// so it passes. In the control, the first drops the index only in another schema, and the second's
+// index refuses for the name.
+func TestAnEarlierNewMigrationCanFreeANameOfThePreviousRelease(t *testing.T) {
+	const previous = "create table claims (token text primary key);\ncreate index claims_by_token on claims (token);\n"
+	const create = "create index claims_by_token on probe using hash (token);"
+	earlier := daemon + "/internal/store/migrations/20980101000000_earlier.up.sql"
+	for _, tc := range []struct {
+		name, drop string
+		refused    []refusal
+	}{
+		{"an index of the name of an index that an earlier new migration dropped", "drop index claims_by_token;", nil},
+		{"control: an index of the name of an index that an earlier new migration dropped only in another schema", "drop index if exists side.claims_by_token;",
+			[]refusal{{"INDEX", create, takesName("claims_by_token")}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := maps.Clone(claimsReader)
+			before[daemon+"/internal/store/migrations/20260101000000_previous.up.sql"] = previous
+			gitRepository(t, before, map[string]string{earlier: tc.drop + "\n", recordedProbe: "create table probe (token text);\n" + create + "\n"})
+			useRecords(t, acceptedMigration{version: 20980101000000, path: earlier, fileSHA256: fileSum(tc.drop + "\n"), previous: []string{commitAt(t, "HEAD~1")},
+				findings: []string{"DROP sha256:" + fileSum(tc.drop)}, reason: "the drop's audit"})
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
+			if want := refusedAs("DROP", tc.drop) + "\naccepted by record: the drop's audit\n"; !strings.Contains(out.String(), want) {
+				t.Errorf("output = %q, want the record to accept %q", out.String(), want)
 			}
 			if len(tc.refused) == 0 {
 				if err != nil {

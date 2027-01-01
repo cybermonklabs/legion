@@ -108,15 +108,16 @@ func tableOf(node *pgquery.RangeVar) relation {
 // classifyMigration classifies each statement of a migration. earlier names a refused statement of
 // an earlier migration in the candidate whose effect can last past that migration, or is "".
 func classifyMigration(sql, earlier string) (migration, error) {
-	return classifyMigrationAfter(sql, earlier, nil, nil)
+	return classifyMigrationAfter(sql, earlier, nil, releaseNames{})
 }
 
 // classifyMigrationAfter classifies a migration after the earlier new migrations of the candidate.
 // checked maps each column that one of them adds with a CHECK to the path of that migration. The
 // result's checked maps each such column after this migration, under its name then, and each column
-// this migration adds with a CHECK to "". existing holds the names of the relations and types that the
-// previous release has in public, with their kinds (previousNames).
-func classifyMigrationAfter(sql, earlier string, checked map[column]string, existing map[string]nameKind) (migration, error) {
+// this migration adds with a CHECK to "". names holds the names that the previous release has in public
+// and what is there after the earlier new migrations; the result's names, what is there after this
+// one.
+func classifyMigrationAfter(sql, earlier string, checked map[column]string, names releaseNames) (migration, error) {
 	parsed, err := pgquery.Parse(sql)
 	if err != nil {
 		return migration{}, fmt.Errorf("cannot parse migration SQL: %w\n%s", err, strings.TrimSpace(sql))
@@ -128,9 +129,9 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string, exis
 	var problems []error
 	// temporary holds the kinds of the relations and types that the migration's earlier statements made
 	// in pg_temp and did not end, which PostgreSQL finds first for a name with no schema. publicNames
-	// follows them, as in a previous migration; public and indexes hold what it follows in public.
+	// follows them, and what the statements leave in public, as in a previous migration.
 	temporary := make(map[string]nameKind)
-	public, indexes := make(map[string]nameKind), make(map[[2]string]string)
+	result.names = names.follow()
 	// created holds the names of relations and types the migration has created where an
 	// unqualified type name can find them before pg_catalog's: in pg_temp, which PostgreSQL searches
 	// first for types, or in a schema the search path can name. "*" stands for the tables of an
@@ -154,8 +155,8 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string, exis
 			result.checked[c.column] = ""
 		}
 		part, classified := classifyStatement(stmt)
-		shadow := shadowOf(stmt, existing, temporary)
-		publicNames(stmt, public, indexes, temporary)
+		shadow := shadowOf(stmt, result.names, temporary)
+		publicNames(stmt, result.names.public, result.names.indexes, temporary)
 		refusal := classified
 		if shadow != nil {
 			refusal = shadow
@@ -284,6 +285,7 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string, exis
 			result.indexes = append(result.indexes, index)
 		}
 	}
+	endTemporary(result.names.indexes)
 	return result, errors.Join(problems...)
 }
 

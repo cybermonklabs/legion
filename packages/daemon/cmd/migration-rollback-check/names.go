@@ -53,6 +53,34 @@ func relationKind(object pgquery.ObjectType) nameKind {
 	return rowRelation
 }
 
+// releaseNames are the names that shadowOf compares a new migration's with. previous holds the kinds
+// of each relation and type that the previous release's migrations leave in public (previousNames).
+// public and indexes hold what is in public after the new migrations before, as publicNames follows
+// them: the kinds of each relation and type, and the table of each index that a CREATE INDEX made, by
+// the schema and the name of the index. A name that a new migration drops, renames or moves away so
+// leaves the names that it can take, and a name that one creates joins none.
+type releaseNames struct {
+	previous, public map[string]nameKind
+	indexes          map[[2]string]string
+}
+
+// taken gives the kinds that name has in public, of those it had in the previous release.
+func (names releaseNames) taken(name string) nameKind {
+	return names.previous[name] & names.public[name]
+}
+
+// follow gives a copy of names for one migration to change.
+func (names releaseNames) follow() releaseNames {
+	followed := releaseNames{names.previous, maps.Clone(names.public), maps.Clone(names.indexes)}
+	if followed.public == nil {
+		followed.public = make(map[string]nameKind)
+	}
+	if followed.indexes == nil {
+		followed.indexes = make(map[[2]string]string)
+	}
+	return followed
+}
+
 // shadowOf says why a statement can hide a relation or type that the previous release names without a
 // schema, or gives nil. The daemon's store sets no search_path, so its sessions use PostgreSQL's
 // default, "$user", public, and a deployment's connection string can put other schemas before public.
@@ -60,17 +88,17 @@ func relationKind(object pgquery.ObjectType) nameKind {
 // public that the previous release names without a schema. The check cannot know the role or the
 // connection string, so each relation or type that the statement creates in a schema it names other
 // than public refuses (createdRelations). So does each that it creates with no schema, unless that is
-// temporary, where the previous release has in public a name that it collides with, existing
-// (previousNames): in public the statement fails, or with IF NOT EXISTS does nothing, so it takes
+// temporary, where public has a name of the previous release that it collides with (releaseNames):
+// in public the statement fails, or with IF NOT EXISTS does nothing, so it takes
 // effect only where PostgreSQL finds a schema before public, such as the role's own, made outside the
 // migrations. A statement that creates or renames a schema, or lets a role search or create in one,
 // refuses with no finding in classifyMigrationAfter (schemaChange).
-func shadowOf(node *pgquery.Node, existing, temporary map[string]nameKind) error {
+func shadowOf(node *pgquery.Node, names releaseNames, temporary map[string]nameKind) error {
 	var elsewhere, reasons []string
 	for _, created := range createdRelations(node, temporary) {
 		switch schema := created.schema; {
 		case schema == "":
-			if created.name != "" && !created.temporary && existing[created.name]&created.kind.collides() != 0 {
+			if created.name != "" && !created.temporary && names.taken(created.name)&created.kind.collides() != 0 {
 				reasons = append(reasons, fmt.Sprintf("creates %s with no schema, a name that the previous release has in public, where the statement fails or does nothing, so it takes effect only in a schema before public on the search path \"$user\", public, where it hides the previous release's %s", created.name, created.name))
 			}
 		case schema == "public", schema == "pg_temp", temporarySchema(schema) && created.kind != plainType:
@@ -224,30 +252,32 @@ func createdRelations(node *pgquery.Node, temporary map[string]nameKind) []creat
 }
 
 // previousNames are the names of the relations and types that the store migrations of the previous
-// release, by path, leave in public, with their kinds, read in the order Migrate applies them: each
+// release, by path, leave in public, with their kinds and indexes (releaseNames), read in the order
+// Migrate applies them: each
 // that a statement creates, or renames or moves a relation or type to, with no schema or in public,
 // and that no later statement drops, renames or moves away. A temporary relation is in pg_temp until
 // a DISCARD TEMP or DISCARD ALL of its migration ends it, or the migration's session ends with
 // DISCARD ALL. A DO block or a function body can create one that the check cannot read.
-func previousNames(files map[string]string) (map[string]nameKind, error) {
+func previousNames(files map[string]string) (releaseNames, error) {
 	names := make(map[string]nameKind)
 	indexes := make(map[[2]string]string)
 	for _, filename := range migrationOrder(slices.Collect(maps.Keys(files))) {
 		parsed, err := pgquery.Parse(files[filename])
 		if err != nil {
-			return nil, fmt.Errorf("cannot parse previous migration %s: %w", filename, err)
+			return releaseNames{}, fmt.Errorf("cannot parse previous migration %s: %w", filename, err)
 		}
 		temporary := make(map[string]nameKind)
 		for _, statement := range parsed.GetStmts() {
 			publicNames(statement.GetStmt(), names, indexes, temporary)
 		}
-		for index := range indexes {
-			if index[0] == "pg_temp" {
-				delete(indexes, index)
-			}
-		}
+		endTemporary(indexes)
 	}
-	return names, nil
+	return releaseNames{names, maps.Clone(names), indexes}, nil
+}
+
+// endTemporary removes from indexes each index in pg_temp, which ends with its migration's session.
+func endTemporary(indexes map[[2]string]string) {
+	maps.DeleteFunc(indexes, func(index [2]string, _ string) bool { return index[0] == "pg_temp" })
 }
 
 // publicNames applies one statement of a migration to names, the relations and types in
@@ -450,7 +480,7 @@ func publicNames(stmt *pgquery.Node, names map[string]nameKind, indexes map[[2]s
 	case *pgquery.Node_DiscardStmt:
 		if target := typed.DiscardStmt.GetTarget(); target == pgquery.DiscardMode_DISCARD_TEMP || target == pgquery.DiscardMode_DISCARD_ALL {
 			clear(temporary)
-			maps.DeleteFunc(indexes, func(index [2]string, _ string) bool { return index[0] == "pg_temp" })
+			endTemporary(indexes)
 		}
 	}
 }
