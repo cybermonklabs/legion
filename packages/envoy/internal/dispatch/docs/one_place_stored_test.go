@@ -486,22 +486,34 @@ func TestAMarkOnAReviewedDocumentIsComparedWithTheDocumentAsStoredWithTwoPlaces(
 
 func TestAPageTypesInAStoredDocumentWhileAnAgentsWriteIsOpen(t *testing.T) {
 	t.Parallel()
-	stored, url := serveStored(t, storeTwoPlaces(t, newOnePlaceService(t)))
-	page := connectWithScope(t, url, stored.artifactID, "alice", "read-write", twoPlacesText)
-	if err := joinedWrite(stored.service, func(ctx context.Context) error {
-		if _, err := stored.service.ApplyOps(ctx, stored.artifactID, []model.EditOp{{Op: "replace", Find: "Other.", With: "Other, by an agent."}}, reuseAgent, nil); err != nil {
-			return err
-		}
-		editOnPage(t, page, changeWords(4, "Tail.", "Tail, typed."))
-		waitFor(t, time.Minute, "the typed words to reach the room", func() bool {
-			return strings.Contains(drawPlaces(liveTree(t, stored.service, stored.artifactID), "", ""), "Tail, typed.")
+	for _, row := range []struct {
+		name  string
+		edit  onePlaceEdit
+		drawn string
+	}{
+		{"words in another paragraph", changeWords(4, "Tail.", "Tail, typed."), "A blue sky. | Intro. | A [blue] sky. | Other, by an agent. | Tail, typed."},
+		{"the paragraph of the comments deleted", cutOutBlock(2), "A blue sky. | Intro. | Other, by an agent. | Tail."},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			stored, url := serveStored(t, storeTwoPlaces(t, newOnePlaceService(t)))
+			page := connectWithScope(t, url, stored.artifactID, "alice", "read-write", twoPlacesText)
+			if err := joinedWrite(stored.service, func(ctx context.Context) error {
+				if _, err := stored.service.ApplyOps(ctx, stored.artifactID, []model.EditOp{{Op: "replace", Find: "Other.", With: "Other, by an agent."}}, reuseAgent, nil); err != nil {
+					return err
+				}
+				editOnPage(t, page, row.edit)
+				waitFor(t, time.Minute, "the page's edit to reach the room", func() bool {
+					return drawPlaces(liveTree(t, stored.service, stored.artifactID), "", "") == strings.NewReplacer("[", "", "]", "").Replace(row.drawn)
+				})
+				return nil
+			}); err != nil {
+				t.Fatalf("the agent's write: %v", err)
+			}
+			stored.settle(t)
+			stored.require(t, onePlaceWant{drawn: row.drawn, quote: "blue"})
 		})
-		return nil
-	}); err != nil {
-		t.Fatalf("the agent's write: %v", err)
 	}
-	stored.settle(t)
-	stored.require(t, onePlaceWant{drawn: "A blue sky. | Intro. | A [blue] sky. | Other, by an agent. | Tail, typed.", quote: "blue"})
 }
 
 func TestAPagesNextEditIsSettledFirstWhereAnAgentsOpenWriteKeptTheFirstFromIt(t *testing.T) {
@@ -523,7 +535,7 @@ func TestAPagesNextEditIsSettledFirstWhereAnAgentsOpenWriteKeptTheFirstFromIt(t 
 	reaches("A blue sky. | Intro. | A blue sky. | Other. | Tail, typed.")
 	writes(nil)
 
-	editOnPage(t, page, func(_ *testing.T, tree *pmdoc.Node) { tree.Children = slices.Delete(tree.Children, 2, 3) })
+	editOnPage(t, page, cutOutBlock(2))
 	reaches("A blue sky. | Intro. | Other. | Tail, typed.")
 
 	stored.settle(t)
@@ -689,44 +701,90 @@ func TestAnUploadKeepsEachCommentOfOneMarkOnItsOwnWords(t *testing.T) {
 		{"another paragraph changes", "Tail.", "Tail, changed.", "Intro. | A [blue] sky. | A [green] sea. | Tail, changed.", 1, 2},
 		{"the first comment's paragraph changes", "A blue sky.", "One blue sky.", "Intro. | One [blue] sky. | A [green] sea. | Tail.", 1, 2},
 		{"the second comment's paragraph changes", "A green sea.", "One green sea.", "Intro. | A [blue] sky. | One [green] sea. | Tail.", 1, 2},
+		{"both paragraphs change", "A blue sky.\n\nA green sea.", "One blue sky.\n\nOne green sea.", "Intro. | One [blue] sky. | One [green] sea. | Tail.", 1, 2},
+		{"both paragraphs change, and the first comment's words go", "A blue sky.\n\nA green sea.", "A red sky.\n\nOne green sea.", "Intro. | A red sky. | One [green] sea. | Tail.", -1, 2},
 		{"a paragraph above both is new", "Intro.", "Intro.\n\nNew.", "Intro. | New. | A [blue] sky. | A [green] sea. | Tail.", 2, 3},
 		{"the first comment's words go", "A blue sky.", "A red sky.", "Intro. | A red sky. | A [green] sea. | Tail.", -1, 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			d := newOnePlaceDocument(t, service, "Intro.\n\nA blue sky.\n\nA green sea.\n\nTail.\n", "blue", onePlaceOpenComment)
-			mark, block := d.anchors[0].id, ""
-			d.peerEdits(t, func(t *testing.T, tree *pmdoc.Node) {
-				green := onePlaceTextblocks(tree)[2]
-				block = green.ID()
-				for _, run := range takeRuns(t, green, "green") {
-					run.Marks = append(run.Marks, pmdoc.Mark{Type: string(MarkComment), Attrs: testRecordMarkAttrs(mark, "user:alice")})
-				}
-			})
-			second := uuid.NewString()
-			d.record(t, onePlaceOpenComment, second, Anchored{Quote: "green", BlockID: block})
-			if _, err := service.store.Pool.Exec(context.Background(),
-				`update comments set anchor = jsonb_set(anchor, '{mark_id}', to_jsonb($2::text)) where id = $1`, second, mark); err != nil {
-				t.Fatalf("put the second comment on the mark of the first: %v", err)
-			}
-			d.settle(t)
-
+			d := newTwoCommentsOnOneMark(t, service, "blue", "green")
 			d.upload(t, row.find, row.with)
 			d.settle(t)
-
-			tree := persistedProofTree(t, service.store, d.artifactID)
-			if drawn := drawPlaces(tree, MarkComment, mark); drawn != row.drawn {
-				t.Errorf("the mark stands on\n\t%s\nwant\n\t%s", drawn, row.drawn)
-			}
-			for index, want := range []int{row.blue, row.green} {
-				stored := d.row(t, d.anchors[index])
-				if stored.orphaned != (want < 0) || stored.quote != d.anchors[index].quote {
-					t.Errorf("the comment on %q has the row %s, want an orphan = %t", d.anchors[index].quote, stored.raw, want < 0)
-				}
-				if block := namedBlock(tree, stored.block); want >= 0 && block != fmt.Sprintf("block %d", want) {
-					t.Errorf("the comment on %q names %s, want block %d", d.anchors[index].quote, block, want)
-				}
-			}
+			d.requireTwoComments(t, row.drawn, row.blue, row.green)
 		})
+	}
+}
+
+func TestACommentTakesNoWordsOfAnotherCommentOnItsMark(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	for _, row := range []struct{ name, first, second string }{
+		{"the other quote is a part of its own", "deep blue", "blue"},
+		{"its quote is a part of the other", "blue", "blue green"},
+		{"the two quotes are equal", "blue", "blue"},
+	} {
+		for _, way := range []struct {
+			name string
+			edit func(*testing.T, *onePlaceDocument)
+		}{
+			{"an upload", func(t *testing.T, d *onePlaceDocument) { d.upload(t, "A "+row.first+" sky.", "A red sky.") }},
+			{"typing", func(t *testing.T, d *onePlaceDocument) {
+				d.peerEdits(t, deleteWords(1, row.first), pasteUnmarked(1, "A ", "red"))
+			}},
+		} {
+			t.Run(row.name+", "+way.name, func(t *testing.T) {
+				d := newTwoCommentsOnOneMark(t, service, row.first, row.second)
+				way.edit(t, d)
+				d.settle(t)
+				settled := d.state(t)
+				d.requireTwoComments(t, "Intro. | A red sky. | A ["+row.second+"] sea. | Tail.", -1, 2)
+
+				d.settle(t)
+
+				if again := d.state(t); again != settled {
+					t.Errorf("a second settlement changed the document or a row:\n%s\nwas\n%s", again, settled)
+				}
+			})
+		}
+	}
+}
+
+func newTwoCommentsOnOneMark(t *testing.T, service *Service, first, second string) *onePlaceDocument {
+	t.Helper()
+	d := newOnePlaceDocumentOnOccurrence(t, service, "Intro.\n\nA "+first+" sky.\n\nA "+second+" sea.\n\nTail.\n", first, 0, onePlaceOpenComment)
+	mark, block := d.anchors[0].id, ""
+	d.peerEdits(t, func(t *testing.T, tree *pmdoc.Node) {
+		below := onePlaceTextblocks(tree)[2]
+		block = below.ID()
+		for _, run := range takeRuns(t, below, second) {
+			run.Marks = append(run.Marks, pmdoc.Mark{Type: string(MarkComment), Attrs: testRecordMarkAttrs(mark, "user:alice")})
+		}
+	})
+	id := uuid.NewString()
+	d.record(t, onePlaceOpenComment, id, Anchored{Quote: second, BlockID: block})
+	if _, err := service.store.Pool.Exec(context.Background(),
+		`update comments set anchor = jsonb_set(anchor, '{mark_id}', to_jsonb($2::text)) where id = $1`, id, mark); err != nil {
+		t.Fatalf("put the second comment on the mark of the first: %v", err)
+	}
+	d.settle(t)
+	d.requireTwoComments(t, "Intro. | A ["+first+"] sky. | A ["+second+"] sea. | Tail.", 1, 2)
+	return d
+}
+
+func (d *onePlaceDocument) requireTwoComments(t *testing.T, drawn string, blocks ...int) {
+	t.Helper()
+	tree := persistedProofTree(t, d.service.store, d.artifactID)
+	if got := drawPlaces(tree, MarkComment, d.anchors[0].id); got != drawn {
+		t.Errorf("the mark stands on\n\t%s\nwant\n\t%s", got, drawn)
+	}
+	for index, want := range blocks {
+		quote, stored := d.anchors[index].quote, d.row(t, d.anchors[index])
+		if stored.orphaned != (want < 0) || stored.quote != quote {
+			t.Errorf("comment %d, on %q, has the row %s, want its quote and an orphan = %t", index, quote, stored.raw, want < 0)
+		}
+		if block := namedBlock(tree, stored.block); want >= 0 && block != fmt.Sprintf("block %d", want) {
+			t.Errorf("comment %d, on %q, names %s, want block %d", index, quote, block, want)
+		}
 	}
 }
 
@@ -898,6 +956,10 @@ var onePlaceInPieces = []onePlacePieces{
 		onePlaceWant{drawn: "Intro. | [blue sky] | red sun | Between. | [blue sky] | Tail.", quote: "blue sky", names: "bullet_list"},
 		changeWords(4, "blue", "azure"),
 		onePlaceWant{drawn: "Intro. | [blue sky] | red sun | Between. | [azure sky] | Tail.", quote: "blue sky", names: "bullet_list"}, ""},
+	{"two list items of equal words, the first moved out of the list, and a word pasted into the second", "Intro.\n\n- blue sky\n- blue sky\n- red sun\n\nTail.\n", []int{1, 2}, []onePlaceEdit{moveOutOfTheList(0), pasteUnmarked(1, "blue", " big")},
+		onePlaceWant{drawn: "Intro. | [blue] big[ sky] | red sun | Between. | [blue sky] | Tail.", quote: "blue sky", names: "bullet_list"},
+		changeWords(4, "blue", "azure"),
+		onePlaceWant{drawn: "Intro. | [blue] big[ sky] | red sun | Between. | [azure sky] | Tail.", quote: "blue sky", names: "bullet_list"}, ""},
 	{"two paragraphs of a quote, one written between", "Intro.\n\n> blue sky\n>\n> green sea\n\nTail.\n", []int{1, 2}, []onePlaceEdit{writeBehind(1, "Between.")},
 		onePlaceWant{drawn: "Intro. | [blue sky] | Between. | [green sea] | Tail.", quote: "blue sky", names: "blockquote"},
 		changeWords(1, "blue", "azure"),

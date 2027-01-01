@@ -64,27 +64,39 @@ func TestAPagesFirstEditLandsWhereTheItemLimitRefusesTheSettlementBeforeIt(t *te
 
 func TestAPageBringsItsFirstEditBackWhereTheRoomFailsInTheSettlementBeforeIt(t *testing.T) {
 	t.Parallel()
-	stored, url := serveStored(t, storeTwoPlaces(t, newOnePlaceService(t)))
-	failed := make(chan struct{})
-	stored.service.afterSettleRead = onFirst(stored.artifactID, func() {
-		stored.service.failRoom(stored.artifactID, errors.New("test: fail the room in the settlement before the page's edit"))
-		close(failed)
-	})
-	page := connectWithScope(t, url, stored.artifactID, "alice", "read-write", twoPlacesText)
-	editOnPage(t, page, changeWords(4, "Tail.", "Tail, typed."))
-	testwait.Receive(t, "the room to fail in the settlement before the page's edit", failed)
-	page.Close()
-	waitFor(t, time.Minute, "the failed room to go", func() bool { return !stored.service.roomFailed(stored.artifactID) })
-	back := connectWithScope(t, url, stored.artifactID, "alice", "read-write", twoPlacesText)
-	if err := back.Write(ygsync.EncodeUpdate(crdt.EncodeStateAsUpdateV1(page.Doc, nil))); err != nil {
-		t.Fatalf("send the page's document again: %v", err)
+	for _, row := range []struct {
+		name  string
+		edit  onePlaceEdit
+		drawn string
+	}{
+		{"words in another paragraph", changeWords(4, "Tail.", "Tail, typed."), "A blue sky. | Intro. | A [blue] sky. | Other. | Tail, typed."},
+		{"the paragraph of the comments deleted", cutOutBlock(2), "A blue sky. | Intro. | Other. | Tail."},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			stored, url := serveStored(t, storeTwoPlaces(t, newOnePlaceService(t)))
+			failed := make(chan struct{})
+			stored.service.afterSettleRead = onFirst(stored.artifactID, func() {
+				stored.service.failRoom(stored.artifactID, errors.New("test: fail the room in the settlement before the page's edit"))
+				close(failed)
+			})
+			page := connectWithScope(t, url, stored.artifactID, "alice", "read-write", twoPlacesText)
+			editOnPage(t, page, row.edit)
+			testwait.Receive(t, "the room to fail in the settlement before the page's edit", failed)
+			page.Close()
+			waitFor(t, time.Minute, "the failed room to go", func() bool { return !stored.service.roomFailed(stored.artifactID) })
+			back := connectWithScope(t, url, stored.artifactID, "alice", "read-write", twoPlacesText)
+			if err := back.Write(ygsync.EncodeUpdate(crdt.EncodeStateAsUpdateV1(page.Doc, nil))); err != nil {
+				t.Fatalf("send the page's document again: %v", err)
+			}
+			waitFor(t, time.Minute, "the page's edit to reach the new room", func() bool {
+				return drawPlaces(liveTree(t, stored.service, stored.artifactID), "", "") == strings.NewReplacer("[", "", "]", "").Replace(row.drawn)
+			})
+			stored.requireDrawn(t, "after the page came back", row.drawn)
+			stored.settle(t)
+			stored.require(t, onePlaceWant{drawn: row.drawn, quote: "blue"})
+		})
 	}
-	waitFor(t, time.Minute, "the typed words to reach the new room", func() bool {
-		return strings.Contains(drawPlaces(liveTree(t, stored.service, stored.artifactID), "", ""), "Tail, typed.")
-	})
-	stored.requireDrawn(t, "after the page came back", "A blue sky. | Intro. | A [blue] sky. | Other. | Tail, typed.")
-	stored.settle(t)
-	stored.require(t, onePlaceWant{drawn: "A blue sky. | Intro. | A [blue] sky. | Other. | Tail, typed.", quote: "blue"})
 }
 
 func TestTheFirstEditOfADocumentWithOnePlaceRunsNoSettlement(t *testing.T) {

@@ -269,11 +269,16 @@ func TestAnUploadLeavesNoSuggestionOnItsOldWordsBesideTheAddedOnes(t *testing.T)
 func TestAnUploadLeavesPastedWordsOfOneBlockUnmarked(t *testing.T) {
 	t.Parallel()
 	for _, kind := range placesOpen {
-		t.Run(kind.name, func(t *testing.T) {
-			t.Parallel()
-			requireUploadMarks(t, kind, "the [green sky]|own:[green big sky today]", "the [green] big [sky]|own:[green big sky today]",
-				"the green big sky|green big sky today", "the [green] big [sky]|[green big sky today]")
-		})
+		for _, row := range []struct{ name, first string }{
+			{"an upload of the same words", "the [green] big [sky]"},
+			{"an upload that changes another word of the block", "that [green] big [sky]"},
+		} {
+			t.Run(kind.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				requireUploadMarks(t, kind, "the [green sky]|own:[green big sky today]", "the [green] big [sky]|own:[green big sky today]",
+					row.first+"|green big sky today", row.first+"|[green big sky today]")
+			})
+		}
 	}
 }
 

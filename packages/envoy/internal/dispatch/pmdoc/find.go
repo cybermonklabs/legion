@@ -1362,7 +1362,7 @@ func FindMarkPlaces(doc *Node, keys []MarkRef) map[MarkRef][]MarkFound {
 }
 
 func findMarkPlaces(doc *Node, keys []MarkRef, firstOnly bool, also func(node *Node, pos, end int)) map[MarkRef][]MarkFound {
-	if len(keys) == 0 {
+	if len(keys) == 0 && also == nil {
 		return nil
 	}
 	wanted := make(map[MarkRef]*markSearch, len(keys))
@@ -1417,7 +1417,7 @@ func findMarkPlaces(doc *Node, keys []MarkRef, firstOnly bool, also func(node *N
 		}
 		clear(open[len(kept):])
 		open = kept
-		return unfinished > 0
+		return unfinished > 0 || also != nil
 	})
 	for _, search := range open {
 		search.close()

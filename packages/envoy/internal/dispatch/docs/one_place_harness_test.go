@@ -586,6 +586,10 @@ func moveBlock(from, to int) onePlaceEdit {
 	}
 }
 
+func cutOutBlock(at int) onePlaceEdit {
+	return func(_ *testing.T, tree *pmdoc.Node) { tree.Children = slices.Delete(tree.Children, at, at+1) }
+}
+
 func writeParagraph(at int, text string) onePlaceEdit {
 	return func(_ *testing.T, tree *pmdoc.Node) {
 		added := &pmdoc.Node{Type: "paragraph"}

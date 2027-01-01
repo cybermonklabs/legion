@@ -765,6 +765,32 @@ func TestAnUploadThatMakesCodeOfAnAsksWordsIsTakenAndLeavesTheMarkOffThem(t *tes
 	}
 }
 
+func TestAnUploadOfTheOlderTextAsCodeKeepsTheMarkOnItsWords(t *testing.T) {
+	t.Parallel()
+	const words = "run the tests"
+	service := newOnePlaceService(t)
+	for _, kind := range []onePlaceKind{onePlaceOpenComment, onePlaceReplace, onePlaceDelete} {
+		t.Run(kind.name, func(t *testing.T) {
+			d := newOnePlaceText(t, service, "Intro.\n\n"+words+"\n\nTail.\n")
+			d.anchorOnBlocks(t, kind, 1)
+			d.peerEdits(t, changeWords(1, "the tests", "all the tests"))
+			if _, err := joinedReplaceText(service, d.artifactID, "Intro.\n\n```\n"+words+"\n```\n\nTail.\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+				t.Fatalf("upload the older text as code: %v", err)
+			}
+			d.settle(t)
+
+			tree := persistedProofTree(t, service.store, d.artifactID)
+			ref := pmdoc.MarkRef{Type: string(kind.mark), ID: d.anchors[0].id}
+			if marked := pmdoc.FindMarks(tree, []pmdoc.MarkRef{ref})[ref].Quote; marked != words || tree.Children[1].Type != "code_block" {
+				t.Errorf("the mark stands on %q beside a %s, want %q in a code block", marked, tree.Children[1].Type, words)
+			}
+			if row := d.row(t, d.anchors[0]); row.orphaned || row.quote != words || row.block != tree.Children[1].ID() {
+				t.Errorf("the row is %s, want the quote %q and the block %s", row.raw, words, tree.Children[1].ID())
+			}
+		})
+	}
+}
+
 func TestAnUploadThatMakesCodeOfAllOfAnAsksWordsIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
