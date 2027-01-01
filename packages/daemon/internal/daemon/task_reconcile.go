@@ -1611,7 +1611,7 @@ func (q *taskIssueQueue) recoverTaskRootReopen(ctx context.Context, snapshot dis
 	if err := q.checkTaskRootAdmission(ctx, snapshot); err != nil {
 		return nil, false, err
 	}
-	if err := q.applyRecoveredTaskClosedPeriod(ctx, closed, recovered); err != nil {
+	if err := q.applyRecoveredTaskClosedPeriod(ctx, snapshot, closed, recovered); err != nil {
 		return nil, false, err
 	}
 	if recovered.Ended.Event != 0 {
@@ -1653,15 +1653,15 @@ func (q *taskIssueQueue) checkTaskRootAdmission(ctx context.Context, snapshot di
 	return nil
 }
 
-func (q *taskIssueQueue) applyRecoveredTaskClosedPeriod(ctx context.Context, closed intake.TaskCloseObservation, recovered intake.TaskReopenRecovery) error {
+func (q *taskIssueQueue) applyRecoveredTaskClosedPeriod(ctx context.Context, snapshot dispatch.WorkflowSnapshot, closed intake.TaskCloseObservation, recovered intake.TaskReopenRecovery) error {
 	if recovered.Earlier != nil {
-		if err := q.applyRecoveredTaskClosedPeriod(ctx, closed, *recovered.Earlier); err != nil {
+		if err := q.applyRecoveredTaskClosedPeriod(ctx, snapshot, closed, *recovered.Earlier); err != nil {
 			return err
 		}
 		closed = recovered.Close
 	}
 	if closed.Event != 0 {
-		if err := q.applyTaskCloseFactFrom(ctx, "dispatch", closed.Event, closed.Fact); err != nil {
+		if err := q.applyTaskCloseFact(ctx, snapshot, closed.Event, closed.Fact); err != nil {
 			return err
 		}
 	}
@@ -1677,7 +1677,7 @@ func (q *taskIssueQueue) applyRecoveredTaskClosedPeriod(ctx context.Context, clo
 		}
 	}
 	if recovered.Ended.Event != 0 {
-		return q.applyTaskCloseFactFrom(ctx, "dispatch", recovered.Ended.Event, recovered.Ended.Fact)
+		return q.applyTaskCloseFact(ctx, snapshot, recovered.Ended.Event, recovered.Ended.Fact)
 	}
 	return nil
 }
@@ -1730,7 +1730,7 @@ func (q *taskIssueQueue) recoverVerifiedCloseBeforeTaskStop(ctx context.Context,
 	if unsettled != nil || closed.Event == 0 {
 		return &intake.TaskRootHistoryRead{After: issue.LastDispatchSeq, Through: through}, nil
 	}
-	return nil, q.applyRecoveredTaskClosedPeriod(ctx, closed, recovered)
+	return nil, q.applyRecoveredTaskClosedPeriod(ctx, snapshot, closed, recovered)
 }
 
 func taskLifecycleStops(snapshot dispatch.WorkflowSnapshot, change intake.TaskIssueLifecycle) bool {
