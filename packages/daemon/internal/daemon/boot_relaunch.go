@@ -368,6 +368,7 @@ func (s *supervision) readPreparedTaskStarts(ctx context.Context, c supervise.Cl
 	}
 	check := preparedTaskStarts{absent: make(map[string]*runtime.Locator)}
 	var readErr error
+	var readLegacy, legacyAbsent bool
 	for _, launch := range launches {
 		pod := preparedTaskPod(c, launch)
 		if pod == nil {
@@ -376,7 +377,15 @@ func (s *supervision) readPreparedTaskStarts(ctx context.Context, c supervise.Cl
 				prior.Sandbox.Generation > 0 && prior.Sandbox.Generation < c.Generation
 			if legacyMiss && (prior == nil || older) && launch.Issue == c.Issue &&
 				launch.ProcessGeneration == c.Generation && launch.ProcessLocator == nil && launch.EndedAt == nil {
-				check.absent[launch.BindingID] = prior
+				if !readLegacy {
+					var err error
+					legacyAbsent, err = reader.ReadLegacyTaskStart(ctx, c.Token)
+					readErr = errors.Join(readErr, err)
+					readLegacy = true
+				}
+				if legacyAbsent {
+					check.absent[launch.BindingID] = prior
+				}
 			}
 			continue
 		}

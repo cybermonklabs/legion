@@ -206,12 +206,13 @@ func TestSandboxReportsCheckoutMismatchOnlyForTheExactSetupExit(t *testing.T) {
 func TestSandboxSendsWorktreeOnlyToTheCapableRoleInTheKeptPod(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name       string
-		worktrees  bool
-		revision   string
-		program    string
-		shared     bool
-		obstructed bool
+		name                string
+		worktrees           bool
+		revision            string
+		program             string
+		shared              bool
+		obstructed          bool
+		checkoutDisposition shimwire.StartDisposition
 	}{
 		{name: "earlier launcher with a recorded revision", revision: "0123456789012345678901234567890123456789"},
 		{name: "earlier launcher with no recorded revision"},
@@ -220,12 +221,15 @@ func TestSandboxSendsWorktreeOnlyToTheCapableRoleInTheKeptPod(t *testing.T) {
 		{name: "shared legacy role", shared: true},
 		{name: "shared Claude program", shared: true, program: shimwire.AgentProgramClaudeCode},
 		{name: "assigned Claude program", worktrees: true, program: shimwire.AgentProgramClaudeCode, revision: "0123456789012345678901234567890123456789"},
-		{name: "obstructed Claude checkout", worktrees: true, program: shimwire.AgentProgramClaudeCode, revision: "0123456789012345678901234567890123456789", obstructed: true},
+		{name: "obstructed Claude checkout", worktrees: true, program: shimwire.AgentProgramClaudeCode, revision: "0123456789012345678901234567890123456789", obstructed: true, checkoutDisposition: shimwire.StartNotStarted},
+		{name: "obstructed Claude checkout with cleanup unproved", worktrees: true, program: shimwire.AgentProgramClaudeCode, revision: "0123456789012345678901234567890123456789", obstructed: true, checkoutDisposition: shimwire.StartMayHaveRun},
+		{name: "obstructed Claude checkout without a disposition", worktrees: true, program: shimwire.AgentProgramClaudeCode, revision: "0123456789012345678901234567890123456789", obstructed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			g := newRig(t, nil, func(g *rig, _ *Options) {
 				g.taskWorktrees, g.refuseTaskCheckout = tc.worktrees, tc.obstructed
+				g.checkoutDisposition = tc.checkoutDisposition
 				if tc.program != "" {
 					g.agentPrograms = []string{tc.program}
 				}
@@ -255,8 +259,12 @@ func TestSandboxSendsWorktreeOnlyToTheCapableRoleInTheKeptPod(t *testing.T) {
 			switch {
 			case tc.obstructed:
 				var mismatch runtime.MissingCheckout
-				if loc.Sandbox != nil || !errors.As(err, &mismatch) || mismatch.CheckoutMismatchRevision() != tc.revision || len(starts) != 1 {
-					t.Fatalf("failed checkout = %+v, %v, %d start requests, want a typed refusal of %s", loc, err, len(starts), tc.revision)
+				proven := tc.checkoutDisposition == shimwire.StartNotStarted
+				if loc.Sandbox != nil || len(starts) != 1 || err == nil ||
+					errors.As(err, &mismatch) != proven ||
+					proven && mismatch.CheckoutMismatchRevision() != tc.revision ||
+					errors.Is(err, runtime.ErrNoProcessStarted) != proven {
+					t.Fatalf("failed checkout = %+v, %v, %d start requests, want checkout mismatch and no-process proof only when cleanup is known", loc, err, len(starts))
 				}
 			case tc.worktrees || tc.shared:
 				if err != nil || loc.Sandbox == nil || loc.Sandbox.PodUID != sibling.Sandbox.PodUID || len(starts) != 1 {

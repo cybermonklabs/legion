@@ -530,8 +530,9 @@ func (d *Launchers) Start(ctx context.Context, token claim.Token, session *Sessi
 		return fmt.Errorf("launcher %s start: got %T", token, answer.frame)
 	}
 	if !result.OK {
+		legacyRefusal := result.Disposition == "" && !result.CheckoutUnavailable && answer.reportedState && result.Error != ""
 		absent := result.RunningGeneration == 0 && answer.startedGeneration < command.Generation &&
-			(result.Disposition == shimwire.StartNotStarted || result.Disposition == "" && answer.reportedState && result.Error != "")
+			(result.Disposition == shimwire.StartNotStarted || legacyRefusal)
 		return StartRefusal{token: token, generation: command.Generation, reason: result.Error, session: result.Session,
 			waitsFor: result.WaitsFor, noProcessStarted: absent, CheckoutUnavailable: result.CheckoutUnavailable}
 	}

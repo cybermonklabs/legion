@@ -810,18 +810,19 @@ func (m *manager) awaitHold(space *roleSpace) {
 }
 
 type manager struct {
-	cfg        Config
-	role       string
-	token      string
-	private    string
-	namespaced bool
-	launcherID string
-	stderr     io.Writer
-	log        *roleLog
-	writer     *shimwire.Writer
-	mu         sync.Mutex
-	stateSend  sync.Mutex
-	told       reportCount
+	cfg           Config
+	role          string
+	token         string
+	private       string
+	namespaced    bool
+	launcherID    string
+	stderr        io.Writer
+	log           *roleLog
+	writer        *shimwire.Writer
+	mu            sync.Mutex
+	stateSend     sync.Mutex
+	stateDeferred bool
+	told          reportCount
 	// reportTries has what came of the last send of each saved report: nil is the final answer, which the disk
 	// may not have taken.
 	reportTries map[string]error
@@ -870,9 +871,10 @@ type manager struct {
 	scopeMu sync.Mutex
 	// endOwed says that something of scope can be left although its end was ordered. Only a look that
 	// finds nothing clears it. scopeMu guards it.
-	endOwed   bool
-	reporting *child
-	sender    *reportSender
+	endOwed       bool
+	unprovedStart uint64
+	reporting     *child
+	sender        *reportSender
 }
 
 func (m *manager) applyAck(writer *shimwire.Writer, conn io.Closer, ack shimwire.LauncherHelloAck) *agentCalls {
@@ -939,6 +941,16 @@ func (m *manager) stateHome() string {
 func (m *manager) state() error {
 	m.stateSend.Lock()
 	defer m.stateSend.Unlock()
+	m.scopeMu.Lock()
+	if m.unprovedStart != 0 {
+		if err := m.endScopeLocked(m.unprovedStart); err != nil {
+			m.scopeMu.Unlock()
+			m.stateDeferred = true
+			return nil
+		}
+		m.unprovedStart = 0
+	}
+	m.stateDeferred = false
 	m.mu.Lock()
 	state := shimwire.LauncherState{LastExit: m.lastExit}
 	var login *AgentLogin
@@ -949,6 +961,7 @@ func (m *manager) state() error {
 	}
 	writer := m.writer
 	m.mu.Unlock()
+	m.scopeMu.Unlock()
 	if login != nil {
 		state.Child.AgentSecrets = login.Identity()
 	}
@@ -1084,9 +1097,12 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 			unended = errors.Join(unended, proxy.Close())
 		}
 		if unended != nil {
+			m.scopeMu.Lock()
+			m.unprovedStart = command.Generation
 			m.mu.Lock()
 			m.startMayHaveRun = max(m.startMayHaveRun, command.Generation)
 			m.mu.Unlock()
+			m.scopeMu.Unlock()
 		}
 		if left := errors.Join(unended, rolefile.RemoveTree(dir)); left != nil {
 			cause = errors.Join(cause, left)
@@ -1576,6 +1592,7 @@ func (m *manager) beginScope(generation uint64) error {
 	if err := m.endScopeLocked(m.scope); err != nil {
 		return err
 	}
+	m.unprovedStart = 0
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.scope = generation

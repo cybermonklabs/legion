@@ -51,6 +51,7 @@ type TaskProcessAbsenceVerifier interface {
 
 type PreparedTaskPodReader interface {
 	ReadPreparedTaskStart(context.Context, Locator) (found, absent bool, err error)
+	ReadLegacyTaskStart(context.Context, claim.Token) (absent bool, err error)
 }
 
 type MissingCheckout interface {

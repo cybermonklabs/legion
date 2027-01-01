@@ -727,6 +727,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	prepared := loc
 	if !taskPod && spec.PrepareTaskPodStart != nil {
 		connection := session.ConnectionIdentity()
+		connection.PreparedAt = r.now().UTC()
 		prepared.PreparedOn = &connection
 	}
 	if err := prepareTaskPodStart(starting, spec, prepared); err != nil {
@@ -780,7 +781,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if stopErr != nil && spec.OrderProcessStart != nil {
 			unresolved = r.retryIssuedStop(spec.Claim, pod.Name, string(pod.UID), spec.Generation)
 		}
-		if spec.TaskWorktree != nil && refusedStart && refused.CheckoutUnavailable {
+		if spec.TaskWorktree != nil && refusedStart && refused.CheckoutUnavailable && errors.Is(err, runtime.ErrNoProcessStarted) {
 			err = &workspace.TaskCheckoutUnavailable{Revision: spec.TaskWorktree.Revision, Err: err}
 		}
 		return fail("start through its authenticated launcher", errors.Join(err, stopErr))

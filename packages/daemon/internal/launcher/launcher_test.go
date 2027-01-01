@@ -1702,6 +1702,40 @@ func TestAGenerationWhoseSessionDatabaseRefusesIsNotStarted(t *testing.T) {
 	}
 }
 
+func TestAReconnectCannotReportAbsenceWhileStartCleanupIsUnproved(t *testing.T) {
+	t.Parallel()
+	m := &manager{role: "tester", namespaced: true, private: shortTempDir(t), guard: &pidGuard{},
+		requests: map[string]request{}, cfg: Config{SessionDatabase: testDatabase, StopGrace: time.Second, StateHome: t.TempDir()}}
+	dialer := &sessionDialer{addr: idleUpstream(t), check: func() error {
+		m.commandsLeft.Store(1)
+		return errors.New("the instance refused the login")
+	}}
+	m.cfg.SessionDialer = dialer.build
+	start := shimwire.LauncherStart{ID: "start-5", Generation: 5, Argv: []string{"/bin/true"}}
+	refused := m.start(t.Context(), start, startMark{})
+	if refused.OK || refused.Disposition != shimwire.StartMayHaveRun || !strings.Contains(refused.Error, errCommandLeft.Error()) {
+		t.Fatalf("Start = %+v, want refused with a command left in its scope", refused)
+	}
+
+	out := &lockedBuffer{}
+	m.writer = shimwire.NewWriter(out)
+	if err := m.state(); err != nil {
+		t.Fatal(err)
+	}
+	if body := out.String(); body != "" {
+		t.Fatalf("reconnect reported %s before generation 5's scope was known to be empty", body)
+	}
+
+	m.commandsLeft.Store(0)
+	if err := m.state(); err != nil {
+		t.Fatal(err)
+	}
+	states := decodeStates(t, out.String())
+	if len(states) != 1 || states[0].Child != nil || states[0].LastExit != nil {
+		t.Fatalf("reconnect reported %+v after the command left, want an empty process state", states)
+	}
+}
+
 func TestAResumeLookupFailureProvesTheAgentDidNotStart(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)

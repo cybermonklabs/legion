@@ -86,7 +86,7 @@ func (r *Runtime) ReadPreparedTaskStart(ctx context.Context, loc runtime.Locator
 	}
 	ctx, cancel := call(ctx)
 	defer cancel()
-	_, err = r.recordedPod(ctx, loc)
+	pod, err := r.recordedPod(ctx, loc)
 	if errors.Is(err, runtime.ErrPodGone) {
 		return false, true, nil
 	}
@@ -94,7 +94,40 @@ func (r *Runtime) ReadPreparedTaskStart(ctx context.Context, loc runtime.Locator
 		return false, false, err
 	}
 	found, absent = r.launchers.PreparedTaskStart(loc.Claim, loc.Sandbox.PodUID, loc.Sandbox.Generation, loc.PreparedOn)
-	return found, absent, nil
+	if found && !terminal(pod) {
+		return true, false, nil
+	}
+	var preparedAt time.Time
+	if loc.PreparedOn != nil {
+		preparedAt = loc.PreparedOn.PreparedAt
+	}
+	return false, absent || taskScopeEndedInPod(pod, loc.Sandbox.Container, preparedAt), nil
+}
+
+// ReadLegacyTaskStart checks the issue's regular and adopted Pods for a launch saved without a Pod UID.
+func (r *Runtime) ReadLegacyTaskStart(ctx context.Context, token claim.Token) (bool, error) {
+	issue, ok := token.Issue()
+	if !ok {
+		return false, fmt.Errorf("legacy task %s does not name an issue", token)
+	}
+	ctx, cancel := call(ctx)
+	defer cancel()
+	pod, err := r.apiPod(ctx, SandboxName(token))
+	if err != nil || !taskScopeEndedInPod(pod, "", time.Time{}) {
+		return false, err
+	}
+	pods, err := r.kube.CoreV1().Pods(r.namespace).List(ctx, metav1.ListOptions{
+		LabelSelector: labelProject + "=" + r.project + "," + labelIssue + "=" + labelValue(issue),
+	})
+	if err != nil {
+		return false, err
+	}
+	for i := range pods.Items {
+		if !taskScopeEndedInPod(&pods.Items[i], "", time.Time{}) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {

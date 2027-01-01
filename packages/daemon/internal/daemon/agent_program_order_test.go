@@ -114,13 +114,14 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 		return
 	}
 	t.Parallel()
-	for _, answer := range []string{"absent", "alive", "replaced_launcher", "issued_child", "issued_exit", "queued_exit", "queued_exit_pod_gone", "queued_exit_scope_draining", "uncertain", "replaced", "legacy_absent", "legacy_unread", "rollback", "adopt"} {
+	for _, answer := range []string{"absent", "alive", "replaced_launcher", "issued_child", "issued_exit", "queued_exit", "queued_exit_pod_gone", "queued_exit_scope_draining", "uncertain", "replaced", "legacy_absent", "legacy_unread", "legacy_live_pod", "terminated_container", "stale_container_termination", "other_container_terminated", "shared_pid_container_terminated", "terminal_pod", "rollback", "adopt"} {
 		t.Run(answer, func(t *testing.T) {
-			legacy := answer == "legacy_absent" || answer == "legacy_unread"
+			legacyLive := answer == "legacy_live_pod"
+			legacy := answer == "legacy_absent" || answer == "legacy_unread" || legacyLive
 			draining := answer == "queued_exit_scope_draining"
 			queuedExit := answer == "queued_exit" || answer == "queued_exit_pod_gone" || draining
 			exited := answer == "issued_exit" || queuedExit
-			issued := answer == "issued_child" || exited
+			issued := answer == "issued_child" || exited || legacyLive
 			ctx := t.Context()
 			st := taskCustodyTestStore(t)
 			r := newIssueRig(t)
@@ -195,7 +196,7 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 					go func() { peerDone <- serveImplementerOrders(launchCtx, pods, name, uid, token, starts, oldPeer) }()
 				}
 			}
-			cluster.run(t)
+			stopController := cluster.loop(t, cluster.reconcile)
 			prompt := filepath.Join(t.TempDir(), "role.md")
 			if err := os.WriteFile(prompt, []byte("Run the task from its selected slot.\n"), 0600); err != nil {
 				t.Fatal(err)
@@ -283,6 +284,29 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 			cluster.onPodReady = nil
 			var replacementUID string
 			switch answer {
+			case "terminated_container", "stale_container_termination", "other_container_terminated", "shared_pid_container_terminated", "terminal_pod":
+				pod := cluster.objects["pods"][podName]
+				status := pod["status"].(map[string]any)
+				container := original.Sandbox.Container
+				if answer == "other_container_terminated" {
+					container = "sidecar"
+				}
+				if answer == "shared_pid_container_terminated" {
+					pod["spec"].(map[string]any)["shareProcessNamespace"] = true
+				}
+				finishedAt := time.Now().UTC()
+				if answer == "stale_container_termination" {
+					finishedAt = finishedAt.Add(-time.Hour)
+				}
+				if answer == "terminal_pod" {
+					status["phase"] = "Failed"
+				}
+				status["containerStatuses"] = []any{map[string]any{
+					"name": container, "state": map[string]any{"terminated": map[string]any{
+						"exitCode": 137, "finishedAt": finishedAt.Format(time.RFC3339Nano),
+					}},
+				}}
+				cluster.putLocked("pods", podName, pod)
 			case "absent", "legacy_absent", "rollback":
 				cluster.deleteLocked("pods", podName)
 				cluster.deleteLocked("sandboxes", podName)
@@ -315,7 +339,7 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 			switch answer {
 			case "replaced_launcher":
 				newPeer.launcherID = "another-launcher"
-			case "issued_child":
+			case "issued_child", "legacy_live_pod":
 				newPeer.state.Child = &shimwire.LauncherChild{Generation: saved.Generation, PID: int(childPID.Load())}
 			case "issued_exit", "queued_exit", "queued_exit_pod_gone":
 				newPeer.state.LastExit = &shimwire.LauncherExit{Generation: saved.Generation, ScopeEnded: true}
@@ -338,6 +362,16 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 					_, found, err := restarted.FindTaskProcess(ctx, token, saved.Generation)
 					return err == nil && found == issued
 				})
+				if legacyLive {
+					stopController()
+					cluster.mu.Lock()
+					cluster.deleteLocked("sandboxes", podName)
+					pod := cluster.objects["pods"][podName]
+					cluster.mu.Unlock()
+					if pod == nil || pod["metadata"].(map[string]any)["uid"] != original.Sandbox.PodUID {
+						t.Fatalf("the original pod %s disappeared with the Sandbox", original.Sandbox.PodUID)
+					}
+				}
 			}
 			r.sup.deps.Runtime = restarted
 			r.sup.deps.Specs = recoveredTaskSpecs(t, r.project, spec.Repository)
@@ -416,7 +450,13 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 				t.Fatalf("recovery changed the reservation: before %+v, after %+v, error %v", before, after, err)
 			}
 			switch answer {
-			case "replaced_launcher", "uncertain", "legacy_unread":
+			case "legacy_live_pod":
+				if after.ProcessGeneration != before.ProcessGeneration || after.EndedAt != nil ||
+					m.View().Claim.State != supervise.StateLaunching || len(starts) != 1 || processes.Load() != 1 {
+					t.Fatalf("missing Sandbox over the live pod released generation %d, state %s, Start frames %d, recovery error %v",
+						after.ProcessGeneration, m.View().Claim.State, len(starts), recoveryErr)
+				}
+			case "replaced_launcher", "uncertain", "legacy_unread", "stale_container_termination", "other_container_terminated", "shared_pid_container_terminated":
 				if recoveryErr == nil || after.ProcessGeneration != before.ProcessGeneration ||
 					m.View().Claim.State != supervise.StateLaunching || len(starts) != 0 {
 					t.Fatalf("%s original pod: generation %d, state %s, Start frames %d, recovery error %v; want the original generation held",

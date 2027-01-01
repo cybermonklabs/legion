@@ -3,6 +3,7 @@ package runtime
 import (
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
@@ -23,8 +24,9 @@ type Locator struct {
 }
 
 type LauncherConnection struct {
-	LauncherID   string `json:"launcherId"`
-	ConnectionID string `json:"connectionId"`
+	LauncherID   string    `json:"launcherId"`
+	ConnectionID string    `json:"connectionId"`
+	PreparedAt   time.Time `json:"preparedAt,omitzero"`
 }
 
 // LauncherID is what the launcher of the process says hello as: its pod, or its pane's run. It is

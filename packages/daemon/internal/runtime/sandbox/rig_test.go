@@ -677,6 +677,7 @@ type rig struct {
 	taskWorktrees         bool
 	agentPrograms         []string
 	refuseTaskCheckout    bool
+	checkoutDisposition   shimwire.StartDisposition
 	nestedFiles           bool
 	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	heldStops             <-chan struct{}
@@ -1857,7 +1858,8 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				}
 				if start, ok := frame.(shimwire.LauncherStart); ok && g.refuseTaskCheckout &&
 					shimwire.EnvValue(start.Env, workspace.TaskWorktreeNameVariable) != "" {
-					_ = writer.WriteFrame(shimwire.LauncherStartResult{ID: start.ID, Error: "assigned checkout unavailable", CheckoutUnavailable: true})
+					_ = writer.WriteFrame(shimwire.LauncherStartResult{ID: start.ID, Error: "assigned checkout unavailable",
+						CheckoutUnavailable: true, Disposition: g.checkoutDisposition})
 					continue
 				}
 				answers, _ := answerGeneration(frame, &running)
