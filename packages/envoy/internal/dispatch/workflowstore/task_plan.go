@@ -442,13 +442,17 @@ func (w *TaskWorkflow) needsTaskDelivery(task, input PlanTask) bool {
 // checks of the work that the result's recorded inputs hold (MergeEvidence). A plan version can drop
 // that work from the task's inputs, so the plan's own graph does not show those waits.
 func (w *TaskWorkflow) ValidateRecordedMergeWaits() error {
+	if w.Plan == nil {
+		return nil
+	}
 	recorded := make(map[string][]PlanTask)
 	for _, task := range w.Plan.Tasks {
 		if !w.SeparatelyMerges(task) {
 			continue
 		}
-		result := w.TaskResultAttempt(w.Slot(task.TaskKey()))
-		if result == nil || !result.PassStands || result.Delivered {
+		slot := w.Slot(task.TaskKey())
+		result := w.TaskResultAttempt(slot)
+		if result == nil || !result.PassStands || result.Delivered || slot.DeliveryReady != nil && *slot.DeliveryReady {
 			continue
 		}
 		if checks := w.recordedMergeChecks(task, result); len(checks) != 0 {

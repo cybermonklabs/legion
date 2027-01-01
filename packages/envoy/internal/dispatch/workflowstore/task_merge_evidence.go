@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 )
 
 // The kinds of MissingEvidence. Each kind is the word that the merge gate's Failing list uses for it.
@@ -556,32 +557,14 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 	passed := make(map[string]bool, len(contributors))
 	unproved := make(map[string]string)
 	var missing []MissingEvidence
-	plannedChecks := w.MergePlanChecks(*w.Plan.TaskByKey(producer.TaskKey))
-	contributed := w.contributedTasks(contributors)
-	for _, task := range w.Plan.Tasks {
-		if !task.Checking() {
-			continue
-		}
-		slot := w.Slot(task.TaskKey())
-		if slot == nil || slot.Cancelled {
-			continue
-		}
-		a := w.TaskResultAttempt(slot)
+	for _, task := range w.mergeEvidenceChecks(*w.Plan.TaskByKey(producer.TaskKey), contributors, repo, number) {
+		a := w.TaskResultAttempt(w.Slot(task.TaskKey()))
 		if task.Role == RoleAcceptance {
-			if w.Plan.Group != "owner-alone" && (a == nil || a.LatestLaunch() == nil || a.LatestLaunch().Placement == nil ||
-				a.LatestLaunch().Placement.PullRequest != number || !strings.EqualFold(a.LatestLaunch().Placement.Repository, repo)) &&
-				!slices.ContainsFunc(plannedChecks, func(check PlanTask) bool { return check.TaskKey() == task.TaskKey() }) &&
-				!acceptanceNeedsMerge(w.Plan, task, contributed) {
-				continue
-			}
 			pass, err := carries(a, false)
 			if err != nil {
 				return MergeEvidence{}, err
 			}
 			accepted = accepted && pass
-			continue
-		}
-		if !slices.ContainsFunc(task.Attests, func(name string) bool { return w.contributionNamed(contributors, name) }) {
 			continue
 		}
 		component := w.checksJoinedComponents(a, producer, contributors, repo)
@@ -694,7 +677,63 @@ func reportLaunch(attempt *TaskAttempt, repo string) *AttemptLaunch {
 	return &attempt.Launches[i]
 }
 
+func (w *TaskWorkflow) mergeEvidenceChecks(source PlanTask, contributors map[string]*TaskAttempt, repo string, number int) []PlanTask {
+	planned := w.MergePlanChecks(source)
+	contributed := make(map[string]bool, len(contributors))
+	for _, task := range w.Plan.Tasks {
+		contributed[task.ID] = contributors[task.TaskKey()] != nil
+	}
+	var checks []PlanTask
+	for _, task := range w.Plan.Tasks {
+		slot := w.Slot(task.TaskKey())
+		if !task.Checking() || slot == nil || slot.Cancelled {
+			continue
+		}
+		if task.Role == RoleAcceptance {
+			var placement *report.Placement
+			if result := w.TaskResultAttempt(slot); result != nil {
+				if launch := result.LatestLaunch(); launch != nil {
+					placement = launch.Placement
+				}
+			}
+			bound := placement != nil && placement.PullRequest == number && strings.EqualFold(placement.Repository, repo)
+			if w.Plan.Group != "owner-alone" && !bound &&
+				!slices.ContainsFunc(planned, func(check PlanTask) bool { return check.TaskKey() == task.TaskKey() }) &&
+				!acceptanceNeedsMerge(w.Plan, task, contributed) {
+				continue
+			}
+		} else if !slices.ContainsFunc(task.Attests, func(name string) bool { return w.contributionNamed(contributors, name) }) {
+			continue
+		}
+		checks = append(checks, task)
+	}
+	return checks
+}
+
 func (w *TaskWorkflow) contributionNamed(tasks map[string]*TaskAttempt, slug string) bool {
 	task := w.PlanTask(slug)
 	return task != nil && tasks[task.TaskKey()] != nil
+}
+
+func (w *TaskWorkflow) pendingMergeChecks(task PlanTask, source *TaskAttempt) []PlanTask {
+	checks := slices.Concat(w.MergePlanChecks(task), w.recordedMergeChecks(task, source))
+	pull := w.ReportedPull(source)
+	var contributors map[string]*TaskAttempt
+	return slices.DeleteFunc(checks, func(check PlanTask) bool {
+		slot := w.Slot(check.TaskKey())
+		if slot == nil || slot.Cancelled {
+			return true
+		}
+		result := w.TaskResultAttempt(slot)
+		if pull == nil || !commitid.Valid(pull.Head) || result == nil || !result.PassStands || checkedCommit(result) != pull.Head {
+			return false
+		}
+		if check.Role == RoleAcceptance {
+			return true
+		}
+		if contributors == nil {
+			contributors = w.MergeContributors(source)
+		}
+		return !w.checksJoinedComponents(result, source, contributors, pull.Repository)
+	})
 }

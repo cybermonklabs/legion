@@ -411,16 +411,16 @@ func (w *TaskWorkflow) MergeContributors(source *TaskAttempt) map[string]*TaskAt
 	return contributors
 }
 
-func (w *TaskWorkflow) contributedTasks(contributors map[string]*TaskAttempt) map[string]bool {
-	contributed := make(map[string]bool, len(contributors))
-	for _, task := range w.Plan.Tasks {
-		contributed[task.ID] = contributors[task.TaskKey()] != nil
-	}
-	return contributed
-}
-
 func (w *TaskWorkflow) recordedMergeChecks(task PlanTask, result *TaskAttempt) []PlanTask {
-	return mergeChecks(w.Plan, task.ID, w.contributedTasks(w.MergeContributors(result)))
+	if result == nil {
+		return nil
+	}
+	pull := ResultPullRequest(result)
+	if pull == nil || w.MergeProducer(pull.Repository, pull.Number) != result {
+		return nil
+	}
+	checks := w.mergeEvidenceChecks(task, w.MergeContributors(result), pull.Repository, pull.Number)
+	return slices.DeleteFunc(checks, func(check PlanTask) bool { return check.TaskKey() == task.TaskKey() })
 }
 
 func (w *TaskWorkflow) NeedsJoinedCarry(source *TaskAttempt, pull *TaskPull) bool {
@@ -550,19 +550,12 @@ func mergePlanTasks(plan *Plan, source PlanTask) ([]PlanTask, []PlanTask) {
 		}
 	}
 	add(source)
-	var contributions []PlanTask
+	var contributions, checks []PlanTask
 	for _, task := range plan.Tasks {
 		if included[task.ID] {
 			contributions = append(contributions, task)
 		}
-	}
-	return contributions, mergeChecks(plan, source.ID, included)
-}
-
-func mergeChecks(plan *Plan, source string, included map[string]bool) []PlanTask {
-	var checks []PlanTask
-	for _, task := range plan.Tasks {
-		if task.ID == source || !task.Checking() {
+		if task.ID == source.ID || !task.Checking() {
 			continue
 		}
 		if slices.ContainsFunc(task.Attests, func(id string) bool { return included[id] }) ||
@@ -570,7 +563,7 @@ func mergeChecks(plan *Plan, source string, included map[string]bool) []PlanTask
 			checks = append(checks, task)
 		}
 	}
-	return checks
+	return contributions, checks
 }
 
 func acceptanceNeedsMerge(plan *Plan, acceptance PlanTask, included map[string]bool) bool {

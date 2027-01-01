@@ -249,3 +249,58 @@ func TestARecordedMergeWaitAndAPlannedOneMakeOneCycle(t *testing.T) {
 		t.Fatalf("the plan with the join's recorded check = %v, want a refusal naming %q", err, cycle)
 	}
 }
+
+func TestRecordedMergeWaitsRequireASingleBoundProducer(t *testing.T) {
+	t.Parallel()
+	const issue = "LEG-1"
+	pull := report.ResultPullRequest{Repository: "acme/widgets", Number: 70}
+	runner := mergePlanTask("runner", "implementer", new(false), nil)
+	join := mergePlanTask("join", "joiner", new(true), nil)
+	next := mergePlanTask("next", "implementer", new(false), []string{"join"})
+	accept := mergePlanTask("accept", RoleAcceptance, nil, []string{"runner", "next"})
+	other := mergePlanTask("other", "implementer", new(true), nil)
+	for _, tc := range []struct {
+		name                     string
+		joinPull, otherPull      *report.ResultPullRequest
+		cancelled, deliveryReady bool
+		wantCycle                bool
+	}{
+		{name: "one producer", joinPull: &pull, wantCycle: true},
+		{name: "no bound pull"},
+		{name: "two producers for the same pull", joinPull: &pull, otherPull: &pull},
+		{name: "the gate skips a cancelled acceptance", joinPull: &pull, cancelled: true},
+		{name: "the join's delivery is already ready", joinPull: &pull, deliveryReady: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := TaskWorkflow{
+				Plan:      &Plan{Issue: issue, Tasks: []PlanTask{runner, join, next, accept, other}},
+				byAttempt: make(map[string]taskAttemptState),
+				byTaskKey: make(map[string]taskSlotState),
+				bySlug:    make(map[string]int),
+			}
+			for i, task := range w.Plan.Tasks {
+				w.Tasks = append(w.Tasks, TaskSlot{Key: task.TaskKey(), ID: task.ID})
+				w.byTaskKey[task.TaskKey()] = taskSlotState{index: i}
+				w.bySlug[task.ID] = i
+			}
+			for _, a := range []TaskAttempt{
+				{ID: "a-runner", TaskKey: runner.TaskKey(), Definition: report.AttemptPlanTask(runner)},
+				{ID: "a-join", TaskKey: join.TaskKey(), Definition: report.AttemptPlanTask(join), PassStands: true,
+					Report: &report.Receipt{Facts: report.Facts{PullRequest: tc.joinPull}}},
+				{ID: "a-other", TaskKey: other.TaskKey(), Definition: report.AttemptPlanTask(other),
+					Report: &report.Receipt{Facts: report.Facts{PullRequest: tc.otherPull}}},
+			} {
+				w.addAttempt(a)
+				w.Slot(a.TaskKey).Attempt = a.ID
+			}
+			w.Attempt("a-join").Inputs = []AttemptInput{{Attempt: "a-runner"}}
+			w.Slot(accept.TaskKey()).Cancelled = tc.cancelled
+			w.Slot(join.TaskKey()).DeliveryReady = &tc.deliveryReady
+			err := w.ValidateRecordedMergeWaits()
+			const cycle = "next (ready) needs join (delivered) needs accept (ready) needs next (ready)"
+			if tc.wantCycle && (err == nil || !strings.Contains(err.Error(), cycle)) || !tc.wantCycle && err != nil {
+				t.Fatalf("ValidateRecordedMergeWaits = %v, want cycle %t", err, tc.wantCycle)
+			}
+		})
+	}
+}

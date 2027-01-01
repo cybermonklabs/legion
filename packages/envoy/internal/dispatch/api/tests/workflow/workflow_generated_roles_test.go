@@ -1307,14 +1307,14 @@ func TestAVersionInWhichACheckOfWorkDroppedFromTheJoinWaitsForTheJoinsMergeIsRef
 	t.Parallel()
 	for _, edge := range []string{"attests", "needs"} {
 		for _, row := range []struct {
-			name             string
-			held, renamed    bool
-			waiting, refused string
+			name                   string
+			held, renamed, refused bool
+			waiting                string
 		}{
 			{name: "no_check_needs_next", held: true},
-			{name: "accept_needs_next", held: true, waiting: "accept", refused: "accept"},
-			{name: "a_review_of_runner_needs_next", held: true, waiting: "recheck", refused: "recheck"},
-			{name: "renamed_runner_accept_needs_next", held: true, renamed: true, waiting: "accept", refused: "accept"},
+			{name: "accept_needs_next", held: true, waiting: "accept", refused: true},
+			{name: "a_review_of_runner_needs_next", held: true, waiting: "recheck", refused: true},
+			{name: "renamed_runner_accept_needs_next", held: true, renamed: true, waiting: "accept", refused: true},
 			{name: "join_never_held_runner_accept_needs_next", waiting: "accept"},
 		} {
 			t.Run(edge+"_"+row.name, func(t *testing.T) {
@@ -1357,7 +1357,7 @@ func TestAVersionInWhichACheckOfWorkDroppedFromTheJoinWaitsForTheJoinsMergeIsRef
 				}
 				_, before := f.WorkflowWithPlan(t)
 				response := f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, body)
-				if row.refused == "" {
+				if !row.refused {
 					apitest.WantStatus(t, "select the version", response, http.StatusOK)
 					if _, after := f.WorkflowWithPlan(t); after == before {
 						t.Fatalf("selecting the version kept the plan %s", before)
@@ -1368,8 +1368,8 @@ func TestAVersionInWhichACheckOfWorkDroppedFromTheJoinWaitsForTheJoinsMergeIsRef
 					}
 					return
 				}
-				apitest.WantStatus(t, "refuse the version in which "+row.refused+" needs next", response, http.StatusBadRequest)
-				want := fmt.Sprintf("cycle of task dependencies through merge delivery: next (ready) needs join (delivered) needs %s (ready) needs next (ready)", row.refused)
+				apitest.WantStatus(t, "refuse the version in which "+row.waiting+" needs next", response, http.StatusBadRequest)
+				want := fmt.Sprintf("cycle of task dependencies through merge delivery: next (ready) needs join (delivered) needs %s (ready) needs next (ready)", row.waiting)
 				if code := apitest.ResponseCode(t, response); code != "PLAN_INPUT" || !strings.Contains(response.Body.String(), want) {
 					t.Fatalf("refusal = %s %s, want PLAN_INPUT naming the cycle %q", code, response.Body.String(), want)
 				}

@@ -310,7 +310,8 @@ func (w *TaskWorkflow) currentChangeUnfinished() (bool, map[string]bool) {
 		case a == nil || !a.PassStands:
 			held = true
 		case w.SeparatelyMerges(*task):
-			held, checks = true, slices.Concat(checks, w.MergePlanChecks(*task), w.recordedMergeChecks(*task, a))
+			held = true
+			checks = append(checks, w.pendingMergeChecks(*task, a)...)
 		}
 	}
 	if !held {
@@ -321,9 +322,12 @@ func (w *TaskWorkflow) currentChangeUnfinished() (bool, map[string]bool) {
 	add = func(task PlanTask) {
 		if key := task.TaskKey(); next[key] && !early[key] {
 			early[key] = true
-			for _, input := range w.planTaskInputs(task) {
-				add(input)
-			}
+			w.visitLocalTaskInputs(task, func(input *PlanTask, attests bool) bool {
+				if _, ready := w.localTaskInput(task, *input, attests); !ready {
+					add(*input)
+				}
+				return true
+			})
 		}
 	}
 	for _, check := range checks {
@@ -406,22 +410,9 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
 	}
 	inputs := make([]AttemptInput, 0, len(taskNeeds(task))+len(task.Attests))
 	add := func(p *PlanTask, attests bool) bool {
-		if p.ChildIssue != "" {
-			return w.dependencies[p.TaskKey()].delegated != nil
-		}
-		slot := w.Slot(p.TaskKey())
-		if w.completedWithoutCommitSatisfies(task, *p, slot, attests) {
-			return true
-		}
-		a := w.TaskResultAttempt(slot)
-		if a == nil || !a.PassStands && !a.Delivered {
-			return false
-		}
-		if !w.reviewReadyForSuccessor(a) {
-			return false
-		}
-		if w.needsTaskDelivery(task, *p) && !a.Delivered {
-			return false
+		a, ready := w.localTaskInput(task, *p, attests)
+		if !ready || a == nil {
+			return ready
 		}
 		if i := slices.IndexFunc(inputs, func(in AttemptInput) bool { return in.Attempt == a.ID }); i >= 0 {
 			inputs[i].Attests = inputs[i].Attests || attests
@@ -434,6 +425,22 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
 		return nil, false
 	}
 	return inputs, true
+}
+
+func (w *TaskWorkflow) localTaskInput(task, input PlanTask, attests bool) (*TaskAttempt, bool) {
+	if input.ChildIssue != "" {
+		return nil, w.dependencies[input.TaskKey()].delegated != nil
+	}
+	slot := w.Slot(input.TaskKey())
+	if w.completedWithoutCommitSatisfies(task, input, slot, attests) {
+		return nil, true
+	}
+	a := w.TaskResultAttempt(slot)
+	if a == nil || !a.PassStands && !a.Delivered || !w.reviewReadyForSuccessor(a) ||
+		w.needsTaskDelivery(task, input) && !a.Delivered {
+		return nil, false
+	}
+	return a, true
 }
 
 func (w *TaskWorkflow) completedWithoutCommitSatisfies(task, input PlanTask, slot *TaskSlot, attests bool) bool {
