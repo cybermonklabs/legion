@@ -909,6 +909,48 @@ test.each(["before", "after"] as const)(
   },
 )
 
+const ENDS = [{ saved: false }, { saved: false, ended: true }] as const
+
+test.each(
+  ENDS.flatMap((ends) =>
+    (["the running turn", "a turn that ended", "an idle session"] as const).map((where) => ({
+      ends,
+      where,
+    })),
+  ),
+)(
+  "a message that a new server sends while the mod asks for the old one's write is a prompt of its own, in $where, where that question ends with $ends",
+  async ({ ends, where }) => {
+    const asked = Promise.withResolvers<(typeof ENDS)[number]>()
+    const { appends, frame, pass, refuseRow, submits, writer } = rig(
+      MOD_TURN_PROMPT_CLAUDE_VERSION,
+      async ({ token }) => (token === "from the new server" ? { saved: true } : asked.promise),
+    )
+    const words = "Ship it."
+    const isIdle = where === "an idle session"
+    if (!isIdle) writer.turnStarted("turn")
+    void frame("evt-1", "m1", words, "from the old server")
+    await settled()
+    refuseRow(words)
+    submits[0]?.answer({ text: words })
+    await settled()
+    if (where === "a turn that ended") {
+      await writer.turnEnded("turn", "answer")
+      writer.pointAtTurnEnd("turn")
+    }
+    if (isIdle) void writer.promptEnters()
+    await pass()
+
+    void frame("evt-1", "m1", words, "from the new server")
+    await settled()
+    expect(submits).toHaveLength(1)
+    asked.resolve(ends)
+    await settled()
+    expect(submits.map(({ args }) => args.text)).toEqual([words, words])
+    expect(appends).toEqual([])
+  },
+)
+
 test.each(["drops the prompt", "starts no turn with it"] as const)(
   "a message whose record could not be saved starts a turn when it comes again to an idle session, where Claude Code %s",
   async (says) => {
