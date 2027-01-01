@@ -1,6 +1,7 @@
 import { test as base } from "@playwright/test";
 
 import * as api from "./api";
+import { arm } from "./zz-audit";
 import { launchFirefoxInMemory } from "./browser-profiles";
 import type { ConversationChoice } from "./conversation-option";
 import { type BlockSeed, resetDatabase, type SeededIds, stackBlockStates } from "./reset";
@@ -75,6 +76,7 @@ export const test = base.extend<DispatchOptions & DispatchFixtures, DispatchWork
     if (signedIn !== false) {
       await signIn(context, signedIn, { conversation });
     }
+    arm(context);
     await use(context);
   },
   playwright: [
