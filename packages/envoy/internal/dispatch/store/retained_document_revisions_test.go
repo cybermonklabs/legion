@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -5,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 
@@ -334,9 +337,12 @@ func TestTheRevisionsOfADocumentRemovedBeforeTheReleaseGetAHome(t *testing.T) {
 		from unnest(array[jsonb_build_object('artifact', jsonb_build_object('id', $1::text)), '{"artifact":{"id":"no document"}}', '{}'])
 			with ordinality removed(payload, place)`, document)
 
-	migrateAbove(t, database, release, latestVersion)
+	if err := database.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	contentWant(t, database, `select string_agg(artifact_id::text, ' ') from question_document_removals`, document)
-	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
+	fills := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return !slices.Contains(retainedDocumentRevisionTables, fill.table) })
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, fills); err != nil {
 		t.Fatal(err)
 	}
 	retainedRevisionKeys(t, database, document, "", "deployment")

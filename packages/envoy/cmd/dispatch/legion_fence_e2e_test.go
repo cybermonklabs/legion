@@ -16,8 +16,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -40,7 +41,7 @@ const servedFenceBucket = "example-fence-files"
 
 var servedFenceWriteTables = []string{
 	"artifact_versions", "artifacts", "doc_pending_authors", "doc_settlements_pending", "document_edit_notices",
-	"events", "issue_role_holder_revisions", "issue_role_holders", "issue_role_session_holders", "issues", "legion_fences", "message_block_state",
+	"events", "issue_role_holder_revisions", "issue_role_session_holders", "issues", "legion_fences", "message_block_state",
 	"message_blocks", "messages", "projects", "request_keys",
 }
 
@@ -97,14 +98,14 @@ func servedDaemonToken(project string) string { return "the-served-daemon-token-
 
 func servedDaemonAnswer(jkt, project string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
-		Active: true, Session: ciphertoken.LegionDaemonSessionPrefix + project, Person: dispatchTestLogin,
-		ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{project}, Scope: ciphertoken.ScopeLegionStatus,
-		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt,
+		Active: true, Session: cipheroauth.LegionDaemonSessionPrefix + project, Person: dispatchTestLogin,
+		ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{project}, Scope: cipheroauth.ScopeLegionStatus,
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: cipheroauth.ExchangeClientID, Thumbprint: jkt,
 	}
 }
 
 func servedDaemonActor(project string) map[string]string {
-	return map[string]string{"kind": "session", "id": ciphertoken.LegionDaemonSessionPrefix + project}
+	return map[string]string{"kind": "session", "id": cipheroauth.LegionDaemonSessionPrefix + project}
 }
 
 func (s *servedFence) daemonWrite(t *testing.T, project, method, path, epoch string, header http.Header, body string) httpAnswer {
@@ -350,7 +351,7 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 		t.Helper()
 		var session string
 		if err := served.database.Pool.QueryRow(context.Background(),
-			`select coalesce((select session from issue_role_holders where issue_key = $1 and role = 'tester'), '')`, issue).Scan(&session); err != nil {
+			`select coalesce((select session from issue_role_session_holders where issue_key = $1 and role = 'tester'), '')`, issue).Scan(&session); err != nil {
 			t.Fatalf("read the tester of %s: %v", issue, err)
 		}
 		return session
@@ -579,10 +580,10 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 // an older one answers 409 ROLE_HOLDERS_CHANGED and stores nothing, with other pairs and with the
 // stored pairs both; two PUTs sent at once, each naming one revision, queued behind the issue's
 // owner lock the test holds, give one stored set and one 409 ROLE_HOLDERS_CHANGED; and a change of
-// a pair by a statement on issue_role_holders that names no revision, as the build before this one
-// writes, raises the revision. At /api/v2, a PUT of the set by session
-// (/api/v2/issues/{key}/role-holder-session-set) that leaves the per-role pairs leaves the revision,
-// and one that changes them raises it, as a read of the per-role set gives it.
+// a pair by a statement on issue_role_session_holders that names no revision raises the revision.
+// At /api/v2, a PUT of the set by session (/api/v2/issues/{key}/role-holder-session-set) that leaves
+// the per-role pairs leaves the revision, and one that changes them raises it, as a read of the
+// per-role set gives it.
 func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 	t.Parallel()
 	served := startServedFence(t, nil)
@@ -699,7 +700,7 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 					answers[index], failures[index] = served.process.trySend(http.MethodPut, setPath, body, header)
 				})
 			}
-			storetest.WaitForLockWaiters(t, holder, len(sets))
+			storetest.WaitForLockWaiters(t, holder, 1)
 			if err := holder.Rollback(context.Background()); err != nil {
 				t.Fatalf("let %s's owner lock go: %v", issue, err)
 			}
@@ -727,7 +728,7 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 			}
 
 			if _, err := served.database.Pool.Exec(context.Background(),
-				`update issue_role_holders set session = 'ses-changed-by-an-earlier-build' where issue_key = $1 and role = $2`, issue, pairs[0]["role"]); err != nil {
+				`update issue_role_session_holders set session = 'ses-changed-by-a-statement' where issue_key = $1 and role = $2`, issue, pairs[0]["role"]); err != nil {
 				t.Fatalf("change a pair of %s by a statement: %v", issue, err)
 			}
 			if after, _ := read(t); after <= revision {

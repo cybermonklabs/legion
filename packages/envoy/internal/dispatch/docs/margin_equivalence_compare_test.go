@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -52,6 +54,7 @@ func compareFlow(t *testing.T, sides [2]*equivalenceSide, document *equivalenceD
 	compareObservations(t, document, observed[0], observed[1])
 	for index, side := range sides {
 		observed[index].checkFlow(t, document, side.name, flow)
+		observed[index].checkRowsAgainstTheProduct(t, document, side.name)
 	}
 }
 
@@ -472,6 +475,91 @@ func compareObservations(t *testing.T, document *equivalenceDocument, margin, wh
 	differ("the blocks after the flow", margin.Blocks, whole.Blocks)
 	differ("the classes the room recorded", margin.Classes, whole.Classes)
 	differ("the rendering the room keeps", margin.Rendering, whole.Rendering)
+}
+
+// checkRowsAgainstTheProduct checks the document rowEffects rebuilds from the stored rows against
+// what the product holds after the flow. compareObservations compares one side with the other, so
+// it cannot see a fault that rowEffects makes on both sides alike; this check can, because neither
+// value it reads comes from the stored rows that rowEffects decodes. The write's markdown is the
+// product's own rendering of the fork it wrote, and the comments are the rows the product recorded
+// for the flow's marks. Only the last row is checked: the product keeps no value for the document at
+// an earlier row's point, and its reads load the document's head.
+func (observed flowObservation) checkRowsAgainstTheProduct(t *testing.T, document *equivalenceDocument, side string) {
+	if len(observed.Rows) == 0 {
+		return
+	}
+	last := observed.Rows[len(observed.Rows)-1]
+	if observed.Write == nil {
+		t.Errorf("the %s's transaction appended %d rows and kept no write, so its rows have no rendering to check", side, len(observed.Rows))
+	} else if last.Markdown != observed.Write.Markdown {
+		t.Errorf("the %s's stored rows rebuild a document apart from the write's own rendering: %s", side,
+			document.difference("the rows", last.Markdown, "the write", observed.Write.Markdown))
+	}
+	recorded, err := anchoredComments(observed.Anchors)
+	if err != nil {
+		t.Errorf("read the %s's comments: %v", side, err)
+		return
+	}
+	if len(recorded) == 0 {
+		t.Errorf("the %s's flow recorded no anchored comment, so its rows' marks have nothing to check", side)
+		return
+	}
+	var marks map[string]struct {
+		Resolved bool `json:"resolved"`
+	}
+	if err := json.Unmarshal([]byte(last.Marks), &marks); err != nil {
+		t.Errorf("decode the %s's marks map: %v", side, err)
+		return
+	}
+	held := make(map[string]bool, len(marks))
+	for id, mark := range marks {
+		held[id] = mark.Resolved
+	}
+	if !maps.Equal(held, recorded) {
+		t.Errorf("the %s's stored rows rebuild marks apart from the comments the product recorded: %s", side,
+			document.difference("the rows", encodeObserved(held), "the comments", encodeObserved(recorded)))
+	}
+}
+
+// anchoredComments reads the anchors observed from the comments table into each anchored comment's
+// mark id and whether the comment is resolved. A comment without an anchor holds no mark of its own.
+func anchoredComments(anchors []string) (map[string]bool, error) {
+	recorded := make(map[string]bool, len(anchors))
+	for _, row := range anchors {
+		_, rest, found := strings.Cut(row, " resolved=")
+		resolved, anchor, spaced := strings.Cut(rest, " ")
+		if !found || !spaced || (resolved != "true" && resolved != "false") {
+			return nil, fmt.Errorf("the comment row %q is not <id> resolved=<bool> <anchor>", row)
+		}
+		if anchor == "unanchored" {
+			continue
+		}
+		var mark struct {
+			MarkID string `json:"mark_id"`
+		}
+		if err := json.Unmarshal([]byte(anchor), &mark); err != nil || mark.MarkID == "" {
+			return nil, fmt.Errorf("the comment row %q holds no mark id: %v", row, err)
+		}
+		recorded[mark.MarkID] = resolved == "true"
+	}
+	return recorded, nil
+}
+
+// difference shows where two texts first differ. A private document's texts show as their length and
+// digest alone.
+func (d *equivalenceDocument) difference(gotName, got, wantName, want string) string {
+	if d.private {
+		return fmt.Sprintf("%s hold %d bytes (sha256 %x), %s %d bytes (sha256 %x)",
+			gotName, len(got), sha256.Sum256([]byte(got)), wantName, len(want), sha256.Sum256([]byte(want)))
+	}
+	at := 0
+	for at < min(len(got), len(want)) && got[at] == want[at] {
+		at++
+	}
+	excerpt := func(text string) string {
+		return strconv.Quote(text[max(0, at-160):min(len(text), at+160)])
+	}
+	return fmt.Sprintf("they differ at byte %d:\n  %s: %s\n  %s: %s", at, gotName, excerpt(got), wantName, excerpt(want))
 }
 
 func (observed flowObservation) checkFlow(t *testing.T, document *equivalenceDocument, side string, flow equivalenceFlow) {

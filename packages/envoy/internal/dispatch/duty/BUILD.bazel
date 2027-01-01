@@ -11,6 +11,7 @@ ALONE = [
 go_library(
     name = "duty",
     srcs = [
+        "claim.go",
         "exclusive.go",
         "fence.go",
         "fill_pacing.go",
@@ -74,6 +75,7 @@ go_test(
     ],
     embed = [":duty"],
     services = ["postgres_dispatch"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",

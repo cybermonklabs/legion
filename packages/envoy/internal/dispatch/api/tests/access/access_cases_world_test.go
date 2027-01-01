@@ -20,8 +20,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -289,8 +288,8 @@ func (world *accessCaseWorld) seedListAsks(t *testing.T) {
 			map[string]any{"text": "The way is kept."}, apitest.BrokerTestPerson)
 		apitest.RequireTaken(t, "answer the list ask "+ask, answered, http.StatusOK)
 		if tag, err := world.Database.Pool.Exec(context.Background(), `
-			update events set published_destinations = array[$2::text], published_at = now()
-			where type = 'ask.answered' and payload->>'id' = $1
+			update event_delivery_state set published_destinations = array[$2::text], published_at = now()
+			where id in (select id from events where type = 'ask.answered' and payload->>'id' = $1)
 		`, ask, contracts.LegacyAgentSubject(session)); err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("mark the answer of %s delivered to %s: %s, %v", ask, session, tag, err)
 		}
@@ -410,8 +409,8 @@ func (world *accessCaseWorld) seedCase12(t *testing.T) {
 	})
 	answer := apitest.LiveNamedToken(world.Caller.Jkt)
 	answer.Session, answer.Person = accessCaseReadSession, apitest.UnlistedPerson
-	answer.ProjectScope, answer.Projects = oauthwire.ProjectScopeReadPerson, nil
-	answer.Scope = ciphertoken.ScopeRead + " " + oauthwire.ScopePerson
+	answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopeReadPerson, nil
+	answer.Scope = cipheroauth.ScopeRead + " " + cipheroauth.ScopePerson
 	world.Broker.Says(accessCaseReadToken, answer)
 }
 

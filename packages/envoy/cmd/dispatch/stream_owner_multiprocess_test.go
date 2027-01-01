@@ -60,7 +60,7 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	project := uniqueProjectKey(t, "STR")
 	p.createProject(t, project, "Stream ownership witness")
 	keyA, _ := p.createIssueIn(t, project, "Issue A", "Written before NATS restarts.")
-	seqA := waitForStreamWitnessIssue(t, js, before.State.LastSeq, keyA)
+	seqA := waitForStreamWitnessIssue(t, js, before.State.LastSeq, project, keyA)
 	t.Logf("issue A (%s) reached stream sequence %d", keyA, seqA)
 	p.WaitForOutput(t, "dispatch: the private-projects bucket waits for topology provisioning")
 	if got := first.Take(t); len(got) != 0 {
@@ -88,7 +88,7 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	}
 
 	keyB, _ := p.createIssueIn(t, project, "Issue B", "Written after NATS restarts.")
-	seqB := waitForStreamWitnessIssue(t, js, seqA, keyB)
+	seqB := waitForStreamWitnessIssue(t, js, seqA, project, keyB)
 	t.Logf("issue B (%s) reached stream sequence %d, after A at %d", keyB, seqB, seqA)
 	after := logStreamWitnessConfig(t, js, "after the first post-reconnect publish")
 	if !reflect.DeepEqual(before.Config, after.Config) || !before.Created.Equal(after.Created) {
@@ -110,7 +110,7 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	}
 	t.Logf("the second observer recorded the listener's provisioner repairing the drift: %v", got)
 
-	owner, err := envoybustest.ConnectOwningStream(urls)
+	owner, err := envoybustest.ConnectOwningStream(urls, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect a client that owns the stream: %v", err)
 	}
@@ -135,13 +135,13 @@ func logStreamWitnessConfig(t *testing.T, js natsgo.JetStreamContext, when strin
 	return info
 }
 
-func waitForStreamWitnessIssue(t *testing.T, js natsgo.JetStreamContext, head uint64, key string) uint64 {
+func waitForStreamWitnessIssue(t *testing.T, js natsgo.JetStreamContext, head uint64, project, key string) uint64 {
 	t.Helper()
-	forms := contracts.TopicForms(contracts.LegacyDispatchIssueSubject(key, "issue.created"))
+	subject := contracts.DispatchIssueSubject(project, key, "issue.created")
 	var seq uint64
 	testwait.WithinPolling(t, outboxDeliveryWithin, 100*time.Millisecond, key+"'s issue.created on the notification stream", func() bool {
 		for _, message := range readStreamMessagesFrom(t, js, head) {
-			if slices.Contains(forms, message.subject) {
+			if message.subject == subject {
 				seq = message.seq
 				return true
 			}

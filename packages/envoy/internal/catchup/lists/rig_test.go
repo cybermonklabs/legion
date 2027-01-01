@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
-	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -42,6 +41,7 @@ type rig struct {
 	clock   *clocktest.Fake
 	log     nats.StreamConfig
 	losses  map[string]native.FanoutLoss
+	strides testnats.Strides
 	service
 }
 
@@ -136,6 +136,19 @@ func (r *rig) replica(url string) service {
 	}), conn: conn}
 }
 
+func (r *rig) livesByItsClock() {
+	r.t.Helper()
+	relay := testnats.StartUnansweredRelayOn(r.t, r.cluster.URLs()[0], "unused")
+	relay.ShiftAllTimes(r.strides.At)
+	r.service = r.replica(relay.URL())
+}
+
+func (r *rig) passes(d time.Duration) {
+	r.clock.Advance(d)
+	now := testwait.Now()
+	r.strides.Take(now, r.clock.Now().Sub(now))
+}
+
 func (r *rig) losing(subject string, pass int) service {
 	r.t.Helper()
 	relay := testnats.StartUnansweredRelayOn(r.t, r.cluster.URLs()[0], subject)
@@ -146,9 +159,9 @@ func (r *rig) losing(subject string, pass int) service {
 
 func (r *rig) put(subject string, body []byte) uint64 {
 	r.t.Helper()
-	seq, err := kvpublish.Put(r.ctx(), r.admin, subject, body)
+	ack, err := r.js.Publish(subject, body, nats.Context(r.ctx()))
 	require.NoError(r.t, err)
-	return seq
+	return ack.Sequence
 }
 
 func (r *rig) logID() string {

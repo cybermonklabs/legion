@@ -41,21 +41,10 @@ func New(conns Conns, places *Places, kind Kind, asks *bus.LeaderAsks) (*Store, 
 	if _, err := places.channel(kind); err != nil {
 		return nil, err
 	}
-	return (&Store{conns: conns, places: places, kind: kind, asks: asks}).asking(), nil
-}
-
-// For returns a store on the same connections that takes the places of kind and has LeaderAsks of its own. It is for a
-// reading that calls of several kinds wait for, and that goes on without the one that began it.
-func (s *Store) For(kind Kind) *Store {
-	other := *s
-	other.kind, other.asks = kind, new(bus.LeaderAsks)
-	return other.asking()
-}
-
-func (s *Store) asking() *Store {
+	s := &Store{conns: conns, places: places, kind: kind, asks: asks}
 	s.api = bus.JetStreamAPI{Requests: s}
 	s.infoAPI = bus.JetStreamAPI{Requests: infoRequests{store: s}}
-	return s
+	return s, nil
 }
 
 // RequestWithContext accounts for each bus request, including index reads and retries.
@@ -84,7 +73,7 @@ func Request[T any](ctx context.Context, conn *nats.Conn, places *Places, kind K
 }
 
 func (s *Store) publish(ctx context.Context, stream string, call func(conn *nats.Conn) (uint64, error)) (uint64, error) {
-	conn, err := s.conns.to(stream)
+	conn, err := s.conns.To(stream)
 	if err != nil {
 		return 0, err
 	}

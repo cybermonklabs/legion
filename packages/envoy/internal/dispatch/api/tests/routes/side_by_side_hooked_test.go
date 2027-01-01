@@ -11,17 +11,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // A world with test hooks writes its documents through a document service of its own
-// (callerHookedDocuments), which appends a hook's update and settles it a moment after the hook
+// (callerfixture.CallerHookedDocuments), which appends a hook's update and settles it a moment after the hook
 // answers. The settle after a request waits for that service too, so the settlement is charged to
 // the hook's request on every side and not raced into the next request.
 func TestTheSettleAfterAHookWaitsForTheHookedDocumentService(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
-	callerHookedDocuments(t, served, &deps, database)
+	callerfixture.CallerHookedDocuments(t, served, &deps, database)
 	watched := slices.ContainsFunc(testserver.QuietServersOn(database.Pool.Config().ConnConfig.Database), func(quiet *testserver.QuietServer) bool {
 		return quiet.Documents != nil && api.ServerDepsForTest(served).Docs == quiet.Documents
 	})
@@ -67,7 +68,7 @@ func TestTheSettleWaitsForTheEventsOfADocumentsSettlement(t *testing.T) {
 		"ops": []map[string]any{{"op": "replace", "find": "Which way is still open?", "with": "Which way stays open?"}},
 	}, http.StatusOK)
 	if _, err := database.Pool.Exec(t.Context(), `
-		with published as (update events set published_at = now() where published_at is null)
+		with published as (update event_delivery_state set published_at = now() where published_at is null)
 		insert into duty_holds (name, holder, expires_at)
 		values ('dispatch-outbox', gen_random_uuid(), clock_timestamp() + interval '4 seconds')`); err != nil {
 		t.Fatalf("publish the events so far and hold the outbox: %v", err)
@@ -75,7 +76,7 @@ func TestTheSettleWaitsForTheEventsOfADocumentsSettlement(t *testing.T) {
 	sideBySideSettle(t, served, database)
 	var edited, unpublished int
 	if err := database.Pool.QueryRow(t.Context(), `
-		select count(*) filter (where type = 'ask.edited'), count(*) filter (where published_at is null) from events`).Scan(&edited, &unpublished); err != nil {
+		select count(*) filter (where type = 'ask.edited'), count(*) filter (where published_at is null) from event_delivery`).Scan(&edited, &unpublished); err != nil {
 		t.Fatalf("read the events: %v", err)
 	}
 	if edited != 1 || unpublished != 0 {

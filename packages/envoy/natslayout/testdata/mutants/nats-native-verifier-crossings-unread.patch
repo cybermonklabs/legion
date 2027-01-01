@@ -1,0 +1,14 @@
+# nats-native-verifier-crossings-unread: nobody compares the crossings with the reviewed list.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-service-that-nobody-reviewed
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-stream-that-nobody-reviewed
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -61,7 +61,6 @@
+ 	liveCrossing,
+ 	closedListCaptured,
+ 	closedListCrossed,
+-	reviewedCrossing,
+ 	rightWithoutCrossing,
+ 	crossingWithoutRight,
+ 	exactCrossing,

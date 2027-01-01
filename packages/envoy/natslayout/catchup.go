@@ -19,9 +19,6 @@ func catchupStorageInputs(publish []string) (Inputs, error) {
 		CatchupStreamSubjects: map[string][]string{},
 	}
 	captures := declaredCaptures(Inputs{})
-	for _, f := range writerFamilies() {
-		captures[f.stream] = append(captures[f.stream], f.subject)
-	}
 	targets := catchupTargets()
 	for _, subject := range publish {
 		response, err := catchupResponseType(subject)
@@ -49,6 +46,8 @@ func catchupStorageInputs(publish []string) (Inputs, error) {
 func catchupResponseType(call string) (ResponseType, error) {
 	operation := strings.TrimPrefix(call, jsAPI)
 	switch {
+	case strings.HasPrefix(operation, "CONSUMER.INFO."), strings.HasPrefix(operation, "CONSUMER.RESET."), strings.HasPrefix(operation, "CONSUMER.LEADER.STEPDOWN."):
+		return ResponseSingleton, nil
 	case !strings.HasPrefix(call, jsSubjects):
 		return ResponseSingleton, nil
 	case strings.HasPrefix(operation, "CONSUMER.MSG.NEXT."):
@@ -83,7 +82,6 @@ func catchupTargets() map[string]string {
 		kvStream + native.TransfersBucket, kvStream + topology.SessionRecordsBucket,
 		kvStream + native.FanoutBucket,
 		kvStream + bus.PrivateProjectsBucket, kvStream + native.PresenceBucket,
-		topology.ControlStream,
 	} {
 		targets[stream] = stream
 	}
@@ -106,7 +104,6 @@ func declaredCaptures(in Inputs) map[string][]string {
 			captures[st.stream] = []string{kvKeys + bucket + ".>"}
 		}
 	}
-	captures[topology.ControlStream] = slices.Clone(topology.ControlSubjects)
 	for _, s := range topology.Declared() {
 		if s.Stream != nil {
 			captures[s.Name()] = slices.Clone(s.Config().Subjects)
@@ -160,9 +157,6 @@ func checkCatchupStorage(in Inputs) error {
 		case c.Response != ResponseSingleton && c.Response != ResponseStream:
 			return fmt.Errorf("natslayout: the catch-up storage call %s of %s names no response type", c.Call, c.Target)
 		}
-		if get := jsAPI + "DIRECT.GET." + topology.ControlStream; natsgrant.SubjectsOverlap(c.Call, get) || natsgrant.SubjectsOverlap(c.Call, get+".>") {
-			return fmt.Errorf("natslayout: the catch-up storage call %s of %s is a direct get of %s", c.Call, c.Target, topology.ControlStream)
-		}
 		if target == kvStream+native.TransfersBucket && !readsTransfers(c.Call) {
 			return fmt.Errorf("natslayout: the catch-up storage call %s is no read of %s, whose records the move tool alone writes", c.Call, c.Target)
 		}
@@ -171,6 +165,11 @@ func checkCatchupStorage(in Inputs) error {
 				return fmt.Errorf("natslayout: the catch-up storage call %s does not name its target %s", c.Call, c.Target)
 			}
 			continue
+		}
+		for _, f := range writerFamilies() {
+			if natsgrant.SubjectsOverlap(f.subject, c.Call) {
+				return fmt.Errorf("natslayout: the catch-up storage call %s reaches %s of %s, which %s alone writes", c.Call, f.subject, f.stream, f.account)
+			}
 		}
 		if !slices.ContainsFunc(captures[target], func(capture string) bool { return bus.SubjectContains(capture, c.Call) }) {
 			return fmt.Errorf("natslayout: the catch-up storage call %s lies in no capture of its target %s", c.Call, c.Target)

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -278,7 +280,7 @@ func TestTheSessionFunctionsAnswerForTheViewerOfTheTransaction(t *testing.T) {
 		{"a full member outside it", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true},
 			[]string{"carols", "open"}, []string{"carols", "open"}, []string{"carols", "open"}},
 		{"a limited member", Viewer{Sees: []string{"SEEDA"}, Person: "dave"}, []string{"open"}, []string{"open"}, []string{}},
-		{"a limited member with a session of her own", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, []string{"carols", "open"}, []string{"open"}, []string{}},
+		{"a limited member with a session of her own", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, []string{"carols", "open"}, []string{"carols", "open"}, []string{"carols"}},
 		{"a session of no project", Viewer{Session: "carols"}, []string{}, []string{"carols"}, []string{}},
 		{"no viewer", Viewer{}, []string{}, []string{}, []string{}},
 	} {
@@ -342,9 +344,7 @@ func TestSessionPolicyFunctionsUseCanonicalMetadataAndKeepNamedCompatibility(t *
 				function, definer, config, open, RequestRole, app, RequestRole)
 		}
 	}
-	for _, trigger := range []string{
-		"projects_made_private_reached", "route_roster_session_projects_sync", "projects_session_projects_swept",
-	} {
+	for _, trigger := range []string{"projects_made_private_reached", "projects_session_projects_swept"} {
 		var exists bool
 		if err := database.Pool.QueryRow(ctx, `select exists(select from pg_trigger where tgname = $1 and not tgisinternal)`, trigger).Scan(&exists); err != nil || !exists {
 			t.Errorf("rolling compatibility trigger %s exists=%t (%v)", trigger, exists, err)
@@ -680,7 +680,7 @@ func contentPolicyProofManifest(t *testing.T) (map[string]bool, map[string]bool)
 		"architecture_sources architecture_snapshots components component_facts component_depends issue_components issue_component_members spec_sources",
 		"issue_external_links issue_facts issue_filings issue_role_holder_revisions issue_role_holders issue_role_session_holders issue_task_progress_rules issue_links",
 		"embedding_issue_sources embedding_window_states embeddings meaning_vectors meaning_vectors_default near_copy_checks related_checks search_coverage_issues search_opened_hits search_records search_term_queue search_term_stats search_term_totals search_text_versions search_text_versions_spec",
-		"block_grammar_owed check_state_pull_scope_owed check_states_owed doc_compaction_owed doc_settlements_pending dpop_proofs embedding_queue going_run_grants key_fill_control key_fills meaning_vectors_fill meaning_vectors_owner_repairs row_security_switch search_coverage_counts search_coverage_deltas search_items search_items_bm25_terms search_items_bm25_terms_fill search_items_queue search_upkeep_counts search_upkeep_enqueues search_upkeep_issues search_upkeep_mark_texts search_upkeep_marks search_upkeep_state search_upkeep_window_ages session_moves text_tree_rebuild text_trees text_trees_legacy word_records_cursor writing_check_events",
+		"block_grammar_owed check_state_pull_scope_owed check_states_owed doc_compaction_owed doc_settlements_pending dpop_proofs embedding_queue going_run_grants key_fill_control key_fills meaning_vectors_fill meaning_vectors_owner_repairs row_security_switch search_coverage_counts search_coverage_deltas search_items search_items_bm25_terms search_items_bm25_terms_fill search_items_queue search_upkeep_counts search_upkeep_enqueues search_upkeep_issues search_upkeep_mark_texts search_upkeep_marks search_upkeep_state search_upkeep_window_ages session_moves text_tree_rebuild text_trees text_trees_legacy writing_check_events",
 		"session_projects session_reached_projects route_roster_session_projects",
 		"podview_metric_cache podview_metric_refreshes reference_excerpt_freshness reference_excerpt_owed reference_excerpt_backoff server_process_excerpts_owed_by_document request_keys request_key_steps",
 	}
@@ -694,7 +694,7 @@ func contentPolicyProofManifest(t *testing.T) (map[string]bool, map[string]bool)
 		}
 	}
 	infrastructure := map[string]bool{}
-	for _, name := range strings.Fields("block_index_event_cursors embedder_active embeddings_rate_limit embeddings_write_counts event_horizon meaning_vectors_residency_epochs search_text_versions_fill search_upkeep_switched search_upkeep_window_slots server_process_fence_protocols server_process_keyword_spec_vectors server_process_search_upkeep server_process_version_forms suggestion_outcome_cursor text_tree_builds session_projects_filled") {
+	for _, name := range strings.Fields("block_index_event_cursors embedder_active embeddings_rate_limit embeddings_write_counts event_delivery_rollout event_horizon meaning_vectors_residency_epochs search_text_versions_fill search_upkeep_switched search_upkeep_window_slots server_process_fence_protocols server_process_keyword_spec_vectors server_process_search_upkeep server_process_version_forms suggestion_outcome_cursor text_tree_builds session_projects_filled") {
 		required[name], infrastructure[name] = true, true
 	}
 	return required, infrastructure
@@ -773,6 +773,9 @@ func contentPolicyDifferences(ctx context.Context, tx pgx.Tx, name string, polic
 var viewProofs = map[string]string{
 	"document_block_history":        "TestEachViewOfBlockTextsIsReadByTheRuleOfItsDocument",
 	"document_block_text_store":     "TestEachViewOfBlockTextsIsReadByTheRuleOfItsDocument",
+	"event_delivery":                "TestTheDeliveryViewsReadTheEventLogByItsRule",
+	"event_delivery_outstanding":    "TestTheDeliveryViewsReadTheEventLogByItsRule",
+	"event_delivery_published":      "TestTheDeliveryViewsReadTheEventLogByItsRule",
 	"workflow_task_issue_lifecycle": "TestATasksStatusEventsAreReadByTheRuleOfTheirEvents",
 }
 
@@ -797,7 +800,7 @@ func requireContentCatalogConsumers(t *testing.T, database *Store, owned map[str
 	siblings := map[string]string{
 		"ask_block_refs": "relationships", "block_refs": "relationships",
 		"comment_block_refs": "relationships", "message_block_refs": "relationships", "workflow_run_reports": "relationships",
-		"request_invocation_steps": "ids alone", "push_waits": "live transport", "push_deliveries": "live transport", "push_subscriptions": "live transport",
+		"request_invocation_steps": "ids alone", "document_version_totals": "counts and the hash of a text alone", "push_waits": "live transport", "push_deliveries": "live transport", "push_subscriptions": "live transport",
 		"person_answers": "a later part gives it the keys of its question, and the switch refuses until then",
 	}
 	for _, child := range children {

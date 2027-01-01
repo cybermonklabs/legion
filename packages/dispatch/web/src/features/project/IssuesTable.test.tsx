@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn } from "bun:test";
+import type { Agent, Issue, IssueSummary } from "@legion/contracts";
 import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts/dispatch-api-constants";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -12,6 +13,7 @@ import { controlBar } from "../../__tests__/chips-line";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
+import { lateEndings } from "../../__tests__/late-endings";
 import { optionNames, pickNamed } from "../../__tests__/list-picks";
 import { statesOf } from "../../__tests__/registry-states";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -27,7 +29,6 @@ import {
 } from "../../api/client";
 import { boardMoveMutationKey, projectIssuesQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Agent, Issue, IssueSummary } from "../../api/types";
 import { causedByReader, pressArmed, pressMadeIn } from "../../components/focus-place";
 import { useTableLayout } from "../../components/table-layout";
 import { newSendKey } from "../../lib/send-key";
@@ -37,7 +38,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { readSelectedIssues } from "../search/bar-scope";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { stoppedWriteNote } from "../writes/keyed-write";
 import { plainWrite, writesOf } from "../writes/write-store";
 import { IssuesTable } from "./IssuesTable";
 import { issuePageOf, pageRequests, readsWhole } from "./issue-page-fixture";
@@ -770,31 +771,33 @@ test("Start next stops at a refused predecessor and names every issue that did n
   expect(writesOf(client).rows()).toHaveLength(1);
 });
 
-const stoppedStep = (key: string) =>
-  stoppedWriteNote(`the change to ${key}`, "saved", {
-    method: "PATCH",
-    stopped: new SendStoppedError(),
-  });
+const stoppedStep = (key: string, stopped: Error) =>
+  stoppedWriteNote(`the change to ${key}`, "saved", { method: "PATCH", stopped });
 
 // If this test fails because it is brittle, delete it.
-test("Start next names a stopped step as unconfirmed, not as an issue that did not move up", async () => {
-  const user = userEvent.setup();
-  const send = spyOn(api, "send").mockRejectedValue(new SendStoppedError());
-  restores.push(() => send.mockRestore());
-  table([
-    issue("CORE-1", { labels: ["legion"], rank: "A" }),
-    issue("CORE-2", { labels: ["legion"], rank: "B" }),
-    issue("CORE-3", { labels: ["legion"], rank: "C" }),
-  ]);
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
-  await user.click(screen.getByRole("checkbox", { name: "Select CORE-3" }));
-  await user.click(within(screen.getByRole("toolbar")).getByRole("button", { name: "Start next" }));
-  const said = (await screen.findByRole("alert")).textContent;
-  expect(said).toContain(
-    `Did not move up: CORE-2. ${stoppedStep("CORE-3")} Retry it in Pending changes.`
-  );
-  expect(said).not.toContain("CORE-3, CORE-2");
-});
+test.each(lateEndings)(
+  "Start next names a step %s as unconfirmed, not as an issue that did not move up",
+  async (_ending, { stopped }) => {
+    const user = userEvent.setup();
+    const send = spyOn(api, "send").mockRejectedValue(stopped);
+    restores.push(() => send.mockRestore());
+    table([
+      issue("CORE-1", { labels: ["legion"], rank: "A" }),
+      issue("CORE-2", { labels: ["legion"], rank: "B" }),
+      issue("CORE-3", { labels: ["legion"], rank: "C" }),
+    ]);
+    await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select CORE-3" }));
+    await user.click(
+      within(screen.getByRole("toolbar")).getByRole("button", { name: "Start next" })
+    );
+    const said = (await screen.findByRole("alert")).textContent;
+    expect(said).toContain(
+      `Did not move up: CORE-2. ${stoppedStep("CORE-3", stopped)} Retry it in Pending changes.`
+    );
+    expect(said).not.toContain("CORE-3, CORE-2");
+  }
+);
 
 test("x selects the focused issue and the bar is told, in the order the table lists them", async () => {
   const user = userEvent.setup();
@@ -1622,7 +1625,7 @@ test("the List writes a reader's saved layout back under the same key in the sam
   table([issue("CORE-1")]);
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   expect(localStorage.getItem("dispatch.project-table.CORE")).toBe(
-    '{"sizing":{"title":360},"order":["status","key"],"visibility":{"updated":true,"labels":false},"kept":1}'
+    '{"sizing":{"title":360},"order":["status","key"],"visibility":{"closed":false,"updated":true,"labels":false},"kept":1}'
   );
 });
 
@@ -2605,7 +2608,7 @@ test("a scoped table lists the issues the server answers for the priority, over 
   expect(screen.getByRole("table", { name: "Priority issues table" })).toBeDefined();
   expect(screen.queryByRole("table", { name: "Project issues table" })).toBeNull();
   expect(localStorage.getItem("dispatch.project-table.priority-work")).toBe(
-    '{"sizing":{},"order":[],"visibility":{"updated":false,"project":false,"advances":false}}'
+    '{"sizing":{},"order":[],"visibility":{"closed":false,"updated":false,"project":false,"advances":false}}'
   );
   expect(localStorage.getItem("dispatch.project-table.priority:PRI-7")).toBeNull();
 });

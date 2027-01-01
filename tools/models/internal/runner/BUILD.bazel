@@ -115,11 +115,13 @@ go_test(
     data = glob(["testdata/**"]) + [
         "replacements_test.go",
         "//bazel/go:test2json",
+        "//packages/envoy/internal/dispatch/outbox:publish_order_model",
         "//tests/models:manifest.json",
     ],  # keep
     deadline = 120,  # keep
     embed = [":runner"],
     env = {"TEST2JSON_RLOCATION": "$(rlocationpath //bazel/go:test2json)"},  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tools = ["go"],  # keep
     deps = [
@@ -186,6 +188,9 @@ filegroup(
         "//packages/envoy/internal/dispatch/api/issues:status_change.go",
         "//packages/envoy/internal/dispatch/api/issues/issuekit:status_change.go",
         "//packages/envoy/internal/dispatch/githubapp:client.go",
+        "//packages/envoy/internal/dispatch/githubapp:graphql.go",
+        "//packages/envoy/internal/dispatch/githubapp:installation_tokens.go",
+        "//packages/envoy/internal/dispatch/githubapp:installations.go",
         "//packages/envoy/internal/webhook:github.go",
     ],
     visibility = ["//tests/models:__pkg__"],
@@ -204,6 +209,7 @@ go_test_part(
     data = [
         ":manifest_source_paths",
         "//packages/envoy/internal/ciphertoken:all_files",
+        "//packages/envoy/internal/dispatch/outbox:publish_order_model",
         "//packages/envoy/internal/fold:all_files",
         "//packages/envoy/internal/mergestate:all_files",
         "//packages/envoy/internal/store:go_files",

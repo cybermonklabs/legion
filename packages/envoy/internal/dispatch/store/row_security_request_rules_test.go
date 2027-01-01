@@ -1,10 +1,14 @@
+//go:build testhooks
+
 package store
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -21,11 +25,11 @@ func matchRequestRules(t *testing.T, rendered map[string]bool) {
 		rendered[path] = true
 		matchContentMigration(t, path, migration.Up)
 	}
-	matchContentMigration(t, "migrations/20261229080405_search_records_policies.up.sql", RowSecuritySearchPoliciesSQL())
+	matchContentMigration(t, "migrations/20270101084000_search_records_policies.up.sql", RowSecuritySearchPoliciesSQL())
 	for file, render := range map[string]func() (string, error){
 		"20261229080307_check_result_supersession_keys.up":   RowSecuritySupersessionsSQL,
 		"20261229080307_check_result_supersession_keys.down": RowSecuritySupersessionsDownSQL,
-		"20261229080519_content_key_lookups.up":              func() (string, error) { return RowSecurityKeyLookupSQL(RowSecurityClasses) },
+		"20261229080519_content_key_lookups.up":              func() (string, error) { return RowSecurityKeyLookupSQL(beforeDirectPosts(RowSecurityClasses)) },
 		"20261229080519_content_key_lookups.down":            func() (string, error) { return RowSecurityKeyLookupDownSQL(), nil },
 		"20261231190002_missing_issue_names.up":              func() (string, error) { return RowSecurityIssueNamesSQL(RowSecurityClasses) },
 		"20261231190002_missing_issue_names.down":            func() (string, error) { return RowSecurityIssueNamesDownSQL(RowSecurityClasses) },
@@ -55,30 +59,30 @@ var otherPoliciesTables = []string{
 
 func matchOtherPolicies(t *testing.T) {
 	t.Helper()
+	classes := maps.Clone(RowSecurityClasses)
+	maps.Copy(classes, droppedTables)
 	for path, tables := range map[string][]string{
 		"migrations/20261229080524_other_policies.up.sql":               otherPoliciesTables,
 		"migrations/20261231050000_file_text_search_owed_closed.up.sql": {"file_text_search_owed"},
 		"migrations/20261231190000_worker_tables_closed.up.sql":         {"embedding_window_membership_owed", "embedding_window_membership_repair", "meaning_vectors_stale_sweep", "task_run_starts_fill_unreadable"},
+		"migrations/20261231204200_request_tables_closed.up.sql":        {"podview_metric_cache", "push_deliveries", "push_subscriptions", "session_moves"},
+		"migrations/20270101080000_session_tables_closed.up.sql":        {"route_roster_session_projects", "session_projects", "session_reached_projects"},
 	} {
 		var policies strings.Builder
 		for _, table := range tables {
-			policy, err := rowSecurityPolicySQL(RowSecurityClasses, table)
+			policy, err := rowSecurityPolicySQL(classes, table)
 			if err != nil {
 				t.Fatal(err)
 			}
 			policies.WriteString(policy)
 		}
-		matchContentMigration(t, path, RowSecurityClasses.readsStopped(contentPolicies.Wait, tables, policies.String()))
+		matchContentMigration(t, path, classes.readsStopped(contentPolicies.Wait, tables, policies.String()))
 	}
 }
 
-const viewerFunctionTables = `create table public.projects (key text primary key, visibility text not null default 'public');
-	create table public.project_privacy_preparations (project_key text, revision integer, state text);
-	`
-
 func TestContentMigrationSkipsOnlyRetirableRelations(t *testing.T) {
 	t.Parallel()
-	database := openEmptyTestStore(t)
+	database := openTestStore(t)
 	ctx := t.Context()
 	changeRow(t, database, `create table public.retention_parent (id text);
 		create table public.required_content (id text)`)
@@ -99,17 +103,9 @@ func TestContentMigrationSkipsOnlyRetirableRelations(t *testing.T) {
 		if name == "retired_content" && err != nil {
 			t.Fatalf("retired partition prevents rollout: %v", err)
 		}
-		if name == "required_content" && !ReadSQLState(err).Is("42P01") {
+		if name == "required_content" && !ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 			t.Fatalf("missing required table = %v, want SQLSTATE 42P01", err)
 		}
-	}
-	changeRow(t, database, viewerFunctionTables)
-	for _, name := range []string{"20261225163000_request_roles.up.sql", "20261225163001_viewer_functions.up.sql"} {
-		body, err := migrationFiles.ReadFile("migrations/" + name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		changeRow(t, database, string(body))
 	}
 	changeRow(t, database, "create table public.retired_content (id text)")
 	present, err := rowSecurityPolicySQL(classes, "retired_content")
@@ -128,7 +124,7 @@ func TestContentMigrationSkipsOnlyRetirableRelations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runScript(ctx, database, sql); !ReadSQLState(err).Is("42P01") {
+	if err := runScript(ctx, database, sql); !ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 		t.Fatalf("retired partition without its required parent = %v, want SQLSTATE 42P01", err)
 	}
 }

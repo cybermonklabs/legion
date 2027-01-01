@@ -253,6 +253,20 @@ func withStart(r *native.Transfer) {
 	r.Change.Start = &native.TransferStart{Seq: 41, Source: native.StartSourceServer, Log: r.Log, Topics: []string{topic}}
 }
 
+func startsOnTheOldSide(r *native.Transfer) {
+	r.To = native.SideLegacy
+	withStart(r)
+	r.Change.Start.Source = native.StartSourceNewSide
+}
+
+func afterAWayBack(r *native.Transfer) {
+	before := *r
+	went(native.SideLegacy, morning)(&before)
+	startsOnTheOldSide(&before)
+	before.Change.TransferID = strings.Repeat("e", 32)
+	r.Before = before.Change
+}
+
 func deletes(r *native.Transfer) {
 	went(native.SideNative, morning)(r)
 	withStart(r)

@@ -53,7 +53,7 @@ func copiedComment(number int) model.Event {
 
 func copiedMessage(number int) model.Event {
 	return model.Event{IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("lane-message-%03d", number), IssueKey: new("T-1"), Body: "copied"}}}
+		Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("00000000-0000-0000-0010-%012d", number), IssueKey: new("T-1"), Body: "copied"}}}
 }
 
 func (s *laneScene) sendCopiesWithoutTheirAnswer(t *testing.T, count, copies int, start func()) (written []model.Event, answer func()) {
@@ -61,12 +61,12 @@ func (s *laneScene) sendCopiesWithoutTheirAnswer(t *testing.T, count, copies int
 	s.routeToReader(t)
 	first := s.proxy.Withhold(laneReaderSubject(), "")
 	t.Cleanup(first.Drop)
-	covering := s.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, uint64(2*count+copies))
+	covering := s.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, uint64(count+copies))
 	t.Cleanup(covering.Drop)
 	written = s.appendEach(t, count, copiedComment)
 	start()
 	testwait.Receive(t, "the first event's copy, which waits for nothing", first.Held())
-	s.awaitTopicsRead(t, float64(2*count))
+	s.awaitTopicsRead(t, float64(count))
 	first.Release()
 	testwait.Receive(t, "the answer that covers the session's copies held at the proxy", covering.Held())
 	pings := s.proxy.Withhold("", "")
@@ -189,9 +189,9 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		run  func(t *testing.T, scene *laneScene) (copied []model.Event)
+		run  func(t *testing.T, scene *laneScene, holds *clocktest.Fake) (copied []model.Event)
 	}{
-		{"fenced: the next process publishes, then the held answer goes on", func(t *testing.T, scene *laneScene) []model.Event {
+		{"fenced: the next process publishes, then the held answer goes on", func(t *testing.T, scene *laneScene, _ *clocktest.Fake) []model.Event {
 			var run *laneScan
 			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() { run = scene.scan(t) })
 			scene.takeTheRouteAway(t)
@@ -203,12 +203,31 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			scene.recordLate(t)
 			return written
 		}},
-		{"fenced: the held answer goes on, then the next process publishes and keeps its hold", func(t *testing.T, scene *laneScene) []model.Event {
+		{"fenced: the held answer goes on, then the next process publishes and keeps its hold", func(t *testing.T, scene *laneScene, holds *clocktest.Fake) []model.Event {
+			scene.outbox.holdClock = holds
+			atRest := restReading(t, scene.outbox)
 			scene.serveAnEmptyLane(t)
+			stagePublisherHold(t, scene.database, scene.outbox.instance)
+			atRest("the first process to rest on the empty lane, listening")
 			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() {})
 			scene.takeTheRouteAway(t)
+			turn := scene.outbox.hold.Load()
+			renewals, _ := openTransaction(t, scene.database, `select from duty_holds where name = '`+publisherHold+`' for update`)
+			holds.Set(turn.Deadline())
+			testwait.Receive(t, "the first process to lose its hold at the hold's own deadline", turn.Lost())
+			if err := renewals.Rollback(t.Context()); err != nil {
+				t.Fatalf("let the hold's row go: %v", err)
+			}
+			batches := scene.outbox.claims.Load()
 			lapseHold(t, scene.database, scene.outbox.instance)
 			next, hold := scene.successorOffTheProxy(t)
+			for range 2 {
+				scene.outbox.signal()
+				waitFor(t, "the first process's pass to take a wake while it waits for the answer", func() bool { return len(scene.outbox.wake) == 0 })
+			}
+			if started := scene.outbox.claims.Load() - batches; started != 0 {
+				t.Fatalf("the first process started %d batches after its hold's own deadline, want none: each ends the one that waits for its answer", started)
+			}
 			answer()
 			waitFor(t, "the first process's turn to end", func() bool { return scene.outbox.hold.Load() == nil })
 			next.publishAsTheNextHolder(t, hold, written)
@@ -219,7 +238,7 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			}
 			return written
 		}},
-		{"fenced: the first process's pass ends by its hold's deadline with one more copy to go", func(t *testing.T, scene *laneScene) []model.Event {
+		{"fenced: the first process's pass ends by its hold's deadline with one more copy to go", func(t *testing.T, scene *laneScene, _ *clocktest.Fake) []model.Event {
 			scene.outbox.deps.LaneWindow = 4
 			var hold endingHold
 			run := &laneScan{done: make(chan struct{})}
@@ -244,7 +263,7 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			}
 			return copied
 		}},
-		{"lost: the first process's record fails and it keeps the hold", func(t *testing.T, scene *laneScene) []model.Event {
+		{"lost: the first process's record fails and it keeps the hold", func(t *testing.T, scene *laneScene, _ *clocktest.Fake) []model.Event {
 			lapseHold(t, scene.database, scene.outbox.instance)
 			failing := &failingRead{fragment: "event_record_hold", failed: make(chan struct{})}
 			deps := scene.outbox.deps
@@ -263,7 +282,7 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			scene.assertPublishedWithoutAttempts(t, written)
 			return written
 		}},
-		{"refused: the database refuses the first process's record for its data and it keeps the hold", func(t *testing.T, scene *laneScene) []model.Event {
+		{"refused: the database refuses the first process's record for its data and it keeps the hold", func(t *testing.T, scene *laneScene, _ *clocktest.Fake) []model.Event {
 			refused := scene.refuseTheFirstRecord(t)
 			scene.serveAnEmptyLane(t)
 			turn := scene.outbox.hold.Load()
@@ -282,8 +301,9 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 		for _, mode := range deliveryWriteModes() {
 			t.Run(row.name+", "+mode, func(t *testing.T) {
 				t.Parallel()
-				scene := newLaneSceneIn(t, mode)
-				copied := row.run(t, scene)
+				holds := clocktest.New(time.Now())
+				scene := newLaneSceneIn(t, mode, envoybustest.WithWindowClock(holds))
+				copied := row.run(t, scene, holds)
 				scene.requireNamedOnce(t, copied)
 			})
 		}
@@ -433,7 +453,7 @@ func TestALateCopyIsListedThoughTheCatchUpPassWentByItsEvent(t *testing.T) {
 
 func requireListedPastTheCatchUpPass(t *testing.T, mode string) {
 	t.Helper()
-	scene := newLaneSceneIn(t, mode, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	scene := newLaneSceneIn(t, mode)
 	var run *laneScan
 	written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() { run = scene.scan(t) })
 	var copied []string
@@ -456,7 +476,7 @@ func requireListedPastTheCatchUpPass(t *testing.T, mode string) {
 	}
 }
 
-func TestALateCopyLeavesOneRowOfAPersonsWordsWhereItsWriteRecordedNone(t *testing.T) {
+func TestALateCopyLeavesOneRowOfACommentOrAPersonsWordsWhereItsWriteRecordedNone(t *testing.T) {
 	t.Parallel()
 	for _, mode := range deliveryWriteModes() {
 		t.Run(mode, func(t *testing.T) {
@@ -476,31 +496,42 @@ func requireOneRowOfALateCopy(t *testing.T, mode string) {
 	atCommitStored := atCommit
 	atCommitStored.PersonWords, atCommitStored.AtCommit = true, true
 	late := storetest.RecipientRow{Kind: model.RecipientKindSession, Addressee: laneReader, Reason: model.RecipientReasonFollower, Place: 2, PersonWords: true, FollowsThread: true}
+	lateOfAgent := late
+	lateOfAgent.PersonWords = false
 	standing := storetest.RecipientRow{Kind: model.RecipientKindSession, Addressee: laneReader, Reason: model.RecipientReasonRoute, Place: 1, PersonWords: true}
 	reader := []string{laneReaderSubject()}
+	tooLong := randRole(model.MaxRecordedSubjectBytes + 1 - len(contracts.AgentTopicPrefix))
 	for index, row := range []struct {
-		name            string
-		session         string
-		byAgent, marked bool
-		settled         []storetest.RecipientRow
-		published       []string
-		refused         map[string]string
-		names           []string
-		want            []storetest.RecipientRow
+		name, session                    string
+		byAgent, edited, message, marked bool
+		settled                          []storetest.RecipientRow
+		published                        []string
+		refused                          map[string]string
+		names                            []string
+		want                             []storetest.RecipientRow
 	}{
 		{name: "a person's comment", names: reader, want: []storetest.RecipientRow{late}},
-		{name: "a person's comment to a session whose subject is past the record's bound", session: randRole(model.MaxRecordedSubjectBytes + 1 - len(contracts.AgentTopicPrefix))},
+		{name: "a person's comment to a session whose subject is past the record's bound", session: tooLong},
 		{name: "a person's comment that names the session already", published: reader, names: reader, want: []storetest.RecipientRow{late}},
 		{name: "a person's comment whose later copy was refused", refused: map[string]string{laneReaderSubject(): "too large"}, want: []storetest.RecipientRow{late}},
 		{name: "a person's comment whose recipients another holder settled", settled: []storetest.RecipientRow{standing}, names: reader, want: []storetest.RecipientRow{standing}},
 		{name: "a person's comment whose write recorded its recipients", marked: true, names: reader, want: []storetest.RecipientRow{atCommitStored}},
-		{name: "an agent's comment", byAgent: true, names: reader},
+		{name: "an agent's comment", byAgent: true, names: reader, want: []storetest.RecipientRow{lateOfAgent}},
+		{name: "an agent's edit of its comment", byAgent: true, edited: true, names: reader, want: []storetest.RecipientRow{lateOfAgent}},
+		{name: "an agent's comment to a session whose subject is past the record's bound", session: tooLong, byAgent: true, names: []string{contracts.LegacyAgentSubject(tooLong)}},
+		{name: "an agent's message", byAgent: true, message: true, names: reader},
 	} {
-		comment := copiedComment(index + 1)
-		if row.byAgent {
-			comment.Actor = model.Actor{Kind: "session", ID: "lane-writer"}
+		copied := copiedComment(index + 1)
+		if row.message {
+			copied = copiedMessage(index + 1)
 		}
-		event := appendEvent(t, database, broker, comment)
+		if row.edited {
+			copied.Type = model.CommentEdited.Type()
+		}
+		if row.byAgent {
+			copied.Actor = model.Actor{Kind: "session", ID: "lane-writer"}
+		}
+		event := appendEvent(t, database, broker, copied)
 		if row.marked {
 			storetest.MarkWithRows(t, database, event.ID, model.PersonWordsEventTypesSQL, []storetest.RecipientRow{atCommit})
 		}

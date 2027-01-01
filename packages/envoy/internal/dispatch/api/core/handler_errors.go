@@ -147,6 +147,17 @@ func refuseFullQueue(w http.ResponseWriter, r *http.Request, refusal error) {
 	WriteError(w, r, apicode.EditQueueFull, refusal.Error())
 }
 
+func shownTurnRefusal(r *http.Request, refused *store.TurnRefusedError) *store.TurnRefusedError {
+	busy := refused.Owner
+	if r == nil || busy.Kind == store.OwnerProject && ProjectSeen(r.Context())(busy.Key) ||
+		busy.Kind == store.OwnerIssue && IssueKeySeen(r.Context())(busy.Key) || busy.Kind == store.OwnerArtifact {
+		return refused
+	}
+	shown := *refused
+	shown.Owner = store.Owner{}
+	return &shown
+}
+
 func DeletedPostError(kind refs.ItemKind) *apicode.Refused {
 	return Errorf(apicode.PostDeleted, "this %s is deleted", kind)
 }
@@ -170,8 +181,9 @@ type longValue struct {
 	Code apicode.Code `json:"-" dispatch:"private"`
 }
 
-// The check and the call both read longValueOf: PostgreSQL names the index only for a row of less
-// than 8,192 bytes. human says the caller is a person, whose write stores no actor of the body.
+// longValueOf names the value of the request that an index may refuse, since PostgreSQL names the
+// index only for a row of less than 8,192 bytes. human says the caller is a person, whose write
+// stores no actor of the body.
 func longValueOf(pattern string, path PathValues, body any, human bool) *longValue {
 	if actor := bodyField[*model.Actor](body, "Actor"); !human && actor != nil && len(actor.ID) > indexedBytes {
 		return &longValue{"actor.id", apicode.ActorKind}
@@ -231,6 +243,21 @@ func refusedLongValue(r *http.Request, err error) *longValue {
 	return longValueOf(r.Pattern, r, decoded.Body, human)
 }
 
+// DependencyRefusal returns refusal, the answer to a request that err kept a dependency from serving, once warn has logged
+// the failure. warn is nil at a site that logs none. Where err is the request's own client leaving (store.EndedByClient),
+// nothing is logged and refusal carries err as its Cause: the client is sent the same answer, and the request's line says
+// 499 (accesslog.ClosedByClient).
+func DependencyRefusal(ctx context.Context, err error, refusal *apicode.Refused, warn func()) *apicode.Refused {
+	if store.EndedByClient(ctx, err) {
+		refusal.Cause = err
+		return refusal
+	}
+	if warn != nil {
+		warn()
+	}
+	return refusal
+}
+
 func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err error) {
 	var credentialRefusal *WriteCredentialRefusal
 	if errors.As(err, &credentialRefusal) {
@@ -240,6 +267,10 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	err = s.uploadRefusal(err)
+	conflicted := AnswersConflict(r, err)
+	if conflicted {
+		err = answeredConflictOf(r).refusal()
+	}
 	if r != nil {
 		err = s.RefuseWriteConflict(r.Context(), err)
 	}
@@ -248,7 +279,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		s.LogHandlerError(r, slog.LevelWarn, "dispatch: an index refused a value that the request names", err)
 		return
 	}
-	unlogged := accesslog.ClosedByClient(w, err) || callerLogsFailure(w)
+	unlogged := accesslog.ClosedByClient(w, err) || callerLogsFailure(w) || conflicted
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
 		WriteBody(w, r, apicode.SpecForm, 0, func(name string) any {
@@ -293,9 +324,9 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	var claimed *ClaimConflict
 	if errors.As(err, &claimed) {
-		hidden := !s.callerSeesHolder(r, claimed.Claim.Actor)
+		holder, hidden := s.holderInAnswer(r, claimed.Claim.Actor)
 		WriteBody(w, r, apicode.IssueClaimed, 0, func(name string) any {
-			return IssueClaimedError{Claim: &claimed.Claim, Code: name, Error: claimed.said(hidden)}
+			return IssueClaimedError{Claim: &claimed.Claim, Code: name, Error: claimed.said(holder, hidden)}
 		})
 		return
 	}
@@ -398,9 +429,14 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteError(w, r, apicode.InvalidPrecondition, invalidPrecondition.Error())
 		return
 	}
+	var missingPrecondition *docs.ErrPreconditionMissing
+	if errors.As(err, &missingPrecondition) {
+		WriteError(w, r, apicode.PreconditionRequired, missingPreconditionText(missingPrecondition))
+		return
+	}
 	var turn *store.TurnRefusedError
 	if errors.As(err, &turn) {
-		refuseFullQueue(w, r, turn)
+		refuseFullQueue(w, r, shownTurnRefusal(r, turn))
 		return
 	}
 	var answeredAskKept *docs.ErrAnsweredAskKept
@@ -592,6 +628,7 @@ func init() {
 		(*Server).WriteEnvoyError,
 		(*Server).WriteMissingMessage,
 		(*Server).RefuseKeyed,
+		RecoverableWrite[StatusChangeRecovery].refuseKeyed,
 		RefusalConversionFields,
 		refuseFullQueue,
 		WriteError,
@@ -663,6 +700,21 @@ type ambiguousIDError struct {
 	Candidates []refs.Candidate `json:"candidates"`
 	Code       string           `json:"code"`
 	Error      string           `json:"error"`
+}
+
+func missingPreconditionText(missing *docs.ErrPreconditionMissing) string {
+	text := missing.Error() + " Read the document with dispatch doc-read or GET /api/v2/artifacts/{id}?include=text, check what the " +
+		"operation removes, and send the edit again with the document token of that read in precondition.document."
+	switch {
+	case !missing.Tokenless:
+		return text + " Or send in precondition.blocks the token of each block that the edit names, removes, rewrites or quotes text in, " +
+			"once you have looked at that block's present text. GET /api/v2/artifacts/{id}?include=text,blocks gives the text and " +
+			"these tokens in one read. dispatch doc-read --blocks gives the tokens with only the opening words of each block, so run " +
+			"it first and dispatch doc-read, which gives the text, after it."
+	case missing.Item != "":
+		return text + " A list item has no token of its own."
+	}
+	return text + fmt.Sprintf(" Block %q has no token of its own.", missing.Block)
 }
 
 func UnreadableDocumentWords(err error) string {

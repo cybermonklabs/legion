@@ -171,10 +171,21 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID, settings str
 	if err != nil {
 		return windowSource{}, err
 	}
+	source.schema = schema
+	err = s.lockReadSource(ctx, &source, artifactID, settings)
+	return source, err
+}
+
+// lockReadSource locks the owner of a document that was read before, and says whether the document still stands
+// as it was read.
+func (s *Service) lockReadSource(ctx context.Context, source *windowSource, artifactID, settings string) (err error) {
 	locked, err := s.lockWindowOwner(ctx, artifactID, settings)
-	source.schema, source.tx, source.owner, source.windowless = schema, locked.tx, locked.owner, locked.windowless
-	if err != nil || source.windowless {
-		return source, err
+	if err != nil {
+		return err
+	}
+	source.tx, source.owner, source.windowless = locked.tx, locked.owner, locked.windowless
+	if source.windowless {
+		return nil
 	}
 	defer func() {
 		if err != nil {
@@ -183,7 +194,7 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID, settings str
 	}()
 	var stand string
 	if err := source.tx.QueryRow(ctx, latestDocumentStand, artifactID).Scan(&stand); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return source, fmt.Errorf("re-read the latest version of %s for its windows: %w", artifactID, err)
+		return fmt.Errorf("re-read the latest version of %s for its windows: %w", artifactID, err)
 	}
 	switch {
 	case stand != source.stand:
@@ -193,7 +204,39 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID, settings str
 	case source.judged != liveIsAhead:
 		source.replaced, err = documentReplaced(ctx, source.tx, artifactID, source.read)
 	}
-	return source, err
+	return err
+}
+
+// writeSourceWindows writes the windows of source's document and leaves the last of them to source.tx, for the
+// caller to commit. It commits those before, and lets go of the document's owner after each batch. It answers false
+// where the document changed in between: what it committed stays, and the document stays owed its windows.
+func (s *Service) writeSourceWindows(ctx context.Context, source *windowSource, artifactID, settings string) (stands bool, err error) {
+	windows := refs.NewDocumentWindows(artifactID, source.text.markdown, source.text.blocks)
+	for {
+		last, err := windows.Write(ctx, source.tx)
+		if err != nil {
+			return false, err
+		}
+		if last {
+			return true, nil
+		}
+		// Read before the commit, since another pass can write the row as soon as the owner is free.
+		if err := source.tx.QueryRow(ctx, latestDocumentStand, artifactID).Scan(&source.stand); err != nil {
+			return false, fmt.Errorf("read the stand of %s after a batch of its windows: %w", artifactID, err)
+		}
+		if s.overtaken(artifactID, source.schema) {
+			return false, nil
+		}
+		if err := source.tx.Commit(ctx); err != nil {
+			return false, err
+		}
+		if err := s.lockReadSource(ctx, source, artifactID, settings); err != nil {
+			return false, err
+		}
+		if source.windowless || source.replaced {
+			return false, nil
+		}
+	}
 }
 
 func (s *Service) readWindowSource(ctx context.Context, artifactID string, liveIDs bool) (source windowSource, err error) {
@@ -260,7 +303,7 @@ const (
 	settlementComes = `exists (select from doc_settlements_pending p where p.artifact_id = v.artifact_id)
 			and not exists (select from artifact_deletions d where d.artifact_id = v.artifact_id and d.deleted_at is not null)`
 	// documentStand changes with all that windowText reads beside the live text. Each pass over the blocks ends with a
-	// write of their document_block_versions row, so xmin stands for them too.
+	// write of their document_block_versions row, and each batch of their windows writes it, so xmin stands for both.
 	documentStand = `concat_ws(' ', v.number, b.xmin, ` + settlementComes + `)`
 )
 

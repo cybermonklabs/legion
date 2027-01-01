@@ -2,8 +2,16 @@ package docs
 
 import (
 	"context"
+	"errors"
+	"maps"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -119,9 +127,7 @@ func TestAStampedAskBlockKeepsItsAuthorWhenAnotherProcessSettlesIt(t *testing.T)
 	if recorded := recordedAskAuthors(t, pair.database, pair.artifactID); len(recorded) != 0 {
 		t.Fatalf("doc_ask_block_authors holds %+v for a block id Postgres cannot store, want no row", recorded)
 	}
-	if report := pair.taskA.backfillBlockIDs(context.Background(), pair.artifactID); report.Err != nil || report.Stamped == 0 {
-		t.Fatalf("backfill the document's block ids = %+v, want a stamp", report)
-	}
+	commitTheStampAlone(t, pair.taskA, pair.artifactID, moveTheRoomsGeneration(pair.taskA, pair.artifactID))
 	recorded := recordedAskAuthors(t, pair.database, pair.artifactID)
 	if len(recorded) != 1 {
 		t.Fatalf("doc_ask_block_authors after the stamp = %+v, want the minted id recorded as bob", recorded)
@@ -193,8 +199,8 @@ func TestAQuestionUnderAReusedIDIsItsTypistsWhenAnotherProcessFinishesItsSettlem
 				editAsBrowserPeer(t, pair.taskA, pair.artifactID, 1, edit.by, edit.edit)
 				waitForLandedAppends(t, pair.taskA, pair.artifactID)
 			}
-			if recorded := recordedAskAuthors(t, pair.database, pair.artifactID); recorded["reused"] != bob {
-				t.Fatalf("doc_ask_block_authors before the settlement = %+v, want reused still recorded as bob", recorded)
+			if recorded := recordedAskAuthors(t, pair.database, pair.artifactID); recorded["reused"] != alice {
+				t.Fatalf("doc_ask_block_authors before the settlement = %+v, want reused recorded as alice", recorded)
 			}
 			opened := 1
 			if test.full {
@@ -218,6 +224,416 @@ func TestAQuestionUnderAReusedIDIsItsTypistsWhenAnotherProcessFinishesItsSettlem
 				t.Fatalf("the settled question still has the recorded author %+v", author)
 			}
 		})
+	}
+}
+
+func TestAQuestionUnderAReusedIDIsItsTypistsWhenAServerThatIsBehindSettlesIt(t *testing.T) {
+	t.Parallel()
+	alice, bob := model.Actor{Kind: "user", ID: "alice-on-task-a"}, model.Actor{Kind: "user", ID: "bob-on-task-b"}
+	agent := model.Actor{Kind: "session", ID: "session-agent-writer"}
+	const first, second = "Which region goes first?", "Which region goes last?"
+	block := func(question string) string {
+		return ":::ask{#reused urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
+	}
+	type step func(t *testing.T, service *Service, artifactID string)
+	inBrowser := func(connection uint64, by model.Actor, edit func(t *testing.T) func(*pmdoc.Node) *pmdoc.Node) step {
+		return func(t *testing.T, service *Service, artifactID string) {
+			editAsBrowserPeer(t, service, artifactID, connection, by, edit(t))
+			waitForLandedAppends(t, service, artifactID)
+		}
+	}
+	adds := func(question string) func(t *testing.T) func(*pmdoc.Node) *pmdoc.Node {
+		return func(t *testing.T) func(*pmdoc.Node) *pmdoc.Node { return appendBlocks(t, block(question)) }
+	}
+	removes := func(*testing.T) func(*pmdoc.Node) *pmdoc.Node { return removeBlockWithID("reused") }
+	byAgent := func(ops ...model.EditOp) step {
+		return func(t *testing.T, service *Service, artifactID string) {
+			if _, err := joinedApplyOps(service, artifactID, ops, agent, nil); err != nil {
+				t.Fatalf("the agent's edit: %v", err)
+			}
+		}
+	}
+	remove, add := model.EditOp{Op: "delete", Block: "reused"}, model.EditOp{Op: "insert", After: "end", Markdown: block(second)}
+	for _, test := range []struct {
+		name     string
+		asked    step
+		replaced []step
+		author   model.Actor
+	}{
+		{
+			name:     "a person replaces a person's question",
+			asked:    inBrowser(1, alice, adds(first)),
+			replaced: []step{inBrowser(2, bob, removes), inBrowser(2, bob, adds(second))},
+			author:   bob,
+		},
+		{
+			name:     "a person replaces an agent's question",
+			asked:    byAgent(model.EditOp{Op: "insert", After: "end", Markdown: block(first)}),
+			replaced: []step{inBrowser(2, bob, removes), inBrowser(2, bob, adds(second))},
+			author:   bob,
+		},
+		{
+			name:     "a person asks under the id of a question that an agent removed",
+			asked:    inBrowser(1, alice, adds(first)),
+			replaced: []step{byAgent(remove), inBrowser(2, bob, adds(second))},
+			author:   bob,
+		},
+		{
+			name:     "an agent replaces a person's question",
+			asked:    inBrowser(1, alice, adds(first)),
+			replaced: []step{byAgent(remove), byAgent(add)},
+			author:   agent,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			pair := newProcessPair(t)
+			test.asked(t, pair.taskA, pair.artifactID)
+			for _, replace := range test.replaced {
+				replace(t, pair.taskB, pair.artifactID)
+			}
+			if behind := roomBehind(t, pair.taskA, pair.artifactID); !behind {
+				t.Fatal("task A's room stands at the head after task B's edits, so nothing here is tested")
+			}
+			if outcome, err := pair.taskA.catchUpRoom(t.Context(), pair.database.Pool, pair.artifactID, pair.taskA.srv.GetDoc(pair.artifactID)); err != nil || outcome != catchUpApplied {
+				t.Fatalf("catch task A's room up = %v, %v, want catchUpApplied", outcome, err)
+			}
+
+			settleCurrentGeneration(t, pair.taskA, pair.artifactID)
+			if author := askAuthorByQuestion(t, pair.taskA, pair.artifactID, second); author != test.author {
+				t.Errorf("task A opened the second question with author %+v, want %+v", author, test.author)
+			}
+			requireNoRecordedAskAuthors(t, pair.database, pair.artifactID)
+		})
+	}
+}
+
+func TestAQuestionAnAgentsWriteRenamesKeepsTheAuthorThatOnlyTheStoreHolds(t *testing.T) {
+	t.Parallel()
+	alice, bob := model.Actor{Kind: "user", ID: "alice-on-task-b"}, model.Actor{Kind: "user", ID: "bob"}
+	carol := model.Actor{Kind: "user", ID: "carol-on-task-a"}
+	agent := model.Actor{Kind: "session", ID: "session-agent-writer"}
+	const question = "Who signs off on the launch?"
+	ask := func(question string) string {
+		return ":::ask{#shared urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
+	}
+	taskA := func(pair processPair) *Service { return pair.taskA }
+	taskB := func(pair processPair) *Service { return pair.taskB }
+	for _, test := range []struct {
+		name    string
+		replace bool
+		asks    func(pair processPair) *Service
+		settles func(pair processPair) *Service
+	}{
+		{name: "the server that wrote it settles", asks: taskA, settles: taskA},
+		{name: "the other server settles", asks: taskA, settles: taskB},
+		{name: "the room that writes is behind and remembers an earlier question of that id", replace: true, asks: taskB, settles: taskA},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			pair := newProcessPair(t)
+			type edit struct {
+				on *Service
+				by model.Actor
+				do func(*pmdoc.Node) *pmdoc.Node
+			}
+			edits := []edit{
+				{test.asks(pair), bob, appendBlocks(t, ask(question))},
+				{pair.taskB, alice, prependParagraphWithID(t, "Alice's preface.", "shared")},
+			}
+			if test.replace {
+				edits = append([]edit{{pair.taskA, carol, appendBlocks(t, ask("An earlier question?"))}, {pair.taskB, alice, removeBlockWithID("shared")}}, edits...)
+			}
+			for index, edit := range edits {
+				editAsBrowserPeer(t, edit.on, pair.artifactID, uint64(index+1), edit.by, edit.do)
+				waitForLandedAppends(t, edit.on, pair.artifactID)
+			}
+			if behind := roomBehind(t, pair.taskA, pair.artifactID); !behind {
+				t.Fatal("task A's room stands at the head, so nothing here is tested")
+			}
+			if !test.replace {
+				if outcome, err := pair.taskA.catchUpRoom(t.Context(), pair.database.Pool, pair.artifactID, pair.taskA.srv.GetDoc(pair.artifactID)); err != nil || outcome != catchUpApplied {
+					t.Fatalf("catch task A's room up = %v, %v, want catchUpApplied", outcome, err)
+				}
+			}
+			if _, err := joinedApplyOps(pair.taskA, pair.artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: "The agent's line.\n"}}, agent, nil); err != nil {
+				t.Fatalf("the agent's edit: %v", err)
+			}
+			recorded := recordedAskAuthors(t, pair.database, pair.artifactID)
+			delete(recorded, "shared")
+			if authors := slices.Collect(maps.Values(recorded)); !slices.Equal(authors, []model.Actor{bob}) {
+				t.Errorf("after the agent's write the authors recorded under new ids are %v, want bob alone", authors)
+			}
+
+			settler := test.settles(pair)
+			if roomBehind(t, settler, pair.artifactID) {
+				if outcome, err := settler.catchUpRoom(t.Context(), pair.database.Pool, pair.artifactID, settler.srv.GetDoc(pair.artifactID)); err != nil || outcome != catchUpApplied {
+					t.Fatalf("catch the settling server's room up = %v, %v, want catchUpApplied", outcome, err)
+				}
+			}
+			settleCurrentGeneration(t, settler, pair.artifactID)
+			if author := askAuthorByQuestion(t, settler, pair.artifactID, question); author != bob {
+				t.Errorf("the question opened with author %+v, want bob", author)
+			}
+			requireNoRecordedAskAuthors(t, pair.database, pair.artifactID)
+		})
+	}
+}
+
+func TestAQuestionUnderAReusedIDIsItsWritersWhereNoPageWasOpen(t *testing.T) {
+	t.Parallel()
+	first, second := model.Actor{Kind: "session", ID: "session-first-writer"}, model.Actor{Kind: "session", ID: "session-second-writer"}
+	person := model.Actor{Kind: "user", ID: "bob"}
+	const question = "Which region goes last?"
+	ask := func(question string) string {
+		return ":::ask{#reused urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
+	}
+	byAgent := func(t *testing.T, service *Service, artifactID string, agent model.Actor, op model.EditOp) {
+		t.Helper()
+		if _, err := joinedApplyOps(service, artifactID, []model.EditOp{op}, agent, nil); err != nil {
+			t.Fatalf("the edit of %s: %v", agent.ID, err)
+		}
+	}
+	taskA := func(pair processPair) *Service { return pair.taskA }
+	taskB := func(pair processPair) *Service { return pair.taskB }
+	for _, test := range []struct {
+		name   string
+		second func(processPair) *Service
+		author model.Actor
+	}{
+		{"an agent writes the question anew on the same server", taskA, second},
+		{"an agent writes the question anew on another server", taskB, second},
+		{"a person opens the document and pastes the question on the same server", taskA, person},
+		{"a person opens the document and pastes the question on another server", taskB, person},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			pair := newProcessPair(t)
+			closeDocumentRoom(t, pair.taskA, pair.artifactID)
+			byAgent(t, pair.taskA, pair.artifactID, first, model.EditOp{Op: "insert", After: "end", Markdown: ask("Which region goes first?")})
+			service := test.second(pair)
+			byAgent(t, service, pair.artifactID, second, model.EditOp{Op: "delete", Block: "reused"})
+			if pair.taskA.srv.GetDoc(pair.artifactID) != nil || pair.taskB.srv.GetDoc(pair.artifactID) != nil {
+				t.Fatal("the document has a room after the agents' edits, so nothing here is tested")
+			}
+			if test.author == person {
+				editAsConnectedPeer(t, service, pair.artifactID, 1, person, appendBlocks(t, ask(question)))
+				waitForLandedAppends(t, service, pair.artifactID)
+			} else {
+				byAgent(t, service, pair.artifactID, second, model.EditOp{Op: "insert", After: "end", Markdown: ask(question)})
+			}
+
+			settleCurrentGeneration(t, pair.taskA, pair.artifactID)
+			if author := askAuthorByQuestion(t, pair.taskA, pair.artifactID, question); author != test.author {
+				t.Errorf("the question opened with author %+v, want %+v", author, test.author)
+			}
+			requireNoRecordedAskAuthors(t, pair.database, pair.artifactID)
+		})
+	}
+}
+
+func TestTheSourcesOfAQuestionsAuthorPutWhatIsNotStoredYetBeforeTheStore(t *testing.T) {
+	t.Parallel()
+	actor := func(id string) model.Actor { return model.Actor{Kind: "user", ID: id} }
+	state := &roomState{
+		askAuthors: map[string]model.Actor{"stored": actor("earlier"), "typed": actor("earlier"), "un\x00storable": actor("remembered")},
+		inflight: map[uint64]*inflightCredit{
+			12: {seq: 12, askAuthors: map[string]model.Actor{"typed": actor("last")}},
+			11: {seq: 11, askAuthors: map[string]model.Actor{"typed": actor("first")}},
+		},
+	}
+	sources := state.askSources()
+	sources.recorded = map[string]model.Actor{"stored": actor("newest"), "typed": actor("earlier")}
+	for id, want := range map[string]string{"stored": "newest", "typed": "last", "un\x00storable": "remembered"} {
+		if author, named := sources.author(id, SettlementActor); !named || author != actor(want) {
+			t.Errorf("the author of %q is %+v (%t), want %s", id, author, named, want)
+		}
+	}
+}
+
+func TestAnEditThatDoesNotWriteAQuestionAnewKeepsItsStoredAuthor(t *testing.T) {
+	t.Parallel()
+	alice, bob := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "bob"}
+	agent := model.Actor{Kind: "session", ID: "session-agent-writer"}
+	const (
+		ask      = ":::ask{#shared urgency=\"med\" multiple=\"false\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n"
+		decision = ":::decision{#shared}\nShip it.\n:::\n"
+	)
+	edits := func(ops ...model.EditOp) func(*Service, string) error {
+		return func(service *Service, artifactID string) error {
+			_, err := joinedApplyOps(service, artifactID, ops, agent, nil)
+			return err
+		}
+	}
+	for _, test := range []struct {
+		name   string
+		asked  string
+		before func(t *testing.T, service *Service, artifactID string)
+		edit   func(*Service, string) error
+	}{
+		{
+			name:  "an edit beside a decision and a later question of its id",
+			asked: decision,
+			before: func(t *testing.T, service *Service, artifactID string) {
+				editAsConnectedPeer(t, service, artifactID, 2, bob, appendBlocks(t, ask))
+			},
+			edit: edits(model.EditOp{Op: "insert", After: "end", Markdown: "The agent's line.\n"}),
+		},
+		{
+			name:  "an edit that makes an unreadable question readable",
+			asked: ask,
+			before: func(t *testing.T, service *Service, artifactID string) {
+				editAsConnectedPeer(t, service, artifactID, 2, bob, func(tree *pmdoc.Node) *pmdoc.Node {
+					question := tree.Children[len(tree.Children)-1]
+					question.Children[1].Children[0].Children[0].Children = []*pmdoc.Node{{Type: "text", Text: ": 60 seconds"}}
+					return tree
+				})
+			},
+			edit: edits(model.EditOp{Op: "replace", Find: ": 60 seconds", With: "Short: 60 seconds"}),
+		},
+		{
+			name:  "an upload over a document that cannot be read",
+			asked: ask,
+			before: func(t *testing.T, service *Service, artifactID string) {
+				if err := service.srv.Apply(t.Context(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
+					fragment := doc.GetXmlFragment(fragmentName)
+					transact(func(txn *crdt.Transaction) {
+						fragment.InsertElement(txn, 0, crdt.NewYXmlElement("list_item"))
+					})
+				}); err != nil {
+					t.Fatalf("write an element outside the schema: %v", err)
+				}
+				waitForLandedAppends(t, service, artifactID)
+				if _, err := service.Text(t.Context(), artifactID); !errors.Is(err, ErrDocSchema) {
+					t.Fatalf("read the document with an element outside the schema: %v, want ErrDocSchema", err)
+				}
+			},
+			edit: func(service *Service, artifactID string) error {
+				_, err := joinedReplaceText(service, artifactID, "Repaired.\n\n"+ask, agent)
+				return err
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "Opening.\n")
+			editAsConnectedPeer(t, service, artifactID, 1, alice, appendBlocks(t, test.asked))
+			waitForLandedAppends(t, service, artifactID)
+			test.before(t, service, artifactID)
+			waitForLandedAppends(t, service, artifactID)
+			if err := test.edit(service, artifactID); err != nil {
+				t.Fatalf("the agent's edit: %v", err)
+			}
+			if recorded := recordedAskAuthors(t, service.store, artifactID); recorded["shared"] != alice {
+				t.Errorf("after the edit the recorded authors are %v, want alice for the block that alice wrote", recorded)
+			}
+		})
+	}
+}
+
+func TestADecisionThatAWriteRenamesIsDecidedByItsAuthorInTheVersionOfThatWrite(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	alice, bob := model.Actor{Kind: "user", ID: "alice-on-task-b"}, model.Actor{Kind: "user", ID: "bob-on-task-a"}
+	agent := model.Actor{Kind: "session", ID: "session-agent-writer"}
+	editAsBrowserPeer(t, pair.taskA, pair.artifactID, 1, bob, appendBlocks(t, ":::decision{#shared}\nShip it.\n:::\n"))
+	waitForLandedAppends(t, pair.taskA, pair.artifactID)
+	editAsBrowserPeer(t, pair.taskB, pair.artifactID, 2, alice, prependParagraphWithID(t, "Alice's preface.", "shared"))
+	waitForLandedAppends(t, pair.taskB, pair.artifactID)
+	if err := joinedWrite(pair.taskA, func(ctx context.Context) error {
+		if _, err := pair.taskA.ApplyOps(ctx, pair.artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: "The agent's line.\n"}}, agent, nil); err != nil {
+			return err
+		}
+		_, err := pair.taskA.NamedVersion(ctx, pair.artifactID, "The launch", agent)
+		return err
+	}); err != nil {
+		t.Fatalf("the agent's edit and its version: %v", err)
+	}
+	var deciders []string
+	if err := pair.database.Pool.QueryRow(t.Context(), `
+		select coalesce(array_agg(to_id order by block_id), '{}') from block_refs where artifact_id = $1::uuid and kind = $2
+	`, pair.artifactID, graphstore.TupleDecidedBy).Scan(&deciders); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(deciders, []string{bob.ID}) {
+		t.Errorf("the version of the write that renames the decision stores the deciders %v, want bob alone", deciders)
+	}
+}
+
+func TestAnEditReplacesTheRecordedAuthorsOfTheQuestionsItWritesAnewAlone(t *testing.T) {
+	t.Parallel()
+	service, artifactID, recorder := tracedRoomService(t)
+	alice, bob := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "bob"}
+	agent := model.Actor{Kind: "session", ID: "session-agent-writer"}
+	browser := func(edit func(*pmdoc.Node) *pmdoc.Node) func(t *testing.T) {
+		return func(t *testing.T) { editAsConnectedPeer(t, service, artifactID, 1, bob, edit) }
+	}
+	inOneWrite := func(ops ...model.EditOp) func(t *testing.T) {
+		return func(t *testing.T) {
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				for _, op := range ops {
+					if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{op}, agent, nil); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("the agent's write: %v", err)
+			}
+		}
+	}
+	editAsConnectedPeer(t, service, artifactID, 1, alice, appendBlocks(t, `:::ask{#one urgency="med" multiple="false"}
+First?
+:::
+
+:::ask{#two urgency="med" multiple="false"}
+Second?
+:::
+
+:::ask{#three urgency="med" multiple="false"}
+Third?
+:::
+
+:::decision{#four}
+Ship it.
+:::
+`))
+	waitForLandedAppends(t, service, artifactID)
+	recorded := map[string]model.Actor{"one": alice, "two": alice, "three": alice, "four": alice}
+	ask := func(id, question string) string {
+		return ":::ask{#" + id + " urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
+	}
+	for _, step := range []struct {
+		name   string
+		edit   func(t *testing.T)
+		change func()
+	}{
+		{"a browser types", browser(appendBlocks(t, "A line.\n")), func() {}},
+		{"an agent types", inOneWrite(model.EditOp{Op: "insert", After: "end", Markdown: "Another line.\n"}), func() {}},
+		{"an agent rewords a question", inOneWrite(model.EditOp{Op: "replace", Find: "Third?", With: "Third, in other words?"}), func() {}},
+		{"a browser removes a question", browser(removeBlockWithID("one")), func() {}},
+		{"an agent removes a question", inOneWrite(model.EditOp{Op: "delete", Block: "two"}), func() {}},
+		{"a browser writes the removed question again", browser(appendBlocks(t, ask("one", "First again?"))), func() { recorded["one"] = bob }},
+		{"an agent writes the removed question again", inOneWrite(model.EditOp{Op: "insert", After: "end", Markdown: ask("two", "Second again?")}), func() { recorded["two"] = agent }},
+		{"an agent removes a question and writes it again", inOneWrite(
+			model.EditOp{Op: "delete", Block: "three"},
+			model.EditOp{Op: "insert", After: "end", Markdown: ask("three", "Third again?")},
+		), func() { recorded["three"] = agent }},
+	} {
+		recorder.reset()
+		step.edit(t)
+		waitForLandedAppends(t, service, artifactID)
+		step.change()
+		for _, trip := range recorder.recorded() {
+			if !trip.prepare && slices.ContainsFunc(trip.sql, func(sql string) bool { return strings.Contains(sql, "actor from doc_ask_block_authors") }) {
+				t.Errorf("%s: the edit read the question authors, though it renames no question", step.name)
+			}
+		}
+		if stored := recordedAskAuthors(t, service.store, artifactID); !maps.Equal(stored, recorded) {
+			t.Errorf("%s: the recorded authors are %v, want %v", step.name, stored, recorded)
+		}
 	}
 }
 
@@ -245,6 +661,22 @@ func TestASettlementDeletesTheRecordedAuthorOfABlockGoneFromTheDocument(t *testi
 		t.Fatalf("the settlement made %d ask(s) of a deleted block, want none", asks)
 	}
 	requireNoRecordedAskAuthors(t, pair.database, pair.artifactID)
+}
+
+func recordAuthorAsEarlierRelease(t *testing.T, database *store.Store, artifactID, block string, author model.Actor) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the earlier release's write: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := recordChosenAskAuthors(ctx, tx, artifactID, map[string]model.Actor{block: author}); err != nil {
+		t.Fatalf("record %s as the author of %s: %v", author.ID, block, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the earlier release's write: %v", err)
+	}
 }
 
 func prependParagraphWithID(t *testing.T, text, id string) func(*pmdoc.Node) *pmdoc.Node {

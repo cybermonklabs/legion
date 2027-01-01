@@ -88,7 +88,8 @@ type slimPushEvent struct {
 // repository.id and installation.id in Event::parse (src/source/github/bus.rs:625-634), the id of
 // a pull request in Item::new (src/source/github/bus/changes.rs:303), and a pull request's url,
 // author's id and type and assignees' logins, and a review author's id and type, in issue_built
-// over pull_as_issue and review_built (src/source/github/records.rs:61-121, 177-209, 485-511).
+// over pull_as_issue and review_built (src/source/github/records.rs:61-121, 177-209, 485-511), and
+// an edited pull request's changes in edits_text (src/source/github/bus/changes.rs:397-403).
 
 type pullRequestCopyFields struct {
 	PullRequest struct {
@@ -100,6 +101,7 @@ type pullRequestCopyFields struct {
 		}
 		Assignees []struct{ Login string }
 	} `json:"pull_request"`
+	Changes      ctxChanges
 	Repository   struct{ ID int64 }
 	Installation struct{ ID int64 }
 }
@@ -128,11 +130,14 @@ type pushCopyFields struct {
 // delivery the issue of the delivery's own repository, in Item::new
 // (src/source/github/bus/changes.rs:254-306); the rest in issue_built, comment_built,
 // review_comment_built and their helpers (src/source/github/records.rs:61-108, 140-175, 211-246,
-// 446-456, 476-525). A field tagged githubbody:"required" is one without which ctx would build a
-// wrong record or none from a body it takes for whole, so a body without it goes as the
-// github_body_omitted marker (ErrIncomplete). The repository's full_name and id and the
-// installation's id are not required: ctx falls back to the payload's, and GitHub sends an
-// installation only to an App. An author or an issue's body that GitHub sends as null stays null.
+// 446-456, 476-525); an issue's created_at in Omitted::partial (src/source/github/bus.rs:612-633)
+// and an edited issue's changes in edits_text (src/source/github/bus/changes.rs:397-403). A field
+// tagged githubbody:"required" is one without which ctx would build a wrong record or none from a
+// body it takes for whole, so a body without it goes as the github_body_omitted marker
+// (ErrIncomplete). The repository's full_name and id, the installation's id and an issue's
+// created_at are not required: ctx falls back to the payload's, GitHub sends an installation only
+// to an App, and ctx reads an issue whose body lacks its created_at from GitHub. An author or an
+// issue's body that GitHub sends as null stays null.
 //
 // Of a sub_issues delivery only the issue of the delivery's repository: its parent where GitHub
 // sends the delivery to the parent's repository (sub_issue_added, sub_issue_removed), its sub-issue
@@ -142,6 +147,7 @@ type pushCopyFields struct {
 type issuesFields struct {
 	Action       string   `githubbody:"required"`
 	Issue        ctxIssue `githubbody:"required"`
+	Changes      ctxChanges
 	Repository   ctxRepository
 	Installation struct{ ID int64 }
 }
@@ -196,12 +202,17 @@ type ctxIssue struct {
 	Body      *string `githubbody:"required"`
 	HTMLURL   string  `json:"html_url" githubbody:"required"`
 	State     string  `githubbody:"required"`
+	CreatedAt string  `json:"created_at"`
 	UpdatedAt string  `json:"updated_at" githubbody:"required"`
 	User      *author `githubbody:"required"`
 	Assignees []struct {
 		Login string `githubbody:"required"`
 	} `githubbody:"required"`
 	PullRequest *struct{} `json:"pull_request"`
+}
+
+type ctxChanges struct {
+	Title, Body *struct{}
 }
 
 // ctxComment is a comment as comment_built and review_comment_built read it.

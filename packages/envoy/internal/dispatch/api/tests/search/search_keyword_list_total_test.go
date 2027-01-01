@@ -318,7 +318,7 @@ func TestARowThatTheIndexNamesTwiceStandsAndCountsOnce(t *testing.T) {
 	draw := rand.New(rand.NewPCG(5, 69))
 	database := newKeywordListWorld(t, randomKeywordRows(draw, map[string]int{"HOME": 8}), "HOME")
 	parameters := keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer}}.parameters(t, oneList)
-	depths := core.SearchKeywordListDepthsForTest{Rows: 12, Scan: 1001, KindRows: 12, KindScan: 1001}
+	depths := searchkit.SearchKeywordListDepthsForTest{Rows: 12, Scan: 1001, KindRows: 12, KindScan: 1001}
 	once, _ := searchkit.SearchKeywordListReadSQLForTest(searchkit.SearchOneProjectForTest, searchkit.SearchSinceForTest, 0, 0, searchkit.SearchBM25WideForTest, depths)
 	const opens, closes = "from (select s.kind, s.id, s.written_at, s.ctid as item, s.name, octet_length", "limit 1001) read)) e\n"
 	if strings.Count(once, opens) != 1 || strings.Count(once, closes) != 1 {
@@ -351,7 +351,7 @@ func TestAKindsScanThatEndsOnDoubledEntriesIsReadAgain(t *testing.T) {
 	read := func(entries int, twice bool) (list []string, open bool) {
 		t.Helper()
 		sent, names := searchkit.SearchKeywordListReadSQLForTest(searchkit.SearchOneProjectForTest, searchkit.SearchSinceForTest, 0, 0, searchkit.SearchBM25NarrowForTest,
-			core.SearchKeywordListDepthsForTest{Rows: 60, Scan: 1001, KindRows: 12, KindScan: entries})
+			searchkit.SearchKeywordListDepthsForTest{Rows: 60, Scan: 1001, KindRows: 12, KindScan: entries})
 		const opens, closes = "from (select s.kind, s.id, s.written_at, s.ctid as item, s.name, octet_length", ")) ordered) read\n"
 		if scans := strings.Count(sent, opens); scans != len(searchkit.SearchIndexedKinds) || strings.Count(sent, closes) != scans {
 			t.Fatalf("the read's text does not hold one scan of each kind to double:\n%s", sent)
@@ -549,7 +549,7 @@ func TestAQuotedSearchCountsItsMatchesInItsRead(t *testing.T) {
 	for _, group := range []struct {
 		kind, text string
 		rows       int
-	}{{"comment", "aurora sentinel", 40}, {"message", "aurora sentinel", 20}, {"comment", "tidewater sentinel", core.SearchKeywordListMatches}, {"ask", "tidewater ledger", core.SearchKeywordListMatches + 1},
+	}{{"comment", "aurora sentinel", 40}, {"message", "aurora sentinel", 20}, {"comment", "tidewater sentinel", searchkit.SearchKeywordListMatches}, {"ask", "tidewater ledger", searchkit.SearchKeywordListMatches + 1},
 		{"comment", "beacon harbour", contracts.SearchTotalCap - 100}, {"message", "beacon harbour", 99}, {"ask", "beacon harbour", 1}, {"comment", "beacon lantern", contracts.SearchTotalCap - 100}, {"message", "beacon lantern", 300}} {
 		for at := range group.rows {
 			rows = append(rows, keywordRow{kind: group.kind, project: "HOME", text: group.text, at: keywordRowsEpoch.Add(time.Duration(at) * time.Hour)})
@@ -562,7 +562,7 @@ func TestAQuotedSearchCountsItsMatchesInItsRead(t *testing.T) {
 		total int64
 	}{
 		{`"aurora sentinel"`, nil, 60}, {`"aurora sentinel"`, []string{"comment"}, 40},
-		{`"tidewater sentinel"`, nil, core.SearchKeywordListMatches}, {`"tidewater ledger"`, nil, core.SearchKeywordListMatches + 1},
+		{`"tidewater sentinel"`, nil, searchkit.SearchKeywordListMatches}, {`"tidewater ledger"`, nil, searchkit.SearchKeywordListMatches + 1},
 		{`"beacon harbour"`, nil, contracts.SearchTotalCap}, {`"beacon lantern"`, nil, contracts.SearchTotalCap + 1}, {`"beacon lantern"`, []string{"message"}, 300},
 	} {
 		parameters := keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Project: "HOME", Text: search.text}, kinds: search.kinds}.parameters(t, oneList)
@@ -579,12 +579,10 @@ func TestAQuotedSearchCountsItsMatchesInItsRead(t *testing.T) {
 	}
 }
 
-// TestAReaderWhoMayNotReadEveryProjectCountsAConditionApart searches for a quote, and for words beside
-// an exclusion, before and after a project is made private. While every reader may read every project,
-// the read of the list counts the matches. From then on the read tells no total and the search sends
-// a count of its own, so that neither its steps nor its time follow the matches of the project that
-// the reader may not read.
-func TestAReaderWhoMayNotReadEveryProjectCountsAConditionApart(t *testing.T) {
+// TestAReaderWhoMayNotReadEveryProjectGetsTheTotalOfAConditionFromTheRead searches for a quote, and
+// for words beside an exclusion, before and after a project is made private. Each time the read of the
+// list tells the total of the rows that the reader may read, and the search sends no count of its own.
+func TestAReaderWhoMayNotReadEveryProjectGetsTheTotalOfAConditionFromTheRead(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, serverOnLists(oneList))
 	for project, comments := range map[string]int{"HOME": 3, "PRIV": 4} {
@@ -594,7 +592,7 @@ func TestAReaderWhoMayNotReadEveryProjectCountsAConditionApart(t *testing.T) {
 		}
 	}
 	testserver.SeedMember(t, database, deps, "bob", "full", "")
-	requireCounts := func(moment string, total int, countedApart bool) {
+	requireTotal := func(moment string, total int) {
 		t.Helper()
 		apitest.DrainSearchItems(t, t.Context(), database)
 		for _, text := range []string{`"aurora sentinel"`, "tidewater -ferry"} {
@@ -606,60 +604,12 @@ func TestAReaderWhoMayNotReadEveryProjectCountsAConditionApart(t *testing.T) {
 				t.Errorf("%s, %s: the total is %d of %d results, want %d", moment, text, answer.Total, len(answer.Results), total)
 			}
 			record := oneSearchRecord(t, database, "id = $1::uuid", id)
-			if counted := slices.Contains(searchStepNames(record.Steps), searchkit.SearchStepCountForTest); counted != countedApart {
-				t.Errorf("%s, %s: the search took the steps %v, want a count of its own: %t", moment, text, searchStepNames(record.Steps), countedApart)
+			if slices.Contains(searchStepNames(record.Steps), searchkit.SearchStepCountForTest) {
+				t.Errorf("%s, %s: the search took the steps %v, want no count of its own", moment, text, searchStepNames(record.Steps))
 			}
 		}
 	}
-	requireCounts("while every project is open", 7, false)
+	requireTotal("while every project is open", 7)
 	testserver.MakeProjectPrivate(t, database, deps, "PRIV")
-	requireCounts("beside a private project", 3, true)
-}
-
-// TestAReadThatTellsNoTotalLooksUpNoMatchPastItsList searches for a quote that 400 comments of HOME
-// hold. The read of a reader of every project looks each of them up, because it tells the total. The
-// read of a reader of HOME alone tells none, so it stops at the first match past those that it lists
-// without a scan. Both lists are the same.
-func TestAReadThatTellsNoTotalLooksUpNoMatchPastItsList(t *testing.T) {
-	t.Parallel()
-	const comments = 400
-	rows := make([]keywordRow, comments)
-	for at := range rows {
-		rows[at] = keywordRow{kind: "comment", project: "HOME", text: "aurora sentinel" + strings.Repeat(" ledger", at%9), at: keywordRowsEpoch.Add(time.Duration(at) * time.Hour)}
-	}
-	database := newKeywordListWorld(t, rows, "HOME")
-	var lists [2][]string
-	for at, reader := range []struct {
-		name   string
-		viewer model.Viewer
-		looked float64
-		total  bool
-	}{
-		{"a reader of every project", apitest.EveryProjectViewer, comments, true},
-		{"a reader of HOME alone", readerOf("HOME"), core.SearchKeywordListMatches + 1, false},
-	} {
-		parameters := keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: reader.viewer, Project: "HOME", Text: `"aurora sentinel"`}}.parameters(t, oneList)
-		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-			read := readKeywordList(t, ctx, tx, parameters)
-			lists[at] = bm25BodyList(read)
-			if matched := *searchkit.SearchBM25ReadMatchedForTest(&read); (matched != nil) != reader.total || matched != nil && *matched != comments {
-				t.Errorf("%s: the read tells the total %v, want one of %d rows: %t", reader.name, matched, comments, reader.total)
-			}
-		})
-		parameters = onLists(t, database, parameters, oneList)
-		sent, _ := searchkit.SearchParametersBm25ReadForTest(parameters, searchkit.SearchBM25NarrowForTest)
-		plan := testserver.ExplainBM25ReadOnCurrentItems(t, t.Context(), database, "explain (analyze, format json) ", sent, searchkit.SearchBM25NarrowForTest, parameters)
-		nodes := explaintest.Nodes(t, plan)
-		at := slices.IndexFunc(nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE condition_comment" })
-		if at < 0 {
-			t.Fatalf("%s: the plan holds no part condition_comment:\n%s", reader.name, explaintest.Outline(t, plan))
-		}
-		if nodes[at].Rows != reader.looked {
-			t.Errorf("%s: the read looked %v matches of the quote up, want %v", reader.name, nodes[at].Rows, reader.looked)
-		}
-	}
-	if len(lists[0]) != contracts.SearchKindDepth {
-		t.Errorf("a reader of every project gets %d comments, want %d", len(lists[0]), contracts.SearchKindDepth)
-	}
-	requireSameList(t, "a reader of HOME alone", lists[1], lists[0])
+	requireTotal("beside a private project", 3)
 }

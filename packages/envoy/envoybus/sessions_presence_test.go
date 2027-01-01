@@ -37,6 +37,7 @@ func connectPresenceStandIn(t *testing.T, url string) *nats.Conn {
 func presencePage(subjects map[string]uint64, last uint64) []byte {
 	body, _ := json.Marshal(map[string]any{
 		"type": "io.nats.jetstream.api.v1.stream_info_response", "total": len(subjects), "offset": 0, "limit": max(1, len(subjects)),
+		"config":  map[string]any{"name": presenceStreamName},
 		"cluster": map[string]any{"leader": "example-server"}, "state": map[string]any{"subjects": subjects, "messages": len(subjects), "last_seq": last},
 	})
 	return body
@@ -60,7 +61,7 @@ func TestPresentReadsInGroupsAndNamesWhatIsAbsent(t *testing.T) {
 		readIDs = append(readIDs, id)
 		mu.Unlock()
 		if fail.Load() && id == "ses_220" {
-			_ = request.Respond([]byte(`{"error":{"code":500,"err_code":10000,"description":"the second group failed"}}`))
+			_ = request.Respond([]byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":500,"err_code":10000,"description":"the second group failed"}}`))
 			return
 		}
 		if id == "ses_absent" {
@@ -76,7 +77,7 @@ func TestPresentReadsInGroupsAndNamesWhatIsAbsent(t *testing.T) {
 			Last string `json:"last_by_subj"`
 		}
 		_ = json.Unmarshal(request.Data, &body)
-		answer, _ := json.Marshal(map[string]any{"message": map[string]any{"subject": body.Last, "seq": 1, "data": []byte(`{}`), "time": time.Now().UTC()}})
+		answer, _ := json.Marshal(map[string]any{"type": "io.nats.jetstream.api.v1.stream_msg_get_response", "message": map[string]any{"subject": body.Last, "seq": 1, "data": []byte(`{}`), "time": time.Now().UTC()}})
 		_ = request.Respond(answer)
 	})
 	require.NoError(t, err)

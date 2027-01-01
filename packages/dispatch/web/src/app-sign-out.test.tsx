@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { GraphReferences } from "@legion/contracts";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -12,9 +13,8 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { signOutItem } from "./__tests__/account-menu";
 import { endAsAReload, planner } from "./__tests__/draft-matrix-fixture";
 import { onRealTurns, realClock, tick } from "./__tests__/fake-clock";
@@ -22,26 +22,30 @@ import { afterFrameAndTasks } from "./__tests__/frames";
 import { graphNode, referencedByPageAt } from "./__tests__/graph-fixture";
 import { pressHeld } from "./__tests__/held-press";
 import { keptWrites } from "./__tests__/kept-sends-harness";
+import { lateEndings } from "./__tests__/late-endings";
 import { answerAgentStates } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
-import type { GraphReferences } from "./api/types";
 import { aliceWrite, type OtherTab, otherTab, renderApp } from "./app-sign-out-fixture";
 import { type LiveViews, liveViewsOf } from "./features/agent-view/live-views";
 import { unsentDraftsOf } from "./features/conversation/unsent-drafts";
 import { answerDraft, setAnswerDraft } from "./features/inbox/answer-drafts";
 import { setReplyDraft, useReplyDraft } from "./features/inbox/reply-drafts";
 import { emulateChromiumFocusFixup } from "./features/issue-page/chromium-focus-fixup";
-import { useListPages } from "./features/issue-page/details-leaves";
+import { LIST_MORE_WORDS } from "./features/issue-page/details-leaves";
 import { SHOW_MORE } from "./features/issue-page/show-more-fixture";
 import { IssueReferencedBy } from "./features/refs/IssueReferencedBy";
 import { ReferencedBy } from "./features/refs/ReferencedBy";
 import { comments, ISSUE, REFERENCE } from "./features/refs/referenced-by-list-fixture";
-import type { ReferencedByCount, ReferencedByPage } from "./features/refs/referenced-by-pages";
+import {
+  type ReferencedByCount,
+  type ReferencedByPage,
+  referencedByWindow,
+} from "./features/refs/referenced-by-pages";
 import { OTHER_TABS_ANSWER_MS, type UnsentChange } from "./features/shell/sign-in-channel";
 import { quoteInto, quoteWaiting, useQuoteIntake } from "./features/threads/quote-reply";
-import { SEND_DEADLINE_MS } from "./features/writes/keyed-write";
+import { stoppedWriteNote } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
 import { writesOf } from "./features/writes/write-store";
 import { preloadRoute, routeAt } from "./route-loaders";
@@ -175,7 +179,7 @@ test("a sign-out discards only once Dispatch answers it, and one that fails keep
     await tick(2_500);
     expect(attempts).toHaveLength(made);
     expect(writesOf(app.queryClient).rows()).toHaveLength(3);
-    expect(keptWrites()).toHaveLength(3);
+    expect(keptWrites()).toHaveLength(2);
     expect(live.draft(LIVE_SESSION)).toBe(ALICE_LIVE_DRAFT);
     expect(live.pendingAttachments(LIVE_SESSION)).toBe(1);
 
@@ -214,36 +218,68 @@ test("a sign-out discards only once Dispatch answers it, and one that fails keep
   }
 });
 
-// If this test fails because it is brittle, delete it.
-test("a sign-out the reader stopped does not say the person is still signed in", async () => {
+test("a sign-out with no answer before a reload does not end the next session of the same person", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  const app = renderApp({
-    logout: () =>
-      Promise.reject(new NetworkError("/auth/logout", new TypeError("Failed to fetch"))),
-    whoAmI: async () => ({ event_head: "0", kind: "user", login: "alice" }),
-  });
+  const logout: typeof api.logout = (bounds) => {
+    bounds?.sent?.({ method: "POST", path: "/auth/logout" });
+    return Promise.reject(new NetworkError("/auth/logout", new TypeError("Failed to fetch")));
+  };
+  const whoAmI = async () => ({ event_head: "0", kind: "user" as const, login: "alice" });
+  const resent = spyOn(api, "send").mockImplementation(() => new Promise<never>(() => {}));
+  let app = renderApp({ logout, whoAmI });
   try {
     await screen.findByText(wholeText("Signed in as alice"));
     await user.click(await signOutItem(user));
     await waitFor(() => expect(app.logout).toHaveBeenCalledTimes(1));
-    await tick(SEND_DEADLINE_MS + 1_000);
-    const late = writesOf(app.queryClient)
-      .rows()
-      .find((row) => row.label === "Sign out");
-    expect(late?.status).toBe("late");
-    act(() => writesOf(app.queryClient).stop(late?.id ?? 0));
-    await tick(60_000);
 
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toBe(
-      "Dispatch has not confirmed the sign-out: it may have been made. Every change is still here. Retry ends your session, or finds it ended, and signs you out here. Retry"
-    );
+    endAsAReload(() => {
+      app.teardown();
+      writesOf(app.queryClient).clear();
+    });
+    app = renderApp({ logout, whoAmI });
+    await screen.findByText(wholeText("Signed in as alice"));
+    await tick(10_000);
+    expect(resent).not.toHaveBeenCalled();
+    expect(app.logout).not.toHaveBeenCalled();
+    expect(writesOf(app.queryClient).rows()).toEqual([]);
   } finally {
+    resent.mockRestore();
     realClock();
     app.teardown();
   }
 });
+
+// If this test fails because it is brittle, delete it.
+test.each(lateEndings)(
+  "a sign-out %s does not say the person is still signed in",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const app = renderApp({
+      logout: () =>
+        Promise.reject(new NetworkError("/auth/logout", new TypeError("Failed to fetch"))),
+      whoAmI: async () => ({ event_head: "0", kind: "user", login: "alice" }),
+    });
+    try {
+      await screen.findByText(wholeText("Signed in as alice"));
+      await user.click(await signOutItem(user));
+      await waitFor(() => expect(app.logout).toHaveBeenCalledTimes(1));
+      await end(app.queryClient, app.logout);
+
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toBe(
+        `${stoppedWriteNote("the sign-out", "made", {
+          anew: "Every change is still here. Retry ends your session, or finds it ended, and signs you out here.",
+          stopped,
+        })} Retry`
+      );
+    } finally {
+      realClock();
+      app.teardown();
+    }
+  }
+);
 
 test("a sign-out refused for one person is gone, its Retry with it, once another signs in from another tab", async () => {
   const user = userEvent.setup();
@@ -312,7 +348,7 @@ test("another person signed in from another tab finds none of the drafts the per
 const DOCUMENT_REFERENCE = "dispatch://CORE-3/artifact/notes-md";
 
 function ReferenceLists(): ReactNode {
-  const pages = useListPages();
+  const [pages] = useState(() => ({ window: referencedByWindow(), words: LIST_MORE_WORDS }));
   const retried = useRef(false);
   return (
     <>
@@ -320,7 +356,7 @@ function ReferenceLists(): ReactNode {
         <IssueReferencedBy reference={REFERENCE} />
       </div>
       <div data-testid="details-references">
-        <IssueReferencedBy page pages={pages} reference={REFERENCE} retried={retried} />
+        <IssueReferencedBy pages={pages} reference={REFERENCE} retried={retried} />
       </div>
       <div data-testid="document-references">
         <ReferencedBy reference={DOCUMENT_REFERENCE} />

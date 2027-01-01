@@ -202,7 +202,6 @@ func olderAttemptCheckStaysOutOfTheNewerGroup(t *testing.T, fixedBase, h0, h1, h
 		t.Helper()
 		return f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Review " + verdict, Verdict: verdict, Commit: head, Body: "{}"})
 	}
-	// Dispatch returns failed work when its failure round settles; returned reads that next attempt.
 	returned := func(task, previous string, findings ...string) string {
 		t.Helper()
 		view := f.Workflow(t)
@@ -222,7 +221,6 @@ func olderAttemptCheckStaysOutOfTheNewerGroup(t *testing.T, fixedBase, h0, h1, h
 		return a
 	}
 
-	// A0 is reported at H0 and the check of A0 starts and keeps running.
 	base0 := f.Take(t, "base", f.Team)
 	produce(base0, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
 	baseReview := f.Take(t, "base-review", f.Team)
@@ -234,7 +232,6 @@ func olderAttemptCheckStaysOutOfTheNewerGroup(t *testing.T, fixedBase, h0, h1, h
 	oldWorker := f.Worker(t, "session-older-attempt-checker")
 	oldBinding := f.ConfirmAt(t, old, oldWorker, h0)
 
-	// The base input changes, so the work gets attempt A1 at H1 while the A0 check runs.
 	baseFailure := review(baseReview, baseReviewBinding, baseReviewer, "fail", apitest.TaskWorkflowHead)
 	base1 := returned("base", base0, baseFailure.ID)
 	produce(base1, h0, fixedBase)
@@ -251,7 +248,6 @@ func olderAttemptCheckStaysOutOfTheNewerGroup(t *testing.T, fixedBase, h0, h1, h
 		t.Fatalf("the A0 check %s must still be running: %+v", old, a)
 	}
 
-	// A1 returns at once with only the A1 finding while the A0 check runs, and A2 is reported at H2.
 	a2 := returned("work", a1, finding.ID)
 	var members, inputs, failed, reports []string
 	if err := f.Database.Pool.QueryRow(t.Context(), `select members::text[], inputs::text[], failed::text[], reports::text[]
@@ -278,7 +274,6 @@ func olderAttemptCheckStaysOutOfTheNewerGroup(t *testing.T, fixedBase, h0, h1, h
 		apitest.WantStatus(t, "start the current check of A2", started, http.StatusOK)
 	}
 
-	// The A0 check delivers its delayed report.
 	before := f.Workflow(t)
 	facts := report.Facts{Summary: "Delayed review of the older attempt", Verdict: verdict, Commit: h0, Body: "{}"}
 	late := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "deliver the A0 check's delayed report",
@@ -335,7 +330,6 @@ func olderAttemptCheckStaysOutOfTheNewerGroup(t *testing.T, fixedBase, h0, h1, h
 		t.Fatalf("A2 has a standing pass before its own check reports: %v", passes)
 	}
 
-	// The current check's launch is superseded by an authorized replacement launch.
 	apitest.WantStatus(t, "retire the current check's first launch", f.Call(t, http.MethodDelete,
 		"/runs/"+check2+"/launches/1", f.Daemon, nil), http.StatusOK)
 	replacementWorker := f.Worker(t, "session-replacement-checker")
@@ -817,7 +811,6 @@ func TestVisiblePlanReadsConcealAQualifiedDependencyAfterPrivacyChanges(t *testi
 		t.Helper()
 		seen := map[string]bool{}
 		for _, row := range rows {
-			// No issue owns a plan's plan.recorded: the record belongs to the issue its payload names.
 			if row.Type != model.PlanRecordedEventType {
 				continue
 			}
@@ -888,7 +881,6 @@ func TestVisiblePlanReadsConcealAQualifiedDependencyAfterPrivacyChanges(t *testi
 					return apitest.DecodeBody[core.PageForTest[model.Event]](t, response).Items
 				}
 				if strings.Contains(path, "/issues/") {
-					// An issue's own feed lists only the events its issue owns, so it lists neither plan record.
 					listed := rows(read(t, path, authorized))
 					if len(listed) == 0 || slices.ContainsFunc(listed, func(row model.Event) bool {
 						return row.Type == model.PlanRecordedEventType || row.IssueKey == nil || *row.IssueKey != waiter.Issue.Key
@@ -1121,7 +1113,6 @@ func TestPublicPlanEventConcealsForeignPrivateArchitect(t *testing.T) {
 		return written
 	}
 	written := write()
-	// No issue owns a plan's plan.recorded: the selection is the record of the issue its payload names.
 	selection := planEventAfter(t, tour, source.Issue.Key, beforePlan)
 	storedEvents := apitest.PlanEventsOf(t, tour.Database, source.Issue.Key)
 	index := slices.IndexFunc(storedEvents, func(row apitest.RecordedEvent[model.PlanRecordedEventPayload]) bool { return row.ID == selection })
@@ -1133,8 +1124,6 @@ func TestPublicPlanEventConcealsForeignPrivateArchitect(t *testing.T) {
 		stored.Actor.ID != core.LegionDaemonSessionOfForTest(holder.Issue.Key) || stored.Actor.Project == nil || *stored.Actor.Project != privateProject || !stored.Actor.Proven {
 		t.Fatalf("unexpected canonical foreign plan event: %+v", stored)
 	}
-	// No issue owns the selection, so it wakes the source issue itself as well as the consumer, and
-	// the wake carries no session of the private architect (assertTaskDependencyReceipts).
 	selectionRecipients := map[string]string{
 		consumer.Issue.Key: core.LegionProjectOfForTest(consumer.Issue.Key),
 		source.Issue.Key:   core.LegionProjectOfForTest(source.Issue.Key),
@@ -1161,8 +1150,6 @@ func TestPublicPlanEventConcealsForeignPrivateArchitect(t *testing.T) {
 			if row.ID != selection {
 				continue
 			}
-			// The read keeps the stored row's identity: its id, sequence and owner (no issue owns it).
-			// It names no project but that of the issue its payload names, never the private one.
 			if found || row.Seq != stored.Seq || row.Notify != stored.Notify || row.Type != model.PlanRecordedEventType ||
 				!reflect.DeepEqual(row.IssueKey, stored.IssueKey) || (row.Project != "" && row.Project != core.LegionProjectOfForTest(source.Issue.Key)) {
 				t.Fatalf("the visible source's event identity or order changed: %+v", row)
@@ -1236,8 +1223,6 @@ func TestPublicPlanEventConcealsForeignPrivateArchitect(t *testing.T) {
 					return apitest.DecodeBody[core.PageForTest[model.Event]](t, response).Items
 				}
 				if strings.Contains(endpoint, "/issues/") {
-					// An issue's own feed lists only the events its issue owns, so it lists no plan record:
-					// the selection, and the foreign architect behind it, do not show there.
 					listed := rows(endpoint)
 					if len(listed) == 0 || slices.ContainsFunc(listed, func(row model.Event) bool {
 						return row.ID == selection || row.Type == model.PlanRecordedEventType
@@ -1310,9 +1295,10 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 		note.Project != sourceProject || core.DerefForTest(note.IssueKey) != source.Issue.Key {
 		t.Fatalf("the architect's upload did not create a separate document on %s: %+v", source.Issue.Key, note)
 	}
+	base := apitest.UploadBase(t, source.Handler, note.ID)
 	for _, repeat := range []bool{false, true} {
 		request := localWriter.Broker.Presenting(t, http.MethodPost, v1Issue+"/artifacts", localWriter.Token,
-			map[string]string{"name": noteName, "content": noteText + "\n\nA new source-project version."})
+			map[string]any{"name": noteName, "content": noteText + "\n\nA new source-project version.", "precondition": base})
 		request.Header.Set("Idempotency-Key", "append-public-architect-note")
 		response := apitest.WantStatus(t, "upload or replay the source-project version", source.Serve(request), http.StatusCreated)
 		got := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, response)

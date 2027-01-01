@@ -3933,7 +3933,6 @@
         "Change answer opens the answer form with its first choice whole in the window, at 1440 and 390 @webkit": 3.82,
         "Clear filters stays in view in the Inbox's bar however many narrowings are on, wherever the bar is 640 px wide or wider, and is not drawn below": 8.31,
         "Edit priorities opens its list in view with the focus in its text box, and Escape gives the focus back, at 1440 and 390 @webkit": 3.84,
-        "Save delivery settings keeps the keyboard focus through a save whose re-read the browser cannot send": 1.55,
         "Tab and Escape never leave a panel for the page behind it, in a dialog or on a page @firefox @webkit": 4.91,
         "Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard focus on a control of the card while their write is out @webkit": 6.68,
         "a Conversation turn resolved elsewhere while its Reply holds the focus hands the focus into no other turn @webkit": 4.96,

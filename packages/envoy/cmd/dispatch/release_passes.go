@@ -38,9 +38,7 @@ type releasePassEnv struct {
 }
 
 const (
-	issueLastEventReleasePass = iota
-	versionCountsReleasePass
-	personAnswersReleasePass
+	movedPostWritersReleasePass = iota
 	workflowStepOrderReleasePass
 	workflowTaskAttemptKeysReleasePass
 	parentStatusReleasePass
@@ -49,43 +47,24 @@ const (
 )
 
 var releasePasses = [...]releasePass{
-	issueLastEventReleasePass: {
-		Name: readiness.PassIssueLastEventFill,
+	movedPostWritersReleasePass: {
+		Name: readiness.PassMovedPostWritersCopy,
 		Run: func(ctx context.Context, env releasePassEnv) error {
-			filled, err := env.Database.FillIssueLastEventIDs(ctx)
+			done, err := store.CopyMovedPostWriters(ctx, env.Database.Pool)
 			if err != nil {
 				return err
 			}
-			if filled > 0 {
-				slog.Info("dispatch: filled issue_last_event for the events stored before this release", "rows", filled)
+			if !done.Whole {
+				slog.Warn("dispatch: the pass left comments or attempts without what their messages say about their writers, and the next release runs it again",
+					"pass", readiness.PassMovedPostWritersCopy, "rows", done.Copied, "stopped_at", done.Stuck)
+				return nil
 			}
-			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassIssueLastEventFill, env.Build)
-		},
-	},
-	versionCountsReleasePass: {
-		Name: readiness.PassVersionCountsFill,
-		Run: func(ctx context.Context, env releasePassEnv) error {
-			filled, err := store.FillVersionCounts(ctx, env.Database.Pool)
-			if err != nil {
+			if err := readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassMovedPostWritersCopy, env.Build); err != nil {
 				return err
 			}
-			if filled > 0 {
-				slog.Info("dispatch: filled artifact_version_counts for the artifacts stored before this release", "rows", filled)
-			}
-			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassVersionCountsFill, env.Build)
-		},
-	},
-	personAnswersReleasePass: {
-		Name: readiness.PassPersonAnswersFill,
-		Run: func(ctx context.Context, env releasePassEnv) error {
-			filled, err := store.FillPersonAnswers(ctx, env.Database.Pool)
-			if err != nil {
-				return err
-			}
-			if filled > 0 {
-				slog.Info("dispatch: filled person_answers for the answers and replies stored before this release", "rows", filled)
-			}
-			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassPersonAnswersFill, env.Build)
+			slog.Info("dispatch: every comment and attempt has what its message says about its writer, and the pass has its receipt",
+				"pass", readiness.PassMovedPostWritersCopy, "rows", done.Copied)
+			return nil
 		},
 	},
 	workflowStepOrderReleasePass: {

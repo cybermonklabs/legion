@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func ciHeadOf(pull fakePull) contracts.CIHead {
@@ -368,7 +369,7 @@ func TestVerifyReacquiringTheLeasePlacesAnotherHoldersAnswerAfterOlderReads(t *t
 		t.Fatalf("the lease pool: %v", err)
 	}
 	calls := &fakeGitHubLatency{
-		base: inProcess{handler: http.HandlerFunc(h.github.serve)}, clock: paced.Fake,
+		base: roundtrip.Handler(http.HandlerFunc(h.github.serve)), clock: paced.Fake,
 		paths: map[string]bool{}, latency: 20 * time.Second,
 	}
 	for i, r := range []*Reconciler{h.reconciler, other} {

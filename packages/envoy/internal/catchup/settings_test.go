@@ -23,7 +23,7 @@ func TestReadSettings(t *testing.T) {
 	own := []string{"ENVOY_CATCHUP_NATS_URLS=nats://a:4222, nats://b:4222", "ENVOY_CATCHUP_NATS_TOKEN_FILE=" + token, "HOME=/home/envoy"}
 	values, err := catchup.ReadSettings(own)
 	require.NoError(t, err)
-	require.Equal(t, catchup.Values{NATSURLs: []string{"nats://a:4222", "nats://b:4222"}, TokenFile: token, HealthPort: 8080}, values)
+	require.Equal(t, catchup.Values{NATSURLs: []string{"nats://a:4222", "nats://b:4222"}, TokenFile: token, HealthPort: 8080}, values, "without its setting a replica reads no old mail")
 	values, err = catchup.ReadSettings(append(own, "ENVOY_CATCHUP_HEALTH_PORT=9090"))
 	require.NoError(t, err)
 	require.EqualValues(t, 9090, values.HealthPort)
@@ -38,6 +38,9 @@ func TestReadSettings(t *testing.T) {
 		require.Equal(t, []string{"nats://a:4222", "nats://b:4222"}, values.NATSURLs, value)
 		require.Equal(t, want, values.NativeNATSURLs, value)
 	}
+	values, err = catchup.ReadSettings(append(own, "ENVOY_CATCHUP_OLD_MAIL_GIB=2"))
+	require.NoError(t, err)
+	require.Equal(t, 2<<30, values.OldMailBytes)
 
 	const secret = "a-secret"
 	for name, row := range map[string]struct {
@@ -56,6 +59,10 @@ func TestReadSettings(t *testing.T) {
 		"a port that is none":         {append(own[:2:2], "ENVOY_CATCHUP_HEALTH_PORT=0"), "ENVOY_CATCHUP_HEALTH_PORT"},
 		"an empty switch":             {append(own[:2:2], "ENVOY_CATCHUP_RECORD_NEEDS_HEARTBEATS="), "ENVOY_CATCHUP_RECORD_NEEDS_HEARTBEATS"},
 		"a switch set to yes":         {append(own[:2:2], "ENVOY_CATCHUP_RECORD_NEEDS_HEARTBEATS=yes"), "ENVOY_CATCHUP_RECORD_NEEDS_HEARTBEATS"},
+		"too little memory":           {append(own[:2:2], "ENVOY_CATCHUP_OLD_MAIL_GIB=1"), "ENVOY_CATCHUP_OLD_MAIL_GIB"},
+		"half a GiB":                  {append(own[:2:2], "ENVOY_CATCHUP_OLD_MAIL_GIB=2.5"), "ENVOY_CATCHUP_OLD_MAIL_GIB"},
+		"more than a number":          {append(own[:2:2], "ENVOY_CATCHUP_OLD_MAIL_GIB=99999999999999999999"), "ENVOY_CATCHUP_OLD_MAIL_GIB"},
+		"no memory":                   {append(own[:2:2], "ENVOY_CATCHUP_OLD_MAIL_GIB="), "ENVOY_CATCHUP_OLD_MAIL_GIB"},
 	} {
 		_, err := catchup.ReadSettings(row.environ)
 		require.ErrorContains(t, err, row.names, name)

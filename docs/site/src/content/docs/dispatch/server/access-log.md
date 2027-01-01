@@ -88,6 +88,8 @@ Each of these reads is a `GET`, so to count the `GET` calls of a route, add its 
 Dashboard pages, the dashboard files of the process's own build, health checks and metrics scrapes write no access line, so that they do not bury the callers; a page or file request refused for its `X-Forwarded-For` does write one.
 A request under `/assets/` for a file that the process's own build does not have writes one, under the route `/assets/`, when Dispatch looks for the file among those of other builds, which the database keeps.
 Its `path` keeps the file's name, which a build gave it, and holds `{path}` in the place of anything else.
+A read of a script's source map writes one under the route `/assets/{chunk}.js.map`, and names its caller as the line of an API route does.
+The `path` of that line is `/assets/{chunk}.js.map`, without the script's name.
 A missing line does not prove that a request never arrived: the `403` for a cookie write from another origin or at a former address, the `421` for a wrong host in local sign-in mode, the `503 NOT_READY` of a process that is starting or stopping, and the `307` that Go's request router gives an unclean path or one without its trailing slash come before any route and write none.
 The `410 API_V1_ENDED` for a request under `/api/v1` that no route serves, and the `410 API_ROUTE_ENDED` for a route that `/api/v2` has no longer, write one under the route `unmatched`, so that its `address` and `user_agent` show what still sends it.
 On a line whose `caller_kind` is `session`, the session id is the caller's own text unless `credential` starts with `broker-token:`.
@@ -244,7 +246,8 @@ A cut request still has one access-log line, its own.
 
 A `GET` or `HEAD` whose answer's header has not reached net/http 20 s after the answer boundary received it ends there.
 Its request's context ends with the deadline as its cause, so a database call it started returns at once and Postgres cancels the statement.
-The client gets `503` with `Retry-After: 1`, `Cache-Control: no-store` and the server's error body, whose `code` is `REQUEST_TIMEOUT` and whose `error` names the bound that ended the read.
+The client gets `503` with `Retry-After: 1`, `Cache-Control: no-store` and a refusal whose `code` is `REQUEST_TIMEOUT` and whose `error` names the bound that ended the read.
+Under `/api/v2` and `/api/internal` that refusal is a problem, as [API errors](/legion/dispatch/server/api-errors/) says.
 It carries the headers that Dispatch puts on every answer to that request, as the fixed 500 below does.
 Dispatch's TypeScript clients send the `GET` again after that answer.
 
@@ -266,7 +269,7 @@ A route declares its own bound where its code bounds the work before its answer 
 | a file version's file-store open | 35 s | right before the open |
 | `GET /api/v2/repositories/{owner}/{repo}/forward-merge` | 305 s | the handler's start and again before the conflict worker's call |
 | the GitHub proxy's reads, `GET /api/github/rest/...` | 35 s | before each shared read, of which a request can have two |
-| `GET /api/v2/agents/pods` | 35 s | before the read of the pods' bindings, and again before the pods' series read |
+| `GET /api/v2/agents/pods`, and `GET /api/v2/agents` with `include=pod` | 35 s | before the read of the pods' bindings, and again before the pods' series read |
 | the agents list, `GET /api/v2/agents/states` and the subscribers reads, where the caller's sight of an agent depends on its pod | 35 s | before the read of the pods' bindings |
 | `GET /api/v2/repositories/{owner}/{repo}/snippet` | 35 s | before the refresh of a linked GitHub token that has expired, and again before that refresh's request to GitHub, before the file's read and before each new check of the repository's authority |
 | the streamed issue listing, `GET /api/v1/issues` without a page | its own bound plus 10 s | the start of its own bound; with `pinned=true`, also before the read of who is asking |
@@ -279,7 +282,7 @@ So does `GET /api/v2/issues/{key}/close`, which compares the issue's checks with
 | Read | Declared bound |
 | --- | --- |
 | `GET /api/v1/issues/{key}` and `GET /api/v2/issues/{key}` | 90 s |
-| `GET /api/v1/issues` at a past time | 77 s |
+| `GET /api/v1/issues`, `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` at a past time | 77 s |
 | `GET /api/v1/issues/{key}/comments` at a past time | 118 s |
 | `GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks` and `GET /api/v2/issues/{key}/close` | 208 s |
 | `GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes` | 80 s |
@@ -295,7 +298,8 @@ A handler that does not watch its context runs on until it returns, and the 503 
 A panic keeps the fixed 500 below, with its ERROR line and counter.
 An abort with `http.ErrAbortHandler` after the 503 has taken the answer's place, as compression aborts where its write is refused, leaves the 503 whole.
 
-The access-log line records `"status":503` and `"cut":"read_deadline"`, never `499` and with no `aborted`.
+The access-log line records `"status":503`, `"code":"REQUEST_TIMEOUT"` and `"cut":"read_deadline"`, never `499` and with no `aborted`.
+The `code` is the one the client got, also where the handler wrote another refusal that the 503 replaced.
 In the `cut` field, `read_deadline` takes the place of a past-time read's `as_of` or `token`.
 The deadline's 503 writes no ERROR line, and each ERROR line that a client's close skips is skipped when the deadline ends the request.
 An ERROR line that a handler writes for an error of its own, not the deadline's cancel, is still written.
@@ -305,6 +309,7 @@ The deadline ends with its request and does not reach the next request on a reus
 
 Every mount has recovery for unexpected panics on its request's handler goroutine.
 Before the header reaches net/http, recovery discards the headers the handler set and sends one 500 with the fixed JSON body below.
+Under `/api/v2` and `/api/internal` it sends the same `code` and `error` in a problem.
 The 500 keeps the headers that Dispatch puts on every answer to the request: the `Link` to the API document or to the `/api/v2` route, `Deprecation`, `Dispatch-Token-Expires`, `Dispatch-Caller` and a `Connection: close` the server set.
 A `Link` to a next page goes, since the page before it was not sent.
 Its `Cache-Control` is `no-store` for a `GET` or `HEAD`, and `private, no-cache` for any other method.
@@ -313,7 +318,7 @@ Its `Cache-Control` is `no-store` for a `GET` or `HEAD`, and `private, no-cache`
 {"code":"INTERNAL","error":"internal server error"}
 ```
 
-An existing access-log line records `"status":500`, `"aborted":true` and the fixed body's bytes.
+An existing access-log line records `"status":500`, `"code":"INTERNAL"`, `"aborted":true` and the fixed body's bytes.
 After header commitment or a socket upgrade, recovery closes the connection without sending another status.
 The existing line keeps the sent status and records `"aborted":true`.
 

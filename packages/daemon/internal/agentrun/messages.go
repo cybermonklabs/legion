@@ -55,11 +55,14 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 		case a.messages[m.ID] != nil:
 			a.mu.Unlock()
 			continue
+		case a.free() && a.stopHolds(m.ID):
+			a.mu.Unlock()
+			return legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonStopped}, nil
+		case !a.admits():
+			a.mu.Unlock()
+			return answer, acphub.AdmissionClosed()
 		case a.free():
 			answer = legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonNoRunningTurn}
-			if a.stopHolds(m.ID) {
-				answer.Reason = legionacp.ReasonStopped
-			}
 			a.mu.Unlock()
 			return answer, nil
 		case t == nil || t.stopped || t.ending != nil || !t.sent && t.kind != journal.KindProgram:
@@ -79,6 +82,7 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 		}
 		held := &message{actor: m.Actor, blocks: m.Blocks, turn: t, going: true, steered: true}
 		a.messages[m.ID] = held
+		a.hears(m)
 		session := a.session
 		a.mu.Unlock()
 
@@ -125,6 +129,9 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 		case a.free() && a.stopHolds(m.ID):
 			a.mu.Unlock()
 			return "", acp.NewInvalidRequest(map[string]string{"reason": legionacp.ReasonStopped})
+		case !a.admits():
+			a.mu.Unlock()
+			return "", acphub.AdmissionClosed()
 		case a.free() && !a.owes():
 			held = &message{actor: m.Actor, blocks: m.Blocks}
 			a.messages[m.ID] = held
@@ -137,7 +144,9 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 				a.mu.Unlock()
 				return "", internal(err)
 			}
+			a.hears(m)
 		case t != nil:
+			t.busy = true
 			a.mu.Unlock()
 			return "", acp.NewInvalidRequest(map[string]string{"reason": "session_busy", "turn": t.id})
 		default:
@@ -301,7 +310,9 @@ func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
 		return false
 	}
 	if err := r.begin(journal.KindWork, id, m.blocks); err != nil {
-		r.log.Error("the turn for a message that the last one did not read did not start", "message", id, "turn", t.id, "error", err)
+		if !errors.Is(err, ErrAdmissionClosed) {
+			r.log.Error("the turn for a message that the last one did not read did not start", "message", id, "turn", t.id, "error", err)
+		}
 		return false
 	}
 	return true

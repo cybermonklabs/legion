@@ -1,3 +1,4 @@
+import type { Issue, IssueDetails, UserIssueState, UserState } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
@@ -5,10 +6,10 @@ import {
   memo,
   type ReactNode,
   useContext,
+  useEffect,
   useRef,
   useState,
 } from "react";
-
 import {
   api,
   apiErrorCodeIn,
@@ -20,7 +21,6 @@ import { landIssueWrite, mergeIssue } from "../../api/issue-cache";
 import { useKeyedMutationState } from "../../api/pending-writes";
 import { userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { Issue, IssueDetails, UserIssueState, UserState } from "../../api/types";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   type IssueStatusMove,
@@ -28,18 +28,25 @@ import {
 } from "../issue/parent-status/useIssueStatusMove";
 import { stateForIssue } from "../issue/pins";
 import { type IssueDrafts, type IssueUpdateInput, useIssueDrafts } from "../issue/useIssueDrafts";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import {
   type KeyedPress,
   type KeyedWriteOptions,
   type KeyedWriteResult,
   useKeyedWrite,
 } from "../writes/useKeyedWrite";
+import { writesOf } from "../writes/write-store";
 import type { RowWrite } from "./details-error";
 import { CONTROL_LABELS, issueStatusWord } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
 
 const titleRefusals = new Set(["CAP_EXCEEDED", "ISSUE_CLOSED"]);
+
+const ISSUE_OUT_OF_REACH: ReadonlySet<string> = new Set([
+  "ISSUE_NOT_FOUND",
+  "PROJECT_NOT_FOUND",
+  "PROJECT_SCOPE",
+]);
 
 export type DraftField = "parent" | "route" | "title";
 
@@ -94,8 +101,8 @@ export interface IssueHeaderWrites {
   readonly releaseClaim: KeyedWriteResult<Issue, string, unknown>;
   readonly pendingStatus: string | undefined;
   readonly statusSaving: boolean;
-  readonly pickStatus: (next: string) => void;
   readonly requestStatus: (next: string) => void;
+  readonly statusWrite: KeyedWriteResult<Issue, IssueFieldsSave, unknown>;
   readonly statusMove: Pick<IssueStatusMove, "question" | "refusal">;
   readonly parentSaveFailed: boolean;
   readonly parentError: string;
@@ -187,6 +194,36 @@ export function useIssueHeaderWrites(
       statusMove.onError(error, issueKey, input);
     },
   });
+  const statusOwns = statusWrite.owns;
+  useEffect(() => {
+    const writes = writesOf(queryClient);
+    const target = `issue:${issue.key}`;
+    const waiting = () =>
+      writes
+        .rows()
+        .filter(
+          (write) =>
+            write.status === "queued" &&
+            !write.sent &&
+            write.target === target &&
+            statusOwns(write.pressedKey)
+        );
+    let left = false;
+    const stop = writes.onOutcome((outcome) => {
+      if (
+        outcome.kind === "refused" &&
+        outcome.write.target === target &&
+        apiErrorCodeIn(outcome.refusal, ISSUE_OUT_OF_REACH)
+      ) {
+        for (const write of waiting()) writes.discard(write.id);
+      }
+      if (left && waiting().length === 0) stop();
+    });
+    return () => {
+      left = true;
+      if (waiting().length === 0) stop();
+    };
+  }, [issue.key, queryClient, statusOwns]);
   const labels = useKeyedWrite({
     label: ({ issueKey }: IssueLabelsSave) => `Labels of ${issueKey}`,
     target: ({ issueKey }) => `issue:${issueKey}`,
@@ -250,13 +287,10 @@ export function useIssueHeaderWrites(
       return press?.variables.input.status;
     },
   });
-  const pickStatus = (next: string) => {
+  const requestStatus = (next: string) => {
     statusMove.move(next, () =>
       statusWrite.mutate({ input: { status: next }, issueKey: issue.key })
     );
-  };
-  const requestStatus = (next: string) => {
-    statusMove.move(next, () => drafts.requestStatusSubmit(next));
   };
   const pendingStatus =
     statusMove.pending ?? pendingStatuses.filter((status) => status !== undefined).at(-1);
@@ -274,19 +308,20 @@ export function useIssueHeaderWrites(
     fieldWrites,
     labels,
     parentError:
-      fieldWrites.parent.error instanceof SendStoppedError
-        ? stoppedWriteNote("the new parent", "saved", {
-            anew: "Saving it again sends it as a new write.",
-          })
-        : apiErrorMessage(fieldWrites.parent.error, "Could not save parent."),
+      doubtedNote(
+        fieldWrites.parent.error,
+        "the new parent",
+        "saved",
+        "Saving it again sends it as a new write."
+      ) ?? apiErrorMessage(fieldWrites.parent.error, "Could not save parent."),
     parentSaveFailed: fieldWrites.parent.isError,
     pendingStatus,
-    pickStatus,
     pin,
     pinGuard,
     releaseClaim,
     requestStatus,
     statusMove,
+    statusWrite,
     statusSaving,
     togglePin: () =>
       pinGuard.guard(() => pin.mutate({ issueKey: issue.key, pinned: !state.pinned })),

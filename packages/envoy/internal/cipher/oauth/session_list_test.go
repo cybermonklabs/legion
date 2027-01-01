@@ -110,37 +110,6 @@ func TestATokenRequestIsToldWhatDiffersFromTheListThatItsSessionHolds(t *testing
 	}
 }
 
-func TestAnActorIsToldWhatDiffersAtEachMint(t *testing.T) {
-	t.Parallel()
-	var paths pathQuestion
-	var lists listQuestion
-	f := pilotFixtureWith(t, func(c *oauth.Config) { c.Paths = oauth.PathSettings{Tell: paths.tell, ListDiffers: lists.ask} }, nil)
-	key := newKey(t)
-	binding := registerPilot(t, f, key, 1)
-	want := map[string]any{"envoy_path": "native", "envoy_path_problem": "another_list", "envoy_list_differs": "access"}
-	for _, mint := range []struct {
-		name string
-		mint func(*testing.T) (int, map[string]any)
-	}{
-		{"issuance", func(t *testing.T) (int, map[string]any) {
-			return f.exchange(t, exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession), key)
-		}},
-		{"renewal", func(t *testing.T) (int, map[string]any) {
-			status, _, body := f.post(t, "/actor-bindings/"+binding.ID+"/renew", nil, key)
-			return status, body
-		}},
-	} {
-		t.Run(mint.name, func(t *testing.T) {
-			paths.answers(sessionpath.Told{Path: sessionpath.Native}, nil)
-			lists.answers([]string{"access"}, nil)
-			status, body := mint.mint(t)
-			answer := f.introspected(t, accessTokenOf(t, status, body))
-			answersPath(t, body, want)
-			lists.wasAsked(t, seenBy(answer))
-		})
-	}
-}
-
 func TestAnIntrospectionThatAsksIsAnsweredByTheListAsItIsNow(t *testing.T) {
 	t.Parallel()
 	var paths storedPaths

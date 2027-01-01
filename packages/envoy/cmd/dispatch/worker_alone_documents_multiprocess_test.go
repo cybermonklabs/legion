@@ -22,38 +22,8 @@ func (r *workerAloneRig) seedKeywordFill() {
 	writeKeywordFillComments(r.t, r.db, 2)
 }
 
-func (r *workerAloneRig) seedLegacyReview() {
-	r.t.Helper()
-	tx, err := r.db.Pool.Begin(r.ctx)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(r.ctx) }()
-	if _, err := tx.Exec(r.ctx, `
-		with document as (
-			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-			values ('ACME-1', 'ACME', 'legacy-review', 'legacy-review.md', 'doc', false, `+workerAloneActor+`)
-			returning id
-		)
-		insert into artifact_versions (artifact_id, number, markdown) select id, 1, 'The reviewed document.' from document`); err != nil {
-		r.t.Fatalf("seed the reviewed document: %v", err)
-	}
-	if _, err := tx.Exec(r.ctx, `alter table artifact_reviews disable trigger artifact_reviews_content_sha256_insert`); err != nil {
-		r.t.Fatal(err)
-	}
-	if _, err := tx.Exec(r.ctx, `
-		insert into artifact_reviews (artifact_id, version, state, actor)
-		select id, 1, 'approved', `+workerAloneActor+` from artifacts where slug = 'legacy-review'`); err != nil {
-		r.t.Fatalf("seed the legacy review: %v", err)
-	}
-	if _, err := tx.Exec(r.ctx, `
-		set constraints all immediate;
-		alter table artifact_reviews enable trigger artifact_reviews_content_sha256_insert`); err != nil {
-		r.t.Fatal(err)
-	}
-	if err := tx.Commit(r.ctx); err != nil {
-		r.t.Fatal(err)
-	}
+func (r *workerAloneRig) seedDeliveryState() {
+	r.exec(`update event_delivery_rollout set seeded = false`)
 }
 
 func (r *workerAloneRig) checkTableSizes() {
@@ -88,7 +58,7 @@ func (r *workerAloneRig) seedSearchSegments() {
 }
 
 func (r *workerAloneRig) seedOwedIndex() {
-	r.exec(`drop index issue_task_progress_rules_rule`)
+	r.exec(`drop index graph_tuples_person_nodes_in`)
 }
 
 func (r *workerAloneRig) seedKeyFill() {
@@ -201,6 +171,13 @@ func (r *workerAloneRig) checkCompaction() {
 func (r *workerAloneRig) seedVersionPass() {
 	id := r.seedDocument("version-pass", "The older version.")
 	r.exec(`insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, 'The newest version.', '[]')`, id)
+}
+
+func (r *workerAloneRig) seedVersionWords() {
+	id := r.seedDocument("version-words", "A text that waits for its words.")
+	for _, table := range []string{"artifact_versions", "document_search"} {
+		r.exec(`update `+table+` set search = null where artifact_id = $1`, id)
+	}
 }
 
 func (r *workerAloneRig) seedEditNotice() {

@@ -3,18 +3,17 @@
 # must fail: TestAForeignOlderEntryIsWrittenOverWithAnAlarm
 --- a/packages/envoy/internal/catchup/lists/settle.go
 +++ b/packages/envoy/internal/catchup/lists/settle.go
-@@ -300,13 +300,7 @@
- 		return entry != nil && entry.LogID == r.Log.Name && entry.Number > finished.Number && entry.WriteID != finished.WriteID
+@@ -343,12 +343,7 @@
+ 	if finished.LogID != r.Log.Name {
+ 		return false, foreign, nil
  	}
- 	foreign := d.Entry.WriteID != finished.WriteID || above(r.newest) || r.atRow != nil && above(r.atRow.Entry)
--	if finished.LogID == r.Log.Name && r.atFinished == nil {
--		var err error
+-	if r.atFinished == nil {
 -		if r.atFinished, err = k.readAt(ctx, c, r, finished.Number); err != nil {
--			return false, err
+-			return false, foreign, err
 -		}
 -	}
--	stood := finished.LogID == r.Log.Name && r.atFinished.Entry != nil && r.atFinished.Entry.WriteID == finished.WriteID
-+	stood := finished.LogID == r.Log.Name && r.atFinished != nil && r.atFinished.Entry != nil && r.atFinished.Entry.WriteID == finished.WriteID
- 	switch {
- 	case d.Alarm && foreign:
- 		k.settings.Found(ListForeign, r.Session)
+-	return r.atFinished.Entry != nil && r.atFinished.Entry.WriteID == finished.WriteID, foreign, nil
++	return r.atFinished != nil && r.atFinished.Entry != nil && r.atFinished.Entry.WriteID == finished.WriteID, foreign, nil
+ }
+ 
+ func (k *Keeper) meets(ctx context.Context, c *call, r *reading) (bool, error) {

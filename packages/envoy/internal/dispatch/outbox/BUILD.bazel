@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 # gazelle:build_tags natslive
 
@@ -26,6 +27,40 @@ ALONE = [
 # modules of packages/contracts/src. outbox_test skips it, and outbox_expects_reply_test runs it
 # with those files, so an edit there runs this test again, not outbox_test.
 EXPECTS_REPLY = ["TestNoDispatchServerPathWritesExpectsReplyFalse"]
+
+# keep
+PUBLISH_ORDER_MODEL = ["TestTheOutboxKeepsTheModelsPublishOrder"]
+
+# The module, seed, traces and steps of each run that TestTheOutboxKeepsTheModelsPublishOrder names. Each run is a
+# cached build action, since the Quint starts take most of a small test's time on a busy machine.
+# keep
+PUBLISH_ORDER_RUNS = [
+    ("publish_order_replay", "0x7177", 30, 50),
+    ("publish_order_session_replay", "0x7178", 10, 50),
+    ("publish_order_fault_replay", "0x7179", 3, 50),
+    ("publish_order_stop_replay", "0x717a", 3, 50),
+    ("publish_order_deadline_replay", "0x717e", 3, 50),
+]
+
+# The same of each run that TestTheOutboxKeepsTheModelsDeliveryPaths names.
+# keep
+PUBLISH_ORDER_DELIVERY_RUNS = [
+    ("publish_order_delivery_owners_replay", "0x717b", 1, 20),
+    ("publish_order_delivery_forward_replay", "0x717b", 1, 20),
+    ("publish_order_delivery_kept_handover_replay", "0x717b", 1, 20),
+    ("publish_order_delivery_refusal_replay", "0x717b", 1, 20),
+    ("publish_order_delivery_http_replay", "0x717b", 1, 20),
+    ("publish_order_delivery_record_replay", "0x717b", 1, 20),
+    ("publish_order_delivery_controller_replay", "0x717b", 1, 20),
+    ("publish_order_delivery_wake_replay", "0x717b", 1, 20),
+    ("publish_order_delivery_mailbox_replay", "0x717b", 1, 26),
+]
+
+# keep
+PUBLISH_ORDER_DELIVERY_MODEL = [
+    "TestTheDeliveryReplayRejectsStoragePastARefusedSend",
+    "TestTheOutboxKeepsTheModelsDeliveryPaths",
+]
 
 # These intervals measure server-wide WAL, so each part has a serial PostgreSQL service.
 # keep
@@ -237,6 +272,7 @@ go_library(
         "role_expiry.go",
         "role_expiry_notices.go",
         "role_service.go",
+        "role_tries.go",
         "role_undelivered_comment.go",
         "role_undelivered_notes.go",
         "send_answer.go",
@@ -349,6 +385,7 @@ go_test(
         "lane_batch_state_test.go",
         "lane_copies_test.go",
         "lane_window_fixture_test.go",
+        "lane_window_hooks_test.go",
         "lane_window_live_test.go",
         "lane_window_test.go",
         "late_copies_test.go",
@@ -356,7 +393,13 @@ go_test(
         "lease_expiry_pass_test.go",
         "lease_keep_handover_test.go",
         "lease_test.go",
+        "limited_member_test.go",
         "listener_kept_copies_test.go",
+        "live_delivery_lane_batch_test.go",
+        "live_delivery_later_send_test.go",
+        "live_delivery_owed_intent_test.go",
+        "live_delivery_recorded_test.go",
+        "live_delivery_test.go",
         "lookups_test.go",
         "marked_event_test.go",
         "mention_copy_order_test.go",
@@ -384,6 +427,8 @@ go_test(
         "prior_sends_hooks_test.go",
         "prior_sends_test.go",
         "protected_projects_test.go",
+        "publish_order_delivery_model_test.go",
+        "publish_order_model_test.go",
         "publisher_claimant_credits_test.go",
         "publisher_claimant_test.go",
         "publisher_comment_recipients_test.go",
@@ -406,6 +451,7 @@ go_test(
         "release1_senders_test.go",
         "replaced_sessions_test.go",
         "role_address_bound_test.go",
+        "role_ends_owner_lock_hooks_test.go",
         "role_expiry_bounds_test.go",
         "role_expiry_copy_test.go",
         "role_expiry_delivery_test.go",
@@ -416,6 +462,7 @@ go_test(
         "role_keep_next_test.go",
         "role_keep_test.go",
         "role_kept_again_test.go",
+        "role_limit_test.go",
         "role_once_dispatch_test.go",
         "role_once_programs_test.go",
         "role_once_test.go",
@@ -459,7 +506,7 @@ go_test(
     # Each excluded root runs in a part below.
     args = [
         "-test.skip",
-        anchored(ALONE + DELIVERY_COST + EXPECTS_REPLY + ROLE_ONCE + ROLE_ORDERS.values() + [
+        anchored(ALONE + DELIVERY_COST + EXPECTS_REPLY + PUBLISH_ORDER_MODEL + PUBLISH_ORDER_DELIVERY_MODEL + ROLE_ONCE + ROLE_ORDERS.values() + [
             test
             for tests in SMALL_PARTS.values()
             for test in tests
@@ -467,7 +514,7 @@ go_test(
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_test.tsv",
     data = [
-        "//packages/envoy/cmd/listener:testdata/dispatch-kept-copies.json",  # keep
+        "//packages/envoy/cmd/listener:dispatch_kept_copies",  # keep
         "//packages/envoy/cmd/listener:testdata/dispatch-outbox-frames.json",  # keep
         "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
         # step_recorded_test.go captures these under -update and holds them otherwise.
@@ -484,6 +531,7 @@ go_test(
     shards = 2,  # keep
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherclient",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire/events",
@@ -494,7 +542,6 @@ go_test(
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -526,6 +573,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/subjectnames",
         "//packages/envoy/internal/dispatch/subjectnames/subjectnamestest",
         "//packages/envoy/internal/dispatch/text",
@@ -537,9 +585,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc/oidctest",
-        "//packages/envoy/internal/roles",
         "//packages/envoy/internal/rolestore/rolestoretest",
-        "//packages/envoy/internal/store",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg",
@@ -549,6 +595,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/modelreplay",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
@@ -665,6 +712,236 @@ go_tagged_test(
     tag = "natslive",
     tags = [],
     tools = ["nats_servers"],
+)
+
+# keep
+[
+    genrule(
+        name = "%s_%s" % (group, module),
+        testonly = True,
+        srcs = models + ["//packages/envoy/modelreplay:model-traces.sh"],
+        outs = ["model-traces/%s.tar" % module],
+        cmd = " ".join([
+            "bash $(location //packages/envoy/modelreplay:model-traces.sh)",
+            "$(location //packages/envoy/modelreplay/quintrun/quinttrace)",
+            "$(location //bazel/tools:quint)",
+            "$(location //bazel/tools:quint_row)",
+            "$(location //bazel/tools:quint_evaluator)",
+            "$(location //bazel/tools:quint_evaluator_row)",
+            "$(location //bazel/tools:jq)",
+            "60",
+        ] + ["$(location %s)" % model for model in models] + [
+            "--",
+            "$@",
+            "$(location %s)" % models[0],
+            module,
+            seed,
+            str(traces),
+            str(traces),
+            str(steps),
+        ]),
+        tags = [
+            "block-network",
+        ],
+        tools = [
+            "//bazel/tools:jq",
+            "//bazel/tools:quint",
+            "//bazel/tools:quint_evaluator",
+            "//bazel/tools:quint_evaluator_row",
+            "//bazel/tools:quint_row",
+            "//packages/envoy/modelreplay/quintrun/quinttrace",
+        ],
+    )
+    for group, models, runs in [
+        (
+            "publish_order_traces",
+            ["publishorder/publish_order.qnt"],
+            PUBLISH_ORDER_RUNS,
+        ),
+        (
+            "publish_order_delivery_traces",
+            [
+                "publishorder/publish_order_delivery_replay.qnt",
+                "publishorder/publish_order_delivery.qnt",
+            ],
+            PUBLISH_ORDER_DELIVERY_RUNS,
+        ),
+    ]
+    for module, seed, traces, steps in runs
+]
+
+# keep
+filegroup(
+    name = "publish_order_traces",
+    testonly = True,
+    srcs = [":publish_order_traces_" + run[0] for run in PUBLISH_ORDER_RUNS],
+)
+
+# keep
+filegroup(
+    name = "publish_order_delivery_traces",
+    testonly = True,
+    srcs = [":publish_order_delivery_traces_" + run[0] for run in PUBLISH_ORDER_DELIVERY_RUNS],
+)
+
+# keep
+go_test_part(
+    name = "outbox_publish_order_model_test",
+    size = "small",
+    timeout = "short",
+    of = "outbox_test",
+    args = [
+        "-test.run",
+        anchored(PUBLISH_ORDER_MODEL),
+        "-test.parallel=4",
+        "-test.v",
+    ],
+    data = [
+        ":publish_order_model",
+        ":publish_order_traces",
+        "//:bazel_pins",
+    ],
+    deadline = 60,
+    env = {"LEGION_TEST_MODEL_TRACE_ARCHIVES": "$(rlocationpaths :publish_order_traces)"},
+    tags = ["cpu:4"],
+    tools = ["quint"],
+)
+
+# keep
+go_test_part(
+    name = "outbox_publish_order_delivery_model_test",
+    size = "small",
+    timeout = "short",
+    of = "outbox_test",
+    args = [
+        "-test.run",
+        anchored(PUBLISH_ORDER_DELIVERY_MODEL),
+        "-test.v",
+    ],
+    data = [
+        ":publish_order_delivery_traces",
+        ":publish_order_model",
+        "//:bazel_pins",
+    ],
+    deadline = 60,
+    env = {"LEGION_TEST_MODEL_TRACE_ARCHIVES": "$(rlocationpaths :publish_order_delivery_traces)"},
+    tools = ["quint"],
+)
+
+# keep
+filegroup(
+    name = "publish_order_model",
+    testonly = True,
+    srcs = glob([
+        "*.go",
+        "publishorder/**",
+    ]),
+    visibility = [
+        "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/internal/dispatch/outbox:__pkg__",
+        "//tests/models:__pkg__",
+        "//tools/models/internal/manifest:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+    ],
+)
+
+# keep
+[
+    with_tools_test(
+        name = name,
+        size = "small",
+        args = [
+            "--",
+            "bash",
+            "tests/models/matrix-leg.sh",
+            "run",
+            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+            model,
+        ],
+        data = [
+            "//tests/models:publish_order_model_reads",
+            "//tools/models/cmd/models",
+        ],
+        deadline = 60,
+        env = {"MODELS_JOB_LIMIT": "8"},
+        tags = [
+            "block-network",
+            "cpu:8",
+        ],
+        test = "//bazel/sh:checkout.sh",
+        tools = [
+            "git",
+            "go",
+            "jq",
+            "model_tools",
+            "source_tree",
+        ],
+    )
+    for name, model in [
+        ("formal_model_publish_order", "publish-order/quint"),
+        ("formal_model_publish_order_small", "publish-order-small"),
+        ("formal_model_publish_order_release", "publish-order-release"),
+        ("formal_model_publish_order_handover", "publish-order-handover"),
+        ("formal_model_publish_order_lookup", "publish-order-lookup"),
+        ("formal_model_publish_order_delivery", "publish-order-delivery/quint"),
+        ("formal_model_publish_order_role_service", "publish-order-role-service"),
+    ]
+]
+
+# keep
+[
+    with_tools_test(
+        name = name,
+        size = "small",
+        args = [
+            "--",
+            "quint",
+            "typecheck",
+            "packages/envoy/internal/dispatch/outbox/publishorder/" + source,
+        ],
+        data = [
+            ":publish_order_model",
+            "//:bazel_pins",
+        ],
+        deadline = 60,
+        tags = ["block-network"],
+        test = "//bazel/sh:checkout.sh",
+        tools = ["quint"],
+    )
+    for name, source in [
+        ("formal_model_publish_order_typecheck", "publish_order.qnt"),
+        ("formal_model_publish_order_lookup_typecheck", "publish_order_lookup_test.qnt"),
+        ("formal_model_publish_order_delivery_typecheck", "publish_order_delivery.qnt"),
+        ("formal_model_publish_order_delivery_scripted_typecheck", "publish_order_delivery_test.qnt"),
+        ("formal_model_publish_order_delivery_replay_typecheck", "publish_order_delivery_replay.qnt"),
+        ("formal_model_publish_order_role_service_typecheck", "publish_order_role_service.qnt"),
+        ("formal_model_publish_order_role_service_scripted_typecheck", "publish_order_role_service_test.qnt"),
+    ]
+]
+
+# keep
+filegroup(
+    name = "publish_order_ci_checks",
+    testonly = True,
+    srcs = [
+        ":formal_model_publish_order",
+        ":formal_model_publish_order_delivery",
+        ":formal_model_publish_order_delivery_replay_typecheck",
+        ":formal_model_publish_order_delivery_scripted_typecheck",
+        ":formal_model_publish_order_delivery_typecheck",
+        ":formal_model_publish_order_handover",
+        ":formal_model_publish_order_lookup",
+        ":formal_model_publish_order_lookup_typecheck",
+        ":formal_model_publish_order_release",
+        ":formal_model_publish_order_role_service",
+        ":formal_model_publish_order_role_service_scripted_typecheck",
+        ":formal_model_publish_order_role_service_typecheck",
+        ":formal_model_publish_order_small",
+        ":formal_model_publish_order_typecheck",
+        ":outbox_publish_order_delivery_model_test",
+        ":outbox_publish_order_model_test",
+    ],
+    visibility = ["//tests/models:__pkg__"],
 )
 
 # keep

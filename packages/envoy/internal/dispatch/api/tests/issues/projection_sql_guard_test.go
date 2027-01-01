@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/eventidtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1011,6 +1012,25 @@ func TestSQLProjectionGuardKnowsTheReadsOfKeywordSearch(t *testing.T) {
 	}
 }
 
+// migrationText reads a migration. It finds none where the newest baseline covers the file and the file is gone.
+func migrationText(t *testing.T, file string) (text string, found bool) {
+	t.Helper()
+	body, err := fs.ReadFile(store.Migrations(), "migrations/"+file)
+	if errors.Is(err, fs.ErrNotExist) {
+		migrations, loadErr := store.EmbeddedMigrations()
+		if loadErr != nil {
+			t.Fatal(loadErr)
+		}
+		if pgmigratetest.CoveredAndGone(migrations, file) {
+			return "", false
+		}
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body), true
+}
+
 // TestSQLProjectionGuardKnowsTheItemVectorMigrationTexts checks both item-vector migrations.
 // The guard accepts the reviewed text and reports its unresolved SQL after the file changes.
 func TestSQLProjectionGuardKnowsTheItemVectorMigrationTexts(t *testing.T) {
@@ -1022,11 +1042,10 @@ func TestSQLProjectionGuardKnowsTheItemVectorMigrationTexts(t *testing.T) {
 		byHand := migrationsReadByHand[name]
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			body, err := fs.ReadFile(store.Migrations(), "migrations/"+name)
-			if err != nil {
-				t.Fatal(err)
+			read, found := migrationText(t, name)
+			if !found {
+				return
 			}
-			read := string(body)
 			changed := read + "delete from comments;\n"
 			for _, text := range []struct {
 				sql        string

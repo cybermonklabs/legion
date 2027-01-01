@@ -148,7 +148,7 @@ func (l *lease) answered(number uint64, a leaseAnswer, now time.Time) leaseOut {
 		}
 		if t.call.verb == native.RoleCallVerbRead {
 			l.asked[len(l.asked)-1].hasToWait = true
-			l.findsEpoch(t, now)
+			l.judges(t, isLast, now)
 		}
 		return l.concludes(now)
 	}

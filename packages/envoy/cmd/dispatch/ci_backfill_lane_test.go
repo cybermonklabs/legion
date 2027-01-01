@@ -3,12 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -56,7 +61,7 @@ func TestOnlyAFullBackfillOfTheCurrentActivationPermitsCIServing(t *testing.T) {
 	serve := func(generation int, want int) {
 		t.Helper()
 		var out bytes.Buffer
-		code := runCILane(t.Context(), []string{"serve", "--generation", strconv.Itoa(generation)}, envGetter(rig.env), nil, &out, &out, ciLaneHooks{})
+		code := runCILane(t.Context(), []string{"serve", "--generation", strconv.Itoa(generation)}, envGetter(rig.env), nil, &out, &out, ciLaneHooks{}, rig.natsLog)
 		if code != want || (code != 0 && !strings.Contains(out.String(), "backfill") && !strings.Contains(out.String(), "activation")) {
 			t.Errorf("ci-lane serve generation %d exited %d, want %d with a reason for refusal:\n%s", generation, code, want, out.String())
 		}
@@ -90,30 +95,43 @@ func TestOnlyAFullBackfillOfTheCurrentActivationPermitsCIServing(t *testing.T) {
 
 func TestTheFullRunPermitsServingOnceTheOpenHeadsAreRead(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
+	rig.activatedElevenMinutesAgo()
 	rig.startIntake()
 	rig.github.installation("acme", 7, 15000)
 	open, owed, newer, older, former, gone := backfillSHA(1), backfillSHA(2), backfillSHA(3), backfillSHA(4), backfillSHA(5), backfillSHA(6)
-	missing, refused := backfillSHA(7), backfillSHA(8)
-	rig.exec(`insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice')`)
-	rig.exec(`insert into issues (key, project_key, number, title, created_by, rank)
-		values ('ACME-1', 'ACME', 1, 'Not done', '{"kind":"user","id":"alice"}', 'U')`)
+	missing, refused, earlier, linked, long := backfillSHA(7), backfillSHA(8), backfillSHA(9), backfillSHA(10), backfillSHA(11)
+	rig.openIssues(3)
 	rig.openPR(1, open)
 	rig.formerHead(1, former)
 	rig.mergedPR(2, older, backfillStart.Add(-48*time.Hour))
 	rig.mergedPR(3, newer, backfillStart.Add(-24*time.Hour))
 	rig.mergedPR(4, owed, backfillStart.Add(-72*time.Hour))
-	rig.exec(`update pull_request_heads set issue_key = 'ACME-1' where number = 4`)
+	rig.mergedPR(8, earlier, backfillStart.Add(-96*time.Hour))
+	rig.exec(`update pull_request_heads set issue_key = 'ACME-1' where number in (4, 8)`)
+	rig.mergedPR(9, linked, backfillStart.Add(-100*time.Hour))
+	rig.exec(`update pull_request_heads set repo = 'acme/gadgets' where number = 9`)
+	rig.exec(`insert into issue_external_links (issue_key, url, kind) values ('ACME-2', 'https://github.com/acme/gadgets/pull/9', 'pull_request')`)
+	rig.mergedPR(10, long, backfillStart.Add(-41*24*time.Hour))
+	rig.exec(`update pull_request_heads set issue_key = 'ACME-3' where number = 10`)
 	rig.mergedPR(5, gone, backfillStart.Add(-72*time.Hour))
 	rig.exec(`update pull_request_heads set repo = 'gone/tools' where number = 5`)
 	rig.openPR(6, missing)
 	rig.github.head(missing, &fakeHead{refusal: "No commit found for SHA: " + missing})
-	rig.github.head(open, &fakeHead{runs: []map[string]any{fakeCheckRun(101, 11, open, "build", "completed", "success")}})
+	rig.github.head(open, &fakeHead{runs: []map[string]any{fakeCheckRun(101, 11, open, "build", "completed", "success")},
+		suites: []map[string]any{fakeCheckSuite(11, open, 1)}, workflowRuns: []map[string]any{fakeWorkflowRun(901, 11, open)}})
 	rig.github.onRequest = func(request backfillRequest) {
-		if !strings.Contains(request.path, owed) {
+		var recorded, applied bool
+		for _, needed := range []string{owed, linked, long} {
+			if strings.Contains(request.path, needed) {
+				if err := rig.db.Pool.QueryRow(context.Background(), `select backfill_completed_at is not null from ci_lane_controls`).Scan(&recorded); err != nil || recorded {
+					t.Errorf("when the run asked for %s, which an open issue needs, the full backfill was recorded: %t (%v)", needed, recorded, err)
+				}
+			}
+		}
+		if !strings.Contains(request.path, earlier) {
 			return
 		}
-		var recorded, applied bool
-		if err := testwait.InHelper(t.Name(), "the full backfill to be recorded before the first merged commit is answered", func() bool {
+		if err := testwait.InHelper(t.Name(), "the full backfill to be recorded before the first merged commit that no open issue needs is answered", func() bool {
 			if err := rig.db.Pool.QueryRow(context.Background(), `select backfill_completed_at is not null,
 					exists (select 1 from ci_check_runs where head_sha = $1) from ci_lane_controls`, open).Scan(&recorded, &applied); err != nil {
 				t.Errorf("read whether the full backfill is recorded: %v", err)
@@ -135,33 +153,218 @@ func TestTheFullRunPermitsServingOnceTheOpenHeadsAreRead(t *testing.T) {
 	}
 	var order []string
 	for _, request := range tokenCalls(rig.github.seen(), "acme") {
-		for _, sha := range []string{open, owed, newer, older, former} {
+		for _, sha := range []string{open, owed, linked, long, earlier, newer, older, former} {
 			if strings.Contains(request.path+request.query, sha) && !slices.Contains(order, sha) {
 				order = append(order, sha)
 			}
 		}
 	}
-	if want := []string{open, owed, newer, older, former}; !slices.Equal(order, want) {
+	if want := []string{open, owed, linked, long, earlier, newer, older, former}; !slices.Equal(order, want) {
 		t.Errorf("the run asked GitHub in the order %v, want %v", order, want)
 	}
-	for _, commit := range []string{"gone/tools " + gone, "acme/widgets " + missing} {
-		if want := "ci-backfill: GitHub answers not found: " + commit; !strings.Contains(out, want) {
+	for _, want := range []string{
+		"ci-backfill: GitHub answers not found: gone/tools " + gone, "ci-backfill: GitHub answers not found: acme/widgets " + missing,
+		"ci-backfill: open heads: 2 read, 1 not whole, 0 with a suite running now",
+		"ci-backfill: needed by open issues: 3 merged commits, 0 not whole, 0 with a suite running now",
+	} {
+		if !strings.Contains(out, want) {
 			t.Errorf("the run did not write %q", want)
 		}
 	}
 	var served bytes.Buffer
-	if code := runCILane(t.Context(), []string{"serve", "--generation", "1"}, envGetter(rig.env), nil, &served, &served, ciLaneHooks{}); code != 0 {
+	if code := runCILane(t.Context(), []string{"serve", "--generation", "1"}, envGetter(rig.env), nil, &served, &served, ciLaneHooks{}, nil); code != 0 {
 		t.Errorf("ci-lane serve exited %d after the run, want 0:\n%s", code, served.String())
 	}
+	var status bytes.Buffer
+	if code := runCILane(t.Context(), []string{"status"}, envGetter(rig.env), nil, &status, &status, ciLaneHooks{}, nil); code != 0 ||
+		!strings.Contains(status.String(), "\nci-lane: serving stored CI evidence from activation 1\nci-lane: active since generation 1\n") {
+		t.Errorf("ci-lane status exited %d after serve, want 0 and the stored evidence of activation 1:\n%s", code, status.String())
+	}
 
+	rig.github.onRequest = nil
 	rig.openPR(7, refused)
 	rig.github.head(refused, &fakeHead{refusal: "Validation Failed"})
 	code, again := rig.run()
 	if code != 1 || strings.Contains(again, "ci-backfill: complete:") ||
-		!strings.Contains(again, "ci-backfill: not complete: 1 heads of open pull requests were not read") {
+		!strings.Contains(again, "ci-backfill: not complete: 1 heads of open pull requests were not read, 0 merged commits that open issues need were not read") {
 		t.Errorf("with a head that GitHub refuses for another reason the run exited %d, want 1 and no full backfill:\n%s", code, again)
 	}
 	if t.Failed() {
 		t.Logf("the backfill wrote:\n%s", out)
+	}
+}
+
+// Production starts its full backfill right after the activation, so nothing that a commit's record
+// holds yet proves it whole.
+func (r *backfillRig) activatedElevenMinutesAgo() {
+	r.t.Helper()
+	r.exec(`update ci_lane_controls set recorded_at = clock_timestamp() - interval '11 minutes'`)
+}
+
+func (r *backfillRig) openIssues(n int) {
+	r.t.Helper()
+	r.exec(`insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice')`)
+	r.exec(`insert into issues (key, project_key, number, title, created_by, rank)
+		select 'ACME-' || n, 'ACME', n, 'Not done', '{"kind":"user","id":"alice"}', 'U' || n from generate_series(1, $1::int) n`, n)
+}
+
+// GitHub's list of a commit's workflow runs gives a run that was started again at its newest attempt
+// alone. With that list alone the suite stays short and its first attempt missing, so a job that failed
+// and then passed would prove nothing for good.
+func TestARunThatWasStartedAgainIsReadWhole(t *testing.T) {
+	rig := newBackfillRig(t, backfillStart)
+	rig.activatedElevenMinutesAgo()
+	rig.startIntake()
+	rig.github.installation("acme", 7, 15000)
+	sha := backfillSHA(1)
+	rig.openPR(1, sha)
+	rig.github.head(sha, startedAgainHead(sha))
+
+	code, out := rig.run()
+
+	if head := rig.record(sha); code != 0 || !head.Whole() {
+		t.Errorf("the backfill exited %d, and the head's gaps are %+v, want 0 and none:\n%s", code, head.Missing, out)
+	}
+	answers, _ := checkkit.CiSelect(rig.record(sha), cievents.DispatchChecks{}, cichecks.Map{}, []string{"build"}, true,
+		delivery.NewestHead{Repo: backfillRepo, Number: 1, HeadSHA: sha})
+	if got := answers["build"]; got.Conclusion != "success" {
+		t.Errorf("build, which failed and then passed, reads %+v, want success", got)
+	}
+}
+
+// startedAgainHead is a commit whose one run failed at its first attempt and passed at its second.
+func startedAgainHead(sha string) *fakeHead {
+	failed := fakeCheckRun(101, 11, sha, "build", "completed", "failure")
+	passed := fakeCheckRun(102, 11, sha, "build", "completed", "success")
+	passed["started_at"], passed["completed_at"] = "2026-12-19T09:30:00Z", "2026-12-19T09:40:00Z"
+	first, newest := fakeWorkflowRun(901, 11, sha), fakeWorkflowRun(901, 11, sha)
+	first["conclusion"] = "failure"
+	newest["run_attempt"], newest["run_started_at"], newest["updated_at"] = 2, "2026-12-19T09:29:00Z", "2026-12-19T09:41:00Z"
+	suite := fakeCheckSuite(11, sha, 1)
+	suite["updated_at"] = newest["updated_at"]
+	return &fakeHead{
+		runs: []map[string]any{passed, failed}, suites: []map[string]any{suite}, workflowRuns: []map[string]any{newest},
+		earlierAttempts: []map[string]any{first}, newestRuns: map[int64][]map[string]any{11: {passed}},
+	}
+}
+
+func TestARefusedReadOfAnEarlierAttemptLeavesTheFullRunIncomplete(t *testing.T) {
+	for what, refuse := range map[string]func(*fakeHead){
+		"the attempt":             func(head *fakeHead) { head.attemptStatus = http.StatusBadGateway },
+		"the suite's newest runs": func(head *fakeHead) { head.suiteStatus = http.StatusBadGateway },
+	} {
+		t.Run(what, func(t *testing.T) {
+			rig := newBackfillRig(t, backfillStart)
+			rig.activatedElevenMinutesAgo()
+			rig.startIntake()
+			rig.github.installation("acme", 7, 15000)
+			sha, head := backfillSHA(1), startedAgainHead(backfillSHA(1))
+			refuse(head)
+			rig.github.head(sha, head)
+			rig.openIssues(1)
+			rig.mergedPR(1, sha, backfillStart.Add(-72*time.Hour))
+			rig.exec(`update pull_request_heads set issue_key = 'ACME-1' where number = 1`)
+
+			code, out := rig.run()
+
+			if code != 1 || !strings.Contains(out, "ci-backfill: not complete: 0 heads of open pull requests were not read, 1 merged commits that open issues need were not read") {
+				t.Errorf("the run exited %d, want 1 and the commit named as not read:\n%s", code, out)
+			}
+			if covered := lastLine(t, out).covered; covered != 0 {
+				t.Errorf("the run covered %d commits, want none", covered)
+			}
+			var served bytes.Buffer
+			if code := runCILane(t.Context(), []string{"serve", "--generation", "1"}, envGetter(rig.env), nil, &served, &served, ciLaneHooks{}, nil); code != 2 {
+				t.Errorf("ci-lane serve exited %d after the run, want 2:\n%s", code, served.String())
+			}
+		})
+	}
+}
+
+func TestAFullRunMakesACommitWholeWhoseRecordWasEmpty(t *testing.T) {
+	rig := newBackfillRig(t, backfillStart)
+	rig.activatedElevenMinutesAgo()
+	rig.startIntake()
+	rig.github.installation("acme", 7, 15000)
+	sha := backfillSHA(1)
+	rig.openPR(1, sha)
+	rig.github.head(sha, &fakeHead{
+		runs: []map[string]any{fakeCheckRun(101, 11, sha, "build", "completed", "success")}, suites: []map[string]any{fakeCheckSuite(11, sha, 1)},
+		workflowRuns: []map[string]any{fakeWorkflowRun(901, 11, sha)}, statuses: []map[string]any{fakeStatus(13, "ci/a", "success", 1, "legion-bot[bot]", 77)},
+	})
+
+	code, out := rig.run()
+
+	if head := rig.record(sha); code != 0 || !head.Whole() {
+		t.Errorf("the backfill exited %d, and the head's gaps are %+v, want 0 and none:\n%s", code, head.Missing, out)
+	}
+}
+
+func TestTheRunNamesEachIssueWhoseCommitIsNotWhole(t *testing.T) {
+	rig := newBackfillRig(t, backfillStart)
+	rig.activatedElevenMinutesAgo()
+	rig.startIntake()
+	rig.github.installation("acme", 7, 15000)
+	gone, short, running := backfillSHA(1), backfillSHA(2), backfillSHA(3)
+	rig.openIssues(3)
+	for number, sha := range map[int]string{1: gone, 2: short, 3: running} {
+		rig.mergedPR(number, sha, backfillStart.Add(-time.Duration(number)*time.Hour))
+		rig.exec(`update pull_request_heads set issue_key = 'ACME-' || number where number = $1`, number)
+	}
+	rig.exec(`update pull_request_heads set repo = 'gone/tools' where number = 1`)
+	run := func(id, suite int64, sha string) []map[string]any {
+		return []map[string]any{fakeCheckRun(id, suite, sha, "build", "completed", "success")}
+	}
+	rig.github.head(short, &fakeHead{runs: run(201, 21, short), suites: []map[string]any{fakeCheckSuite(21, short, 2)},
+		workflowRuns: []map[string]any{fakeWorkflowRun(902, 21, short)}})
+	suite, goesOn := fakeCheckSuite(31, running, 1), fakeWorkflowRun(903, 31, running)
+	for _, object := range []map[string]any{suite, goesOn} {
+		object["status"], object["conclusion"] = "in_progress", nil
+	}
+	rig.github.head(running, &fakeHead{runs: run(301, 31, running), suites: []map[string]any{suite}, workflowRuns: []map[string]any{goesOn}})
+
+	code, out := rig.run()
+
+	for _, want := range []string{
+		"ci-backfill: complete: every head of an open pull request is read",
+		"ci-backfill: needed by open issues: 3 merged commits, 2 not whole, 1 with a suite running now",
+		"ci-backfill: head still not whole: gone/tools " + gone + ": GitHub answers not found (needed by ACME-1)",
+		"ci-backfill: head still not whole: acme/widgets " + short + ": suite_short at check suite 21 (needed by ACME-2)",
+	} {
+		if code != 0 || !strings.Contains(out, want) {
+			t.Errorf("the run exited %d, want 0 and the line %q:\n%s", code, want, out)
+		}
+	}
+}
+
+func TestOneCommitIsReadByHand(t *testing.T) {
+	rig := newBackfillRig(t, backfillStart)
+	rig.activatedElevenMinutesAgo()
+	rig.startIntake()
+	rig.github.installation("acme", 7, 15000)
+	named, open := backfillSHA(1), backfillSHA(2)
+	rig.mergedPR(1, named, backfillStart.Add(-41*24*time.Hour))
+	rig.openPR(2, open)
+	for sha, id := range map[string]int64{named: 101, open: 201} {
+		rig.github.head(sha, &fakeHead{runs: []map[string]any{fakeCheckRun(id, id, sha, "build", "completed", "success")},
+			suites: []map[string]any{fakeCheckSuite(id, sha, 1)}, workflowRuns: []map[string]any{fakeWorkflowRun(id, id, sha)}})
+	}
+
+	code, out := rig.run("--head", backfillRepo+"@"+named)
+
+	if code != 0 || !rig.whole(named) || strings.Contains(out, "ci-backfill: complete:") {
+		t.Errorf("the run exited %d and the commit reads whole %t, want 0, true and no full backfill:\n%s", code, rig.whole(named), out)
+	}
+	if requests := headRequests(rig.github.seen(), open); len(requests) != 0 {
+		t.Errorf("the run with --head also asked for the head of an open pull request: %v", requests)
+	}
+	var served bytes.Buffer
+	if code := runCILane(t.Context(), []string{"serve", "--generation", "1"}, envGetter(rig.env), nil, &served, &served, ciLaneHooks{}, nil); code != 2 {
+		t.Errorf("ci-lane serve exited %d after a run with --head, want 2:\n%s", code, served.String())
+	}
+	for _, args := range [][]string{{"--head", ""}, {"--head", named}, {"--head", backfillRepo + "@abc"}, {"--head", backfillRepo + "@" + named, "--statuses-only"}} {
+		if code, out := rig.run(args...); code != 2 || !strings.Contains(out, "OWNER/REPO@SHA") {
+			t.Errorf("ci-backfill %v exited %d, want 2 with the form it takes:\n%s", args, code, out)
+		}
 	}
 }

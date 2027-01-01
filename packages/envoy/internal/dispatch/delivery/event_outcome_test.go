@@ -23,6 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func (f fate) String() string {
+	return [...]string{handBack: "hand back", keep: "keep", giveUp: "give up"}[f]
+}
+
 func TestAFailedPartIsHandedBackKeptOrGivenUp(t *testing.T) {
 	t.Parallel()
 	refusal := func(code string) error { return &pgconn.PgError{Code: code, Message: "refused"} }
@@ -142,7 +146,7 @@ func TestEachFailureOfAnEventIsReturned(t *testing.T) {
 	failing := &failingCalls{}
 	pool := storetest.Traced(t, database, failing, nil)
 	in := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
-	in.windowRepos, in.cancels, in.pushes = []string{deliveryRepo}, cancelTestEntries, branchPushes{pool}
+	in.windowRepos, in.cancels, in.pushes = []string{deliveryRepo}, cancelTestEntries, branchPushes{}
 
 	workflowRun := func(path string) func(*testing.T, *contracts.Envelope) {
 		return func(t *testing.T, envelope *contracts.Envelope) {

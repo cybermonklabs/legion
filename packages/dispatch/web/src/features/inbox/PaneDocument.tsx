@@ -1,4 +1,4 @@
-import { foldAnchor } from "@legion/proof-editor/fold-anchor";
+import { foldAnchor, openSourceAround } from "@legion/proof-editor/fold-anchor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Component,
@@ -11,13 +11,15 @@ import {
   useState,
 } from "react";
 
+import { errorWorthRetry } from "../../api/client";
 import {
   artifactQueryOptions,
+  artifactRowQuery,
   issueQuery,
   type SignedInUser,
   whoAmIQuery,
 } from "../../api/queries";
-import type { Artifact } from "../../api/types";
+import type { ShownArtifact } from "../../api/read-shapes";
 import { ARM_ON_PRESS, focusLost, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
@@ -88,6 +90,7 @@ function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLEle
   let top = Number.POSITIVE_INFINITY;
   let bottom = Number.NEGATIVE_INFINITY;
   for (const span of spans) {
+    openSourceAround(span);
     const rect = foldAnchor(span).getBoundingClientRect();
     top = Math.min(top, rect.top);
     bottom = Math.max(bottom, rect.bottom);
@@ -176,9 +179,10 @@ export class KeptPaneFocus extends Component<PaneFocusProps, object, PaneFocus |
 }
 
 export interface DocumentAtBlock {
-  readonly artifact: Artifact | undefined;
+  readonly artifact: ShownArtifact | undefined;
   readonly blockFound: boolean | undefined;
   readonly content: RefObject<HTMLDivElement | null>;
+  readonly error: unknown;
   readonly failed: boolean;
   readonly isClosed: boolean;
   readonly onBusy: () => void;
@@ -229,7 +233,18 @@ function useDocumentAtBlock({
     ...issueQuery(issueKey ?? undefined),
     enabled: issueKey !== null,
   });
-  const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
+  const queryClient = useQueryClient();
+  const readWithVersions = () =>
+    queryClient.getQueryState(artifactQueryOptions(artifactId).queryKey);
+  const artifactQuery = useQuery({
+    ...artifactRowQuery(artifactId),
+    enabled: settled,
+    initialData: () => readWithVersions()?.data,
+    initialDataUpdatedAt: () => {
+      const read = readWithVersions();
+      return read?.isInvalidated === true ? 0 : read?.dataUpdatedAt;
+    },
+  });
   const textQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: settled });
 
   const artifact = artifactQuery.data;
@@ -331,7 +346,6 @@ function useDocumentAtBlock({
     }
   }, [blockId]);
 
-  const queryClient = useQueryClient();
   const retry = () => {
     setBusy(undefined);
     setUnavailable(undefined);
@@ -351,6 +365,12 @@ function useDocumentAtBlock({
     artifact,
     blockFound,
     content,
+    error:
+      busy === artifactId
+        ? undefined
+        : errorWorthRetry(
+            [artifactQuery, textQuery].filter((read) => read.isError).map((read) => read.error)
+          ),
     failed,
     isClosed: issue.data !== undefined && issue.data.closed_at !== null,
     onBusy: () => setBusy(artifactId),
@@ -379,7 +399,7 @@ function PaneDocument({
   user,
 }: {
   anchoredThread: ProofDocumentProps["anchoredThread"];
-  artifact: Artifact;
+  artifact: ShownArtifact;
   document: DocumentAtBlock;
   hostedBlockId?: string;
   onAskAnswered?: AskAnswered;
@@ -477,6 +497,7 @@ export function DocumentPane({
     }
     const drawn = saysUnread ? (
       <QueryError
+        error={document.error}
         message={`Could not open ${artifact?.name ?? loadingName}.`}
         onRetry={document.retry}
         retrying={document.retrying}

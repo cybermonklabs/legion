@@ -158,18 +158,6 @@ func startGrantedListenerWithRoutes(t *testing.T, adminURL string, cfg config.Se
 	return &grantedListener{deps: deps, mux: mux, relays: relays, reaper: reaper, reapClock: reapClock}
 }
 
-func (l *grantedListener) awaitRelayPassEnd(t *testing.T) {
-	t.Helper()
-	for _, pass := range []string{"begin a pass", "end that pass, with its list, and begin the next"} {
-		l.relays.enqueue("ses_beside_no_session", relayResume, 0, relayConsumerFloor{})
-		testwait.Until(t, "the relays to "+pass, func() (int, bool) {
-			l.relays.eventsMu.Lock()
-			defer l.relays.eventsMu.Unlock()
-			return len(l.relays.events), len(l.relays.events) == 0
-		})
-	}
-}
-
 func (l *grantedListener) register(t *testing.T, sessionID, machine string) {
 	t.Helper()
 	if err := l.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: machine, Delivery: session.DeliveryConsumer}); err != nil {
@@ -324,7 +312,7 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 					_, refused, unlock := l.deps.consumers.consumerFor(ctx, l.deps, listenerwire.SubscribeRequest{
 						SessionID: prefix + "registered", SelfSubscribed: true,
 						Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "e"},
-					}, nil, false, nil, sessionAsked{})
+					}, store.InterestPlan{}, nil, sessionAsked{})
 					unlock()
 					if refused == nil || refused.status != http.StatusServiceUnavailable || refused.Reason != refusal.NoGrant {
 						t.Errorf("%s was answered %+v; want 503 %s, as under a refusal", name, refused, refusal.NoGrant)
@@ -339,7 +327,7 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 				{name: "the relays' list of the session consumers on regaining the durable binding", lists: true, ask: func(string) {
 					l.relays.clearOwned(nil)
 					l.relays.setOwned(endlessTerm())
-					l.awaitRelayPassEnd(t)
+					awaitRelayPassEnd(t, l.relays)
 				}},
 				{name: "an unsubscribe's filter write for a session its consumer delivers", ask: func(name string) {
 					calls++

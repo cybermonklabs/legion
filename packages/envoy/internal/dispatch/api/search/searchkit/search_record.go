@@ -33,6 +33,8 @@ const (
 	searchStepEmbed       = "embed"
 	SearchStepEmbedWait   = "embed_wait"
 	searchStepBM25Read    = "bm25_read"
+	SearchStepSecondConn  = "second_connection"
+	SearchStepWordsRead   = "words_read"
 
 	searchStepStatement       = "statement"
 	searchStepCount           = "statement_count"
@@ -254,7 +256,7 @@ func (t *SearchTrace) take(origin searchorigin.Origin, parameters SearchParamete
 	t.words, t.wordsCut = searchRecordWords(parameters.Text)
 	t.filters = searchRecordFiltersOf(parameters)
 	t.keywordsOnly, t.limit, t.offset = parameters.KeywordsOnly, parameters.Limit, parameters.Offset
-	t.ownLine, t.vectorArms = parameters.LogKey != "", parameters.VectorArms
+	t.ownLine, t.vectorArms = parameters.LogKey != "", parameters.VectorArms && parameters.Versions == nil
 }
 
 func searchRecordWords(written string) (words string, cut bool) {
@@ -545,7 +547,7 @@ func (s *Server) StoreSearchRecord(ctx context.Context, trace *SearchTrace) {
 	}
 	storing := poolguard.ForConcurrentWorker(core.DetachedFrom(asof.WithoutCut(ctx)))
 	pipeline := s.SearchPipeline
-	record.Go(func() {
+	core.GoReserved(ctx, record, func() {
 		ctx, cancel := context.WithTimeout(storing, SearchRecordStoreTimeout)
 		defer cancel()
 		if err := s.insertSearchRecord(ctx, trace, pipeline); err != nil {

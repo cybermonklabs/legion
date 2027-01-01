@@ -1,0 +1,3 @@
+INVALID_BODY push device label exceeds its character limit
+INVALID_BODY push registration is missing an endpoint or has missing or invalid device keys
+PUSH_ENDPOINT_REFUSED endpoint does not name an allowed push service

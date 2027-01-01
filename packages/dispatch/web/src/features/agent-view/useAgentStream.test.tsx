@@ -1453,6 +1453,60 @@ test("the later pages of a gap that a person loads by its line wait for no start
   }
 });
 
+test.each<[string, () => Promise<HistoryAnswer>]>([
+  ["finds no page", () => Promise.reject(new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER" }))],
+  ["reaches the first record", () => Promise.resolve(historyPage(undefined, [turn("t8", 8, 8)]))],
+])(
+  "the page of the replay that a person's retry asks for waits for no start, when the retry %s",
+  async (_end, retried) => {
+    const frames = Array.from({ length: 12 }, (_, i) => turn(`t${i + 1}`, i + 1, i + 1));
+    const read = spyOn(api, "getAgentStreamHistory")
+      .mockRejectedValueOnce(new ApiError(503, { code: "STREAM_UNAVAILABLE" }))
+      .mockImplementationOnce(retried)
+      .mockReturnValue(Promise.withResolvers<HistoryAnswer>().promise);
+    let starts = 1;
+    limitBackgroundReads({
+      claim: () => {
+        starts -= 1;
+        return starts < 0 ? Promise.withResolvers<number>().promise : Promise.resolve(1);
+      },
+    });
+    const asked = () => read.mock.calls.map((call) => call[1]);
+    try {
+      const { result, unmount } = renderStream(PLANNER);
+      const first = sockets.latest();
+      act(() => first.open());
+      replay(first, PLANNER, { earlier: "before t5", frames: frames.slice(4, 6) });
+      act(() => first.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+      const second = sockets.latest();
+      act(() => second.open());
+      responder(second, PLANNER, true);
+      replay(second, PLANNER, { earlier: "before t9", frames: frames.slice(8) });
+      await settleReads();
+      expect(asked()).toEqual(["before t9"]);
+
+      await act(async () => {
+        const gap = result.current.history.gaps.find(({ kind }) => kind === "gap");
+        if (gap?.kind !== "gap") throw new Error("expected an inline history control");
+        await gap.load();
+      });
+      responder(second, PLANNER, true);
+      replay(second, PLANNER, { earlier: "before t11", frames: frames.slice(10) });
+      await settleReads();
+      expect(asked()).toEqual(["before t9", "before t9", "before t11"]);
+
+      responder(second, PLANNER, true);
+      replay(second, PLANNER, { earlier: "before t12", frames: frames.slice(11) });
+      await settleReads();
+      expect(asked()).toEqual(["before t9", "before t9", "before t11"]);
+      unmount();
+    } finally {
+      limitBackgroundReads(undefined);
+      read.mockRestore();
+    }
+  }
+);
+
 test("an expired top press resubscribes despite an inline gap and the replay restarts both walks", async () => {
   const frames = Array.from({ length: 10 }, (_, i) => turn(`t${i + 1}`, i + 1, i + 1));
   const read = spyOn(api, "getAgentStreamHistory")

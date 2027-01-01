@@ -16,6 +16,7 @@ Open no move while the alarm for a listener's scan of these records fires: a lis
 
 First run the command with `--check`.
 It writes nothing, and it prints everything that stands against the move or `could start`.
+It also asks the hub whether the login may write the records, with a write that the hub never stores.
 
 ```sh
 envoy-admin session move session-example --to native --check \
@@ -53,6 +54,7 @@ Progress goes to stderr, and the result to stdout.
    From then on the move goes only forward.
 
 4. A listener deletes the old consumer, and the command closes the record.
+   Where the listener does not take the consumer for the session's own, it keeps it, and the progress names the cause.
 
 The output lists the topics that the new path refuses.
 A name with other characters than those of an ordinary topic stands in quotes, and each character outside plain ASCII is written as an escape.
@@ -85,7 +87,7 @@ A second run takes over from the first one, which then ends and names it.
 | 75 | `still open` | Nobody. | Act on the reason if one is there, and run the same command again. |
 | 75 | `taken over` | The side that the line names. | Read the output of the run that it names. |
 | 75 | `stopped` | As before. The record was read, and no move is open. | Run the same command again. |
-| 75 | `not known` | Perhaps nobody: the record could not be read, or it does not show the last write. | Act on the reasons, and run the same command again. It says whether a move is open. |
+| 75 | `not known` | Perhaps nobody: the record could not be read, or it does not show the last write. | Act on the reasons, and run the same command again. It says whether a move is open. With `later_version`, only the version of the command that wrote the record says so. |
 
 A line `left behind` names a topic that the native path does not bring, and in brackets the reason from the table below.
 It stands only where the old path of the stack ended during the move, so that the session could not go back.
@@ -98,8 +100,8 @@ The command turns back by itself where it cannot read the place and the topics f
 
 | Alarm | What it says | What to do |
 | --- | --- | --- |
-| `envoy_session_move_unfinished` | For more than 30 minutes a move has stood open, or a record has not said which side serves its session. | The listener's log line `the record of a session's moves holds the session back` names the session. Run the same command again, and act on its reasons. |
-| `envoy_session_move_went_back` | In the last hour a session went back to the old path. | Read the reason in the output of the run. Move no other session until you know that the reason is not theirs too. |
+| `envoy_session_move_unfinished` | For more than 30 minutes a move has stood open, a record has not said which side serves its session, or a session that came back still owes the end of its list on the native path. | The listener's log names the session, in the line `the record of a session's moves holds the session back` or `a session came back, and the end of its list on the new path is still owed`. Run the same command again, and act on its reasons. |
+| `envoy_session_move_went_back` | In the last hour a move to the native path went back to the old path. A move to the old path that somebody ordered does not count. | Read the reason in the output of the run. Move no other session until you know that the reason is not theirs too. |
 | `envoy_session_move_scan_stopped` | A listener has not read all records for more than 10 minutes. | Open no move. Look at the listener's log for the cause: the hub, the listener's right to the records, or a record that the store does not return. |
 
 ## Reasons
@@ -126,6 +128,7 @@ The command turns back by itself where it cannot read the place and the topics f
 | `only_old_path` | Wait until the native path brings the topic, or let the session stop following it. |
 | `holds_role` | Name the role with `--served-roles` once the role service serves it. Where the line says that `--served-roles` cannot name a role, let the session stop following that topic. |
 | `controller_lane` | Upgrade the daemon that writes the lane, and wait until its messages have expired. |
+| `topics_unread` | The session's row of topics is missing or damaged, and its old path has ended, so the move stays open. Repair the row that the line names, and run the same command again. |
 | `consumer_changes`, `old_side_unread` | Run the command again. If it stays, look at the listener and the hub. |
 | `other_path`, `path_disagrees` | Another request has changed the session's path. Set the path that the line names, as "Setting a path by hand" says, and run the same command again. |
 | `log_replaced` | The log was restored during the move. Run the command again. |

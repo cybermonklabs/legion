@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -951,8 +950,10 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 
 	world.Settle(t)
 	newest := apitest.LastEventID(t, api.ServerDepsForTest(world.Served).Store)
-	if filled, err := docs.FillReviewContentHashes(ctx, pool); err != nil || filled != (docs.ReviewHashFill{Filled: 1, Unhashable: 0}) {
-		t.Fatalf("the fill = %+v, %v; want the notes' review alone filled and none left unhashable", filled, err)
+	if filled, err := pool.Exec(ctx, `
+		update artifact_reviews set content_sha256 = artifact_version_text_sha256(artifact_id, version)
+		where content_sha256 is null`); err != nil || filled.RowsAffected() != 1 {
+		t.Fatalf("the fill = %s, %v; want the notes' review alone filled", filled, err)
 	}
 	if after := apitest.LastEventID(t, api.ServerDepsForTest(world.Served).Store); after != newest {
 		t.Fatalf("the newest event was %d before the fill and is %d after it, want the fill to append none", newest, after)

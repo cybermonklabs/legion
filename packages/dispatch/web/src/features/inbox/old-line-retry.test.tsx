@@ -1,11 +1,11 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import type { Artifact, AskRead, InboxRow } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { keyMinted, reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
@@ -22,7 +22,6 @@ import {
   createArtifactReviewRequest,
   NetworkError,
 } from "../../api/client";
-import type { Artifact, AskRead, InboxRow } from "../../api/types";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { reviewWrite } from "../doc/review-write";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -694,7 +693,7 @@ test("findings on an Approve of the Inbox whose document got a newer version sta
   const inbox = spyOn(api, "getInbox").mockResolvedValue([approval, other]);
   const asks = mockAskReads([approval, other]);
   const issues = mockIssueReads();
-  const documents = spyOn(api, "getArtifact").mockResolvedValue(artifact);
+  const documents = spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact);
   const versions = spyOn(api, "getArtifactVersion").mockReturnValue(never());
   const refused = Promise.withResolvers<never>();
   const sent = answers().mockImplementation(() => refused.promise);

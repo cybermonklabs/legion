@@ -22,6 +22,7 @@ import {
   setGatedSteps,
 } from "./api";
 import { setDefaultFont } from "./default-font";
+import type { PageReading } from "./editor";
 import { listOf, pickFromList } from "./filters";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import {
@@ -95,6 +96,7 @@ import { safariPress } from "./safari-press";
 import { answeredPost, holdPosts, navigateInApp } from "./sends";
 import { settledState, settledValue } from "./settled";
 import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
+import { expectTintedShadow } from "./tinted-shadow";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
@@ -117,10 +119,10 @@ function writesField(request: Request, key: string, field: string): boolean {
   return typeof body === "object" && body !== null && field in body;
 }
 
-function reviewActions(scope: Locator): Locator {
+function reviewActions(scope: Locator, { behindDialog = false }: PageReading = {}): Locator {
   const sources = Object.values(ACTION_WORDS).map((pattern) => pattern.source);
   return scope
-    .getByRole("button")
+    .getByRole("button", { includeHidden: behindDialog })
     .filter({ hasText: new RegExp(sources.join("|")) })
     .and(scope.locator(':not([role="dialog"] *)'));
 }
@@ -199,7 +201,6 @@ async function openInApp(page: Page, key: string): Promise<void> {
   ).toBeVisible();
 }
 
-// If this test fails because it is brittle, delete it.
 test("the header shows issue properties and opens its controls @phone", async ({ browser }) => {
   test.setTimeout(300_000);
   await phase(browser, seedHeader, async (page, seeded) => {
@@ -256,7 +257,7 @@ test("the header shows issue properties and opens its controls @phone", async ({
         ["Details", detailsControl(page), CONTROL_LABELS.details],
         ["the status", header.getByRole("combobox", { name: "Status" })],
         ["the priority", priorityTrigger(page, seeded.key), "P1"],
-        ["the assignee", assigneeTrigger(page, seeded.key), "alice"],
+        ["the assignee", assigneeTrigger(page, seeded.key).getByText("alice", { exact: true })],
         [
           "the children's progress",
           header.getByTestId("issue-progress-children"),
@@ -433,6 +434,7 @@ test("the header shows issue properties and opens its controls @phone", async ({
       await closeDetails(page);
       await detailsControl(page).click();
       await expect(details(page), "Details' control opened no Details").toBeVisible();
+      if (width === 1024) await expectTintedShadow(details(page), "--color-margin-shadow");
       await closeDetails(page);
       await actionsControl(page).click();
       const menu = actionsMenu(page);
@@ -444,6 +446,7 @@ test("the header shows issue properties and opens its controls @phone", async ({
         drop,
         `the actions menu opens over its own control at ${width} px`
       ).toBeGreaterThanOrEqual(-0.5);
+      if (width === 1024) await expectTintedShadow(menu, "--color-menu-shadow");
       await expect(menu, `the actions menu is out of view at ${width} px`).toBeInViewport({
         ratio: 1,
       });
@@ -481,6 +484,12 @@ test("the header shows issue properties and opens its controls @phone", async ({
       await patchIssue(seeded.key, { labels: TWENTY_LABELS.slice(0, drawnAtDesktop) });
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
+      for (const name of ["Approve", "Request changes"]) {
+        await expect(
+          issueHeader(page).getByRole("button", { exact: true, name }),
+          `${name} is not drawn beside the labels before their room is read`
+        ).toBeVisible();
+      }
       await expect(headerLabels(page)).toHaveCount(drawnAtDesktop);
       await expect(labelsLeft(page)).toHaveCount(0);
       const lastThatFits = await labelFillingTheRoom(page, 4);
@@ -1847,6 +1856,7 @@ test("the band stays when the page scrolls, and on a phone the header goes @phon
           "the title stayed on screen with the band"
         ).toBeLessThanOrEqual(scrolled.block.bottom);
         expect(scrolled.shadow, "the stuck band draws no shadow").not.toBe("none");
+        await expectTintedShadow(identityBand(page), "--color-header-shadow");
         expect(
           scrolled.properties.bottom,
           "the properties line stayed on screen with the band"
@@ -2788,7 +2798,10 @@ test("Details closed after a write removed the labels' count while the palette w
       })
       .toBe(true);
     await patchIssue(seeded.key, { labels: ["dispatch"] });
-    await expect(count, "one label still draws the labels' count").toHaveCount(0);
+    await expect(
+      issueHeader(page).getByTestId("issue-labels-left"),
+      "one label still draws the labels' count"
+    ).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(palette, "Escape did not close the palette").toHaveCount(0);
     await expect(details(page), "Escape in the palette closed Details too").toBeVisible();
@@ -3506,7 +3519,7 @@ test("a change request sent after the header's actions went leaves the focus on 
 
     await reviewArtifact(seeded.specArtifactId, { state: "approved" }, { login: "bob" });
     await expect(
-      reviewActions(header),
+      reviewActions(header, { behindDialog: true }),
       "the header still draws an action once bob answered the request"
     ).toHaveCount(0);
     await expect(dialog, "bob's answer shut the Request changes dialog").toBeVisible();
@@ -3647,7 +3660,7 @@ test("Request changes in its dialog pressed again by Enter before the change req
       })
       .toBeGreaterThan(0);
     await expect(
-      header.getByRole("button", { exact: true, name: "Approve" }),
+      header.getByRole("button", { exact: true, includeHidden: true, name: "Approve" }),
       "the header drew the change request while its reads were held"
     ).toBeVisible();
     await framesDrawn(page, 2);
@@ -3660,10 +3673,13 @@ test("Request changes in its dialog pressed again by Enter before the change req
       seeded.specArtifactId,
     ]);
     const inGap = await focusNow(page);
+    const inOpenDialog = await dialog.evaluateAll((open) =>
+      open.some((each) => each.contains(document.activeElement))
+    );
     expect(
-      inGap.onBody || !inGap.inHeader,
+      inGap.inHeader || inOpenDialog,
       `Enter pressed again in the gap, on ${where}, left the focus on ${inGap.what}`
-    ).toBe(false);
+    ).toBe(true);
 
     reads.release();
     await expect(

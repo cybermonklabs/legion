@@ -73,7 +73,7 @@ describe("dispatch issue-update --label with the issue's own repo: label", () =>
 
     expect(stderr).toBe("");
     expect(code, stdout).toBe(0);
-    expect(patchBody().labels).toEqual(labels);
+    expect(patchBody()["labels"]).toEqual(labels);
     expect(stdout).toContain(`DSP-1: labels ${labels.join(", ")}`);
   });
 
@@ -81,7 +81,7 @@ describe("dispatch issue-update --label with the issue's own repo: label", () =>
     const { code, stdout } = await longest.run(updateArgv([`repo:${LONGEST_REPO}`]));
 
     expect(code, stdout).toBe(0);
-    expect(longest.patchBody().labels).toEqual([`repo:${LONGEST_REPO}`]);
+    expect(longest.patchBody()["labels"]).toEqual([`repo:${LONGEST_REPO}`]);
   });
 
   test.each(REFUSED)("refuses %s before any write", async (_, labels, problem) => {

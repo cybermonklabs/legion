@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -150,7 +151,7 @@ func TestNoAnswerHoldsWhatTheSessionMayNotSee(t *testing.T) {
 	d.reads()
 	require.Equal(t, []uint64{waits}, d.got[turned])
 	h.private("LATER")
-	full.clock.Advance(readingCounts)
+	full.knowsList(t, visible.ListWhole, "ALPHA", "LATER", "PRIV")
 	d.connects()
 	d.hides(waits)
 	d.requireNoSecret(d.reads())
@@ -161,11 +162,11 @@ func TestNoAnswerHoldsWhatTheSessionMayNotSee(t *testing.T) {
 	network := testnats.StartProxy(t, h.store.URLs()[0])
 	slow := h.run(runsAs{url: network.URL(), old: h.box})
 	require.Equal(t, []uint64{waits}, numbersOf(c.mail(nil)))
-	slow.clock.Advance(readingCounts)
 	held := network.Withhold(mailboxRead, "")
 	answer := c.asksForMail(native.SessionMailRequest{})
 	testwait.Receive(t, "the page to stand still while it reads the copy", held.Held())
 	h.private("LATER")
+	slow.knowsList(t, visible.ListWhole, "ALPHA", "LATER", "PRIV")
 	held.Release()
 	got := answer()
 	require.Nil(t, got.Refusal, "%+v", got.Refusal)
@@ -197,24 +198,25 @@ func TestAnUnreadableRightHoldsUpOneSession(t *testing.T) {
 	p, q := a.program(r), b.program(r)
 	own := []uint64{h.keeps(goesOn, issueEvent("ALPHA", `{"title":"open"}`)).Seq, h.keeps(goesOn, posted{}).Seq}
 	first, waits, last := h.keeps(needsIt, posted{}).Seq, h.keeps(needsIt, issueEvent("LATER", `{"title":"open"}`)).Seq, h.keeps(needsIt, posted{}).Seq
-	r.clock.Advance(readingCounts)
 	p.reads()
 
+	r.knowsList(t, visible.ListWhole, "ALPHA")
 	away := []*testnats.Withheld{network.Withhold(streamRead+privateStream, ""), network.Withhold(valueRead+privateStream, "")}
-	r.clock.Advance(50 * time.Second)
+	r.list.Advance(50 * time.Second)
 	q.reads()
 	require.Equal(t, []uint64{first, waits, last}, q.got[needsIt], "for a minute all go on by the last reading")
-	r.clock.Advance(11 * time.Second)
+	r.list.Advance(11 * time.Second)
 	for range 2 {
 		q.requireWaits(first)
 		p.connects()
 		p.reads()
 		require.Equal(t, own, p.got[goesOn], "own projects and direct mail need no list")
-		r.clock.Advance(time.Minute)
+		r.list.Advance(time.Minute)
 	}
 	for _, w := range away {
 		w.Drop()
 	}
+	r.knowsList(t, visible.ListWhole, "ALPHA")
 	q.connects()
 	q.reads()
 	require.Equal(t, []uint64{first, waits, last}, q.got[needsIt])
@@ -236,6 +238,7 @@ func TestAnUnreadableRightHoldsUpOneSession(t *testing.T) {
 	for _, w := range away {
 		w.Drop()
 	}
+	r.knowsList(t, visible.ListWhole, "ALPHA")
 	q.connects()
 	q.reads()
 	require.Equal(t, []uint64{first, waits, last}, q.got[needsIt])
@@ -258,31 +261,26 @@ func aLoginLosesItsRights(t *testing.T, l *login, a *mailSession, own []uint64, 
 	users := func(store natsgrant.Permissions) string {
 		return usersText(natsgrant.CatchupAnswer(), store, userEntry(everyone, "session", mailGrant(everyone)))
 	}
-	whileItReads := func(t *testing.T, s *mailSession, stream string) (r *replica, answer func() paged, givesBack func()) {
+	loses := func(t *testing.T, stream string) (givesBack func()) {
 		t.Helper()
-		network := testnats.StartProxy(t, h.store.URLs()[0])
-		r = h.run(runsAs{url: network.URL(), old: h.box})
-		s.program(r).reads()
-		r.clock.Advance(readingCounts)
-		first := valueRead + stream
-		if stream == privateStream {
-			first = streamRead + stream
-		}
-		held := network.Withhold(first, "")
-		answer = s.asksForMail(native.SessionMailRequest{})
-		testwait.Receive(t, "the page to stand still at its first reading of "+stream, held.Held())
 		narrow := natsgrant.CatchupStore()
 		narrow.PublishDeny = append(narrow.PublishDeny, streamRead+stream, valueRead+stream, "$JS.API.DIRECT.GET."+stream, "$JS.API.DIRECT.GET."+stream+".>")
 		require.NoError(t, h.store.ReloadMember(t, 0, users(narrow)))
-		held.Release()
-		return r, answer, func() {
+		return func() {
 			t.Helper()
 			require.NoError(t, h.store.ReloadMember(t, 0, users(natsgrant.CatchupStore())))
 		}
 	}
 
 	t.Run("a login loses the mailboxes in the middle of a page", func(t *testing.T) {
-		r, answer, givesBack := whileItReads(t, a, native.MailboxStream)
+		network := testnats.StartProxy(t, h.store.URLs()[0])
+		r := h.run(runsAs{url: network.URL(), old: h.box})
+		a.program(r).reads()
+		held := network.Withhold(valueRead+native.MailboxStream, "")
+		answer := a.asksForMail(native.SessionMailRequest{})
+		testwait.Receive(t, "the page to stand still at its first reading of a mailbox", held.Held())
+		givesBack := loses(t, native.MailboxStream)
+		held.Release()
 		for range 2 {
 			r.ticksWhile(t, func() { requireTryAgain(h, answer()) })
 			answer = a.asksForMail(native.SessionMailRequest{})
@@ -295,14 +293,16 @@ func aLoginLosesItsRights(t *testing.T, l *login, a *mailSession, own []uint64, 
 		require.NoError(t, r.stop(t))
 	})
 
-	t.Run("a login loses the private projects in the middle of a page", func(t *testing.T) {
-		r, answer, givesBack := whileItReads(t, b, privateStream)
-		got := answer()
-		require.Nil(t, got.Refusal, "%+v", got.Refusal)
-		require.Equal(t, all[:1], numbersOf(*got.Result), "a copy that needs the list is not handed out without it")
-		require.NotZero(t, got.Result.RetryAfterMs)
-		givesBack()
+	t.Run("a login loses the private projects", func(t *testing.T) {
+		r := h.run(runsAs{old: h.box})
 		p := b.program(r)
+		p.reads()
+		givesBack := loses(t, privateStream)
+		r.list.Advance(readingCounts)
+		p.requireWaits(all[0])
+		givesBack()
+		r.knowsList(t, visible.ListWhole, "ALPHA")
+		p.connects()
 		p.reads()
 		require.Equal(t, all, p.got[b.id])
 		require.NoError(t, r.stop(t))
@@ -316,6 +316,7 @@ type listedMail struct {
 	direct     *program
 	first, own uint64
 	straight   uint64
+	projects   []string
 }
 
 func startListedMail(t *testing.T) *listedMail {
@@ -328,7 +329,7 @@ func startListedMail(t *testing.T) *listedMail {
 	a.signIn(ownTopic)
 	b.signIn(ownTopic)
 	h.fanoutReads(a.id, b.id)
-	m := &listedMail{mailHub: h, r: r, first: h.keeps(a.id, posted{}).Seq, own: h.keeps(a.id, issueEvent("ALPHA", `{"title":"open"}`)).Seq, straight: h.keeps(b.id, posted{}).Seq}
+	m := &listedMail{mailHub: h, r: r, projects: []string{"ALPHA", "PRIV"}, first: h.keeps(a.id, posted{}).Seq, own: h.keeps(a.id, issueEvent("ALPHA", `{"title":"open"}`)).Seq, straight: h.keeps(b.id, posted{}).Seq}
 	m.reads, m.direct = a.program(r), b.program(r)
 	m.comeOut(m.first, m.own)
 	return m
@@ -336,7 +337,7 @@ func startListedMail(t *testing.T) *listedMail {
 
 func (m *listedMail) comeOut(want ...uint64) {
 	m.t.Helper()
-	m.r.clock.Advance(readingCounts)
+	m.r.knowsList(m.t, visible.ListWhole, m.projects...)
 	m.reads.connects()
 	m.reads.reads()
 	require.Equal(m.t, want, m.reads.got[m.reads.id])
@@ -344,7 +345,7 @@ func (m *listedMail) comeOut(want ...uint64) {
 
 func (m *listedMail) onlyDirectMailGoesOut() {
 	m.t.Helper()
-	m.r.clock.Advance(readingCounts)
+	m.r.knowsList(m.t, visible.ListPartial)
 	m.direct.connects()
 	m.direct.reads()
 	require.Equal(m.t, []uint64{m.straight}, m.direct.got[m.direct.id], "direct mail speaks of no project")
@@ -378,10 +379,11 @@ func aServerIsBehind(t *testing.T) {
 
 	behind.Store(true)
 	h.private("LATER")
-	r.clock.Advance(readingCounts)
+	r.list.Advance(readingCounts)
 	p.requireWaits(first)
 
 	behind.Store(false)
+	r.knowsList(t, visible.ListWhole, "ALPHA", "LATER")
 	p.hides(turned)
 	p.connects()
 	p.requireNoSecret(p.reads())
@@ -392,7 +394,7 @@ func TestTheListOfPrivateProjectsIsWholeOrNothingGoesOut(t *testing.T) {
 	t.Parallel()
 	t.Run("without the key synced", func(t *testing.T) {
 		m := startListedMail(t)
-		require.NoError(t, m.stored.DeleteMsg(privateStream, m.privateKey(bus.PrivateProjectsSyncedKey)))
+		m.public(bus.PrivateProjectsSyncedKey)
 		m.onlyDirectMailGoesOut()
 		m.private()
 		m.comeOut(m.first, m.own)
@@ -415,6 +417,7 @@ func TestTheListOfPrivateProjectsIsWholeOrNothingGoesOut(t *testing.T) {
 		_, err := kvpublish.Update(testnats.Context(t), m.admin, privateKeys+"PRIV", []byte("127 committed"), m.privateKey("PRIV"))
 		require.NoError(t, err)
 		m.public("PRIV")
+		m.projects = []string{"ALPHA"}
 		delete(m.reads.hidden, event)
 		m.comeOut(m.first, m.own, event)
 	})

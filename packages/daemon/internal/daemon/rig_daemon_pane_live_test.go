@@ -172,7 +172,8 @@ func buildRigCaseHead(t *testing.T, git fixturegit.Runner, source, issue string,
 		git.Run(origin, "git", "update-ref", ref, kase.HeadCommit)
 	}
 	git.Run(origin, "git", "merge-base", kase.HeadCommit, kase.BaseCommit)
-	git.Run(work, "jj", "git", "clone", "--colocate", origin, workspace)
+	git.Run(work, "git", "clone", "--shared", "--template=", origin, workspace)
+	git.Run(workspace, "jj", "git", "init", "--colocate")
 	git.Run(workspace, "jj", "new", branch+"@origin")
 	if track {
 		git.Run(workspace, "jj", "bookmark", "track", branch+"@origin")
@@ -366,7 +367,7 @@ func passAtHead(d rigDispatch, issue, head string, passes []string) error {
 	}
 	for _, check := range named {
 		if err := d.call(http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{
-			"actor": map[string]string{"kind": "session", "id": rigChecksSession}, "check": check.BlockID, "role": "tester",
+			"actor": map[string]string{"kind": "session", "id": rigChecksSession}, "check": check.BlockID,
 			"verdict": "pass", "commit": head, "surface": check.Surface, "run": check.Run, "negative_control": check.NegativeControl,
 			"observed": "the world's pass at its head",
 		}, nil, http.StatusCreated); err != nil {

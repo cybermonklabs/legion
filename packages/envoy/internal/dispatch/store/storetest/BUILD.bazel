@@ -13,6 +13,7 @@ go_library(
         "check_rows.go",
         "clock.go",
         "clones.go",
+        "commit_times.go",
         "document_storage.go",
         "elsewhere.go",
         "event_recipients.go",
@@ -20,10 +21,12 @@ go_library(
         "idle.go",
         "judgements.go",
         "large_arguments.go",
+        "later_policies_testhooks.go",
         "later_release.go",
         "leases.go",
         "legacy_locks.go",
         "linked.go",
+        "lockorder.go",
         "locks.go",
         "locks_testhooks.go",
         "lockwait.go",
@@ -38,7 +41,6 @@ go_library(
         "owable_indexes_testhooks.go",
         "pipeline.go",
         "plans.go",
-        "question_map_revisions.go",
         "race_disabled.go",
         "race_enabled.go",
         "read_role.go",
@@ -63,16 +65,16 @@ go_library(
         "runs.go",
         "script.go",
         "second.go",
-        "send_request_key_column.go",
         "sent.go",
         "server_template.go",
-        "session_history.go",
         "statement_timeout.go",
         "storetest.go",
         "template_clock.go",
         "text_tree_partitions.go",
+        "thread_parts.go",
         "through_migration.go",
         "traced.go",
+        "tuple_writers.go",
         "turns.go",
         "turns_nohooks.go",
         "turns_testhooks.go",
@@ -137,7 +139,6 @@ go_test(
         "owner_function_indexes_test.go",
         "parallel_functions_test.go",
         "pool_hold_test.go",
-        "read_role_histories_test.go",
         "release_states_test.go",
         "request_evidence_test.go",
         "request_indexes_test.go",
@@ -150,6 +151,7 @@ go_test(
         "template_lock_timeout_hooks_test.go",
         "template_lock_timeout_test.go",
         "template_restore_test.go",
+        "thread_parts_test.go",
         "trigger_owners_test.go",
         "write_oracle_hooks_test.go",
     ],
@@ -166,6 +168,7 @@ go_test(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/ownerrule",
         "//packages/envoy/internal/dispatch/platform/writequeue",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
@@ -178,20 +181,10 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
-)
-
-# A file the tests of another package read, named in the data of that test:
-# question_map_revision_triggers_test.go of //packages/envoy/internal/dispatch/store reads the
-# migration's first text from its runfiles.
-# keep
-exports_files(
-    ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
-    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
 # keep

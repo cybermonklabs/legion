@@ -73,6 +73,8 @@ type tasksRig struct {
 	ended           map[claim.Token]bool
 	done            bool
 	tune            func(*overrides)
+
+	holdArchitectPrompt func(shimwire.Prompt) bool
 }
 
 type toldCopy struct {
@@ -665,6 +667,7 @@ func (r *tasksRig) newTaskAgent(spec runtime.SpawnSpec) *stepClaimant {
 	c := &stepClaimant{r: r.stepRecordsRig, token: spec.Claim, issue: spec.Issue, tree: spec.Tree, role: spec.Role,
 		session: session, model: stepRecordsModel, setModel: stepRecordsModel,
 		bootToken: spec.BootToken, prompts: make(chan shimwire.Prompt, 8)}
+	c.holdArchitectPrompt = r.holdArchitectPrompt
 	c.walksSteps.Store(spec.Role == claim.RoleArchitect)
 	c.turnsAtArrival.Store(true)
 	return c

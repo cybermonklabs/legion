@@ -18,6 +18,7 @@ The event log writes to standard error by itself, so neither count holds its lin
 ### Snippet GitHub waits and access time
 
 `envoy_dispatch_github_snippet_wait_seconds{operation}` observes each snippet request's wait for a linked account's token refresh (`refresh_token`) or repository authority recheck (`recheck_authority`).
+Requests to `GET /api/v2/snippets` and to `GET /api/v2/repositories/{owner}/{repo}/snippet` count alike.
 It includes the call's database statements and time waiting for shared work, once per invocation, whether it succeeds or fails.
 Two requests waiting on one recheck each add their own observation.
 A request that rechecks visibility and then its reader's proof adds two observations, so p99 describes one wait rather than the request's total wait.
@@ -205,6 +206,8 @@ On a server whose `lc_messages` is not English the text is another one, so nothi
 
 Neither metric has a series for the `health`, `room-appends`, `listen`, `leases` and `registry` pools.
 Another pool's series start when it opens its first connection.
+The label `request-role` is the request pool, and `requests` is the system pool, the rest of the shared pool.
+A server that opened no request pool has no series with the label `request-role`, and its `requests` is still the system pool alone.
 
 ### Delivery timing and clocks
 

@@ -332,7 +332,8 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			}
 		}
 	}
-	architect, err := s.ownerOf(ctx, c)
+	retro := exact && task.generatedRetro(c.Role)
+	architect, err := s.ownerOf(ctx, c, retro)
 	if err != nil {
 		return runtime.SpawnSpec{}, fmt.Errorf("the addressing of %s: %w", c.Token, err)
 	}
@@ -340,7 +341,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if s.runtimeName != "kubernetes" {
 		reach = RepositoriesClause(s.ownersOf(resolved.app))
 	}
-	addressing := addressingFragment(s.project, c, architect, spec.Repository, spec.DefaultBranch, reach, corrected)
+	addressing := addressingFragment(s.project, c, architect, retro, spec.Repository, spec.DefaultBranch, reach, corrected)
 	if OwnsPlan(c) {
 		addressing += " " + DeploymentRolesFragment(s.ownersRepositoryRoles(ctx, c, spec.Repository, spec.DefaultBranch))
 		addressing += " " + ModelsFragment(s.models)
@@ -484,8 +485,8 @@ func (s specs) otherAppIdentity(ctx context.Context, app appauth.AppRole, role c
 	return s.identity(ctx, app, role, repository)
 }
 
-func (s specs) ownerOf(ctx context.Context, c supervise.Claim) (claim.Token, error) {
-	if s.owner == nil || claim.IsTreeRoot(c.Issue, c.Tree) {
+func (s specs) ownerOf(ctx context.Context, c supervise.Claim, rootArchitect bool) (claim.Token, error) {
+	if rootArchitect || s.owner == nil || claim.IsTreeRoot(c.Issue, c.Tree) {
 		return claim.NewToken(s.project, c.Tree, claim.RoleArchitect)
 	}
 	return s.owner(ctx, s.project, c)
@@ -621,13 +622,15 @@ func AddressingFragment(project string, c supervise.Claim, repo ghrepo.Repositor
 	if err != nil {
 		return "", fmt.Errorf("the addressing of %s: %w", c.Token, err)
 	}
-	return addressingFragment(project, c, architect, repo, defaultBranch, RepositoriesClause(owners), nil), nil
+	return addressingFragment(project, c, architect, false, repo, defaultBranch, RepositoriesClause(owners), nil), nil
 }
 
-func addressingFragment(project string, c supervise.Claim, architect claim.Token, repo ghrepo.Repository, defaultBranch string, reach string,
-	corrected *RepositoryCorrection) string {
+func addressingFragment(project string, c supervise.Claim, architect claim.Token, rootArchitect bool,
+	repo ghrepo.Repository, defaultBranch string, reach string, corrected *RepositoryCorrection) string {
 	owner := "the architect that owns your issue is"
-	if c.Role == claim.RoleArchitect && !claim.IsTreeRoot(c.Issue, c.Tree) {
+	if rootArchitect {
+		owner = "the root architect of your tree is"
+	} else if c.Role == claim.RoleArchitect && !claim.IsTreeRoot(c.Issue, c.Tree) {
 		owner = "the architect above you is"
 	}
 	fragment := fmt.Sprintf("Legion addressing: your role topic is `%s%s`; %s `%s%s`; "+
@@ -641,9 +644,6 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 		fragment += fmt.Sprintf(" The pod's launcher, which is older than this release, could not look the session %q this claim recorded up by its id, "+
 			"and Oh My Pi did not resume it by that id, so this is a new session: the turns, tool calls and subagents of your earlier work are not in it, "+
 			"and only what you pushed and committed reaches you. ", c.Abandoned.Session) + readFirst
-	case supervise.SessionLossClaudeNoFile:
-		fragment += fmt.Sprintf(" This Claude Code claim recorded the session %q with no transcript file, so the launch could not resume it and this is a new session: "+
-			"the turns, tool calls and subagents of your earlier work are not in it, and only what you pushed and committed survives. ", c.Abandoned.Session) + readFirst
 	case supervise.SessionLossProfileChanged:
 		fragment += fmt.Sprintf(" Legion's role instructions changed since this Claude Code claim's last launch, and a resumed Claude Code session keeps the system prompt "+
 			"of its earlier launch, so the launch left the session %q behind and this is a new session on your role's current instructions: "+

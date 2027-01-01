@@ -180,16 +180,6 @@ export function FieldFailure({ id, message }: { id: string; message: string }): 
   );
 }
 
-export function choicesMatching(
-  values: readonly string[],
-  labelOf: (value: string) => string,
-  normalize: (value: string) => string,
-  typed: string
-): string[] {
-  const needle = normalize(typed.trim());
-  return values.filter((value) => normalize(labelOf(value)).includes(needle));
-}
-
 export function useKeptFoot(allowed: boolean, picked: number): boolean {
   const [kept, setKept] = useState(false);
   const draws = allowed && (picked > 0 || kept);

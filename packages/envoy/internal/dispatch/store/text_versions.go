@@ -47,9 +47,8 @@ const TextVersionsRules = 2
 // vector the row stores, which a narrowed row keeps too; and Spec, the spec version's
 // artifact_versions.search at weight C. The relation answers Whole as such a version's search
 // (TextVersions.SQL); textversions' pass narrows a row only where the vector it stores equals
-// Whole byte for byte, and its restore writes Whole back. All three are made from this one text,
-// so the restore writes back exactly the vector the relation answers and the pass proved equal to
-// the one it replaced.
+// Whole byte for byte. Both are made from this one text, so the relation answers exactly the
+// vector that the pass proved equal to the one it replaced.
 type TextVersionParts struct {
 	Head, Spec string
 }

@@ -129,7 +129,6 @@
 ["TestARetryQueuedBehindAnEditSendsTheEditedText"]	300
 ["TestARetryWhileTheFirstAttemptIsQueuedLeavesTheRecipientOneCopy"]	300
 ["TestARevokedBearerClosesItsSocketWithPolicyViolation"]	300
-["TestARoleFilesConversionCountsNoUnguardedReplacement"]	300
 ["TestARoleMessageAndMentionTheListenerHandsToTheRolesStoppedAgentRecordThatAgentAndTakeItsReply"]	300
 ["TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedForTheRole"]	300
 ["TestARolesDocumentIsAlwaysADocument"]	300
@@ -447,6 +446,7 @@
 ["TestNamedArtifactVersionEventCarriesUnifiedDiff"]	300
 ["TestNoCorrectionEventCarriesTextOfAnotherPost"]	300
 ["TestNoTwoCommentListsShareAValidator"]	300
+["TestOnlyARoleFilesConversionNamesNoVersion"]	300
 ["TestOutOfOrderCommitsOnAnotherProcessReachAnOpenSubscriptionInIDOrder"]	300
 ["TestOverlappingCommitsEachAddToTheWatermark"]	300
 ["TestOverlappingRepliesReadByIDInOppositeOrdersBothLand"]	300

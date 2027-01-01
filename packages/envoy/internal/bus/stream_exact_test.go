@@ -111,10 +111,10 @@ func TestAStoredMessageWithABrokenHeaderComesWithAnErrorOfItsOwn(t *testing.T) {
 
 			record, err := bus.LastValue(ctx, api, stream, row.subject, "test")
 			require.ErrorIs(t, err, bus.ErrBrokenHeader)
-			require.Zero(t, record)
+			require.Equal(t, got.Value, record)
 			record, err = bus.NextValue(ctx, api, stream, row.subject, stored.LastSeq)
 			require.ErrorIs(t, err, bus.ErrBrokenHeader)
-			require.Zero(t, record)
+			require.Equal(t, got.Value, record)
 		})
 	}
 }
@@ -126,6 +126,7 @@ func TestStreamInfoMustComeFromTheLeader(t *testing.T) {
 }
 
 func TestAnAnswerAboutAnotherStreamIsAnUnavailableRead(t *testing.T) {
+	t.Parallel()
 	const other = `{"config":{"name":"S_OTHER","metadata":{"envoy_stream_id":"store-b"}},"state":{"last_seq":9},"cluster":{"leader":"n1"}}`
 	for name, read := range map[string]func(bus.JetStreamAPI) error{
 		"state": func(api bus.JetStreamAPI) error {

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -149,9 +150,10 @@ var documentedCalls = map[string]documentedCall{
 	},
 	"UploadArtifact": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
-			return errorOf(c.UploadArtifact(ctx, callIssue, "notes.md", "# Notes"))
+			return errorOf(c.UploadArtifact(ctx, callIssue, "notes.md", "# Notes", "key"))
 		},
-		routes: []string{"POST /api/v2/issues/{key}/artifacts"},
+		refusals: keyedRefusals,
+		routes:   []string{"POST /api/v2/issues/{key}/artifacts"},
 	},
 	"Approval": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -359,6 +361,24 @@ var documentedCalls = map[string]documentedCall{
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.ReadCloseState(ctx, callIssue))
 		},
+		routes: []string{"GET /api/v2/issues/{key}/close"},
+	},
+	"ReadVerificationCloseState": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			state, err := c.ReadVerificationCloseState(ctx, callIssue, callUUID)
+			if err != nil {
+				return err
+			}
+			if state.Verification == nil || len(state.Verification.Deliveries) != 1 {
+				return fmt.Errorf("expected one verification delivery, got %+v", state.Verification)
+			}
+			coverage := state.Verification.Deliveries[0].HasResult
+			if coverage == nil || *coverage {
+				return fmt.Errorf("expected explicit false result coverage, got %+v", state.Verification.Deliveries[0])
+			}
+			return nil
+		},
+		answer: map[string]any{"verification.deliveries.has_result": false},
 		routes: []string{"GET /api/v2/issues/{key}/close"},
 	},
 	"FoldCloseSequence": {
@@ -774,7 +794,7 @@ var fieldExceptions = map[exception]map[string][]string{
 			"IssueListItemV2 cancelled_close_seq rank_revision",
 			patchedIssue + " admission_checked cancelled_close_seq rank_revision",
 			"IssueReadV2 cancelled_close_seq rank_revision",
-			"IssueWorkflowSnapshot checks ci_failures defects failure_rounds issue open opening_github_reference plan_task project pull_requests repository revision tasks",
+			"IssueWorkflowSnapshot checks ci_failures defects failure_rounds issue lifecycle open opening_github_reference plan_task project pull_requests repository revision tasks",
 			"LaunchEnd binding_id",
 			"OpeningGitHubReference kind",
 			"PlanRecord attempts plan_group text_edit_base_version",
@@ -790,7 +810,7 @@ var fieldExceptions = map[exception]map[string][]string{
 			"TaskRelease closed_at retired_without_end scope_end_census",
 			"TaskSlot attempt closed_at completed_without_commit delivery_ready dependency_inputs release_id release_required take_repository team_run",
 			"WorkflowAskRead waiting_on",
-			"WorkflowAttemptRead check_serial checks_not_passed custody_previous decision fix_check legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type started_at team_issue team_project team_run tested_commit",
+			"WorkflowAttemptRead bound_pull check_serial checks_not_passed custody_previous decision fix_check held_work legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type started_at team_issue team_project team_run tested_commit",
 			"WorkflowIssueAskRead waiting_on",
 			"WorkflowIssueWaitRead deadline",
 			"WorkflowNotice attempt original_session sequence session source_event_id thread_version",
@@ -799,6 +819,14 @@ var fieldExceptions = map[exception]map[string][]string{
 			"WorkflowWaitRead acknowledged_event_id attempt deadline disposition task_key task_wait",
 		},
 		"only an answer at a past time leaves it out, and the daemon asks for none": {"ArtifactBlock id"},
+		"only a close read that asks for verification returns the projection":       {"IssueCloseState verification"},
+		"only delivery-specific blockers name checks":                               {"IssueCloseBlocker checks"},
+		"Dispatch may know the merge without its pull request": {
+			"IssueCloseCheckDelivery pull_request", "IssueCloseVerificationDelivery pull_request",
+		},
+		"an outstanding check may have no result for the delivery": {
+			"IssueCloseCheckDelivery result_id", "IssueOutstandingCheck result_id",
+		},
 		"one of the two answers of the route has it": {
 			"DeliveryRankDecision|DeliveryRankUnread bands first hidden_inputs holders rank_order rank_revisions read_set unread",
 			"ProjectRankOrderAnswer|ProjectRankOrderUnread keys unread",
@@ -950,9 +978,14 @@ var ownStructs = map[string][]string{
 	},
 	untilExported: {
 		"dispatch.Caller",
+		"dispatch.CloseBlocker",
+		"dispatch.CloseCheck",
+		"dispatch.CloseOutstandingCheck",
 		"dispatch.CloseRecord",
 		"dispatch.CloseRequest",
 		"dispatch.CloseState",
+		"dispatch.CloseVerification",
+		"dispatch.CloseVerificationDelivery",
 		"dispatch.IssuePullRequest",
 		"dispatch.OutsideTaskGrant",
 		"dispatch.PreparedPull",
@@ -1099,10 +1132,6 @@ func TestEachCallMatchesDispatchsDocument(t *testing.T) {
 	named.check(t)
 }
 
-type roundTripper func(*http.Request) *http.Response
-
-func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r), nil }
-
 type documentedServer struct {
 	t        *testing.T
 	document *apiDocument
@@ -1135,7 +1164,7 @@ func (s *documentedServer) settle() {
 
 func (s *documentedServer) send(served, refused int) (requests int, err error) {
 	s.filled = false
-	client := dispatch.New("http://dispatch", 1, roundTripper(func(r *http.Request) *http.Response {
+	client := dispatch.New("http://dispatch", 1, roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		requests++
 		s.settle()
 		w := httptest.NewRecorder()
@@ -1145,7 +1174,7 @@ func (s *documentedServer) send(served, refused int) (requests int, err error) {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.WriteString(`{"code": "NO_ROUTE", "error": "no route for ` + r.Method + " " + r.URL.Path + `"}`)
 		}
-		return w.Result()
+		return w.Result(), nil
 	}))
 	dispatch.ObserveWire(client, func(sent any) ([]byte, error) {
 		s.body = reflect.TypeOf(sent)

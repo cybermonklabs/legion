@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/listenerwire"
 
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -1102,10 +1103,8 @@ type outboxDispatch struct {
 	events         []json.RawMessage
 	eventsErr      error
 	issueRead      func()
-	// issueRow and statusWritten, where a test sets them, send this fake's issue reads and status
-	// writes to that test's own Dispatch (the child-architect rig's board). Nil keeps the fake's own.
-	issueRow      func(ctx context.Context, key string) (dispatch.Issue, error)
-	statusWritten func(issue dispatch.Issue, status string) (dispatch.Issue, error)
+	issueRow       func(ctx context.Context, key string) (dispatch.Issue, error)
+	statusWritten  func(issue dispatch.Issue, status string) (dispatch.Issue, error)
 }
 
 func (d *outboxDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -1216,7 +1215,7 @@ func (noArtifacts) Artifacts(context.Context, string) ([]dispatch.Artifact, erro
 	return nil, nil
 }
 func (noArtifacts) Reviews(context.Context, string) ([]dispatch.Review, error) { return nil, nil }
-func (noArtifacts) UploadArtifact(_ context.Context, _, name, _ string) (string, error) {
+func (noArtifacts) UploadArtifact(_ context.Context, _, name, _, _ string) (string, error) {
 	return name, nil
 }
 func (noArtifacts) PlanDocument(context.Context, string, int) (dispatch.DocumentVersion, error) {
@@ -1814,7 +1813,7 @@ func (d *artifactDispatch) Artifacts(context.Context, string) ([]dispatch.Artifa
 	}
 	return artifacts, nil
 }
-func (d *artifactDispatch) UploadArtifact(_ context.Context, _, name, content string) (string, error) {
+func (d *artifactDispatch) UploadArtifact(_ context.Context, _, name, content, _ string) (string, error) {
 	d.uploads = append(d.uploads, record.MessageArtifact{Name: name, Content: content})
 	if d.uploadErr != nil {
 		return "", d.uploadErr
@@ -1912,6 +1911,10 @@ func TestAMessageWhoseDocumentIsNotOnTheIssueIsLeftToRunAgain(t *testing.T) {
 			uploadErr: &dispatch.TransientError{Err: errors.New("dial tcp: connection refused")}}},
 		{name: "a credential Dispatch did not take", want: "token expired", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
 			slugsErr: &dispatch.Error{Status: http.StatusUnauthorized, Code: "UNAUTHORIZED", Message: "token expired"}}},
+		{name: "a key that an upload of other content took", want: "another request", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
+			uploadErr: &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: dispatch.IdempotencyKeyReused, Message: "the key was used for another request", Echoed: true}}},
+		{name: "a key whose upload landed", want: "already committed", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
+			uploadErr: &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Message: "the key's request already committed", Echoed: true}}},
 		{name: "filed under another slug", want: "filed it under rescue-pod-9d3f0c7a-2", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
 			filedAs: "rescue-pod-9d3f0c7a-2"}},
 	} {
@@ -3224,6 +3227,76 @@ func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
 				if keys, again := publishedKeys(listener), queuedNotices(t, runner.pool); !slices.Equal(keys, []string{key, key}) || !slices.Equal(again, queued) {
 					t.Fatalf("after the next run the keys sent are %v and the notices queued %v; want both sends under %s and still %v alone", keys, again, key, queued)
 				}
+			}
+		})
+	}
+}
+
+func TestVerificationNoticeHandlesDispatchReadErrors(t *testing.T) {
+	t.Parallel()
+	const issue, saved, following = "LEGION-1",
+		"acme/widgets#42 at 1234 still needs a passing result for merge-storage.",
+		"The pull request is missing."
+	for _, tc := range []struct {
+		name         string
+		status       int
+		retry        bool
+		queueAnother bool
+		want         []string
+	}{
+		{name: "timeout retries", retry: true},
+		{name: "404 retires", status: http.StatusNotFound},
+		{name: "410 retires", status: http.StatusGone},
+		{name: "500 retries", status: http.StatusInternalServerError, retry: true},
+		{name: "persistent 500 allows the later notice through", status: http.StatusInternalServerError, retry: true, queueAnother: true, want: []string{following}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener := newListenerStandIn(t, http.StatusOK, `{"holder":"ses_live"}`)
+			runner, id, topic := queueNoticeOn(t, listener, issue, record.Notice{
+				Kind: record.ProductionVerificationEndedNotice, Role: claim.RoleArchitect, Reason: saved,
+			}, supervise.StateWorking, "ses_live")
+			var reads int
+			runner.dispatch = dispatch.New("http://dispatch.invalid", api.DaemonAPIVersion(), roundtrip.Func(func(req *http.Request) (*http.Response, error) {
+				if req.Method != http.MethodGet || req.URL.RequestURI() != "/api/v2/issues/"+issue+"/close?verification=all" {
+					t.Errorf("unexpected Dispatch request %s %s", req.Method, req.URL.RequestURI())
+				}
+				reads++
+				if tc.status == 0 {
+					return nil, context.DeadlineExceeded
+				}
+				return &http.Response{StatusCode: tc.status, Status: http.StatusText(tc.status), Body: http.NoBody}, nil
+			}))
+
+			now := runner.now()
+			runner.now = func() time.Time { return now }
+			cycles := 1
+			if tc.queueAnother {
+				enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, issue, record.Notice{
+					Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: following,
+				}, now))
+				cycles = 3
+			}
+			for range cycles {
+				if err := runner.RunOnce(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				now = now.Add(time.Hour)
+			}
+
+			var received []string
+			for _, publication := range listener.publishes() {
+				var notice record.Notice
+				if publication.Topic != topic || publication.Payload == nil || json.Unmarshal([]byte(*publication.Payload), &notice) != nil {
+					t.Fatalf("unexpected publish %+v, want a notice to %s", publication, topic)
+				}
+				received = append(received, notice.Reason)
+			}
+			t.Logf("%d Dispatch reads, architect received %q", reads, received)
+			if reads == 0 || !slices.Equal(received, tc.want) {
+				t.Errorf("after %d Dispatch reads, architect received %q, want %q", reads, received, tc.want)
+			}
+			if row, kept := outboxRowOf(t, runner.pool, id); kept != tc.retry || kept && row.Attempts != cycles {
+				t.Errorf("verification notice row %d kept: %t with %d attempts, want kept: %t and %d attempts if kept", id, kept, row.Attempts, tc.retry, cycles)
 			}
 		})
 	}

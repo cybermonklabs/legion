@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
@@ -127,7 +128,7 @@ func writeLockOrderDocument(blocks ...[3]string) rowsWriter {
 	markdown, parsed := documentOf(blocks...)
 	return rowsWriter{"the write of the document's windows", func(ctx context.Context, database *store.Store) error {
 		return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			return refs.WriteDocumentWindows(ctx, tx, lockOrderDocument, markdown, parsed)
+			return refsindex.WriteDocumentWindows(ctx, tx, lockOrderDocument, markdown, parsed)
 		})
 	}}
 }

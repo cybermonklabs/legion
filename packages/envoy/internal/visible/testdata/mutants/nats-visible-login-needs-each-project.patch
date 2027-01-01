@@ -1,0 +1,19 @@
+# nats-visible-login-needs-each-project: a login has to name each project of a login entry, and not one of them.
+# package: ./internal/visible/
+# must fail: TestADirectMessageReachesOnlyAnAgentThatSeesEachProjectThatProtectsIt/message/login-names-one-of-two-projects
+# package: ./cmd/listener/
+# must fail: TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord/the_login_names_one_of_two_projects
+# package: ./internal/roleservice/
+# must fail: TestEachHolderReadsACopyOnlyIfItsLoginNamesAProjectThatTheCopyAsksFor
+--- a/packages/envoy/listenerwire/native/protected_projects.go
++++ b/packages/envoy/listenerwire/native/protected_projects.go
+@@ -49,7 +49,8 @@
+ // FulfilledBy reports whether a login fulfils the entry, where names reports whether the login names a
+ // project. Every login fulfils no entry, and none fulfils a text that does not begin as an entry.
+ func (e LoginEntry) FulfilledBy(names func(project string) bool) bool {
+-	return e == "" || slices.ContainsFunc(e.keys(), names)
++	keys := e.keys()
++	return e == "" || len(keys) > 0 && !slices.ContainsFunc(keys, func(project string) bool { return !names(project) })
+ }
+ 
+ // Fulfillable reports whether any login fulfils the entry.

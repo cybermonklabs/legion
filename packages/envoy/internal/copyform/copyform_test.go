@@ -1,12 +1,14 @@
 package copyform
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"math"
 	"os"
 	"reflect"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -95,7 +97,7 @@ func TestStoredMessages(t *testing.T) {
 			if row.Shown == nil {
 				got, err = form.Whole()
 			} else {
-				got, err = form.Cut([]byte(full.Replace(*row.Shown)))
+				got, err = form.Cut([]byte(full.Replace(*row.Shown)), nil)
 			}
 			if err != nil {
 				t.Fatalf("stored message %q: no copy: %v", row.Name, err)
@@ -105,17 +107,24 @@ func TestStoredMessages(t *testing.T) {
 			compare(t, row.Name, want, copyFields{
 				Kind: got.Kind, MessageID: form.ID(), FirstAt: got.Body.FirstAt, PublicationDigest: got.Body.PublicationDigest,
 				Publisher: got.Body.Publisher, MentionDedupeKeys: got.Body.MentionDedupeKeys, OriginSubject: got.Body.OriginSubject,
-				OriginProject: got.Body.OriginProject, ProtectedProjects: got.Body.ProtectedProjects, Body: got.Body.Body,
+				OriginProject: got.Body.OriginProject, ProtectedProjects: listed(got.Body.ProtectedProjects), Body: got.Body.Body,
 			})
 			stored, err := native.DecodeCopyBody(got.Kind, got.Encoded)
 			require.NoError(t, err)
 			compare(t, row.Name+", as stored", want, copyFields{
 				Kind: got.Kind, MessageID: form.ID(), FirstAt: stored.FirstAt, PublicationDigest: stored.PublicationDigest,
 				Publisher: stored.Publisher, MentionDedupeKeys: stored.MentionDedupeKeys, OriginSubject: stored.OriginSubject,
-				OriginProject: stored.OriginProject, ProtectedProjects: stored.ProtectedProjects, Body: stored.Body,
+				OriginProject: stored.OriginProject, ProtectedProjects: listed(stored.ProtectedProjects), Body: stored.Body,
 			})
 		})
 	}
+}
+
+func listed(protected native.ProtectedProjects) []string {
+	if protected.Login == "" {
+		return protected.Projects
+	}
+	return append(slices.Clone(protected.Projects), string(protected.Login))
 }
 
 func compare(t *testing.T, name string, want, got copyFields) {
@@ -175,7 +184,8 @@ func TestATextAtTheBoundFitsBesideTheLongestOfEveryOtherField(t *testing.T) {
 		require.Len(t, got.Body.MentionDedupeKeys, row.kept)
 		if row.kept == 1 {
 			unused := len(prefix) + len(native.CopyPublisherLegionDaemon) - len(native.CopyPublisherAgent) + len(strconv.FormatUint(native.JSONSequenceMax, 10)) - len(strconv.FormatUint(got.Body.FirstAt, 10)) +
-				native.CopyProtectedProjectsMax*len(`"A123456789",`) - len(",")
+				native.CopyProtectedProjectsMax*len(`"A123456789",`) - len(",") + len(`,"login:"`) +
+				len(`,"source_projects":[]`) + native.CopySourceProjectsMax*len(`"A123456789",`) - len(",")
 			require.Equal(t, native.CopyBodyMaxBytes, len(got.Encoded)+unused, "the codec's bound for a whole copy is not the sum of the bounds of its fields")
 		}
 	}
@@ -196,18 +206,24 @@ func TestEachCopyNamesTheProjectsThatProtectItsMessage(t *testing.T) {
 				Frame: storedFrame(t, subject, strings.Replace(text, `"source":"agent"`, `"source":"dispatch"`, 1), ""),
 			}, subject)
 		}
-		form, err := read(`["HIDE","PRIV"]`)
+		const asked = "login:ACME,CORE"
+		form, err := read(`["HIDE","PRIV","` + asked + `"]`)
 		require.NoError(t, err)
 		whole, err := form.Whole()
 		require.NoError(t, err)
-		cut, err := form.Cut([]byte(envelopeText(t, subject, strings.Repeat("x", row.pad), nil)))
+		cut, err := form.Cut([]byte(envelopeText(t, subject, strings.Repeat("x", row.pad), nil)), nil)
 		require.NoError(t, err)
 		for _, got := range []Copy{whole, cut} {
 			require.Equal(t, row.kind, got.Kind)
-			require.Equal(t, []string{"HIDE", "PRIV"}, got.Body.ProtectedProjects)
+			require.Equal(t, native.ProtectedProjects{Projects: []string{"HIDE", "PRIV"}, Login: asked}, got.Body.ProtectedProjects)
+			stored, err := native.DecodeCopyBody(got.Kind, got.Encoded)
+			require.NoError(t, err)
+			require.Equal(t, got.Body.ProtectedProjects, stored.ProtectedProjects)
 		}
-		if _, err := read(`"HIDE"`); !errors.Is(err, frameprojects.ErrProtectedProjectsUnread) {
-			t.Fatalf("a %s whose list of protecting projects cannot be read gives the error %v, want %v", row.kind, err, frameprojects.ErrProtectedProjectsUnread)
+		for _, broken := range []string{`"HIDE"`, `["login:ACME,"]`} {
+			if _, err := read(broken); !errors.Is(err, frameprojects.ErrProtectedProjectsUnread) {
+				t.Fatalf("a %s whose list of protecting projects cannot be read gives the error %v, want %v: the list is %s", row.kind, err, frameprojects.ErrProtectedProjectsUnread, broken)
+			}
 		}
 	}
 }
@@ -244,5 +260,43 @@ func TestThePackageLinksNoNATSModule(t *testing.T) {
 	require.Contains(t, modules, "github.com/stretchr/testify")
 	for _, module := range modules {
 		require.False(t, strings.HasPrefix(module, "github.com/nats-io/"), "the package or a package it imports links %s", module)
+	}
+}
+
+func TestPublisherOfEachSourcesLanes(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("../../../contracts/fixtures/envoy-native/publisher-source.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Vectors []struct {
+			Source        string `json:"source"`
+			OriginSubject string `json:"origin_subject"`
+			Allowed       bool   `json:"allowed"`
+		} `json:"vectors"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	publishers := make(map[string]string)
+	for _, v := range fixture.Vectors {
+		if !v.Allowed {
+			continue
+		}
+		publisher := v.Source
+		for _, first := range []string{"github", "legion-daemon"} {
+			if native.PublisherSourceAllowed(first, v.OriginSubject) {
+				publisher = first
+			}
+		}
+		if publisher != "" && publisher != "agent" || publishers[v.OriginSubject] == "" {
+			publishers[v.OriginSubject] = cmp.Or(publisher, "agent")
+		}
+	}
+	for subject, publisher := range publishers {
+		if got := publisherOf(subject); got != publisher {
+			t.Errorf("publisherOf(%s) = %q, want %q", subject, got, publisher)
+		}
 	}
 }

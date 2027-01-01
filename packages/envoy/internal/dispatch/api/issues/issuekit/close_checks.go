@@ -335,7 +335,7 @@ func (s *Server) confirmCloseCheckComparisons(ctx context.Context, q core.Querye
 		return err
 	}
 	for key, before := range read.Containing {
-		now, err := checkkit.ChildContainingMerges(ctx, q, key[0], key[1])
+		now, err := checkkit.ChildContainingMerges(ctx, q, key.Issue, key.Repository, key.Crossed)
 		if err != nil {
 			return err
 		}

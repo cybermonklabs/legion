@@ -16,11 +16,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/presence"
@@ -90,6 +92,32 @@ func TestEachCallAndEachDutyReachesTheServersOfItsStreams(t *testing.T) {
 	require.Equal(t, stored.List.Topics, h.lastEntry(session).List.Topics)
 }
 
+func TestTheListOfPrivateProjectsIsReadWhereTheLogStands(t *testing.T) {
+	const session = "ses_reads"
+	h := startTwoSets(t)
+	askedOfTheMail, err := h.admin.SubscribeSync(streamRead + privateStream)
+	require.NoError(t, err)
+	require.NoError(t, h.admin.FlushWithContext(testnats.Context(t)))
+	r := h.run(runsAs{old: h.box})
+	s := h.login(everyone).of(session).with(ofAFullMember)
+	s.signIn(ownTopic)
+	h.fanoutReads(session)
+	event := h.keeps(session, issueEvent("LATER", `{"title":"`+secret+`"}`)).Seq
+	p := s.program(r)
+	p.reads()
+	require.Equal(t, []uint64{event}, p.got[session])
+
+	h.private("LATER")
+	r.knowsList(t, visible.ListWhole, "LATER")
+	p.connects()
+	p.hides(event)
+	p.requireNoSecret(p.reads())
+	require.Empty(t, p.got[session])
+	questions, _, err := askedOfTheMail.Pending()
+	require.NoError(t, err)
+	require.Zero(t, questions, "the mail's servers have no such list")
+}
+
 func (r *replica) calledFor(t *testing.T, verb string) (calls float64) {
 	t.Helper()
 	_, body := r.get("/metrics")
@@ -141,6 +169,59 @@ func TestAPageIsNotSentOnceOneOfItsThreeConnectionsWasReplaced(t *testing.T) {
 	}
 }
 
+func TestOldMailComesFromTheServersOfTheMail(t *testing.T) {
+	const session = "ses_reads"
+	h := startTwoSets(t)
+	h.declaresTheReader()
+	signed, places := h.signsIn(h.login(everyone), 3, session)
+	s, own := signed[0], seqsOf(places[0])
+	h.loses(session, own[1])
+	other := h.run(runsAs{noOldMail: true})
+	reads := h.run(runsAs{duties: true})
+	h.comes("the replica to hold the right to read", reads, func() bool { return reads.holds(t, "backlog") })
+	require.NoError(t, reads.service.LeaveQueues())
+	p := s.program(other)
+	p.reads()
+	require.Equal(t, []uint64{own[0], own[2]}, p.got[session])
+	require.Len(t, p.told, 1)
+	for _, gap := range p.told {
+		require.Equal(t, own[1], gap.LastLost)
+	}
+	require.NotZero(t, other.metric(t, `envoy_catchup_calls_total{call="mail",outcome="handed_on"}`))
+}
+
+func TestAPageThatIsHandedOnGoesByTheReadersListAndTheSessionsNames(t *testing.T) {
+	const before, session = "ses_before", "ses_reads"
+	h := startTwoSets(t)
+	h.declaresTheReader()
+	l, first := h.login(everyone), h.run(runsAs{old: h.box})
+	for _, id := range []string{before, session} {
+		l.of(id).with(ofAFullMember).signIn(ownTopic)
+		h.fanoutReads(id)
+	}
+	inherited, own := seqsOf(h.fills(before, 2)), seqsOf(h.fills(session, 1))
+	event, last := h.keeps(before, issueEvent("LATER", `{"title":"`+secret+`"}`)).Seq, h.holds(before).Seq
+	require.NoError(t, first.stop(t))
+	h.handsOver(before, session)
+	h.standsOnlyOn(2, last, event)
+
+	still := clocktest.New(testwait.Now())
+	asked := h.run(runsAs{noOldMail: true, prepare: func(s *catchup.Service) { s.ListPrivateBy(still) }})
+	reads := h.run(runsAs{duties: true})
+	h.comes("the replica to hold the right to read", reads, func() bool { return reads.holds(t, "backlog") })
+	require.NoError(t, reads.service.LeaveQueues())
+	asked.knowsList(t, visible.ListWhole)
+	h.private("LATER")
+	reads.knowsList(t, visible.ListWhole, "LATER")
+
+	p := h.login(everyone).of(session).with(ofAFullMember).program(asked)
+	p.hides(event)
+	p.requireNoSecret(p.reads())
+	require.Equal(t, map[string][]uint64{before: append(inherited, last), session: own}, p.got)
+	require.NotZero(t, asked.metric(t, `envoy_catchup_calls_total{call="mail",outcome="handed_on"}`))
+	require.Equal(t, visible.PrivateList{State: visible.ListWhole}, asked.service.PrivateList(testnats.Context(t)), "the replica that was asked goes by the list from before")
+}
+
 func (h *hub) stops(t *testing.T) (startsAgain func() *natsgo.Conn) {
 	t.Helper()
 	held := map[string]string{}
@@ -180,6 +261,7 @@ func startWaiting(t *testing.T) *waitingSession {
 	signed, places := h.signsIn(h.login(everyone), 2, "ses_waits")
 	w := &waitingSession{mailHub: h, door: openDeafDoor(t, h.store.URLs()[0]), s: signed[0], own: places[0]}
 	w.r = h.run(runsAs{url: w.door.url})
+	w.r.keepsItsLogins(t)
 	w.r.clock.Advance(catchup.ApartFor)
 	h.comes("the replica to take heartbeats from the queue alone", w.r, func() bool {
 		return slices.Equal(w.r.service.Queues(), []string{natsgrant.CatchupQueue})
@@ -236,6 +318,7 @@ func TestWhileTheServersOfTheLogAreAwayTheSessionTriesAgain(t *testing.T) {
 	w.hearsThatItIsAway("catchup-store")
 	_, answer := w.triesAgain()
 	requireUnavailable(t, answer)
+	w.r.renewsItsLogins(t)
 	w.log = hubOf(t, w.log.store, startsAgain())
 	w.isOwedAll()
 }
@@ -244,7 +327,6 @@ func TestWhileTheStoresOfTheMailAreOutOfReachEachPresenceStands(t *testing.T) {
 	w := startWaiting(t)
 	letsIn := w.door.bars(natsgrant.KindCatchupStore)
 	w.hearsThatItIsAway("catchup-store-native")
-	w.r.keepsItsLogins(t)
 	for range 6 * time.Minute / recordEvery {
 		tryAgain(t, recordEvery, w.r)
 	}
@@ -268,6 +350,7 @@ func TestWhileTheServersOfTheMailAreAwayTheServiceHearsNobody(t *testing.T) {
 	w.r.awaitAttending(t, false)
 	tryAgain(t, recordEvery, w.r)
 	w.r.awaitLastTry(t, "held_back")
+	w.r.renewsItsLogins(t)
 	w.hub = hubWithoutPresences(t, w.store, startsAgain())
 	w.r.awaitReady(t, http.StatusOK)
 	w.s = w.login(everyone).of(w.s.id)
@@ -286,7 +369,8 @@ func TestNoSessionLooksGoneWhileOneSetOfServersIsStopped(t *testing.T) {
 			mail, mailURL := testnats.StartConfig(t, timedStoreUsers(t, neverRenewed), nil, true)
 			speaks := connectAs(t, mailURL, comesBack)
 			began := s.hasAnOldRecord(t)
-			r := runReplicaSet(t, s.clock, catchup.Values{NATSURLs: []string{s.url}, NativeNATSURLs: []string{mailURL}, TokenFile: tokenFile(t, neverRenewed)})
+			toTheLog := testnats.StartProxy(t, s.url)
+			r := runReplicaSet(t, s.clock, catchup.Values{NATSURLs: []string{toTheLog.URL()}, NativeNATSURLs: []string{mailURL}, TokenFile: tokenFile(t, neverRenewed)})
 			r.waits.limitBy(clock.Real())
 			r.endsEachWave(t)
 			r.awaitReady(t, http.StatusOK)
@@ -307,11 +391,15 @@ func TestNoSessionLooksGoneWhileOneSetOfServersIsStopped(t *testing.T) {
 					r.awaitAttending(t, stopped == topology.LogServers)
 				case starts:
 					away = false
+					if stopped == topology.LogServers {
+						toTheLog.Cut()
+					}
 					servers.Start(t)
 					for _, conn := range []*natsgo.Conn{s.admin, speaks} {
 						testwait.Until(t, "the test to be connected again", func() (bool, bool) { return conn.IsConnected(), conn.IsConnected() })
 						require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 					}
+					toTheLog.Restore()
 					r.awaitReady(t, http.StatusOK)
 					r.awaitAttending(t, true)
 				}

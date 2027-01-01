@@ -1,7 +1,6 @@
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { infiniteQueryOptions } from "@tanstack/react-query";
-
 import { api } from "./client";
-import type { ArtifactV2 } from "./types";
 
 const PROJECT_DOCUMENT_PAGE_ROWS = 50;
 
