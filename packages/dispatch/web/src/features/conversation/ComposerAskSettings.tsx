@@ -42,7 +42,12 @@ export function ComposerAskSettings({
         <legend className={`text-sm font-medium ${textSecondaryOnSurface}`}>Urgency</legend>
         <div className="mt-1">
           <PaletteScope name={tooltips ? null : "page"}>
-            <ChoiceChips choices={URGENCIES} onChange={onUrgencyChange} value={urgency} />
+            <ChoiceChips
+              choices={URGENCIES}
+              onChange={onUrgencyChange}
+              smallOnPhone
+              value={urgency}
+            />
           </PaletteScope>
         </div>
       </fieldset>
