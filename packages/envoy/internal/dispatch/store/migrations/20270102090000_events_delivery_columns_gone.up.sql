@@ -1,6 +1,6 @@
 -- 20270102090000_events_delivery_columns_gone.up.sql: an event no longer holds how far its delivery is.
 --
--- legion-envoy-v0.0.0 may run beside this migration, and no older release may: each older one reads or writes the
+-- legion-envoy-v102.0.0 may run beside this migration, and no older release may: each older one reads or writes the
 -- eight columns. With the columns go five indexes of events, two of them large: events_person_words_destinations and
 -- events_person_words_published.
 --
@@ -55,28 +55,28 @@ drop trigger event_delivery_legacy on public.events;
 drop trigger event_delivery_emptied on public.events;
 
 alter table public.events
-  -- legion-envoy-v0.0.0 stopped using events.published_at.
+  -- legion-envoy-v102.0.0 stopped using events.published_at.
   -- squawk-ignore ban-drop-column
   drop column published_at,
-  -- legion-envoy-v0.0.0 stopped using events.attempt_count.
+  -- legion-envoy-v102.0.0 stopped using events.attempt_count.
   -- squawk-ignore ban-drop-column
   drop column attempt_count,
-  -- legion-envoy-v0.0.0 stopped using events.next_attempt_at.
+  -- legion-envoy-v102.0.0 stopped using events.next_attempt_at.
   -- squawk-ignore ban-drop-column
   drop column next_attempt_at,
-  -- legion-envoy-v0.0.0 stopped using events.published_destinations.
+  -- legion-envoy-v102.0.0 stopped using events.published_destinations.
   -- squawk-ignore ban-drop-column
   drop column published_destinations,
-  -- legion-envoy-v0.0.0 stopped using events.publish_error.
+  -- legion-envoy-v102.0.0 stopped using events.publish_error.
   -- squawk-ignore ban-drop-column
   drop column publish_error,
-  -- legion-envoy-v0.0.0 stopped using events.refused_destinations.
+  -- legion-envoy-v102.0.0 stopped using events.refused_destinations.
   -- squawk-ignore ban-drop-column
   drop column refused_destinations,
-  -- legion-envoy-v0.0.0 stopped using events.owed_keys.
+  -- legion-envoy-v102.0.0 stopped using events.owed_keys.
   -- squawk-ignore ban-drop-column
   drop column owed_keys,
-  -- legion-envoy-v0.0.0 stopped using events.owed_seq.
+  -- legion-envoy-v102.0.0 stopped using events.owed_seq.
   -- squawk-ignore ban-drop-column
   drop column owed_seq;
 
