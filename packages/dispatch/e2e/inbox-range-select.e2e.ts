@@ -1596,7 +1596,7 @@ test("the drawer makes the same range by click and by key", async ({ browser }) 
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1280 });
     await page.goto("/agents");
-    await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
+    await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
     await page.keyboard.press("i");
     const peek = drawer(page);
