@@ -1589,6 +1589,25 @@ func TestANoTaskCloseCreditsOnlyItsOwnAttributedProtectedMerge(t *testing.T) {
 	}
 }
 
+func TestVerifiedCloseRefusesACurrentIntermediateMerge(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewCloseRig(t, "VCLSIDE")
+	rig.ApproveVerification(t, apitest.CiCheckBlock("production", `when="after_merge"`))
+	apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, 70, apitest.HeadCommit, rig.Issue, "maintenance", apitest.BaseMergeCommit)
+	apitest.VerifyFixturePullRepository(t, rig.Database, apitest.CloseRepo, 70)
+	result := testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, "production", "tester", "pass", apitest.BaseMergeCommit)
+	read := testserver.ReadChecksV2(t, rig.Handler, rig.Issue)
+	current := apitest.StandsAt(t, read, "production", result, "the recorded intermediate merge", model.CommitAtBasis, false)
+	if current.Basis == nil || current.Basis.Branch != "maintenance" {
+		t.Fatalf("result lost its recorded branch: %+v", current)
+	}
+	apitest.ComparedNothing(t, read, "production", model.ReasonNotMerged, model.PassStandsNo)
+	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseDeliveryMissing)
+	if count := rig.Events(t, "issue.closed"); count != 0 {
+		t.Fatalf("an intermediate merge produced %d close events", count)
+	}
+}
+
 func TestAVerifiedCloseRefusesAFailedCheck(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
