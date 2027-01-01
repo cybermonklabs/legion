@@ -1440,7 +1440,6 @@ function ReadersTree({
                           <TreeRowItem
                             answering={answering === row.id}
                             asked={askedBy(row, reader)}
-                            own={wroteBy(row, reader)}
                             depth={item.depth}
                             menuItems={menuRow === item.id ? menuItemsFor(row) : NO_MENU}
                             menuOpen={menuRow === item.id}

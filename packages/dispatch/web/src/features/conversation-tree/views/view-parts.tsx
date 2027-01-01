@@ -1,19 +1,12 @@
 import { createContext, type ReactNode, useContext } from "react";
 
-import type { Actor, DisplayTree } from "../../../api/types";
+import type { DisplayTree } from "../../../api/types";
 import { plainHeadlineText, useMarkdownHeadline } from "../../refs/markdown-engine";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import type { TextSource } from "../../refs/text-references";
 import type { StepTaskRows } from "../../steps/steps-model";
-import {
-  type AssembledTree,
-  firstLineIn,
-  isProposalKind,
-  type TreeRow,
-  wroteBy,
-} from "../assemble";
+import { type AssembledTree, firstLineIn, isProposalKind, type TreeRow } from "../assemble";
 import { BULLET, rowDomId, TreeRowMarkdown } from "../TreeRow";
-import { NodeActor } from "../tree-names";
 import { type PlanEntry, type PlanStep, stands } from "./tree-views";
 import { VIEW_WORDS } from "./view-words";
 
@@ -32,7 +25,6 @@ export interface PlanHands {
 export interface ViewHands {
   readonly tree: AssembledTree;
   readonly issueKey: string;
-  readonly reader?: string | undefined;
   readonly maySettle: boolean;
   readonly onOpen: (rowId: string) => void;
   readonly hrefOf?: (rowId: string) => string;
@@ -176,10 +168,12 @@ const LINE = "grid min-w-0 grid-cols-[20px_minmax(0,1fr)] gap-x-1";
 
 export function Item({
   row,
+  opens = row,
   children,
   ...part
 }: {
   readonly row: TreeRow;
+  readonly opens?: TreeRow;
   readonly children: ReactNode;
 } & DataPart): ReactNode {
   const { tree } = useView();
@@ -187,8 +181,8 @@ export function Item({
     <div className={LINE} {...part}>
       <OpenLink
         className={BULLET_LINK}
-        id={row.id}
-        label={VIEW_WORDS.open(firstLineIn(tree, row, 60))}
+        id={opens.id}
+        label={VIEW_WORDS.open(firstLineIn(tree, opens, 60))}
       >
         <BulletMark
           hollow={isProposalKind(row.kind) && row.state === "proposed"}
@@ -275,24 +269,6 @@ export function Words({
       className={`min-w-0 [overflow-wrap:anywhere] ${WORD_SIZE[size]} ${stands(tree, row) ? tone : STRUCK}`}
     >
       <TreeRowMarkdown issueKey={issueKey} row={row} />
-    </div>
-  );
-}
-
-function Who({ actor }: { readonly actor: Actor }): ReactNode {
-  return (
-    <NodeActor actor={actor} className={actor.kind === "user" ? "font-semibold" : undefined} />
-  );
-}
-
-export function Byline({ row }: { readonly row: TreeRow }): ReactNode {
-  const { reader } = useView();
-  if (row.by === undefined) return null;
-  return (
-    <div className="mt-1 text-xs text-page-quiet">
-      <OpenLink className={INLINE_LINK} id={row.id}>
-        {wroteBy(row, reader) ? VIEW_WORDS.you : <Who actor={row.by} />}
-      </OpenLink>
     </div>
   );
 }

@@ -24,7 +24,6 @@ export interface TreeViewProps {
   readonly tree: AssembledTree;
   readonly issueKey: string;
   readonly maySettle: boolean;
-  readonly reader?: string | undefined;
   readonly onOpen: (rowId: string) => void;
   readonly hrefOf?: (rowId: string) => string;
   readonly children?: ReactNode;
@@ -47,7 +46,6 @@ export function TreeView({
   hrefOf,
   children,
   plan,
-  reader,
 }: TreeViewProps): ReactNode {
   const steps = view === "plan" ? (plan?.steps ?? NO_STEPS) : NO_STEPS;
   const entries = useMemo(
@@ -55,8 +53,8 @@ export function TreeView({
     [steps, tree]
   );
   const hands = useMemo(
-    () => ({ hrefOf, issueKey, maySettle, onOpen, plan, planEntries: entries, reader, tree }),
-    [entries, hrefOf, issueKey, maySettle, onOpen, plan, reader, tree]
+    () => ({ hrefOf, issueKey, maySettle, onOpen, plan, planEntries: entries, tree }),
+    [entries, hrefOf, issueKey, maySettle, onOpen, plan, tree]
   );
   if (view === "plan" && entries.length === 0) return null;
   const Drawn = VIEWS[view];
