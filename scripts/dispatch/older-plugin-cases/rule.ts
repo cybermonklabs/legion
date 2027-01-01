@@ -81,7 +81,6 @@ export interface WindowInput {
   readonly comments: readonly CommentRecord[];
   readonly stored: ReadonlyMap<string, StoredSession>;
   readonly lists: SessionLists;
-  readonly after: boolean;
 }
 
 export interface WindowPairs extends Omit<WindowCount, "pairs"> {
@@ -165,7 +164,7 @@ export class Pair {
     private readonly knownIds: ReadonlySet<string>
   ) {
     this.standing = input.lists.find(sessionId, this.session?.format);
-    this.rules = input.after && this.standing.rules;
+    this.rules = this.standing.rules;
     this.attempts = comment.attempts.filter((attempt) => attemptSession(attempt) === sessionId);
     this.copies = comment.events.filter((event) =>
       event.publishedDestinations.some((subject) => subjectSession(subject) === sessionId)
@@ -211,8 +210,7 @@ export class Pair {
 
   runsAsSideQuestion(attempt: Attempt): boolean {
     return (
-      attempt.delivery === "btw" &&
-      (!this.input.after || this.rules || isRetry(attempt) || attempt.replyId !== null)
+      attempt.delivery === "btw" && (this.rules || isRetry(attempt) || attempt.replyId !== null)
     );
   }
 
@@ -362,7 +360,7 @@ export class Pair {
       sessionId: this.sessionId,
       program: this.standing.program,
       list: this.standing.list,
-      rulesLoadedSince: this.input.after && this.standing.rulesLoadedSince,
+      rulesLoadedSince: this.standing.rulesLoadedSince,
       cards: cards.length,
       sentAt: this.sentAt.at(-1) ?? null,
       outcome:

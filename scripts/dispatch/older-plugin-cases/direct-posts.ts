@@ -54,7 +54,6 @@ export interface DirectCount {
 export interface DirectInput {
   readonly posts: readonly DirectPost[];
   readonly lists: SessionLists;
-  readonly after: boolean;
 }
 
 interface Send extends PluginAtSend {
@@ -77,7 +76,7 @@ const wasSent = ({ state, withdrawnAt }: Attempt): boolean =>
   state === "sent" && withdrawnAt === null;
 
 function sentPosts(
-  { posts, lists, after }: DirectInput,
+  { posts, lists }: DirectInput,
   { to }: TimeWindow
 ): {
   readonly leftOut: DirectCount["leftOut"];
@@ -99,8 +98,7 @@ function sentPosts(
       const [send, ...more] = landed
         .filter(
           ({ attempt, delivery, readsComments, replyId }) =>
-            delivery !== "btw" ||
-            (after && attempt === 1 && replyId === null && readsComments !== "yes")
+            delivery !== "btw" || (attempt === 1 && replyId === null && readsComments !== "yes")
         )
         .map(({ createdAt, plugin, readsComments, settledAt }) => ({
           plugin,
