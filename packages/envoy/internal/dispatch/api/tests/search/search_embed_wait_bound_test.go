@@ -33,10 +33,10 @@ type heldEmbeddingAnswer struct {
 func heldEmbeddingSearch(t *testing.T, held, bound time.Duration) heldEmbeddingAnswer {
 	t.Helper()
 	e := newGatedQueryEmbedder("sextant", nil)
-	statements := &apitest.BackendStatements{}
+	trace := &apitest.StatementTrace{}
 	handler, database, _, srv := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		SearchTestOptions: apitest.SearchTestOptions{Embedder: e},
-		Tracer:            statements,
+		Tracer:            trace,
 		Clock:             clocktest.Held(),
 	})
 	testserver.EndSearchStatementsAt(t, srv, bound)
@@ -45,7 +45,7 @@ func heldEmbeddingSearch(t *testing.T, held, bound time.Duration) heldEmbeddingA
 	}
 	apitest.CreateInteractionIssue(t, handler, "WAITBOUND", "Sextant calibration", "The sextant drifts by a degree.")
 	testserver.AwaitBackgroundWrites(t, srv)
-	mark := len(statements.Statements())
+	mark := len(trace.Recorded())
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	started := time.Now()
 	go func() {
@@ -53,9 +53,9 @@ func heldEmbeddingSearch(t *testing.T, held, bound time.Duration) heldEmbeddingA
 	}()
 	if held >= 0 {
 		testwait.Receive(t, "the search's query embedding to start", e.entered)
-		testwait.Until(t, "the search's BM25 read to answer while its query embedding is held", func() (string, bool) {
-			read := slices.ContainsFunc(statements.Statements()[mark:], func(statement apitest.BackendStatement) bool { return isBM25ReadSQL(statement.Sql) })
-			return "the read has not answered", read
+		testwait.Until(t, "the search's BM25 read to end while its query embedding is held", func() (string, bool) {
+			ended := slices.ContainsFunc(trace.Recorded()[mark:], func(event apitest.StatementTraceEvent) bool { return event.Ended && isBM25ReadSQL(event.Sql) })
+			return "the read has not ended", ended
 		})
 		testwait.Quiet(t, "the full search answering while its query embedding is held", answered, held,
 			"no state the test can read shows the search waiting in collect, synctest cannot bubble its Postgres I/O, "+
@@ -66,7 +66,12 @@ func heldEmbeddingSearch(t *testing.T, held, bound time.Duration) heldEmbeddingA
 	took := time.Since(started)
 	id := apitest.SearchIDOf(t, "the full search", response)
 	api.ServerDetachedForTest(srv).Wait()
-	seen := statements.Statements()[mark:]
+	var seen []apitest.BackendStatement
+	for _, event := range trace.Recorded()[mark:] {
+		if !event.Ended {
+			seen = append(seen, apitest.BackendStatement{Pid: event.Pid, Sql: event.Sql})
+		}
+	}
 	keywords := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=sextant&keywords_only=true", "alice", ""))
 	apitest.SearchIDOf(t, "the keyword-only search", keywords)
 	return heldEmbeddingAnswer{
