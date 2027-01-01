@@ -721,7 +721,7 @@ func numbersSaid(said string, schema map[string]any) []string {
 func (f *filler) slotQuestion(s slot) agentloop.Question {
 	options := with(maps.Clone(s.options), none, "None of these: `request` means another "+s.noun+", or names none.")
 	if s.member && s.required {
-		options[none] = "None of these: `request` names none of them, neither by its id, nor by its title, nor by a word of its title such as a role."
+		options[none] = "None of these: `request` names none of them: not by its id, its title, a word of its title or its role, nor as the one who works on the issue that `request` or `page` names."
 	}
 	if f.fansOut(s) {
 		options[eachOne] = fmt.Sprintf("Each of these: `request` asks about every %s here, as \"each\", \"every\" or \"all\" of them, so the read is made once for each.", s.noun)
@@ -984,7 +984,47 @@ func (f *filler) records(s slot) (map[string]string, []string, error) {
 			break
 		}
 	}
-	return options, open, f.note("Read " + path)
+	if err := f.note("Read " + path); err != nil {
+		return nil, nil, err
+	}
+	if s.noun == pageNouns["agents"] {
+		return options, open, f.markHolder(options)
+	}
+	return options, open, nil
+}
+
+func (f *filler) markHolder(options map[string]string) error {
+	key := f.page.Issue
+	if strings.Contains(f.operation.Pattern, "/issues/{key}") && f.path["key"] != "" {
+		key = f.path["key"]
+	}
+	if key == "" {
+		return nil
+	}
+	path := f.version() + "/issues/" + url.PathEscape(key)
+	raw, found, err := f.source.Read(f.ctx, path, nil)
+	if err != nil || !found {
+		return err
+	}
+	var issue struct {
+		Claim *struct {
+			Actor struct {
+				Kind string `json:"kind"`
+				ID   string `json:"id"`
+			} `json:"actor"`
+		} `json:"claim"`
+	}
+	if json.Unmarshal(raw, &issue) != nil || issue.Claim == nil || issue.Claim.Actor.Kind != "session" {
+		return f.note("Read " + path)
+	}
+	holder := issue.Claim.Actor.ID
+	if _, offered := options[holder]; offered {
+		options[holder] += ", which holds the claim of " + key
+		if key == f.page.Issue {
+			options[holder] += ", the issue on this page"
+		}
+	}
+	return f.note("Read " + path)
 }
 
 func (f *filler) escapedPath() map[string]string {

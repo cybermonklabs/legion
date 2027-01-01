@@ -182,8 +182,9 @@ func TestASplitLeavesOutANewIssueWhoseTitleItsParentAlreadyHasUnder(t *testing.T
 	t.Parallel()
 	var notes []string
 	source := scripted{issues: board(demo("DEMO-1", nil)), notes: &notes,
-		titles:  `{"issues":[{"title":"Parser"},{"title":"Writer"},{"title":"Checker"},{"title":"Reader"}]}`,
-		under:   map[string][]Issue{"DEMO-1": {{Key: "DEMO-5", Project: "DEMO", Title: "parser"}, {Key: "DEMO-6", Project: "DEMO", Title: "Checker"}}},
+		titles: `{"issues":[{"title":"Parser"},{"title":"Writer"},{"title":"Checker"},{"title":"Reader"}]}`,
+		under: map[string][]Issue{"DEMO-1": {{Key: "DEMO-5", Project: "DEMO", Title: "parser"}, {Key: "DEMO-6", Project: "DEMO", Title: "Checker"},
+			{Key: "DEMO-7", Project: "DEMO", Title: "Writer", Status: "done"}}},
 		yes:     map[string]bool{"op:create": true, "op:block": true, "this": true, "wait:$1:$0": true, "wait:$3:$1": true},
 		choices: map[string]string{"parent:$0": "DEMO-1", "parent:$1": "DEMO-1", "parent:$2": "DEMO-1", "parent:$3": "DEMO-1"}}
 	request := Request{Words: "split this into a parser, a writer, a checker and a reader; the writer waits for the parser, the reader for the writer", Issue: "DEMO-1", Project: "DEMO"}
