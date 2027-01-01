@@ -1,9 +1,9 @@
 # agent-restart.sh
 
 The script shows on staging that Legion notices by itself when an agent is stuck.
-It judges what the store refused and which notices the daemon wrote, and never what an agent answers.
+It judges what the store refused, what happened to the call and which notices the daemon wrote, and never what an agent answers.
 
-Call it as `scripts/e2e/agent-restart.sh --program NAME --case save-failure --spec-file FILE --run-dir DIR`, with the settings of [`staging-run.ts`](staging-run.md), which makes and cleans up the issue.
+Call it as `scripts/e2e/agent-restart.sh --program NAME --case save-failure|hung-call --spec-file FILE --run-dir DIR`, with the settings of [`staging-run.ts`](staging-run.md), which makes and cleans up the issue.
 `FILE` asks for work that keeps the implementer busy for at least 15 minutes.
 
 In the case `save-failure`, the store that keeps the agent's conversation outside its pod refuses each write while the agent works.
@@ -12,8 +12,16 @@ It then does so for 3 minutes.
 Within 2 minutes after the first refusal, the architect of the issue must get one notice that names the agent and gives the word of the store.
 No second notice may come, and nobody else may be told.
 
+The case `hung-call` has one run for each call that never ends and one for each call that only takes long.
+Each run has an issue of its own, and `--run RUN` does that run alone; the head of the script lists them.
+It needs a deployment with `tool_call_limit_seconds: 120`, `model_call_limit_seconds: 240` and `wait_call_limit_seconds: 480`, and says UNKNOWN with other limits.
+A call that never ends must be cancelled within a minute after its limit.
+One new turn in the same conversation must name it, and the agent goes on with the same task.
+The architect of the issue must get one notice about the call of a worker, and none about its own.
+A call that only takes long must get its answer, and nobody may be told.
+
 `AGENT_RESTART_FAULT` is an absolute executable of the staging environment.
-It starts and ends the refusals for one issue, and it reads what the store refused and who was told; the head of the script has its calls.
+It starts and ends the fault for one issue, and it reads what happened and who was told; the head of the script has its calls.
 
 The script exits 0 when the case holds and 1 when it does not.
 It exits 2 when the run did not show the case, for example because the agent wrote nothing while the store refused writes.

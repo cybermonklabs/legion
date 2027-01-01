@@ -763,3 +763,32 @@ func TestTheEndOfAFailedSubagentNamesItsError(t *testing.T) {
 		subagent(helper, `{"state":"idle","stopReason":"refusal","error":{"message":"no credits"}}`)))
 	check(t, got, []want{{"job:" + helper + "#", []string{"(refusal: no credits)"}}})
 }
+
+func TestCallSaysWhatCodexTellsOfATool(t *testing.T) {
+	t.Parallel()
+	program, _ := prepare(t)
+	var got []agentrun.ToolCall
+	for _, u := range rows(t, "background-jobs.jsonl") {
+		if u.Kind == "tool_call" && !program.Nested(u) {
+			got = append(got, program.Call(u))
+		}
+	}
+	command := agentrun.ToolCall{Name: "exec_command", Beside: true}
+	if want := []agentrun.ToolCall{command, command, command, command, {Name: "wait", Waits: true}}; !slices.Equal(got, want) {
+		t.Errorf("the recorded calls say %+v, want %+v", got, want)
+	}
+	for name, tc := range map[string]struct {
+		update string
+		want   agentrun.ToolCall
+	}{
+		"a tool of a server":  {`{"sessionUpdate":"tool_call","toolCallId":"call_1","title":"db: query","rawInput":{"server":"db","tool":"query","arguments":{}}}`, agentrun.ToolCall{Name: "db.query"}},
+		"a shown subagent":    {`{"sessionUpdate":"tool_call","toolCallId":"call_1","title":"Start subagent child","rawInput":{"agentThreadId":"t-1","activityKind":"started"}}`, agentrun.ToolCall{Name: "Start subagent child", Waits: true}},
+		"an older command":    {`{"sessionUpdate":"tool_call","toolCallId":"call_1","title":"make","_meta":{"terminal_info":{"terminal_id":"call_1"}}}`, agentrun.ToolCall{Beside: true}},
+		"a change of a file":  {`{"sessionUpdate":"tool_call","toolCallId":"call_1","kind":"edit","title":"Edit a.go"}`, agentrun.ToolCall{}},
+		"the end of any call": {`{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed"}`, agentrun.ToolCall{}},
+	} {
+		if got := program.Call(update(t, `{"sessionId":"c-1","update":`+tc.update+`}`)); got != tc.want {
+			t.Errorf("%s says %+v, want %+v", name, got, tc.want)
+		}
+	}
+}

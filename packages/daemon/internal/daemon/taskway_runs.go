@@ -48,27 +48,29 @@ type taskwayRuns struct {
 	telling sync.Mutex
 	late    sync.Map // The keys of the late reports whose notice is saved or on its way.
 
-	mu          sync.RWMutex
-	agents      *taskway.Agents
-	runs        *taskway.Registry
-	post        func(claim.Token, supervise.Event) bool
-	log         *slog.Logger
-	recorder    taskwayRunRecorder
-	now         func() time.Time
-	launches    taskwayLaunchReader
-	claimOf     func(claim.Token) (supervise.Claim, bool)
-	hold        func(ctx context.Context, issue string) (taskWorkHold, error)
-	authority   taskwayLaunchAuthority
-	shorten     func(claim.Token)
-	reread      func(issue string)
-	waiting     map[claim.Token]agentStateOfPod
-	started     map[claim.Token]startedTask
-	endsAtExit  map[claim.Token]string
-	unsaved     map[claim.Token]unsavedOfRun
-	tellUnsaved func(claim.Token, shimwire.LauncherUnsaved)
-	refusals    *taskCustodyRefusals
-	diagnostics taskwayDiagnostics
-	decideClaim func(ctx context.Context, token claim.Token, ev supervise.Event) error
+	mu            sync.RWMutex
+	agents        *taskway.Agents
+	runs          *taskway.Registry
+	post          func(claim.Token, supervise.Event) bool
+	log           *slog.Logger
+	recorder      taskwayRunRecorder
+	now           func() time.Time
+	launches      taskwayLaunchReader
+	claimOf       func(claim.Token) (supervise.Claim, bool)
+	hold          func(ctx context.Context, issue string) (taskWorkHold, error)
+	authority     taskwayLaunchAuthority
+	shorten       func(claim.Token)
+	reread        func(issue string)
+	waiting       map[claim.Token]agentStateOfPod
+	started       map[claim.Token]startedTask
+	endsAtExit    map[claim.Token]string
+	unsaved       map[claim.Token]unsavedOfRun
+	tellUnsaved   func(claim.Token, shimwire.LauncherUnsaved)
+	tellCancelled func(context.Context, claim.Token, shimwire.LauncherTurnEnd) error
+	limits        shimwire.LauncherCallLimits
+	refusals      *taskCustodyRefusals
+	diagnostics   taskwayDiagnostics
+	decideClaim   func(ctx context.Context, token claim.Token, ev supervise.Event) error
 }
 
 type agentStateOfPod struct {
@@ -503,6 +505,9 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 			"claim", token, "generation", ended.Generation, "session", ended.Session,
 			"turn", ended.End.Turn, "number", ended.End.Number, "reason", ended.End.Reason)
 	}
+	if err := t.cancelledCall(ctx, token, ended.End); err != nil {
+		return err
+	}
 	return t.lastTry(ctx, token, ended)
 }
 
@@ -763,6 +768,7 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 		w.dispatchProject, time.Now, w.log)
 	notices.refusals = &w.custodyRefusals
 	p.agentRuns.tellsUnsaved(w.unsavedConversations(st).tell)
+	p.agentRuns.tellsCancelledCalls(w.cancelledCalls(st))
 	p.agentRuns.tellAgain(notices.shorten)
 	if w.taskIssues != nil {
 		p.agentRuns.rereads(w.taskIssues.retryNow)
