@@ -88,6 +88,11 @@ func TestTheStartRefusesTheHoldReadWithoutItsOperator(t *testing.T) {
 			[]string{"BROKER_NATS_HOLD_READ", "BROKER_NATS_SERVICES", "BROKER_NATS_HOLD_SIGNING_KEYS"}, true, nil},
 		{"both", config.NATSCallout{HoldRead: true, Services: parse(operator), HoldSigningKeys: key}, nil, false, nil},
 		{"the switch off", config.NATSCallout{Services: parse(listener)}, nil, false, nil},
+		{"the new servers switch without an operator entry", config.NATSCallout{NativeHoldRead: true, Services: parse(listener), HoldSigningKeys: key},
+			[]string{"BROKER_NATIVE_NATS_HOLD_READ", "BROKER_NATS_SERVICES"}, true, []string{"BROKER_NATS_HOLD_READ", "BROKER_NATS_HOLD_SIGNING_KEYS"}},
+		{"the new servers switch without a signing key", config.NATSCallout{NativeHoldRead: true, Services: parse(operator)},
+			[]string{"BROKER_NATIVE_NATS_HOLD_READ", "BROKER_NATS_HOLD_SIGNING_KEYS"}, true, []string{"BROKER_NATS_HOLD_READ", "BROKER_NATS_SERVICES"}},
+		{"both switches with both", config.NATSCallout{HoldRead: true, NativeHoldRead: true, Services: parse(operator), HoldSigningKeys: key}, nil, false, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			err := refuseHoldReadWithoutOperator(config.Config{NATS: row.nats})

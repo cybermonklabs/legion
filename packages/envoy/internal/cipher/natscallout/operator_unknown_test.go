@@ -40,7 +40,7 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 	var lastFailedRead [3]atomic.Value
 	read := func(ctx context.Context) (natshold.Reading, bool, error) {
 		started := phase.Load()
-		reading, found, err := natshold.Read(ctx, pool, calloutFixtureSchema)
+		reading, found, err := natshold.Store{Pool: pool, Schema: calloutFixtureSchema}.Read(ctx)
 		if ended := phase.Load(); err != nil && ended == started && ended <= 2 {
 			lastFailedRead[ended].Store(stamped(err))
 		}
@@ -188,7 +188,7 @@ func holdPoolAnswers(pool *pgxpool.Pool, schema string) bool {
 		}
 	}
 	release()
-	_, found, err := natshold.Read(ctx, pool, schema)
+	_, found, err := natshold.Store{Pool: pool, Schema: schema}.Read(ctx)
 	return err == nil && found
 }
 
@@ -206,7 +206,7 @@ func TestAMissingHoldRowFailsClosed(t *testing.T) {
 	pool, _ := holdPool(t)
 	table := holdTable{pool: pool, signer: newHoldSigner(t)}
 	read := func(ctx context.Context) (natshold.Reading, bool, error) {
-		return natshold.Read(ctx, pool, calloutFixtureSchema)
+		return natshold.Store{Pool: pool, Schema: calloutFixtureSchema}.Read(ctx)
 	}
 	r := startHoldAdmission(t, read, table.signer)
 	table.write(t, 1, natsgrant.OperatorPhaseReleased, "hold-1")

@@ -311,6 +311,44 @@ func TestNATSCalloutSettings(t *testing.T) {
 			})
 		}
 	}
+	for _, row := range []struct {
+		name, todays, native, holdRead string
+		want, refusal                  []string
+	}{
+		{name: "unset"},
+		{name: "another server on each list", native: " nats://hub-c:4222, hub-a:4223 ", want: []string{"nats://hub-c:4222", "hub-a:4223"}},
+		{name: "its switch", native: "nats://hub-c:4222", holdRead: "true", want: []string{"nats://hub-c:4222"}},
+		{name: "the switch without the servers", holdRead: "true", refusal: []string{"BROKER_NATIVE_NATS_HOLD_READ", "BROKER_NATIVE_NATS_URLS"}},
+		{name: "a switch that is neither true nor false", native: "nats://hub-c:4222", holdRead: "yes", refusal: []string{"BROKER_NATIVE_NATS_HOLD_READ"}},
+		{name: "none of todays", todays: "-", native: "nats://hub-c:4222", refusal: []string{"BROKER_NATIVE_NATS_URLS", "BROKER_NATS_URLS"}},
+		{name: "one of todays", native: "nats://hub-c:4222, nats://hub-b:4222", refusal: []string{"BROKER_NATIVE_NATS_URLS entry 2", "BROKER_NATS_URLS"}},
+		{name: "one of todays without its scheme", native: "hub-b:4222", refusal: []string{"BROKER_NATIVE_NATS_URLS entry 1", "BROKER_NATS_URLS"}},
+		{name: "one of todays without its port", native: "nats://hub-b", refusal: []string{"BROKER_NATIVE_NATS_URLS entry 1", "BROKER_NATS_URLS"}},
+		{name: "one of todays in capitals", native: "tls://HUB-B:4222", refusal: []string{"BROKER_NATIVE_NATS_URLS entry 1", "BROKER_NATS_URLS"}},
+		{name: "one of todays with a path", native: "nats://hub-b:4222/", refusal: []string{"BROKER_NATIVE_NATS_URLS entry 1", "BROKER_NATS_URLS"}},
+	} {
+		t.Run("the new servers "+row.name, func(t *testing.T) {
+			e := full()
+			if row.todays != "" {
+				for _, name := range []string{"BROKER_NATS_URLS", "BROKER_NATS_SEED_FILE", "BROKER_NATS_ISSUER_SEED_FILE", "BROKER_NATS_XKEY_SEED_FILE", "BROKER_NATS_SERVICES"} {
+					delete(e, name)
+				}
+			}
+			e["BROKER_NATIVE_NATS_URLS"], e["BROKER_NATIVE_NATS_HOLD_READ"] = row.native, row.holdRead
+			cfg, err := Load(env(e))
+			if row.refusal == nil {
+				if err != nil || !slices.Equal(cfg.NATS.NativeURLs, row.want) || cfg.NATS.NativeHoldRead != (row.holdRead == "true") || cfg.NATS.HoldRead {
+					t.Fatalf("read the new servers %q and the switches %t and %t with the error %v, want %q", cfg.NATS.NativeURLs, cfg.NATS.HoldRead, cfg.NATS.NativeHoldRead, err, row.want)
+				}
+				return
+			}
+			for _, name := range row.refusal {
+				if err == nil || !strings.Contains(err.Error(), name) {
+					t.Fatalf("want a refusal naming %s, got %v", name, err)
+				}
+			}
+		})
+	}
 	const cut, token = " connection-cut/-/*=system:serviceaccount:example-ns:example-broker", "/var/run/secrets/tokens/nats"
 	for _, row := range []struct {
 		name, entry, servers, token string

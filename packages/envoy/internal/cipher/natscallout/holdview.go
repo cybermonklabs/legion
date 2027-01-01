@@ -12,6 +12,7 @@ import (
 )
 
 type HoldView struct {
+	set     signedrecord.Set
 	read    func(ctx context.Context) (natshold.Reading, bool, error)
 	keys    []ed25519.PublicKey
 	floor   *signedrecord.Floor
@@ -26,6 +27,17 @@ func NewHoldView(read func(ctx context.Context) (natshold.Reading, bool, error),
 		floor = &signedrecord.Floor{}
 	}
 	return &HoldView{read: read, keys: keys, floor: floor, metrics: metrics}
+}
+
+// On is v for the stop of set's servers. A view takes only what is signed for its own set, and one without a
+// call of On is today's.
+func (v *HoldView) On(set signedrecord.Set) *HoldView {
+	if v == nil {
+		return nil
+	}
+	on := *v
+	on.set = set
+	return &on
 }
 
 var errNoHoldRow = errors.New("natscallout: the writer hold has no row")
@@ -65,7 +77,7 @@ func (v *HoldView) verified(row natshold.Reading, found bool) (natsgrant.Operato
 	default:
 		return "", BadRow, errors.New("natscallout: the writer hold's row holds a phase none of the three")
 	}
-	lines := signedrecord.HoldRow(row.Gen, row.Phase, row.HoldID, row.SignedAt)
+	lines := v.set.HoldRow(row.Gen, row.Phase, row.HoldID, row.SignedAt)
 	if err := signedrecord.Verify(v.keys, row.Sig, lines); err != nil {
 		return "", BadRow, fmt.Errorf("natscallout: the writer hold's row at gen %d: %w", row.Gen, err)
 	}

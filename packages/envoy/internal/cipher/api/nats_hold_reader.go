@@ -53,6 +53,18 @@ func writeHoldNoRow(w http.ResponseWriter, status int, code, message string, hol
 	writeJSON(w, status, holdNoRow{Error: code, Message: message, HoldRead: &holdRead})
 }
 
+const (
+	holdRoutes       = "/v1/nats-hold"
+	nativeHoldRoutes = holdRoutes + "/native"
+)
+
+func (s *server) holdRoute(rest string) string {
+	if s.holdStore().Set == "" {
+		return holdRoutes + rest
+	}
+	return nativeHoldRoutes + rest
+}
+
 func (s *server) readNATSHold(w http.ResponseWriter, r *http.Request, reader bool) {
 	versions, marked := r.Header[natsholdwire.SnapshotHeader]
 	if marked && (len(versions) != 1 || versions[0] != natsholdwire.SnapshotVersion) {
@@ -69,11 +81,11 @@ func (s *server) readNATSHold(w http.ResponseWriter, r *http.Request, reader boo
 			if marked {
 				w.Header().Set(natsholdwire.SnapshotHeader, natsholdwire.SnapshotVersion)
 			}
-			writeHoldNoRow(w, http.StatusNotFound, "no_row", "there is no hold row; the operator restores it through POST /v1/nats-hold/restore", s.deps.NATSHold.HoldRead)
+			writeHoldNoRow(w, http.StatusNotFound, "no_row", "there is no hold row; the operator restores it through POST "+s.holdRoute("/restore"), s.deps.NATSHold.HoldRead)
 			return
 		}
 		row := *snapshot.Row
-		if (reader || marked) && signedrecord.Verify(s.deps.NATSHold.Keys, row.Sig, holdRowLines(row)) != nil {
+		if (reader || marked) && signedrecord.Verify(s.deps.NATSHold.Keys, row.Sig, s.holdRowLines(row)) != nil {
 			writeHoldRefusal(w, http.StatusConflict, "bad_signature", "the hold row does not verify against the broker's hold signing keys", nil)
 			return
 		}

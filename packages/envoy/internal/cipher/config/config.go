@@ -1148,10 +1148,10 @@ type Config struct {
 	// that service neither on nor off. An entry is refused at start as one of BROKER_NATS_URLS is.
 	// Unset, the lane uses BROKER_NATS_URLS. Needs BROKER_ENVOY_WAKE_TOKEN_FILE.
 	EnvoyWakeURLs []string
-	// BROKER_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
+	// BROKER_NATS_URLS, BROKER_NATIVE_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
-	// BROKER_NATS_HOLD_READ, BROKER_NATS_STREAMS_OPERATOR_MADE, BROKER_NATS_HOLD_SIGNING_KEYS,
+	// BROKER_NATS_HOLD_READ, BROKER_NATIVE_NATS_HOLD_READ, BROKER_NATS_STREAMS_OPERATOR_MADE, BROKER_NATS_HOLD_SIGNING_KEYS,
 	// BROKER_NATS_HOLD_POOL_SIZE, BROKER_NATS_PATH_POOL_SIZE, BROKER_NATS_LOGIN_DATABASE_URL,
 	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_SERVER_NAMES,
 	// BROKER_NATS_SESSION_PROFILES, BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH,
@@ -1162,6 +1162,12 @@ type Config struct {
 	// the hub's servers, comma separated, each refused at start, by its place in the list and
 	// never its text, when it carries user info, an "@" after its host, a query or a fragment, or
 	// is no URL: the service connects as its seed's user, and the URLs are written to its log;
+	// BROKER_NATIVE_NATS_URLS the new servers, in the same form, a set of their own that the service
+	// answers beside the hub's (the layout step natslayout.StepNative): with the same keys, entries and
+	// audiences, each program in the account that the layout names for it, and no session. The start is
+	// refused where it is set without BROKER_NATS_URLS, or where an address stands in both lists, however
+	// each spells it, but no check knows a second name of one server. Unset, the service answers the hub
+	// alone. Nothing of this set holds up the start or the health of the broker;
 	// BROKER_NATS_SEED_FILE the service's own NATS user seed, a user the hub lists as an auth
 	// user; BROKER_NATS_ISSUER_SEED_FILE the account seed the hub names as its auth_callout
 	// issuer, which signs every user the service admits; BROKER_NATS_XKEY_SEED_FILE the curve
@@ -1328,7 +1334,9 @@ type Config struct {
 	// released; true, the broker refuses to start without an operator entry in
 	// BROKER_NATS_SERVICES and without BROKER_NATS_HOLD_SIGNING_KEYS, and starts with no row,
 	// refusing every client but the operator and the connection-cut login until a row that verifies is
-	// written.
+	// written. BROKER_NATIVE_NATS_HOLD_READ is the same for the new servers of BROKER_NATIVE_NATS_URLS,
+	// without which it is refused, and for the row of their own stop. Neither switch says anything of the
+	// other set.
 	// BROKER_NATS_STREAMS_OPERATOR_MADE, true or false, default false, is whether the auth service
 	// answers every client but the operator and the topology service without a stream create, update,
 	// delete or restore (natsgrant.ForCallout), except that the two audit drills keep the delete of
@@ -1354,7 +1362,8 @@ type Config struct {
 	// infra/README.md gives the rotation's steps, the read of what a key signed, and the hand repair
 	// (its step 4). BROKER_NATS_HOLD_POOL_SIZE is the connections of the hold read's own Postgres
 	// pool, which it uses rather than the broker's, so a slow hold read takes no connection a secret
-	// request waits on. BROKER_NATS_PATH_POOL_SIZE is the same for the reads of the sessions' mail
+	// request waits on. The pool has one more while BROKER_NATIVE_NATS_HOLD_READ is true too, so that a
+	// slow read of one set's hold leaves one for the other's. BROKER_NATS_PATH_POOL_SIZE is the same for the reads of the sessions' mail
 	// paths and for their lists of projects.
 	//
 	// BROKER_NATS_SERVER_NAMES is the name of every server of the hub, and of no other, parted by commas,
@@ -1608,12 +1617,12 @@ var ignoredVars = []struct{ name, reason string }{
 }
 
 type NATSCallout struct {
-	URLs                                   []string
+	URLs, NativeURLs                       []string
 	SeedFile, IssuerSeedFile, XKeySeedFile string
 	Protected                              *natsgrant.ProtectedConsumers
 	Services                               []NATSService
 	K8sAudience, GoogleAudience            string
-	HoldRead                               bool
+	HoldRead, NativeHoldRead               bool
 	StreamsOperatorMade                    bool
 	HoldSigningKeys                        []ed25519.PublicKey
 	HoldPoolSize, PathPoolSize             int

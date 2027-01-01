@@ -28,7 +28,7 @@ func TestALoginGivesUpItsSharedReadOfTheHoldAfterHalfASecond(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	read := natshold.ReadTogether(pool, "public", 1)
+	read := natshold.Store{Pool: pool, Schema: "public"}.ReadTogether(1)
 	failed := make(chan time.Duration, 1)
 	go func() {
 		began := time.Now()

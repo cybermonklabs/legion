@@ -93,11 +93,14 @@ func TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer(t *testing.T) {
 	t.Parallel()
 	want := map[string]string{
 		"DELETE /v1/nats-hold/records":                          "403 not_operator",
+		"DELETE /v1/nats-hold/native/records":                   "403 not_operator",
 		"GET /v1/grant-log":                                     "401 ACCOUNT_TOKEN_INVALID",
 		"GET /v1/grants":                                        "401 ACCOUNT_TOKEN_INVALID",
 		"GET /v1/launcher-credentials":                          "401 ACCOUNT_TOKEN_INVALID",
 		"GET /v1/nats-hold":                                     "403 not_operator",
 		"GET /v1/nats-hold/cutover":                             "403 not_operator",
+		"GET /v1/nats-hold/native":                              "403 not_operator",
+		"GET /v1/nats-hold/native/records":                      "403 not_operator",
 		"GET /v1/nats-hold/records":                             "403 not_operator",
 		"GET /v1/nats/sessions":                                 "403 not_operator",
 		"GET /v1/nats/sessions/{session}/path":                  "403 not_operator",
@@ -115,6 +118,7 @@ func TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer(t *testing.T) {
 		"POST /v1/launcher-credentials/{id}/revoke-by-approver": "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/machine-logins/lookup":                        "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/nats-hold/restore":                            "403 not_operator",
+		"POST /v1/nats-hold/native/restore":                     "403 not_operator",
 		"POST /v1/nats/ends":                                    "403 not_operator",
 		"POST /v1/oauth/exchange/actor-bindings":                "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/oauth/exchange/actor-bindings/end":            "401 ACCOUNT_TOKEN_INVALID",
@@ -130,6 +134,8 @@ func TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer(t *testing.T) {
 		"POST /v1/person-subjects/revoke":                       "401 ACCOUNT_TOKEN_INVALID",
 		"PUT /v1/nats-hold":                                     "403 not_operator",
 		"PUT /v1/nats-hold/cutover":                             "403 not_operator",
+		"PUT /v1/nats-hold/native":                              "403 not_operator",
+		"PUT /v1/nats-hold/native/records":                      "403 not_operator",
 		"PUT /v1/nats-hold/records":                             "403 not_operator",
 		"PUT /v1/nats/sessions/{session}/path":                  "403 not_operator",
 	}

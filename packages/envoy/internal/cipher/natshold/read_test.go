@@ -34,7 +34,8 @@ func testPool(t *testing.T) (*pgxpool.Pool, string) {
 func TestTheHoldReadAnswersTheStoredRow(t *testing.T) {
 	pool, schema := testPool(t)
 	ctx := context.Background()
-	if _, found, err := natshold.Read(ctx, pool, schema); err != nil || found {
+	store := natshold.Store{Pool: pool, Schema: schema}
+	if _, found, err := store.Read(ctx); err != nil || found {
 		t.Fatalf("Read of an empty table = found %v, %v; want not found and no error", found, err)
 	}
 	signedAt := time.Date(2026, 11, 20, 1, 2, 3, 4000, time.UTC)
@@ -42,7 +43,7 @@ func TestTheHoldReadAnswersTheStoredRow(t *testing.T) {
 		values (1, 7, 'held', 'h-1', 'r', now(), 'operator', $1, 'c2ln')`, signedAt); err != nil {
 		t.Fatal(err)
 	}
-	got, found, err := natshold.Read(ctx, pool, schema)
+	got, found, err := store.Read(ctx)
 	if err != nil || !found {
 		t.Fatalf("Read of a stored row = found %v, %v", found, err)
 	}
@@ -50,7 +51,7 @@ func TestTheHoldReadAnswersTheStoredRow(t *testing.T) {
 	if !got.SignedAt.Equal(want.SignedAt) || got.Gen != want.Gen || got.Phase != want.Phase || got.HoldID != want.HoldID || got.Sig != want.Sig {
 		t.Fatalf("Read = %+v, want %+v", got, want)
 	}
-	if _, _, err := natshold.Read(ctx, pool, schema+"_missing"); err == nil {
+	if _, _, err := (natshold.Store{Pool: pool, Schema: schema + "_missing"}).Read(ctx); err == nil {
 		t.Fatal("Read of a schema with no hold table answered no error")
 	}
 }
@@ -70,7 +71,7 @@ func TestEveryReadOfTheHoldRowRefusesANegativeGen(t *testing.T) {
 		create view nats_hold as select id, gen - 1 as gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig from nats_hold_stored`); err != nil {
 		t.Fatal(err)
 	}
-	if reading, found, err := natshold.Read(ctx, pool, schema); !errors.As(err, new(pgx.ScanArgError)) || found || reading != (natshold.Reading{}) {
+	if reading, found, err := store.Read(ctx); !errors.As(err, new(pgx.ScanArgError)) || found || reading != (natshold.Reading{}) {
 		t.Fatalf("Read of a row at gen -1 = %+v, found %v, %v; want nothing and the error of a row that does not read", reading, found, err)
 	}
 	if snapshot, err := store.RowSnapshot(ctx); !errors.As(err, new(pgx.ScanArgError)) || snapshot.Row != nil {
@@ -81,6 +82,7 @@ func TestEveryReadOfTheHoldRowRefusesANegativeGen(t *testing.T) {
 func TestTheHoldReadEndsAtItsDeadline(t *testing.T) {
 	pool, schema := testPool(t)
 	ctx := context.Background()
+	store := natshold.Store{Pool: pool, Schema: schema}
 	if _, err := pool.Exec(ctx, `insert into nats_hold (id, gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig)
 		values (1, 1, 'released', 'h', 'r', now(), 'operator', now(), 'c2ln')`); err != nil {
 		t.Fatal(err)
@@ -96,7 +98,7 @@ func TestTheHoldReadEndsAtItsDeadline(t *testing.T) {
 	started := time.Now()
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := natshold.Read(ctx, pool, schema)
+		_, _, err := store.Read(ctx)
 		done <- err
 	}()
 	err = testwait.Receive(t, "a read held behind an exclusive lock to return at its deadline of "+natshold.ReadDeadline.String(), done)

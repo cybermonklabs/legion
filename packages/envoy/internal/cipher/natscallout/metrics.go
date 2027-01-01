@@ -3,6 +3,8 @@ package natscallout
 import (
 	"context"
 	"errors"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -49,14 +51,55 @@ var readResults = []struct {
 	{ReadEnd, []ReadResult{ReadOK, NoAnswer}},
 }
 
+// Metrics are the series of the auth service at one set of hub servers. NewMetrics makes those of today's
+// servers, whose series name no set, and On those of another set beside them.
 type Metrics struct {
 	decisions   *metrics.Counter
 	seconds     *metrics.Histogram
 	drops       *metrics.Counter
-	holdUnknown *metrics.Gauge
-	level       *metrics.Gauge
-	refused     *metrics.Gauge
+	holdUnknown *setGauge
+	level       *setGauge
+	refused     *setGauge
 	reads       *metrics.Counter
+	set         [][2]string
+}
+
+// On is the same series for the servers that hub names, each with the label hub beside its own. The answer
+// times and the reads of the databases stay one series for every set.
+func (m *Metrics) On(hub string) *Metrics {
+	on := *m
+	on.set = [][2]string{{"hub", hub}}
+	on.login(LoginState{Level: noLevel})
+	on.holdReading(false)
+	return &on
+}
+
+func (m *Metrics) labelled(labels ...[2]string) [][2]string { return slices.Concat(m.set, labels) }
+
+// setGauge is a gauge with one sample for each set of servers, in the order in which they were first set.
+type setGauge struct {
+	mu      sync.Mutex
+	samples []metrics.GaugeSample
+}
+
+func newSetGauge(registry *metrics.Registry, name, help string) *setGauge {
+	g := &setGauge{}
+	registry.NewGaugeSetFunc(name, help, func() []metrics.GaugeSample {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return slices.Clone(g.samples)
+	})
+	return g
+}
+
+func (g *setGauge) set(set [][2]string, value int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if i := slices.IndexFunc(g.samples, func(sample metrics.GaugeSample) bool { return slices.Equal(sample.Labels, set) }); i >= 0 {
+		g.samples[i].Value = value
+		return
+	}
+	g.samples = append(g.samples, metrics.GaugeSample{Labels: set, Value: value})
 }
 
 func NewMetrics(registry *metrics.Registry) *Metrics {
@@ -73,14 +116,14 @@ func NewMetrics(registry *metrics.Registry) *Metrics {
 				"unopened (not sealed to the service's curve key), not_a_request (no authorization request JWT), pending_limit "+
 				"(dropped by the NATS client on arrival, past the subscription's pending limits, but for the time in which the "+
 				"service leaves a queue) and too_large (over the limit on one request)."),
-		holdUnknown: registry.NewGauge("broker_nats_callout_hold_unknown",
+		holdUnknown: newSetGauge(registry, "broker_nats_callout_hold_unknown",
 			"1 while the auth service's last reading of the NATS writer hold's row was unknown (no row, a row that does not verify, "+
 				"a gen below the one already read, a phase outside the three, or a failed read), when every client but the operator "+
 				"and the connection-cut login is refused hold_unknown; 0 otherwise, and 0 on a broker that does not read the hold (BROKER_NATS_HOLD_READ false)."),
-		level: registry.NewGauge("broker_nats_callout_login_level",
+		level: newSetGauge(registry, "broker_nats_callout_login_level",
 			"The login level at which the auth service answers its hub, or -1 while it answers at none: before the hub's first "+
 				"answer, while no connection stands, and while the hub refuses it."),
-		refused: registry.NewGauge("broker_nats_callout_login_refused",
+		refused: newSetGauge(registry, "broker_nats_callout_login_refused",
 			"1 from the hub's refusal of each login level the auth service offers, or of its key, until the hub accepts one; 0 otherwise."),
 		reads: registry.NewCounter("broker_nats_callout_reads_total",
 			"Database reads of a sign-in at the hub or of a token's mail path, by read (token, stop_record, path, project_list, label_key, end) and "+
@@ -89,6 +132,7 @@ func NewMetrics(registry *metrics.Registry) *Metrics {
 				"does not read or does not pass its check). token stands in the broker's own database, the others in the login's."),
 	}
 	m.login(LoginState{Level: noLevel})
+	m.holdReading(false)
 	for _, of := range readResults {
 		for _, result := range of.results {
 			m.reads.Declare(readLabels(of.read, result)...)
@@ -137,15 +181,15 @@ func (m *Metrics) login(state LoginState) {
 	if state.Refused {
 		refused = 1
 	}
-	m.level.Set(int64(state.Level))
-	m.refused.Set(refused)
+	m.level.set(m.set, int64(state.Level))
+	m.refused.set(m.set, refused)
 }
 
 func (m *Metrics) dropped(reason string, n int64) {
 	if m == nil {
 		return
 	}
-	m.drops.Add(n, [2]string{"reason", reason})
+	m.drops.Add(n, m.labelled([2]string{"reason", reason})...)
 }
 
 func (m *Metrics) holdReading(unknown bool) {
@@ -156,7 +200,7 @@ func (m *Metrics) holdReading(unknown bool) {
 	if unknown {
 		value = 1
 	}
-	m.holdUnknown.Set(value)
+	m.holdUnknown.set(m.set, value)
 }
 
 func (m *Metrics) record(kind string, refused *Refusal, took time.Duration) {
@@ -167,6 +211,6 @@ func (m *Metrics) record(kind string, refused *Refusal, took time.Duration) {
 	if refused != nil {
 		outcome, reason = "refused", refused.Label
 	}
-	m.decisions.Inc([2]string{"kind", kind}, [2]string{"outcome", outcome}, [2]string{"reason", reason})
+	m.decisions.Inc(m.labelled([2]string{"kind", kind}, [2]string{"outcome", outcome}, [2]string{"reason", reason})...)
 	m.seconds.Observe(took.Seconds())
 }

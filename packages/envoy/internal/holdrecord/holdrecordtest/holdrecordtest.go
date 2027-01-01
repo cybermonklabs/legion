@@ -127,7 +127,9 @@ func (b *Broker) HoldView(second bool) *natscallout.HoldView {
 		floor = b.replicaFloor.Load()
 	}
 	pool, schema := b.Pool, b.deps.NATSHold.Store.Schema
-	read := func(ctx context.Context) (natshold.Reading, bool, error) { return natshold.Read(ctx, pool, schema) }
+	read := func(ctx context.Context) (natshold.Reading, bool, error) {
+		return natshold.Store{Pool: pool, Schema: schema}.Read(ctx)
+	}
 	return natscallout.NewHoldView(read, []ed25519.PublicKey{b.VerifyKey}, floor, nil)
 }
 
