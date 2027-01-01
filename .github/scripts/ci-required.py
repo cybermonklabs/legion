@@ -84,6 +84,9 @@ GAZELLE_INPUTS = (
 DEMOTION_EXCEPTIONS = set()
 
 DISPATCH = 'packages/envoy/internal/dispatch'
+DISPATCH_API = DISPATCH + '/api'
+CENSUS = DISPATCH_API + '/tests/issues'
+CENSUS_INPUTS = DISPATCH_API + '/testdata/issue_key_census_inputs.txt'
 CLIENT = 'packages/daemon/internal/dispatch'
 CLIENT_INPUTS = {'packages/contracts', 'packages/envoy/internal/contracts', 'packages/envoy/steprecord'}
 CLIENT_INPUT_TREES = ('packages/daemon', 'packages/envoy/dispatchwire')
@@ -136,7 +139,6 @@ GRAPH_KEY_NAMES = frozenset({
 })
 GRAPH_KEY_SUFFIXES = ('.bzl', '.scl', '.MODULE.bazel', '.bazelrc')
 VET_TAGS_REPOSITORY = 'legion_vet_tags'
-GO_WALKERS = frozenset({VET_TAGS_REPOSITORY, 'legion_workspace_packages'})
 VET_TAG_MATRIX = 'bazel/go/vet_tag_matrix.py'
 NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
@@ -174,6 +176,7 @@ RELATED_TESTS = {
     'packages/daemon/cmd/legiond': {'legiond_test'},
     'packages/envoy/infra/core': {'core_test'},
     'packages/envoy/infra/gcp': {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'},
+    CENSUS: {'issue_key_census_test'},
     DEAD_CODE: {'deadcode_test', 'unused_test'},
     **API_DOCUMENT_READERS,
     **{plugin: SCHEMAS_AT_IMPORT | API_DOCUMENT_READERS.get(plugin, set()) for plugin in PLUGINS},
@@ -438,7 +441,24 @@ def dead_code_targets(changed):
     return {DEAD_CODE: RELATED_TESTS[DEAD_CODE] if server else {'deadcode_test'}}
 
 
-def related_targets(changed, definitions, script_tests):
+def census_inputs(base):
+    entry = git('ls-tree', '--full-tree', '-z', base, '--', CENSUS_INPUTS)
+    if not entry:
+        return set()
+    if entry.split()[0] not in ('100644', '100755'):
+        sys.exit(f'Expected a regular file at {CENSUS_INPUTS}')
+    lines = git('show', f'{base}:{CENSUS_INPUTS}').splitlines()
+    return {line.strip() for line in lines if line.strip() and not line.startswith('#')}
+
+
+def census_wanted(changed, census):
+    return bool(changed & census) or any(
+        name == CENSUS or name == DISPATCH_API
+        or (name.startswith(DISPATCH_API + '/') and not name.startswith(DISPATCH_API + '/tests/'))
+        for name in changed)
+
+
+def related_targets(changed, definitions, script_tests, census):
     targets = dead_code_targets(changed)
     if script_tests:
         targets['scripts'] = script_tests
@@ -455,6 +475,8 @@ def related_targets(changed, definitions, script_tests):
     if GRANT in changed:
         for package in ('packages/envoy/infra/core', 'packages/envoy/infra/gcp'):
             targets[package] = RELATED_TESTS[package]
+    if census:
+        targets[CENSUS] = RELATED_TESTS[CENSUS]
     if any(name == BROKER_REFERENCE_SOURCES or name.startswith(BROKER_REFERENCE_SOURCES + '/') for name in changed):
         targets[BROKER_REFERENCE_PACKAGE] = RELATED_TESTS[BROKER_REFERENCE_PACKAGE]
     if changed & CLIENT_INPUTS or any(
@@ -658,7 +680,7 @@ def blob_texts(objects):
 def graph_inputs(commit):
     """The mode and object of each path of commit's tree, the key of commit's inputs of the graph, and the files that
     Bazel reads outside the packages of the graph: the module and Bazel files and each file that the module files or a
-    module extension name."""
+    module extension name, also by a label relative to the extension's package."""
     entries = {}
     for row in git('ls-tree', '-rz', '--full-tree', commit).split('\0')[:-1]:
         metadata, _, path = row.partition('\t')
@@ -673,6 +695,7 @@ def graph_inputs(commit):
         if path in modules or 'module_extension(' in text:
             named.update(f'{package}/{name}'.lstrip('/')
                          for package, name in re.findall(r'"(?:@@|@)?//([^":\s]*):([^"\s]+)"', text))
+            named.update(f'{path.rpartition("/")[0]}/{name}'.lstrip('/') for name in re.findall(r'":([^":\s]+)"', text))
         if path in modules:
             named.update(re.findall(r'"([^"\s:@]+)"', text))
     digest, declared = hashlib.sha256(), set()
@@ -689,9 +712,9 @@ def graph_inputs(commit):
 
 
 def repository_reads(workspace, entries):
-    """Each file of this repository that a repository rule read while Bazel read the graph, of them the Go files that
-    only VET_TAGS_REPOSITORY read, and those that a repository other than GO_WALKERS read. Bazel records these reads in
-    the marker file of each repository that it fetched."""
+    """Each file of this repository that a repository rule read while Bazel read the graph, and of them the Go files
+    that only VET_TAGS_REPOSITORY read. Bazel records these reads in the marker file of each repository that it
+    fetched."""
     bazel = os.environ.get('LEGION_TARGET_BAZEL') or os.environ.get('BAZEL') or 'bazel'
     external = Path(subprocess.check_output([bazel, 'info', 'output_base'], cwd=workspace, text=True).strip(),
                     'external')
@@ -699,19 +722,17 @@ def repository_reads(workspace, entries):
     if not markers:
         sys.exit(f'Bazel left no repository marker in {external}, so the graph cannot name the files that repository '
                  'rules read')
-    reads, whole, outside = set(), set(), set()
+    reads, whole = set(), set()
     for marker in markers:
-        repository = marker.name.removesuffix('.marker').rpartition('+')[2].lstrip('@')
+        vet_tags = marker.name.removesuffix('.marker').rpartition('+')[2].lstrip('@') == VET_TAGS_REPOSITORY
         for line in marker.read_text(encoding='utf-8', errors='surrogateescape').splitlines():
             if line.startswith('FILE:@@//'):
                 path = line.removeprefix('FILE:@@//').rpartition(' ')[0]
                 if path in entries:
                     reads.add(path)
-                    if not (repository == VET_TAGS_REPOSITORY and path.endswith('.go')):
+                    if not (vet_tags and path.endswith('.go')):
                         whole.add(path)
-                    if repository not in GO_WALKERS:
-                        outside.add(path)
-    return reads, reads - whole, outside
+    return reads, reads - whole
 
 
 class GoSource:
@@ -817,37 +838,18 @@ def saved_dispatch_graph(entries, key):
 def own_readers(readers):
     """For each target of this repository, the targets of this repository that read it, directly or through targets of
     other repositories."""
-    through, visiting = {}, set()
-
-    def outer(start):
-        stack = [start]
-        while stack:
-            label = stack[-1]
-            if label in through:
-                stack.pop()
-                continue
-            visiting.add(label)
-            pending = [reader for reader in readers.get(label, ())
-                       if not reader.startswith('//') and reader not in through and reader not in visiting]
-            if pending:
-                stack.extend(pending)
-                continue
-            stack.pop()
-            visiting.discard(label)
-            found = set()
-            for reader in readers.get(label, ()):
-                if reader.startswith('//'):
-                    found.add(reader)
-                else:
-                    found |= through.get(reader, set())
-            through[label] = found
-        return through[start]
-
     own = {}
     for label, names in readers.items():
         if label.startswith('//'):
-            own[label] = {reader for reader in names if reader.startswith('//')}.union(
-                *(outer(reader) for reader in names if not reader.startswith('//')))
+            found, seen, queue = set(), set(), list(names)
+            while queue:
+                reader = queue.pop()
+                if reader.startswith('//'):
+                    found.add(reader)
+                elif reader not in seen:
+                    seen.add(reader)
+                    queue.extend(readers.get(reader, ()))
+            own[label] = found
     return own
 
 
@@ -888,9 +890,9 @@ def dispatch_graph(base):
         sys.exit(f'Bazel named no small test of //{DISPATCH_WEB} in the comparison base')
     if not loads & targets:
         sys.exit('Bazel named no .bzl file that the packages of the graph load in the comparison base')
-    reads, constraints, outside = repository_reads(workspace, entries)
+    reads, constraints = repository_reads(workspace, entries)
     graph = {'key': key, 'base': base, 'reads': pack_reads(reads, constraints, entries),
-             'outside': sorted(outside | declared),
+             'outside': sorted((reads - constraints) | declared),
              'tests': sorted(tests), 'targets': sorted(targets), 'loads': sorted(loads & targets),
              'readers': {name: sorted(labels) for name, labels in sorted(own_readers(readers).items())
                          if name in targets and labels}}
@@ -1058,43 +1060,52 @@ def select(base, head, mode='required'):
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
      notes_changed, documents_changed, dispatch_inputs, script_tests) = changed_inputs(
          base, head, exclude_docs=mode == 'medium')
-    related, previous, guarded, whole = set(), set(), set(), set()
+    related, previous, guarded, whole, reached = set(), set(), set(), set(), set()
     order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
     extra_tests = set()
     if mode == 'required':
         triggered = {GAZELLE_TEST: build_changed or gazelle_changed(base, head), NOTE_CHECK: notes_changed}
         extra_tests = {label for label, selected in triggered.items() if selected}
         changed = before | packages
-        document_readers = API_DOCUMENT_READERS if documents_changed else {}
-        related = related_targets(changed, new_tree, script_tests) | labels_in(document_readers, new_tree)
-        compared = related_targets(changed, old_tree, script_tests) | labels_in(document_readers, old_tree)
+        census = census_wanted(changed, census_inputs(base))
+        readers = API_DOCUMENT_READERS if documents_changed else {}
+        compared = related_targets(changed, old_tree, script_tests, census) | labels_in(readers, old_tree)
+        gone = sorted(label for label in compared
+                      if label[2:].partition(':')[0] not in new_tree and label not in DEMOTION_EXCEPTIONS)
+        if gone:
+            sys.exit(f'The change removes the package of {", ".join(gone)}')
+        if census and CENSUS not in new_tree:
+            sys.exit(f'No BUILD file for test package {CENSUS!r}')
+        related = related_targets(changed, new_tree, script_tests, census) | labels_in(readers, new_tree)
         if reads_dispatch_graph(changed, old_tree, dispatch_inputs):
             graph, reads = dispatch_graph(base)
             if broken := broken_dispatch_rows(graph, reads):
                 print(f'::error::{broken} So this selects every small test of //{DISPATCH_WEB} and '
                       f'{" ".join(sorted(GRAPH_TESTS))}.', file=sys.stderr)
-                whole, readers = {DISPATCH_WEB}, set(GRAPH_TESTS)
+                whole, reached = {DISPATCH_WEB}, set(GRAPH_TESTS)
             else:
-                readers = dispatch_readers(graph, dispatch_inputs)
-                print(f'Tests of the Bazel graph that read a changed file: {len(readers)}', file=sys.stderr)
-            related |= readers
-            compared |= readers
+                reached = dispatch_readers(graph, dispatch_inputs)
+                print(f'Tests of the Bazel graph that read a changed file: {len(reached)}', file=sys.stderr)
+            compared |= reached
         if macros_changed(base, head):
             compared |= labels_in(RELATED_TESTS, old_tree)
-            guarded = {label for label in labels_in(RELATED_TESTS, new_tree) - related
+            guarded = {label for label in labels_in(RELATED_TESTS, new_tree) - related - reached
                        if label[2:].partition(':')[0] not in packages | whole}
         previous = base_tests(base, before | whole | (order & old_tree.keys()), compared, extra_tests,
                               triggered.keys())
     workspace_tests = ()
     if mode != 'medium' and workspace_changed(base, head):
         workspace_tests = ('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS
-    labels = query_labels(packages | whole | (order & new_tree.keys()), mode, related=related | guarded,
-                          extra_tests=extra_tests.union(workspace_tests))
+    labels = query_labels(packages | whole | (order & new_tree.keys()), mode,
+                          related=related | guarded | reached, extra_tests=extra_tests.union(workspace_tests))
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         refuse_missing_extra_tests(extra_tests - labels)
         check_demotions(previous - labels, new_tree.keys(), triggered.keys())
+        unlisted = related - labels - DEMOTION_EXCEPTIONS
+        if unlisted:
+            sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
         labels.difference_update(guarded)
         vet_native_modules(native, paths, status_pipe)
         required = ALWAYS_REQUIRED | (BUILD_SERVICE_REQUIRED if build_service() else set())

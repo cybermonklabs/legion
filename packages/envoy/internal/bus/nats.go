@@ -2350,9 +2350,15 @@ const (
 	maxBytesExceeded    = "maximum bytes exceeded"
 )
 
-func streamFull(err error) error {
+// IsStreamFull reports whether JetStream refused a write because the stream reached its byte limit.
+func IsStreamFull(err error) bool {
 	var apiErr *nats.APIError
-	if errors.As(err, &apiErr) && apiErr.ErrorCode == jsStreamStoreFailed && apiErr.Description == maxBytesExceeded {
+	return errors.Is(err, ErrStreamFull) ||
+		errors.As(err, &apiErr) && apiErr.ErrorCode == jsStreamStoreFailed && apiErr.Description == maxBytesExceeded
+}
+
+func streamFull(err error) error {
+	if IsStreamFull(err) && !errors.Is(err, ErrStreamFull) {
 		return fmt.Errorf("%w: %w", ErrStreamFull, err)
 	}
 	return err
@@ -2709,6 +2715,8 @@ func expectLastSubjectSequence(expected uint64) nats.Header {
 	return nats.Header{nats.ExpectedLastSubjSeqHdr: []string{strconv.FormatUint(expected, 10)}}
 }
 
+// PublishRetained stores data on subject under the logical id msgID, which takes the same storage id
+// as an envelope's: of a hand-off and a session's copy published under one id, the stream stores the first.
 func (c *Client) PublishRetained(ctx context.Context, subject string, data []byte, msgID string) (StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
@@ -2719,7 +2727,7 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	return c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID("retained", msgID)))
+	return c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID(messageStorageKind, msgID)))
 }
 
 func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, header nats.Header) (StoredAck, error) {
