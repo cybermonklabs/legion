@@ -110,7 +110,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
       <div className="flex min-w-0 items-start" ref={setBody}>
         <IssueContentsPane {...props} width={contentsWidth} />
         <div
-          className={`flex min-h-dvh min-w-0 flex-1 flex-col pt-3 ${PAGE_INSET}`}
+          className={`flex min-h-dvh min-w-0 flex-1 flex-col pt-3 pl-6`}
           data-testid="issue-column"
           {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
         >
