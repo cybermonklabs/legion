@@ -627,7 +627,7 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 		}
 		// A release flag from the source cannot end work controlled by another team.
 		for _, reconciler := range []*workflowRuntime{work, boot} {
-			if err := reconciler.applyOutsideTasks(ctx, folded, client); err != nil || closed.Load() != 0 || opened.Load() != 0 ||
+			if err := reconciler.applyOutsideTasks(ctx, folded, client, nil); err != nil || closed.Load() != 0 || opened.Load() != 0 ||
 				len(rig.rt.CallsOf("Stop")) != 0 || len(rig.rt.CallsOf("Spawn")) != 1 {
 				t.Fatalf("the folded source changed outside execution: %v, %d closes, %d opens, %d stops, and %d starts",
 					err, closed.Load(), opened.Load(), len(rig.rt.CallsOf("Stop")), len(rig.rt.CallsOf("Spawn")))
@@ -743,7 +743,7 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := boot.applyOutsideTasks(ctx, closedSource, client); err != nil || opened.Load() != 0 {
+	if err := boot.applyOutsideTasks(ctx, closedSource, client, nil); err != nil || opened.Load() != 0 {
 		t.Fatalf("a closed snapshot with exact end proof returned %v with %d opens", err, opened.Load())
 	}
 	saved, err = st.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)

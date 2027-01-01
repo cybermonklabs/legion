@@ -22,7 +22,6 @@ import (
 // alone. The facts of the answer name change.Event as their cause. Where change.Held is set, it
 // takes those facts instead, for a caller that appends the event (graphstore.Caused).
 func SettleAtOnce(ctx context.Context, tx pgx.Tx, askID string, change asks.Change) (asks.Ask, error) {
-	var state string
 	var answer *model.AskAnswer
 	var resolution *model.AskResolution
 	var node []struct {
@@ -31,17 +30,14 @@ func SettleAtOnce(ctx context.Context, tx pgx.Tx, askID string, change asks.Chan
 		ToID   string `json:"to_id"`
 	}
 	err := tx.QueryRow(ctx, `
-		select k.state, k.answer, k.resolution, `+rows.NodeAnswerColumn("k")+`
+		select k.answer, k.resolution, `+rows.NodeAnswerColumn("k")+`
 		from asks k where k.id = $1::uuid for no key update of k
-	`, askID).Scan(&state, &answer, &resolution, &node)
+	`, askID).Scan(&answer, &resolution, &node)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return asks.Ask{}, fmt.Errorf("settle ask %s: no such ask", askID)
 	}
 	if err != nil {
 		return asks.Ask{}, fmt.Errorf("read what ask %s holds of its answer: %w", askID, err)
-	}
-	if change.From != "" && state != change.From {
-		return asks.Ask{}, fmt.Errorf("settle ask %s from %s: it is %s", askID, change.From, state)
 	}
 
 	var stated graphstore.Uncaused
