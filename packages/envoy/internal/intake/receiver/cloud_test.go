@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/intake/backlog"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
@@ -20,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type cloudFixture struct {
@@ -142,6 +145,54 @@ func TestReceiverCorrectsAStartRecordedAfterTheDeadline(t *testing.T) {
 		}
 	}, time.Second, 5*time.Millisecond, "a publish skipped before the RPC must correct its start")
 	require.Zero(t, writes.Load(), "no work publish can start after the receiver's deadline")
+}
+
+type advanceOnSleep struct{ *clocktest.Fake }
+
+func (c advanceOnSleep) Sleep(ctx context.Context, delay time.Duration) error {
+	if ctx.Err() == nil {
+		c.Advance(delay)
+	}
+	return ctx.Err()
+}
+
+func TestFastDefinitePubSubRefusalsStayWithinTheQualifiedCountRate(t *testing.T) {
+	t.Parallel()
+	const budget = 7 * time.Second
+	start := time.Now()
+	c := advanceOnSleep{clocktest.New(start)}
+	var publishes atomic.Int32
+	fixture := queuetest.NewPubSub(t, func(_ context.Context, operation, _ string) error {
+		if operation == "Publish" {
+			publishes.Add(1)
+			c.Advance(500 * time.Microsecond)
+			return status.Error(codes.PermissionDenied, "work queue denies every publish")
+		}
+		return nil
+	})
+	ci, _ := fixture.Queue(t, "ci")
+	var starts, corrections int
+	rig := newRouteRig(t, func(config *receiver.Config) {
+		config.CI, config.Clock, config.GitHubBound = ci, c, budget
+		config.Backlog = func(op backlog.Operation, _ delivery.Lane, _ time.Time) error {
+			switch op {
+			case backlog.StoreStarted:
+				starts++
+			case backlog.NotStored:
+				corrections++
+			}
+			return nil
+		}
+	})
+	ctx, cancel := context.WithDeadline(t.Context(), start.Add(budget))
+	defer cancel()
+	request := intaketest.GitHubRequest(t, "/webhook/github", "status", "fast-definite-denial", []byte(`{}`), nil)
+	answer := rig.serve(request.WithContext(ctx))
+	require.Equal(t, http.StatusServiceUnavailable, answer.Code, answer.Body.String())
+	require.Greater(t, starts, 1, "the receiver must exercise retries")
+	require.Equal(t, int(publishes.Load()), starts)
+	require.Equal(t, starts, corrections, "every refusal must correct its matching start")
+	require.LessOrEqual(t, starts, 18, "110 requests/s with two count records per attempt must fit the qualified denial rate")
 }
 
 func TestIntakeStoredOnBothCloudQueues(t *testing.T) {

@@ -344,9 +344,11 @@ func (r *Receiver) put(ctx context.Context, out queue.Queue, lane delivery.Lane,
 	var err error
 	mayBeStored := false
 	const replyRoom = 200 * time.Millisecond
+	// Two count records per definite refusal must fit the qualified denial load.
+	const maxDefiniteAttempts = 18
 	backoff := 50 * time.Millisecond
 	deadline, bounded := ctx.Deadline()
-	for ctx.Err() == nil {
+	for attempt := 1; ctx.Err() == nil; attempt++ {
 		if err != nil && !mayBeStored && bounded && deadline.Sub(r.config.Clock.Now()) < replyRoom {
 			return err
 		}
@@ -355,6 +357,9 @@ func (r *Receiver) put(ctx context.Context, out queue.Queue, lane delivery.Lane,
 			return err
 		}
 		mayBeStored = mayBeStored || !queue.DefinitelyNotStored(err)
+		if !mayBeStored && attempt == maxDefiniteAttempts {
+			return err
+		}
 		delay := backoff
 		if !mayBeStored && bounded {
 			// Keep a definite refusal if another publish would start too late to hear its answer.
