@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
@@ -203,9 +204,9 @@ func TestEachPublisherWritesItsOwnSessionForm(t *testing.T) {
 			}
 			t.Run("a send marked with a role that nobody holds, which is kept", func(t *testing.T) {
 				const target, role = "ses_form_kept", "form-unheld"
-				answer := rig.sendAs(t, testDispatchPrincipal, target, map[string]any{"project": formProject, "role": role})
+				answer := rig.sendAs(t, testDispatchPrincipal, target, map[string]any{"project": formProject, "role": role, "keep_for": "1h"})
 				answer.requireStatus(t, "the send", http.StatusAccepted)
-				requireOrigin(t, "the copy on the role's kept lane", originsOf(t, rig.harness.client, bus.KeptRoleSubject(role), answer.EventID), formSubject(t, formProject, target))
+				requireOrigin(t, "the copy on the role's kept lane", originsOf(t, rig.harness.client, bus.KeptRoleForSubject(time.Hour, role), answer.EventID), formSubject(t, formProject, target))
 			})
 		})
 	}
