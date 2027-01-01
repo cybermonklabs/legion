@@ -6,13 +6,7 @@ import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import type { Comment } from "../web/src/api/types";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
-import {
-  createComment,
-  createIssue,
-  createProject,
-  editArtifact,
-  getArtifactText,
-} from "./api";
+import { createComment, createIssue, createProject, editArtifact, getArtifactText } from "./api";
 import { type DocumentTransport, documentTransport, marginCard, setSheet } from "./editor";
 import { gotoIssue, issuePage } from "./issue-page";
 import { nodeRow } from "./issue-page-g";
@@ -133,18 +127,20 @@ for (const { name, open, still } of PLACES) {
       const accept = place.getByRole("button", ACCEPT);
       const boxes = () =>
         Promise.all(
-          still.map((button) => place.getByRole("button", { exact: true, name: button }).boundingBox())
+          still.map((button) =>
+            place.getByRole("button", { exact: true, name: button }).boundingBox()
+          )
         );
       await expect(accept).toBeVisible();
       const offered = await boxes();
 
-      transport.holdOpenings();
+      await page.clock.pauseAt(Date.now() + 1_000);
       await transport.sever();
       await expect(accept).toHaveCount(0);
       expect(await boxes(), "without Accept").toEqual(offered);
 
-      transport.releaseOpenings();
       await page.clock.fastForward(RECONNECT_SPREAD_MS);
+      await page.clock.resume();
       await expect(accept).toBeVisible();
       expect(await boxes(), "once Accept is back").toEqual(offered);
     });

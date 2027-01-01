@@ -729,8 +729,8 @@ test("two suggestions on one block are each accepted from their collapsed card @
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/spec`);
     await setSheet(page, testInfo.project.name, true);
-    const firstCard = threadCard(page, first.id);
-    const secondCard = threadCard(page, second.id);
+    const firstCard = marginCard(page, first.id);
+    const secondCard = marginCard(page, second.id);
     await expect(firstCard).toHaveAttribute("aria-expanded", "false");
     await expect(secondCard).toHaveAttribute("aria-expanded", "false");
     await expect(firstCard.locator("del")).toHaveText("quick");
