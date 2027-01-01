@@ -60,6 +60,21 @@ func accessTourSteps() []TourStep {
 			Missing: []TourMissing{{Param: "email", Value: "nobody@example.com", Code: apicode.MemberNotFound}},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/people", Status: http.StatusOK,
+			Setup: func(*testing.T, *RouteTour) TourRequest {
+				return TourRequest{Query: url.Values{"limit": {"5"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/people/{email}", Status: http.StatusOK,
+			RefusesUndeclared: true, UndeclaredCode: apicode.MemberInput,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				SeedMember(t, tour.Database, (*api.ServerDepsForTest(tour.Served)), "member@example.com", "full", "")
+				return TourRequest{Path: map[string]string{"email": "member@example.com"}, Body: map[string]any{"member_kind": "full"}, As: alice}
+			},
+			Missing: []TourMissing{{Param: "email", Value: "nobody@example.com", Code: apicode.MemberNotFound}},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/access/person", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				return TourRequest{Query: url.Values{"person": {listed}}, As: TourBearer(tour.ServiceTokens.MintAs(t, apitest.TourAccessAccount))}

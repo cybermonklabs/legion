@@ -293,6 +293,17 @@ func projectsTourSteps() []TourStep {
 			Missing: priorityMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/settings", Status: http.StatusOK,
+			Setup: func(*testing.T, *RouteTour) TourRequest { return TourRequest{As: alice} },
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/settings", Status: http.StatusOK,
+			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidBody,
+			Setup: func(*testing.T, *RouteTour) TourRequest {
+				return TourRequest{Body: map[string]any{"new_issue": map[string]any{"label": "tour", "session": ""}}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/settings/new-issue", Status: http.StatusOK,
 			Setup: func(*testing.T, *RouteTour) TourRequest { return TourRequest{As: alice} },
 		},

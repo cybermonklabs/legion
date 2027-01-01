@@ -1483,7 +1483,7 @@ test("a list whose rows come after it opens in a low window shows the first one 
   await page.setViewportSize({ height: 664, width: 390 });
   await createProject({ key: "CORE", name: "Core" });
   const people = Promise.withResolvers<void>();
-  await page.route(/\/api\/v2\/users(?:\?|$)/u, async (route) => {
+  await page.route(/\/api\/v2\/people(?:\?|$)/u, async (route) => {
     await people.promise;
     await route.continue();
   });
@@ -5699,8 +5699,8 @@ test("Save delivery settings keeps the keyboard focus through a save whose re-re
   await expect(save).toBeEnabled();
   await page.getByLabel("Deploy workflow").fill(".github/workflows/deploy-two.yml");
   const context = page.context();
-  await page.route("**/api/v2/settings/delivery", async (route) => {
-    if (route.request().method() !== "PUT") return route.fallback();
+  await page.route("**/api/v2/settings", async (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
     const response = await route.fetch();
     await context.setOffline(true);
     await page.waitForFunction(() => !navigator.onLine);

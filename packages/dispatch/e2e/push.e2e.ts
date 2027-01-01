@@ -114,9 +114,11 @@ pushTest(
           sessionStorage.setItem("test-ask-badge", String(count));
         };
       });
-      const before = await context.request.get(`${rig.origin}/api/v2/me/push`);
+      const before = await context.request.get(`${rig.origin}/api/v2/settings`);
       expect(before.status()).toBe(200);
-      expect(await before.json()).toEqual({ public_key: rig.applicationServerKey });
+      expect(await before.json()).toMatchObject({
+        push: { public_key: rig.applicationServerKey },
+      });
       let page = await context.newPage();
       const inboxReads: string[] = [];
       page.on("request", (request) => {

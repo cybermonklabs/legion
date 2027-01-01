@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -20,46 +21,56 @@ import (
 )
 
 func (s *Server) getDeliverySettings(w http.ResponseWriter, r *http.Request) {
-	settings, err := delivery.GetSettings(r.Context(), s.Deps.Store.Pool)
-	if err != nil {
-		if errors.Is(err, delivery.ErrNoSettings) {
-			core.WriteJSON(w, http.StatusOK, nil)
-			return
-		}
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	viewer, err := s.RequestViewer(r.Context())
+	settings, err := s.SeenSettings(r.Context())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	missesProject, err := core.MissesProject(r.Context(), s.Deps.Store.Pool, viewer)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	settings.LastEventAt = core.SeenDeliveryEventAt(missesProject, settings.LastEventAt)
-	settings.LastError = core.SeenDeliveryError(missesProject, settings.LastError)
 	core.WriteJSON(w, http.StatusOK, settings)
 }
 
-type deliverySettingsInput struct {
-	DeployRepo              string       `json:"deploy_repo" required:"true"`
-	DeployWorkflowPath      string       `json:"deploy_workflow_path" required:"true"`
-	ProductionJobNames      []string     `json:"production_job_names" required:"true"`
-	ProductionApplyStepName *string      `json:"production_apply_step_name"`
-	PRChecksWorkflowPath    string       `json:"pr_checks_workflow_path" required:"true"`
-	PopulationAuthors       []string     `json:"population_authors" required:"true"`
-	ExcludedRepos           []string     `json:"excluded_repos"`
-	StagingE2EJobName       *string      `json:"staging_e2e_job_name"`
-	StagingApplyJobName     *string      `json:"staging_apply_job_name"`
-	PRChecksRollupJobName   *string      `json:"pr_checks_rollup_job_name"`
-	Actor                   *model.Actor `json:"actor"`
+// SeenSettings is the delivery settings as the request's caller is shown them, or nil when none are stored.
+func (s *Server) SeenSettings(ctx context.Context) (*delivery.DeliverySettings, error) {
+	settings, err := delivery.GetSettings(ctx, s.Deps.Store.Pool)
+	if errors.Is(err, delivery.ErrNoSettings) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	missesProject, err := core.MissesProject(ctx, s.Deps.Store.Pool, viewer)
+	if err != nil {
+		return nil, err
+	}
+	settings.LastEventAt = core.SeenDeliveryEventAt(missesProject, settings.LastEventAt)
+	settings.LastError = core.SeenDeliveryError(missesProject, settings.LastError)
+	return &settings, nil
+}
+
+type DeliverySettingsInput struct {
+	DeployRepo              string   `json:"deploy_repo" required:"true"`
+	DeployWorkflowPath      string   `json:"deploy_workflow_path" required:"true"`
+	ProductionJobNames      []string `json:"production_job_names" required:"true"`
+	ProductionApplyStepName *string  `json:"production_apply_step_name"`
+	PRChecksWorkflowPath    string   `json:"pr_checks_workflow_path" required:"true"`
+	PopulationAuthors       []string `json:"population_authors" required:"true"`
+	ExcludedRepos           []string `json:"excluded_repos"`
+	StagingE2EJobName       *string  `json:"staging_e2e_job_name"`
+	StagingApplyJobName     *string  `json:"staging_apply_job_name"`
+	PRChecksRollupJobName   *string  `json:"pr_checks_rollup_job_name"`
+}
+
+type putDeliverySettingsInput struct {
+	DeliverySettingsInput
+	Actor *model.Actor `json:"actor"`
 }
 
 func (s *Server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
-	var input deliverySettingsInput
+	var input putDeliverySettingsInput
 	if err := core.DecodeJSON(r, &input); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -68,11 +79,25 @@ func (s *Server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	warnDeliverySettingsLoneCR(r, &input)
-	repoOwner, repoName, err := checkkit.ParseSourceRepo(input.DeployRepo)
+	settings, err := s.CheckSettings(r, input.DeliverySettingsInput)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	stored, err := delivery.PutSettings(r.Context(), s.Deps.Store.Pool, settings, actor)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, stored)
+}
+
+// CheckSettings is input as it is stored: trimmed, and with the repository and both workflows as GitHub names them.
+func (s *Server) CheckSettings(r *http.Request, input DeliverySettingsInput) (delivery.DeliverySettings, error) {
+	warnDeliverySettingsLoneCR(r, &input)
+	repoOwner, repoName, err := checkkit.ParseSourceRepo(input.DeployRepo)
+	if err != nil {
+		return delivery.DeliverySettings{}, err
 	}
 	workflows := [...]struct {
 		field string
@@ -83,18 +108,15 @@ func (s *Server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, workflow := range workflows {
 		if strings.TrimSpace(*workflow.path) == "" {
-			core.WriteError(w, r, apicode.DeliverySettingsInput, workflow.field+" is required")
-			return
+			return delivery.DeliverySettings{}, core.Errorf(apicode.DeliverySettingsInput, "%s is required", workflow.field)
 		}
 	}
 	if len(input.PopulationAuthors) == 0 {
-		core.WriteError(w, r, apicode.DeliverySettingsInput, "population_authors must name at least one author")
-		return
+		return delivery.DeliverySettings{}, core.Errorf(apicode.DeliverySettingsInput, "population_authors must name at least one author")
 	}
 	productionJobNames, refusal := trimmedProductionJobNames(input.ProductionJobNames)
 	if refusal != "" {
-		core.WriteError(w, r, apicode.DeliverySettingsInput, refusal)
-		return
+		return delivery.DeliverySettings{}, core.Errorf(apicode.DeliverySettingsInput, "%s", refusal)
 	}
 
 	ctx := r.Context()
@@ -109,11 +131,9 @@ func (s *Server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 			s.Log().Warn("dispatch: GitHub refused the delivery settings' access check",
 				append([]any{"operation", core.RouteName(r.Context()), "code", apicode.DeliverySettingsAccess.Name(), "repository", repoOwner + "/" + repoName},
 					apirefusal.LogFields(err)...)...)
-			core.WriteError(w, r, apicode.DeliverySettingsAccess, fmt.Sprintf("Dispatch cannot read the deploy repository %s/%s: %s", repoOwner, repoName, words))
-			return
+			return delivery.DeliverySettings{}, core.Errorf(apicode.DeliverySettingsAccess, "Dispatch cannot read the deploy repository %s/%s: %s", repoOwner, repoName, words)
 		}
-		s.WriteHandlerError(w, r, err)
-		return
+		return delivery.DeliverySettings{}, err
 	}
 
 	for _, workflow := range workflows {
@@ -130,25 +150,21 @@ func (s *Server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 				if rateLimited && limited.Wait > 0 {
 					refusal.RetryAfter = ratelimit.RetryAfterSeconds(limited.Wait)
 				}
-				s.WriteHandlerError(w, r, refusal)
-				return
+				return delivery.DeliverySettings{}, refusal
 			case ok && status.Status == http.StatusNotFound:
-				core.WriteError(w, r, apicode.DeliverySettingsInput, fmt.Sprintf("%s %q was not found in %s/%s", workflow.field, *workflow.path, repoOwner, repoName))
-				return
+				return delivery.DeliverySettings{}, core.Errorf(apicode.DeliverySettingsInput, "%s %q was not found in %s/%s", workflow.field, *workflow.path, repoOwner, repoName)
 			case ok && status.Status == http.StatusForbidden:
 				s.Log().Warn("dispatch: the GitHub App cannot read a delivery workflow",
 					append([]any{"operation", core.RouteName(r.Context()), "code", apicode.DeliverySettingsAccess.Name(), "repository", repoOwner + "/" + repoName, "field", workflow.field},
 						apirefusal.LogFields(err)...)...)
-				core.WriteError(w, r, apicode.DeliverySettingsAccess, fmt.Sprintf("the GitHub App cannot read the workflows of %s/%s", repoOwner, repoName))
-				return
+				return delivery.DeliverySettings{}, core.Errorf(apicode.DeliverySettingsAccess, "the GitHub App cannot read the workflows of %s/%s", repoOwner, repoName)
 			}
-			s.WriteHandlerError(w, r, err)
-			return
+			return delivery.DeliverySettings{}, err
 		}
 		*workflow.path = path
 	}
 
-	settings, err := delivery.PutSettings(ctx, s.Deps.Store.Pool, delivery.DeliverySettings{
+	return delivery.DeliverySettings{
 		DeployRepo:              repoOwner + "/" + repoName,
 		DeployWorkflowPath:      input.DeployWorkflowPath,
 		ProductionJobNames:      productionJobNames,
@@ -159,12 +175,7 @@ func (s *Server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		StagingE2EJobName:       optionalJobName(input.StagingE2EJobName),
 		StagingApplyJobName:     optionalJobName(input.StagingApplyJobName),
 		PRChecksRollupJobName:   optionalJobName(input.PRChecksRollupJobName),
-	}, actor)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, settings)
+	}, nil
 }
 
 func optionalJobName(name *string) *string {
@@ -178,7 +189,7 @@ func optionalJobName(name *string) *string {
 	return &trimmed
 }
 
-func warnDeliverySettingsLoneCR(r *http.Request, input *deliverySettingsInput) {
+func warnDeliverySettingsLoneCR(r *http.Request, input *DeliverySettingsInput) {
 	for _, text := range []struct {
 		name  string
 		value *string

@@ -223,6 +223,8 @@ func init() {
 		FromMemory: "it refuses 403 ADMIN_REQUIRED a person DISPATCH_ADMINS does not name, as the drive names none, before it reads anything",
 		Status:     http.StatusForbidden,
 	}
+	read("/people", "/people", `\bfrom\s+people\b`)
+	read("/settings", "/settings", `\bfrom\s+new_issue_settings\b`)
 	ReadRowDrives["GET /api/v2/access/projects/{key}/repositories"] = apitest.RowDrive{
 		Target:     "/api/v2/access/projects/$project/repositories",
 		FromMemory: "it refuses 403 PROJECT_REPOSITORY_READER_REQUIRED a credential that acts for a person, as each of the drive's does, before it reads anything",

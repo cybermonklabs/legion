@@ -37,20 +37,21 @@ function renderPage(
 }
 
 const MEMBER = "member@example.com";
+const SECOND_PAGE = "/api/v2/people?limit=100&page_token=second";
 
 function answerOneMember() {
   const member = { kind: "full" };
   const writes: unknown[] = [];
   answerRequests(
-    http.get("/api/v2/members", () =>
+    http.get("/api/v2/people", () =>
       Response.json({
         items: [{ email: MEMBER, member_kind: member.kind }],
-        limit: 100,
-        offset: 0,
+        left_out: [],
+        next: null,
         total: 1,
       })
     ),
-    http.put("/api/v2/members/:email", async ({ request }) => {
+    http.patch("/api/v2/people/:email", async ({ request }) => {
       const input = (await request.json()) as { member_kind: string };
       writes.push(input);
       member.kind = input.member_kind;
@@ -66,12 +67,9 @@ test("Settings tells a person who is not an administrator nothing about members,
   let memberReads = 0;
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   answerRequests(
-    http.get("/api/v2/members", () => {
+    http.get("/api/v2/people", () => {
       memberReads += 1;
-      return Response.json(
-        { code: "ADMIN_REQUIRED", error: "Administrator required" },
-        { status: 403 }
-      );
+      return Response.json({ items: [], left_out: ["member_kind"], next: null, total: 0 });
     })
   );
   try {
@@ -104,10 +102,10 @@ test.each([
     let member = { email, member_kind: start };
     const writes: unknown[] = [];
     answerRequests(
-      http.get("/api/v2/members", () =>
-        Response.json({ items: [member], total: 1, offset: 0, limit: 100 })
+      http.get("/api/v2/people", () =>
+        Response.json({ items: [member], left_out: [], next: null, total: 1 })
       ),
-      http.put("/api/v2/members/:email", async ({ params, request }) => {
+      http.patch("/api/v2/people/:email", async ({ params, request }) => {
         const input = (await request.json()) as { member_kind: "full" | "restricted" };
         writes.push([params.email, input]);
         if (refused) {
@@ -152,15 +150,15 @@ test("while a member's kind is saved every member's list opens and a pick in it 
   const saved = Promise.withResolvers<void>();
   const writes: unknown[] = [];
   answerRequests(
-    http.get("/api/v2/members", () =>
+    http.get("/api/v2/people", () =>
       Response.json({
         items: Object.entries(kinds).map(([email, member_kind]) => ({ email, member_kind })),
-        limit: 100,
-        offset: 0,
+        left_out: [],
+        next: null,
         total: 2,
       })
     ),
-    http.put("/api/v2/members/:email", async ({ params, request }) => {
+    http.patch("/api/v2/people/:email", async ({ params, request }) => {
       const input = (await request.json()) as { member_kind: string };
       writes.push([params.email, input.member_kind]);
       await saved.promise;
@@ -213,12 +211,12 @@ test.each([
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     let reads = 0;
     answerRequests(
-      http.get("/api/v2/members", () => {
+      http.get("/api/v2/people", () => {
         reads += 1;
         const items = [{ email: MEMBER, member_kind: "full" }];
-        return Response.json({ items, limit: 100, offset: 0, total: 1 });
+        return Response.json({ items, left_out: [], next: null, total: 1 });
       }),
-      http.put("/api/v2/members/:email", () => answer())
+      http.patch("/api/v2/people/:email", () => answer())
     );
     try {
       renderPage(queryClient);
@@ -318,16 +316,19 @@ test("the Members pager keeps focus while loading an unread page", async () => {
   const unrelated = stubUnrelatedQueries(true);
   const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
   const nextPage = Promise.withResolvers<void>();
+  const asked: string[] = [];
   answerRequests(
-    http.get("/api/v2/members", async ({ request }) => {
-      const offset = Number(new URL(request.url).searchParams.get("offset"));
-      if (offset > 0) await nextPage.promise;
-      const email = offset === 0 ? "first@example.com" : "last@example.com";
+    http.get("/api/v2/people", async ({ request }) => {
+      const { pathname, search, searchParams } = new URL(request.url);
+      asked.push(pathname + search);
+      const later = searchParams.has("page_token");
+      if (later) await nextPage.promise;
+      const email = later ? "last@example.com" : "first@example.com";
       return Response.json({
         items: [{ email, member_kind: "full" }],
+        left_out: [],
+        next: later ? null : SECOND_PAGE,
         total: 101,
-        offset,
-        limit: 100,
       });
     })
   );
@@ -347,6 +348,12 @@ test("the Members pager keeps focus while loading an unread page", async () => {
     expect(next).toHaveAccessibleDescription("This is the last page.");
     expect(next).not.toHaveAttribute("aria-busy");
     expect(previous).not.toHaveAccessibleDescription();
+    expect(asked).toEqual(["/api/v2/people?limit=100", SECOND_PAGE]);
+
+    await user.click(previous);
+    await screen.findByText("first@example.com");
+    expect(previous).toHaveAccessibleDescription("This is the first page.");
+    expect(next).not.toHaveAccessibleDescription();
   } finally {
     nextPage.resolve();
     cleanup();
@@ -362,12 +369,12 @@ test("a Members pager whose page could not be read again says so on both its ste
   let member = { email: "first@example.com", member_kind: "full" };
   let broken = false;
   answerRequests(
-    http.get("/api/v2/members", () =>
+    http.get("/api/v2/people", () =>
       broken
         ? Response.json({ code: "INVALID", error: "the members are out of reach" }, { status: 400 })
-        : Response.json({ items: [member], total: 101, offset: 0, limit: 100 })
+        : Response.json({ items: [member], left_out: [], next: SECOND_PAGE, total: 101 })
     ),
-    http.put("/api/v2/members/:email", () => {
+    http.patch("/api/v2/people/:email", () => {
       broken = true;
       member = { ...member, member_kind: "restricted" };
       return Response.json(member);

@@ -1,0 +1,43 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/PersonV2"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "left_out": {
+      "description": "What the caller may not see: member_kind, for a caller who is no administrator at their own sign-in.",
+      "items": {
+        "enum": [
+          "member_kind"
+        ],
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "next": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "items",
+    "total",
+    "next",
+    "left_out"
+  ],
+  "type": "object"
+}

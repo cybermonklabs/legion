@@ -650,6 +650,11 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a personal token that holds person and approve", caller: approveToken, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},
 			{why: "a broker token that proves a session", caller: session("s-1"), dpop: true, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},
 		}},
+		{"PATCH /api/v2/settings", []callerCase{
+			{why: "a person at a browser, which holds settings", caller: person, admitted: true},
+			{why: "a personal token that holds person and approve", caller: approveToken, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},
+			{why: "a broker token that proves a session", caller: session("s-1"), dpop: true, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},
+		}},
 		{"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}", []callerCase{
 			{why: "a person at a browser, which holds settings", caller: person, admitted: true},
 			{why: "the shared token", caller: shared, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},
@@ -657,6 +662,15 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a broker token that proves a session, for the controller gate to judge", caller: session("s-1"), dpop: true, admitted: true},
 		}},
 		{"PUT /api/v2/members/{email}", []callerCase{
+			{why: "an administrator at a browser", caller: person, viewer: alice, path: email, body: memberKind, admitted: true},
+			{why: "a full member at a browser whom the administrators do not list", caller: outsider, viewer: outside, path: email, body: memberKind,
+				refusal: apicode.AdminRequired},
+			{why: "an administrator's personal token that holds person and approve", caller: approveToken, viewer: alice, path: email, body: memberKind,
+				refusal: apicode.AdminRequired},
+			{why: "an administrator's personal token that holds person alone", caller: personToken, viewer: alice, path: email, body: memberKind,
+				refusal: apicode.OAuthScopeRequired, challenge: approveChallenge},
+		}},
+		{"PATCH /api/v2/people/{email}", []callerCase{
 			{why: "an administrator at a browser", caller: person, viewer: alice, path: email, body: memberKind, admitted: true},
 			{why: "a full member at a browser whom the administrators do not list", caller: outsider, viewer: outside, path: email, body: memberKind,
 				refusal: apicode.AdminRequired},

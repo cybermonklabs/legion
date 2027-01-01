@@ -1,12 +1,14 @@
 package access
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -302,14 +304,33 @@ type CredentialCapabilities struct {
 	DispatchSignIn  bool `json:"dispatch_sign_in"`
 }
 
+func capabilitiesOf(served cipher.Capabilities) CredentialCapabilities {
+	return CredentialCapabilities{MachineCodePage: served.DeviceGrant, DispatchSignIn: served.DispatchSignIn}
+}
+
+const brokerPatience = time.Second
+
+// BrokerAnswering is what the broker serves, or nil when it does not answer.
+func (s *Server) BrokerAnswering(ctx context.Context) *CredentialCapabilities {
+	if s.Deps.AgentSecrets == nil {
+		return &CredentialCapabilities{}
+	}
+	ctx, cancel := context.WithTimeout(ctx, brokerPatience)
+	defer cancel()
+	served, read := s.Deps.AgentSecrets.ReadCapabilities(ctx)
+	if !read {
+		return nil
+	}
+	return new(capabilitiesOf(served))
+}
+
 func (s *Server) GetCredentialCapabilities(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.ActingPerson(w, r); !ok {
 		return
 	}
 	capabilities := CredentialCapabilities{}
 	if s.Deps.AgentSecrets != nil {
-		served := s.Deps.AgentSecrets.Capabilities(r.Context())
-		capabilities.MachineCodePage, capabilities.DispatchSignIn = served.DeviceGrant, served.DispatchSignIn
+		capabilities = capabilitiesOf(s.Deps.AgentSecrets.Capabilities(r.Context()))
 	}
 	core.WriteJSON(w, http.StatusOK, capabilities)
 }

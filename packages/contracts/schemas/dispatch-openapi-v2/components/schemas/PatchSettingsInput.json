@@ -1,0 +1,37 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "delivery": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/DeliverySettingsInput"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Replaces the delivery timeline's settings. null removes them, so none are stored."
+    },
+    "new_issue": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/NewIssueInput"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Replaces the stored label and session. null removes them, so the environment's defaults hold again."
+    }
+  },
+  "type": "object"
+}

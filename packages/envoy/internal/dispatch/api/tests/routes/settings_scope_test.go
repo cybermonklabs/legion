@@ -66,6 +66,7 @@ func everySettingsWrite(project string) []settingsWrite {
 		{"v2 new-issue defaults", http.MethodPut, "/api/v2/settings/new-issue", map[string]any{"label": "", "session": "", "actor": actor}, http.StatusOK},
 		{"v2 new-issue defaults removal", http.MethodDelete, "/api/v2/settings/new-issue", map[string]any{"actor": actor}, http.StatusNoContent},
 		{"v2 delivery settings", http.MethodPut, "/api/v2/settings/delivery", delivery, http.StatusOK},
+		{"v2 settings", http.MethodPatch, "/api/v2/settings", map[string]any{"new_issue": map[string]any{"label": "", "session": ""}, "actor": actor}, http.StatusOK},
 	}
 }
 

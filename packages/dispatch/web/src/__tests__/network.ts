@@ -42,8 +42,8 @@ const shellHandlers: RequestHandler[] = [
       sign_in_required: false,
     })
   ),
-  http.get("/api/v2/members", () =>
-    Response.json({ code: "ADMIN_REQUIRED", error: "Administrator required" }, { status: 403 })
+  http.get("/api/v2/people", () =>
+    Response.json({ items: [], left_out: ["member_kind"], next: null, total: 0 })
   ),
   http.get("/api/v1/agents", () => Response.json([])),
   http.get("/api/v1/agents/states", () =>

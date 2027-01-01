@@ -68,8 +68,8 @@ function MemberKind({
 
 export function MembersSection(): ReactNode {
   const queryClient = useQueryClient();
-  const [offset, setOffset] = useState(0);
-  const query = membersQuery(pageSize, offset);
+  const [laterPages, setLaterPages] = useState<readonly string[]>([]);
+  const query = membersQuery(pageSize, laterPages.at(-1));
   const members = useQuery({
     ...query,
     placeholderData: keepPreviousData,
@@ -78,7 +78,7 @@ export function MembersSection(): ReactNode {
     inline: true,
     label: (input: { email: string; kind: Member["member_kind"] }) =>
       `Member kind for ${input.email}`,
-    method: "PUT",
+    method: "PATCH",
     write: (input, bounds) => api.putMember(input.email, { member_kind: input.kind }, bounds),
     onSuccess: (saved) => {
       if (saved !== null) {
@@ -100,6 +100,7 @@ export function MembersSection(): ReactNode {
   if (members.isPending || isNotOfferedYet(members.error)) return null;
   const page = members.data;
   const items = page?.items ?? [];
+  const next = page?.next ?? null;
   const busy = save.isPending || members.isPlaceholderData;
   const unread = members.isError
     ? apiErrorMessage(members.error, "Could not load members.")
@@ -144,25 +145,26 @@ export function MembersSection(): ReactNode {
               ))}
             </TableBody>
           </TableShell>
-          {offset > 0 || page.total > page.limit ? (
+          {laterPages.length > 0 || next !== null ? (
             <div
               className={`mt-2 flex flex-wrap items-center gap-2 text-sm ${textSecondaryOnCanvas}`}
             >
               <StepButton
-                onClick={() => setOffset(offset - pageSize)}
+                onClick={() => setLaterPages(laterPages.slice(0, -1))}
                 pending={busy}
-                refused={unread ?? (offset === 0 ? "This is the first page." : undefined)}
+                refused={
+                  unread ?? (laterPages.length === 0 ? "This is the first page." : undefined)
+                }
               >
                 Previous members
               </StepButton>
-              <span>Page {Math.floor(offset / pageSize) + 1}</span>
+              <span>Page {laterPages.length + 1}</span>
               <StepButton
-                onClick={() => setOffset(offset + pageSize)}
+                onClick={() => {
+                  if (next !== null) setLaterPages([...laterPages, next]);
+                }}
                 pending={busy}
-                refused={
-                  unread ??
-                  (offset + page.limit >= page.total ? "This is the last page." : undefined)
-                }
+                refused={unread ?? (next === null ? "This is the last page." : undefined)}
               >
                 Next members
               </StepButton>

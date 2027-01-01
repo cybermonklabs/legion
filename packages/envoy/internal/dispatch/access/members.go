@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
@@ -60,6 +61,55 @@ func ListMembers(ctx context.Context, q store.Queryer, limit, offset int) ([]mod
 		return nil, 0, fmt.Errorf("list the members: %w", err)
 	}
 	return members, total, nil
+}
+
+// Person is a person Dispatch holds. Name is nil until a sign-in gives one.
+type Person struct {
+	Email      string
+	Name       *string
+	MemberKind string
+}
+
+// PeopleOrder is the order of the people. An email never changes, so it is fixed.
+var PeopleOrder = keyset.Order{Name: "email", Fixed: true, Columns: []keyset.Column{{SQL: "email", Type: keyset.Text}}}
+
+// Place is where the person stands in PeopleOrder.
+func (p Person) Place() keyset.Place { return keyset.Place{keyset.TextValue(p.Email)} }
+
+// ListPeople answers the rows that keyset.Cut cuts the page from, in PeopleOrder, and how many people
+// Dispatch holds, both read in one statement.
+func ListPeople(ctx context.Context, q store.Queryer, page keyset.Page) ([]Person, int, error) {
+	behind, arguments := "", []any{page.Fetch()}
+	if page.After != nil {
+		behind = "where " + PeopleOrder.After(2)
+		arguments = append(arguments, PeopleOrder.Arguments(page.After)...)
+	}
+	rows, err := q.Query(ctx, `
+		select page.email, page.name, page.member_kind, tally.total
+		from (select count(*) as total from people) tally
+		left join (
+			select email, name, member_kind from people `+behind+` order by `+PeopleOrder.Terms()+` limit $1
+		) page on true
+		order by `+PeopleOrder.Terms(), arguments...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list the people: %w", err)
+	}
+	defer rows.Close()
+	people := []Person{}
+	var total int
+	for rows.Next() {
+		var email, name, kind *string
+		if err := rows.Scan(&email, &name, &kind, &total); err != nil {
+			return nil, 0, fmt.Errorf("list the people: %w", err)
+		}
+		if email != nil {
+			people = append(people, Person{Email: *email, Name: name, MemberKind: *kind})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("list the people: %w", err)
+	}
+	return people, total, nil
 }
 
 // MemberOwns is the refusal of making a person restricted while they own projects or groups, which

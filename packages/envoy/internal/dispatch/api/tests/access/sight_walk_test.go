@@ -53,6 +53,7 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/people": "everyone who has signed in, no project's row",
 	"GET /api/v1/users":  "everyone who has signed in, no project's row",
 	"GET /api/v2/users":  "everyone who has signed in, no project's row",
+	"GET /api/v2/people": "everyone who has signed in, no project's row",
 	"GET /api/v2/words": "a person reads their own words alone, and none of the walk's people asked about one: " +
 		"TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject reads them with an agent's token",
 	"GET /api/v2/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +

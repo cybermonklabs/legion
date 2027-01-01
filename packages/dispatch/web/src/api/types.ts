@@ -287,6 +287,7 @@ export type {
   AskRewriteAnswer,
   CreatedAgentToken,
   CreatePriorityInput,
+  CredentialCapabilities,
   DeliverySettings,
   DeliverySettingsInput,
   Member,
@@ -305,14 +306,16 @@ export type {
   SearchOwner,
   SearchResult,
   SearchResultsV2,
+  SettingsV2,
   Suggestions,
   WriteSuggestion,
 } from "@legion/contracts/dispatch-api-v2";
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
-import type { SignedInUserV2 } from "@legion/contracts/dispatch-api-v2";
 
-export type DispatchUser = Pick<SignedInUserV2, "login">;
+export interface DispatchUser {
+  readonly login: string;
+}
 
 export interface ProjectDefaultAssignee {
   readonly assignee: string;

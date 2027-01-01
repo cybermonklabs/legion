@@ -47,7 +47,7 @@ import {
   WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
 } from "@legion/contracts/dispatch-api-limits";
 import type { CommentBodyInput, CommentBodyV2, MeInbox } from "@legion/contracts/dispatch-api-v2";
-import { everyRow } from "@legion/contracts/whole-list";
+import { everyLinkedRow, everyRow, WHOLE_LIST_PAGE } from "@legion/contracts/whole-list";
 
 import {
   type BrowserRequestTiming,
@@ -91,6 +91,9 @@ import type {
   AuthenticatedUser,
   CommentWithTrees,
   CreateArtifactInput,
+  CredentialCapabilities,
+  DeliverySettings,
+  DeliverySettingsInput,
   DispatchEvent,
   DispatchUser,
   DuplicateCandidate,
@@ -99,11 +102,13 @@ import type {
   IssueAskThreadRow,
   IssueReferencesAnswer,
   IssueSummaryPage,
+  Member,
   MessageRead,
   NewIssueSettings,
   ParentStatusConflictIssue,
   ProjectDefaultAssignee,
   RecordResponse,
+  SettingsV2,
   StatusChangeEntry,
   TargetCandidate,
   UserIssueState,
@@ -465,6 +470,27 @@ export function isNoRoute(error: unknown): boolean {
     error.message.startsWith(NO_ROUTE_MESSAGE_PREFIX)
   );
 }
+
+function leftOutError(part: string): ApiError {
+  return new ApiError(403, {
+    code: "LEFT_OUT",
+    error: `Dispatch left ${part} out of its answer, because your sign-in may not see it.`,
+  });
+}
+
+function settingsPart<K extends keyof SettingsV2>(
+  settings: SettingsV2,
+  part: K
+): Exclude<SettingsV2[K], undefined> {
+  const value = settings[part];
+  if (value === undefined) throw leftOutError(part);
+  return value as Exclude<SettingsV2[K], undefined>;
+}
+
+const MAY_PRINT_CODES: CredentialCapabilities = {
+  dispatch_sign_in: false,
+  machine_code_page: true,
+};
 
 export function notOfferedYetError(): ApiError {
   return new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
@@ -1490,12 +1516,27 @@ export class DispatchApiClient {
     return this.read("/api/v2/projects/{key}/access", { key: project });
   }
 
-  listMembers(query: Query<"/api/v2/members", "get"> = {}) {
-    return this.read("/api/v2/members", {}, query);
+  private peoplePage(address: string) {
+    return this.json<Json200<Op<"/api/v2/people", "get">>>(address, {});
   }
 
-  putMember(email: string, input: Body<"/api/v2/members/{email}", "put">, bounds: WriteBounds) {
-    return this.put("/api/v2/members/{email}", { email }, input, bounds);
+  async listMembers(limit: number, next: string | null = null) {
+    const address = next ?? routeUrl("/api/v2/people", {}, { limit });
+    const page = await this.peoplePage(address);
+    if (page.left_out?.includes("member_kind")) throw leftOutError("member_kind");
+    const items = (page.items ?? []).flatMap(({ email, member_kind: kind }): Member[] =>
+      kind === undefined ? [] : [{ email, member_kind: kind }]
+    );
+    return { items, next: page.next, total: page.total };
+  }
+
+  async putMember(
+    email: string,
+    input: Body<"/api/v2/people/{email}", "patch">,
+    bounds: WriteBounds
+  ): Promise<Member> {
+    const person = await this.patch("/api/v2/people/{email}", { email }, input, bounds);
+    return { email: person.email, member_kind: person.member_kind ?? input.member_kind };
   }
 
   createProject(input: Body<"/api/v1/projects", "post">, bounds: WriteBounds) {
@@ -1589,12 +1630,12 @@ export class DispatchApiClient {
     await this.remove("/api/v2/me/agent-tokens/{id}", { id }, bounds);
   }
 
-  listUsers(): Promise<DispatchUser[]> {
-    return everyRow(
-      (page) => this.read("/api/v2/users", {}, page),
-      (user) => user.login,
-      LIST_KEPT_CHANGING
+  async listUsers(): Promise<DispatchUser[]> {
+    const people = await everyLinkedRow(
+      routeUrl("/api/v2/people", {}, { limit: WHOLE_LIST_PAGE }),
+      (address) => this.peoplePage(address)
     );
+    return people.map(({ email }) => ({ login: email }));
   }
 
   async listIssues(query: Query<"/api/v1/issues", "get"> = {}) {
@@ -2444,12 +2485,19 @@ export class DispatchApiClient {
     return this.read("/api/v1/references/questions", {}, { id, kind });
   }
 
-  getDeliverySettings() {
-    return this.read("/api/v2/settings/delivery", {});
+  getSettings() {
+    return this.read("/api/v2/settings", {});
   }
 
-  putDeliverySettings(input: Body<"/api/v2/settings/delivery", "put">, bounds: WriteBounds) {
-    return this.put("/api/v2/settings/delivery", {}, input, bounds);
+  async getDeliverySettings(): Promise<DeliverySettings | null> {
+    return settingsPart(await this.getSettings(), "delivery");
+  }
+
+  async putDeliverySettings(
+    delivery: DeliverySettingsInput,
+    bounds: WriteBounds
+  ): Promise<DeliverySettings | null> {
+    return settingsPart(await this.patch("/api/v2/settings", {}, { delivery }, bounds), "delivery");
   }
 
   getLegionDaemon(project: string) {
@@ -2515,8 +2563,8 @@ export class DispatchApiClient {
     return this.read("/api/v2/me", {});
   }
 
-  getPushPublicKey() {
-    return this.read("/api/v2/me/push", {});
+  async getPushPublicKey() {
+    return settingsPart(await this.getSettings(), "push");
   }
 
   postPushSubscription(input: Body<"/api/v2/me/push-subscriptions", "post">, bounds: WriteBounds) {
@@ -2611,12 +2659,12 @@ export class DispatchApiClient {
     await this.send(revokeSignInRequest(signInId), bounds);
   }
 
-  getCredentialCapabilities() {
-    return this.read("/api/v2/settings/credential-broker", {});
+  async getCredentialCapabilities(): Promise<CredentialCapabilities> {
+    return settingsPart(await this.getSettings(), "credential_broker") ?? MAY_PRINT_CODES;
   }
 
-  getNewIssueSettings(): Promise<NewIssueSettings> {
-    return this.read("/api/v2/settings/new-issue", {});
+  async getNewIssueSettings(): Promise<NewIssueSettings> {
+    return (await this.getSettings()).new_issue;
   }
 }
 

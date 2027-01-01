@@ -188,25 +188,12 @@ const CHANGES: Readonly<Record<string, Send>> = {
     api.denyCredentialRecord("record-1", { code: "ABCD-1234" }, bounds),
   "PUT /api/v2/going-requests/{}/cancellation": (api, bounds) =>
     api.cancelGoingRequest("going-1", "stopped", bounds),
-  "PUT /api/v2/members/{}": (api, bounds) =>
-    api.putMember("bob@example.com", { member_kind: "full" }, bounds),
   "PUT /api/v2/projects/{}/access": (api, bounds) =>
     api.send(projectAccessRequest("CORE", { visibility: "public" }), bounds),
   "PUT /api/v2/projects/{}/access/persons/{}": (api, bounds) =>
     api.send(projectAccessPersonRequest("CORE", "bob@example.com", true), bounds),
   "PUT /api/v2/projects/{}/architecture-sources/{}/{}": (api, bounds) =>
     api.putArchitectureSource("CORE", "acme/infra", { branch: "main" }, bounds),
-  "PUT /api/v2/settings/delivery": (api, bounds) =>
-    api.putDeliverySettings(
-      {
-        deploy_repo: "acme/widgets",
-        deploy_workflow_path: "deploy.yml",
-        population_authors: ["octocat"],
-        pr_checks_workflow_path: "checks.yml",
-        production_job_names: ["release"],
-      },
-      bounds
-    ),
 };
 
 const PASSED_ON = [
@@ -256,7 +243,7 @@ test("each PUT and DELETE to /api/v2 carries its press's key exactly where the s
     expect(request.key, change).toBe(reads ? `press of ${change}` : null);
     if (!reads) withoutKey.push(change);
   }
-  expect(withoutKey).toEqual(["PUT /api/v2/settings/delivery"]);
+  expect(withoutKey).toEqual([]);
 });
 
 test.each([

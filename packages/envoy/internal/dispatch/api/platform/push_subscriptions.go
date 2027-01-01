@@ -18,16 +18,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 )
 
-type pushPublicKeyAnswer struct {
+type PushPublicKeyAnswer struct {
 	PublicKey *string `json:"public_key"`
 }
 
-func (s *Server) getPush(w http.ResponseWriter, _ *http.Request) {
-	var key *string
-	if s.Deps.PushPublicKey != "" {
-		key = &s.Deps.PushPublicKey
+// PushKey is the public key of this deployment's push notifications, null when push is off.
+func (s *Server) PushKey() PushPublicKeyAnswer {
+	if s.Deps.PushPublicKey == "" {
+		return PushPublicKeyAnswer{}
 	}
-	core.WriteJSON(w, http.StatusOK, pushPublicKeyAnswer{PublicKey: key})
+	return PushPublicKeyAnswer{PublicKey: &s.Deps.PushPublicKey}
+}
+
+func (s *Server) getPush(w http.ResponseWriter, _ *http.Request) {
+	core.WriteJSON(w, http.StatusOK, s.PushKey())
 }
 
 type pushSubscriptionKeys struct {
