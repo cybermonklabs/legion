@@ -6,7 +6,8 @@
 -- at the commit, so the order of a build's own statements does not matter:
 --
 --   decision_keeps_make_agreement       what such a build writes becomes a row of agreements. Who agreed, the person or an
---                                       agent, is in the link of that moment, or in the event where a heading has no link.
+--                                       agent, is in the link of that moment, or in the event of a link that leaves it out.
+--                                       A heading has no link, so there it is in the event of that moment.
 --   agreements_state_old_decision       the old places follow agreements. They show the newest agreement with the words that
 --                                       were agreed with last, or the newest of all where none has them.
 --
@@ -66,7 +67,7 @@ begin
     values ('person', newest.login, 'person', 'project', 'live', newest.agreed_at, agreement_actor(newest), 0) on conflict (kind, id) do nothing;
   end if;
   if newest.id is not null and not exists (
-    select from (select asserted, at, who from graph_tuples where from_kind = 'block' and from_id = address and kind = 'kept_by' and to_kind = 'person' and to_id = newest.login order by seq desc limit 1) link
+    select from (select asserted, at, coalesce(who, public.dispatch_event_actor(source_event)) as who from graph_tuples where from_kind = 'block' and from_id = address and kind = 'kept_by' and to_kind = 'person' and to_id = newest.login order by seq desc limit 1) link
     where link.asserted and link.at = newest.agreed_at
       and (link.who -> 'act' ->> 'token_id', link.who -> 'act' ->> 'session') is not distinct from (newest.token_id, newest.session)) then
     insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
@@ -84,7 +85,7 @@ create function decision_keeps_make_agreement() returns trigger language plpgsql
 declare
   keeper jsonb;
 begin
-  select t.who into keeper from artifacts a join graph_tuples t on t.from_kind = 'block' and t.from_id = a.ref_key || '#' || new.block_id
+  select coalesce(t.who, public.dispatch_event_actor(t.source_event)) into keeper from artifacts a join graph_tuples t on t.from_kind = 'block' and t.from_id = a.ref_key || '#' || new.block_id
     and t.kind = 'kept_by' and t.to_kind = 'person' and t.to_id = new.kept_by and t.at = new.kept_at and t.asserted
   where a.id = new.artifact_id order by t.seq desc limit 1;
   if keeper is null then
@@ -109,7 +110,7 @@ revoke all on function agreement_actor(agreements), agreements_state_old_decisio
 insert into agreements (login, artifact_id, block_id, text_sha256, changed_version, agreed_at, token_id, session)
 select link.to_id, k.artifact_id, k.block_id, coalesce(words.sum, ''), coalesce((e.payload ->> 'changed_version')::integer, k.changed_version), link.at, link.who -> 'act' ->> 'token_id', link.who -> 'act' ->> 'session'
 from decision_keeps k join artifacts a on a.id = k.artifact_id
-cross join lateral (select distinct on (to_id) to_id, at, who, source_event, asserted from graph_tuples
+cross join lateral (select distinct on (to_id) to_id, at, coalesce(who, public.dispatch_event_actor(source_event)) as who, source_event, asserted from graph_tuples
   where from_kind = 'block' and from_id = a.ref_key || '#' || k.block_id and kind = 'kept_by' and to_kind = 'person' order by to_id, seq desc) link
 left join lateral (select to_id as sum from graph_tuples
   where from_kind = 'block' and from_id = a.ref_key || '#' || k.block_id and kind = 'kept_text_sum' and to_kind = 'value' and asserted and at <= link.at order by seq desc limit 1) words on true

@@ -314,6 +314,50 @@ func TestTheMigrationCarriesEachStoredAgreement(t *testing.T) {
 	}
 }
 
+const linksLeaveOutTheirWriter = `
+	alter table graph_tuples alter column who drop not null;
+	create function leave_out_writer() returns trigger language plpgsql as $$ begin
+		if new.source_event <> 0 then new.who := null; end if;
+		return new;
+	end $$;
+	create trigger leave_out_writer before insert on graph_tuples for each row execute function leave_out_writer();
+	create function take_own_time() returns trigger language plpgsql as $$ begin
+		new.created_at := new.created_at + interval '1 millisecond';
+		return new;
+	end $$;
+	create trigger take_own_time before insert on events for each row execute function take_own_time();`
+
+func TestALinkWithoutAWriterTakesTheOneOfItsEvent(t *testing.T) {
+	t.Parallel()
+	const makers = `select coalesce(string_agg(concat_ws(' ', login, token_id, session), ', ' order by login), 'nobody') from agreements where block_id = 'd1'`
+	const standing = `select count(*)::text from graph_tuples where kind = 'kept_by' and to_id = 'p2' and asserted`
+	acts := []string{`select older_agrees(1, 'd1', 'p1', 'A', 'token-a')`, `select older_agrees(1, 'd1', 'p2', 'A', 'session-b')`}
+	t.Run("on a write beside this release", func(t *testing.T) {
+		t.Parallel()
+		database := openAgreementActs(t)
+		execScript(t, t.Context(), database, "leave the writer out", linksLeaveOutTheirWriter)
+		for _, act := range acts {
+			contentExec(t, database, act)
+		}
+		contentWant(t, database, makers, "p1 token-a, p2 session-b")
+		contentWant(t, database, standing, "1")
+		wantNoAgreementFault(t, database, "after both writes", "^$")
+	})
+	t.Run("in the migration", func(t *testing.T) {
+		t.Parallel()
+		database := openStoredAgreements(t)
+		execScript(t, t.Context(), database, "leave the writer out", linksLeaveOutTheirWriter)
+		for _, act := range append(slices.Clone(acts), bothLinksStand) {
+			contentExec(t, database, act)
+		}
+		migrateAgreementsSaying(t, database)
+		execScript(t, t.Context(), database, "load the faults", agreementFaults)
+		contentWant(t, database, makers, "p1 token-a, p2 session-b")
+		contentWant(t, database, standing, "1")
+		wantNoAgreementFault(t, database, "after the migration", "^$")
+	})
+}
+
 func TestTheMigrationCountsTheAgreementsLostBefore(t *testing.T) {
 	t.Parallel()
 	replaced := []string{

@@ -4,8 +4,8 @@ with places as (
   from graph_nodes n join artifacts a on a.ref_key = split_part(n.id, '#', 1)
   where n.kind = 'block' and n.supertag = 'decision'
 ), links as (
-  select distinct on (from_id, to_id) from_id as address, to_id as login, asserted, coalesce(who -> 'act' ->> 'token_id', who -> 'act' ->> 'session') as agent
-  from graph_tuples where from_kind = 'block' and kind = 'kept_by' order by from_id, to_id, seq desc
+  select distinct on (from_id, to_id) from_id as address, to_id as login, asserted, coalesce(writer -> 'act' ->> 'token_id', writer -> 'act' ->> 'session') as agent
+  from graph_tuples, coalesce(who, public.dispatch_event_actor(source_event)) writer where from_kind = 'block' and kind = 'kept_by' order by from_id, to_id, seq desc
 ), words as (
   select distinct on (from_id) from_id as address, case when asserted then to_id end as text_sha256
   from graph_tuples where from_kind = 'block' and kind = 'kept_text_sum' order by from_id, seq desc
