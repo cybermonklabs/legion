@@ -394,7 +394,7 @@ func TestTheOldPlacesFollowAnOlderBuildBeforeACommitLocksAPerson(t *testing.T) {
 		t.Fatalf("the commit did %q, want it to set the link again and to lock the person", acts)
 	}
 	if last := readText(t, database, `select act from planted_order order by place desc limit 1`); last != "person" {
-		t.Error("the commit sets the old places after it has locked the person, so a save that holds them and waits for the person would deadlock with it")
+		t.Error("the commit sets the old places after it has locked the person, whose lock has to be the last of the commit")
 	}
 }
 

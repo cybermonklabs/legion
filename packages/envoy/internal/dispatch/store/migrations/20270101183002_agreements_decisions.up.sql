@@ -15,8 +15,7 @@
 -- places are set again after it. The writes of agreements_state_old_decision itself start no trigger on decision_keeps.
 --
 -- decision_keeps_make_agreement has the old places set before it ends. Left to the commit, that work would stand in the same
--- round as person_nodes_settle, whose locks have to be the last of the commit: a save could then hold a person and wait here
--- for a save that waits for the person.
+-- round as person_nodes_settle, whose locks have to be the last of the commit.
 --
 -- The stored agreements move the same way: the last update writes each old row again. Before that, an insert takes the
 -- people whose links stand beside the one that the old row names, because the first trigger takes such links back.
