@@ -76,7 +76,7 @@ import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
 import { useHeldPress } from "../inbox/second-press";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, useAnswerWords } from "../inbox/useAskAnswerForm";
-import { AgentName, useAgentText } from "../refs/AgentName";
+import { AgentName, Avatar, useAgentText } from "../refs/AgentName";
 import type { DocumentOwner } from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
 import { useMediaQuery } from "../shell/useDialog";
@@ -94,7 +94,7 @@ import { AskCompletionCard, type AskFrame, OrphanedAnchorNotice } from "./AskCom
 import { CardAskHeader } from "./AskHeader";
 import { AskChoiceRow } from "./AskOptionRow";
 import { AskTurnLine } from "./AskTurnLine";
-import { AskAgent, AskAvatar, BYLINE_NAME } from "./ask-agent";
+import { AskAgent, BYLINE_NAME } from "./ask-agent";
 import {
   ASK_APPROVAL_WORDS,
   ASK_CARD_WORDS,
@@ -200,13 +200,13 @@ function AskByline({
     );
   return (
     <div
-      className={`${inReadingView ? "ds-press-down" : ""} @container/ask-body grid min-h-(--byline-box) min-w-0 items-start gap-x-2 text-xs [--byline-box:1.75rem] max-md:[--byline-box:2.25rem] max-md:first:-mt-2 touch-floor:[--byline-box:44px] ${author.id === "" ? "grid-cols-1" : "grid-cols-[20px_minmax(0,1fr)]"} ${tooltips ? textSecondaryOnSurface : pageQuietText}`}
+      className={`${inReadingView ? "ds-press-down" : ""} @container/ask-body grid min-h-(--byline-box) min-w-0 items-start gap-x-2 text-xs [--byline-box:1.75rem] max-md:[--byline-box:2.25rem] max-md:first:-mt-2 touch-floor:[--byline-box:44px] ${author.id === "" ? "grid-cols-1" : "grid-cols-[1.25rem_minmax(0,1fr)]"} ${tooltips ? textSecondaryOnSurface : pageQuietText}`}
       data-ask-byline=""
       data-quote-skip=""
     >
       {author.id === "" ? null : (
         <span className="flex h-(--byline-box) items-center">
-          <AskAvatar actor={author} />
+          <Avatar actor={author} size="small" />
         </span>
       )}
       <span

@@ -104,6 +104,7 @@ LEVEL_ROLL_PARTS = [
         "level_4_to_5",
         "level_5_to_6",
         "level_6_to_7",
+        "level_7_to_8",
     ],
 ]
 
@@ -120,6 +121,7 @@ LEVEL_GOLDENS = [
     "//packages/envoy/infra/core:testdata/authorization-login-level-5.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-6.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-7.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-8.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-none.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-none-queued.golden",
 ]

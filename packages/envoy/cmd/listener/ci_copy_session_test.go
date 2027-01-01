@@ -599,6 +599,7 @@ func TestAnAbsentCICopysAcknowledgementSettlesTheMessage(t *testing.T) {
 	}
 	const sessionID = "ses_ci_absent_acknowledged"
 	subjects := []string{contracts.LegacyAgentSubject(sessionID), "notifications.github.acme.widgets.ci.>"}
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	registerFollowedSession(t, rig.sessionConsumerRig, sessionID, "first", subjects...)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	const body = `{"action":"completed","repository":{"full_name":"acme/widgets"},"workflow_job":{"id":52,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
@@ -628,8 +629,6 @@ func TestAnAbsentCICopysAcknowledgementSettlesTheMessage(t *testing.T) {
 	}
 	receiptSeq := store(receipt)
 	refSeq := store(ciReference(t, delivery, receipt, receiptSeq))
-	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
-	rig.subscribe(t, consumerRegistration(sessionID, "resume", subjects...))
 	first := standIn.receive(t, 1)[0]
 	if first.seq != receiptSeq {
 		t.Fatalf("UNKNOWN: the session was sent the message at %d first, want the receipt at %d", first.seq, receiptSeq)
