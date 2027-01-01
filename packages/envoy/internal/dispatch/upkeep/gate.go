@@ -10,6 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// Gate is search upkeep's gate as ReadGate reads it. Until the permanent switch
+// (search_upkeep_switched), while the kept triggers (kepttriggers/drop.sql) stand and a process of a
+// build from before search upkeep runs, marking is off: a write records no mark, and the worker
+// deletes the waiting marks without applying them.
 type Gate struct {
 	On           bool
 	KeptTriggers bool
@@ -72,6 +76,8 @@ type gateDB interface {
 }
 
 func ReadGate(ctx context.Context, db gateDB) (Gate, error) {
+	ctx, cancel := context.WithTimeout(ctx, gateTimeout)
+	defer cancel()
 	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return Gate{}, fmt.Errorf("begin the search upkeep gate read: %w", err)

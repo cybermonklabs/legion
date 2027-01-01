@@ -441,7 +441,3 @@ func RecipientAnswer(schema, recipients map[string]any, component func(name stri
 		"type": "object", "properties": map[string]any{"write_recipients": recipients},
 	}}}, nil
 }
-
-const (
-	PartPath RequestPart = "path"
-)

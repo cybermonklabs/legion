@@ -316,14 +316,6 @@ func TryProjectCopies(project string) Take {
 	return take(&ProjectCopies, Tried, Transaction, project, ProjectCopiesNamespace, project)
 }
 
-func LockDecisionStep(mode Mode) Take {
-	return take(&DecisionStep, mode, Session, "", DecisionStepKey)
-}
-
-func LockDecisionRestore(mode Mode) Take {
-	return take(&DecisionRestore, mode, Session, "", DecisionRestoreKey)
-}
-
 func LockProjectArtifacts(project string) Take {
 	return take(&ProjectArtifacts, Exclusive, Transaction, project, project)
 }
@@ -406,8 +398,8 @@ func LockPullRequestLinkReads(repo string, numbers []int64) Take {
 }
 
 // LockPullRequestLinkReadPairs takes the link-read locks of the pull requests numbers[i] of
-// repos[i] in one statement, each key once and in the order of the keys, as the walk of stored
-// merged pull requests does before it locks their head rows.
+// repos[i] in one statement, each key once and in the order of the keys, as a plan that binds its
+// tasks to pull requests does before it reads them.
 func LockPullRequestLinkReadPairs(repos []string, numbers []int) Take {
 	t := Take{row: &PullRequestLinkRead, statement: PullRequestLinkRead.Statements[2], args: []any{repos, numbers}}
 	t.keys = make([]string, 0, len(numbers))
@@ -527,11 +519,6 @@ func LockMergeBotStagingStart(repo string) Take {
 	return take(&MergeBotStagingStart, Exclusive, Transaction, repo, repo)
 }
 
-// LockCIMergedHead takes the lock of the CI runs kept of repo's merged head at sha.
-func LockCIMergedHead(repo, sha string) Take {
-	return take(&CIMergedHead, Exclusive, Transaction, strings.ToLower(repo)+":"+sha, repo, sha)
-}
-
 // LockSessionMoves takes the lock of the moves of session, a session id.
 func LockSessionMoves(session string) Take {
 	return take(&SessionMoves, Exclusive, Transaction, session, session)
@@ -565,12 +552,6 @@ func TryCILosses(receipts []string) Take {
 // LockMergeWindowBase takes the lock of repo's merge-window base.
 func LockMergeWindowBase(repo string) Take {
 	return take(&MergeWindowBase, Exclusive, Transaction, repo, repo)
-}
-
-// LockMergeWindowReadinessPolicy takes the lock of repo's GitHub readiness policy in mode,
-// exclusive for a policy write and shared for a readiness write.
-func LockMergeWindowReadinessPolicy(repo string, mode Mode) Take {
-	return take(&MergeWindowReadinessPolicy, mode, Transaction, repo, repo)
 }
 
 // LockMergeWindowReadinessCheck takes the lock of the recorded GitHub readiness check runs of

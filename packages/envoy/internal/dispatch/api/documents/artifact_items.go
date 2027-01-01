@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -77,5 +76,5 @@ func (s *Server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
 	if _, limited := core.RestrictedPersonViewer(r.Context()); limited {
 		w.Header().Set("Cache-Control", "private, no-store")
 	}
-	routing.WriteJSON(w, http.StatusOK, core.ScopedEvents(events))
+	core.WriteTreesJSON(w, r, core.ScopedEvents(events))
 }

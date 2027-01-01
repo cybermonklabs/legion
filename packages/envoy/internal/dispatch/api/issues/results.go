@@ -30,6 +30,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -331,7 +332,11 @@ func (s *Server) resolveResultRequestCommit(ctx context.Context, request *result
 	}
 	check := request.check
 	check.checkResolution = resolution
-	resolved, err := s.resolveResultCommit(ctx, check, request.repo, request.input.Commit)
+	var resolved checkResolution
+	err := refuseStagingTargetResult(check)
+	if err == nil {
+		resolved, err = s.resolveResultCommit(ctx, check, request.repo, request.input.Commit)
+	}
 	if err != nil {
 		if accessErr := RefuseHiddenResultCheck(ctx, s.Deps.Store.Pool, request.callerProject, check.IssueKey, request.input.Check); accessErr != nil {
 			return checkResolution{}, accessErr
@@ -514,15 +519,14 @@ func (s *Server) recordResultUnderOwnerLocks(
 	ctx context.Context, issueKey string, callerProject core.ProjectTie, check CheckBlockRef, resolved checkResolution,
 	input checkkit.ResultWrite, actor model.Actor,
 ) (recordedCheckResult, error) {
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := issuekit.LockIssueOwners(ctx, tx, issueKey, check.IssueKey)
+		return err
+	})
 	if err != nil {
 		return recordedCheckResult{}, err
 	}
 	defer tx.Rollback(ctx)
-
-	if _, err := issuekit.LockIssueOwners(ctx, tx, issueKey, check.IssueKey); err != nil {
-		return recordedCheckResult{}, err
-	}
 	recordingOpen, checkOpen, err := IssuesOpenForResult(ctx, tx, issueKey, check.IssueKey)
 	if err != nil {
 		return recordedCheckResult{}, err
@@ -637,6 +641,7 @@ func checkResultAttempt(ctx context.Context, tx pgx.Tx, check CheckBlockRef, req
 }
 
 func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
+	httpanswer.DeclareReadBound(w, CheckResultsReadBound)
 	credential, ok := s.AdmittedCredential(w, r)
 	if !ok {
 		return
@@ -815,7 +820,18 @@ func IsCIResultCheck(ctx context.Context, q core.Queryer, check ResolvedCheck) (
 	return rule == "" && err == nil, err
 }
 
+func refuseStagingTargetResult(check ResolvedCheck) error {
+	if _, _, staging := docs.StagingTargetSelector(check.Attributes.CICheck); staging && docs.CICheckRule(check.Attributes) == "" {
+		return core.Errorf(apicode.CheckProvedByCI, "check %s requires a build-service staging report for %q. No agent result was recorded",
+			check.BlockID, check.Attributes.CICheck)
+	}
+	return nil
+}
+
 func refuseCheckProvedByCI(ctx context.Context, q core.Queryer, check ResolvedCheck, sha string) error {
+	if err := refuseStagingTargetResult(check); err != nil {
+		return err
+	}
 	if check.ciAbsent {
 		return RefuseSupersededCIResult(ctx, q, check, *check.commitRepo, sha)
 	}

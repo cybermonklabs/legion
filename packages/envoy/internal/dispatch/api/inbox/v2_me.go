@@ -269,7 +269,7 @@ func (s *Server) listMarksV2(w http.ResponseWriter, r *http.Request) {
 		for _, id := range query.ID {
 			ids = append(ids, markTargetID(kind, id))
 		}
-		page, held, err := s.MarksPage(r.Context(), actor, kind, ids, query.Limit-len(marks), max(query.Offset-total, 0))
+		page, held, err := s.marksPage(r.Context(), actor, kind, ids, query.Limit-len(marks), max(query.Offset-total, 0))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -986,12 +986,7 @@ func (row totalledRow) Scan(columns ...any) error {
 	return row.CollectableRow.Scan(append([]any{row.total}, columns...)...)
 }
 
-// MarksPage answers the marks of kind that actor holds, in the order of their ids: at most limit of them from
-// offset on, and how many the list holds in all. It holds every mark where ids is nil, else the marks on ids.
-// For a kind of pagedMarksOf the total and the offset pass over ids alone, and the row of a mark is read for the page
-// alone. The access rule is asked once for each mark: asked in the count and again for the page, it would double the
-// cost of a deep page.
-func (s *Server) MarksPage(ctx context.Context, actor model.Actor, kind string, ids []string, limit, offset int) ([]MarkV2, int, error) {
+func (s *Server) marksPage(ctx context.Context, actor model.Actor, kind string, ids []string, limit, offset int) ([]MarkV2, int, error) {
 	stored, paged := pagedMarksOf[kind]
 	if !paged {
 		marks, err := s.marksOf(ctx, actor, kind, nil)
@@ -1122,7 +1117,7 @@ func (s *Server) MarkOf(ctx context.Context, actor model.Actor, kind, id string)
 	var marks []MarkV2
 	var err error
 	if _, paged := pagedMarksOf[kind]; paged {
-		marks, _, err = s.MarksPage(ctx, actor, kind, []string{id}, 1, 0)
+		marks, _, err = s.marksPage(ctx, actor, kind, []string{id}, 1, 0)
 	} else {
 		marks, err = s.marksOf(ctx, actor, kind, &id)
 	}

@@ -26,8 +26,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: LensInvocationInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: lensInvoked{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
+		WithholdsStoredSuccess: func(r *http.Request, stored []byte) (bool, error) {
+			return withholdsStoredLensInvocation(s, r, stored)
+		},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal,
 			core.DocumentDeletedRefusal,
 			{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},
 			{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound},

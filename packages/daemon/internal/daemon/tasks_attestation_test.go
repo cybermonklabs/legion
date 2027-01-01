@@ -45,7 +45,7 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 		t.Fatalf("unknown C1_ATTESTATION_CONTROL %q", control)
 	}
 
-	r, client := newAttestationRig(t)
+	r, client := newAttestationRig(t, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=1s")
 	baseBranch := claim.IssueBranch(r.key)
 	branchA, branchB, joinedBranch := baseBranch+".a", baseBranch+".b", baseBranch+".join"
 	base := r.repo.Head(t, "main")
@@ -85,6 +85,19 @@ Review the exact tested joined head.
 `, inputs, inputs, fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, number), planBlock+"c"))
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		t.Fatalf("register the native attestation plan = %d %s, want 200", status, body)
+	}
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to read the recorded pull from GitHub", func() bool {
+		var read bool
+		if err := provider.QueryRow(t.Context(), `select facts_at is not null or verified_repository_event_at is distinct from event_at
+			from pull_request_heads where repo = $1 and number = $2`, liveRepo, number).Scan(&read); err != nil {
+			t.Fatalf("read the provider mirror after reconciliation: %v", err)
+		}
+		return read
+	})
+	if !slices.ContainsFunc(readTypedPlan(t, client, r.key).PullRequests, func(pull dispatch.WorkflowPull) bool {
+		return pull.Repository == liveRepo && pull.Number == number && pull.Head == oldHead
+	}) {
+		t.Fatalf("Dispatch lost the unchanged joined head %s after reading pull #%d", oldHead, number)
 	}
 	approveTypedPlan(r)
 
@@ -527,7 +540,7 @@ func mergeAttestationInput(r *tasksRig, target, input string) string {
 	return merge.SHA
 }
 
-func newAttestationRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
+func newAttestationRig(t *testing.T, dispatchEnv ...string) (*tasksRig, *dispatch.HTTPClient) {
 	t.Helper()
 	nats := workflowNATS(t)
 	proof := newLiveProofOn(t, nats)
@@ -561,7 +574,7 @@ func newAttestationRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
 		}
 		routes.ServeHTTP(w, req)
 	}})
-	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL, env: createsStaged})
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL, env: append(slices.Clone(createsStaged), dispatchEnv...)})
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)
 	r.cfg.DispatchTokenBroker = true
 	r.cfg.DispatchTokenFile = ""
@@ -571,21 +584,27 @@ func newAttestationRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
 	return r, client
 }
 
+type attestationPullObservation struct {
+	Number    int       `json:"number"`
+	ID        int64     `json:"id"`
+	URL       string    `json:"html_url"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Head      struct {
+		SHA string `json:"sha"`
+	} `json:"head"`
+}
+
 func attestationPull(r *tasksRig, branch, head, base string) (*pgx.Conn, int) {
 	t := r.t
 	t.Helper()
-	var pull struct {
-		Number int    `json:"number"`
-		ID     int64  `json:"id"`
-		URL    string `json:"html_url"`
-	}
+	var pull attestationPullObservation
 	title := r.key + " joined inputs"
 	r.hub("join", http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"head": branch, "base": "main", "title": title}, http.StatusCreated, &pull)
-	if pull.Number == 0 || pull.ID <= 0 || pull.URL == "" {
-		t.Fatalf("the joined pull has no provider identity: %+v", pull)
+	if pull.Number == 0 || pull.ID <= 0 || pull.URL == "" || pull.UpdatedAt.IsZero() || pull.Head.SHA != head {
+		t.Fatalf("the joined pull does not identify its provider head %s: %+v", head, pull)
 	}
 	db := attestationProvider(r)
-	recordAttestationPull(r, db, pull.Number, pull.ID, title, branch, head, base)
+	recordAttestationPull(r, db, pull.Number, pull.ID, title, branch, head, base, pull.UpdatedAt)
 	return db, pull.Number
 }
 
@@ -608,16 +627,16 @@ func attestationProvider(r *tasksRig) *pgx.Conn {
 	return db
 }
 
-func recordAttestationPull(r *tasksRig, db *pgx.Conn, number int, id int64, title, branch, head, base string) {
+func recordAttestationPull(r *tasksRig, db *pgx.Conn, number int, id int64, title, branch, head, base string, updatedAt time.Time) {
 	t := r.t
 	t.Helper()
 	_, err := db.Exec(t.Context(), `insert into pull_request_heads
 		(repo, number, head_sha, head_ref, base_ref, base_sha, state, issue_key, title, url,
 		 attribution_source, attribution_complete, event_at, checked_at,
 		 verified_head_repository, verified_repository_head_sha, verified_repository_event_at, pull_repository_id, pull_request_id)
-		values ($1, $2, $3, $4, 'main', $5, 'open', $6, $7, $8, 'title_body', true, now(), now(), $1, $3, now(), $9, $10)`,
+		values ($1, $2, $3, $4, 'main', $5, 'open', $6, $7, $8, 'title_body', true, $11, now(), $1, $3, $11, $9, $10)`,
 		liveRepo, number, head, branch, base, r.key, title, fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, number),
-		attestationRepositoryID, id)
+		attestationRepositoryID, id, updatedAt)
 	if err != nil {
 		t.Fatalf("record pull #%d's exact provider head %s: %v", number, head, err)
 	}
@@ -626,18 +645,34 @@ func recordAttestationPull(r *tasksRig, db *pgx.Conn, number int, id int64, titl
 func moveAttestationPull(r *tasksRig, db *pgx.Conn, number int, before, after string) {
 	t := r.t
 	t.Helper()
+	var pull attestationPullObservation
+	r.hub("join", http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, number), nil, http.StatusOK, &pull)
+	if pull.Head.SHA != after || pull.UpdatedAt.IsZero() {
+		t.Fatalf("the moved pull does not identify its provider head %s: %+v", after, pull)
+	}
 	_, err := db.Exec(t.Context(), `insert into pull_request_former_heads (repo, number, head_sha, event_at)
-		values ($1, $2, $3, now())`, liveRepo, number, before)
+		values ($1, $2, $3, $4) on conflict (repo, number, head_sha) do nothing`, liveRepo, number, before, pull.UpdatedAt)
 	if err != nil {
 		t.Fatalf("retain the provider's former joined head: %v", err)
 	}
 	tag, err := db.Exec(t.Context(), `update pull_request_heads
-		set head_sha = $4, event_at = now(), checked_at = now(),
-			verified_repository_head_sha = $4, verified_repository_event_at = now()
+		set head_sha = $4, event_at = $6, checked_at = now(),
+			verified_repository_head_sha = $4, verified_repository_event_at = $6
 		where repo = $1 and number = $2 and issue_key = $3 and head_sha = $5`,
-		liveRepo, number, r.key, after, before)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("record the provider's move of pull #%d from %s to %s: %d rows (%v)", number, before, after, tag.RowsAffected(), err)
+		liveRepo, number, r.key, after, before, pull.UpdatedAt)
+	if err != nil {
+		t.Fatalf("record the provider's move of pull #%d from %s to %s: %v", number, before, after, err)
+	}
+	if tag.RowsAffected() == 1 {
+		return
+	}
+	var current bool
+	err = db.QueryRow(t.Context(), `select exists (select from pull_request_heads
+		where repo = $1 and number = $2 and issue_key = $3 and head_sha = $4 and event_at = $5
+		and verified_head_repository = repo and verified_repository_head_sha = head_sha and verified_repository_event_at = event_at)`,
+		liveRepo, number, r.key, after, pull.UpdatedAt).Scan(&current)
+	if err != nil || !current {
+		t.Fatalf("Dispatch did not record the provider's move of pull #%d from %s to %s: %v", number, before, after, err)
 	}
 }
 

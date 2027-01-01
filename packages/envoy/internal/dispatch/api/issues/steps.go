@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -203,16 +204,11 @@ func (s *Server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 		}
 	}
 
-	tx, err := s.Begin(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	project, ok := s.lockRecordedIssue(w, r, tx, key)
+	tx, project, ok := s.beginRecordWrite(w, r, key)
 	if !ok {
 		return
 	}
+	defer tx.Rollback(r.Context())
 	write.ID, write.Issue, write.Project = r.PathValue("id"), key, &project
 	put := workflowstore.PutStep
 	if assignee {
@@ -300,9 +296,11 @@ func (s *Server) stepWriter(w http.ResponseWriter, r *http.Request, supplied *mo
 	return actor, false, ok
 }
 
+const assigneeQuery = `select assignee from issues where key = $1`
+
 func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor model.Actor) error {
 	var assignee *string
-	if err := tx.QueryRow(ctx, `select assignee from issues where key = $1`, key).Scan(&assignee); err != nil {
+	if err := tx.QueryRow(ctx, assigneeQuery, key).Scan(&assignee); err != nil {
 		return fmt.Errorf("read the assignee of %s: %w", key, err)
 	}
 	if assignee == nil || model.CanonicalLogin(*assignee) != actor.ID {
@@ -317,22 +315,31 @@ func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor m
 	return nil
 }
 
-func (s *Server) lockRecordedIssue(w http.ResponseWriter, r *http.Request, tx pgx.Tx, key string) (string, bool) {
-	err := core.RefuseMissingIssue(r.Context(), tx, key)
-	if err == nil {
-		err = store.LockOwnersShared(r.Context(), tx, store.IssueOwner(key))
+// lockRecordedIssue takes the lock that the writes of key's plan, steps and attestations share, so
+// they do not wait for each other, and answers the issue's project.
+func lockRecordedIssue(ctx context.Context, tx pgx.Tx, key string) (project string, err error) {
+	if err := core.RefuseMissingIssue(ctx, tx, key); err != nil {
+		return "", err
 	}
+	if err := store.LockOwnersShared(ctx, tx, store.IssueOwner(key)); err != nil {
+		return "", err
+	}
+	return issues.ProjectOf(ctx, tx, key)
+}
+
+// beginRecordWrite opens the transaction of a write of key's steps or attestations once the write
+// has its turn, and answers the issue's project. It answers a refusal itself.
+func (s *Server) beginRecordWrite(w http.ResponseWriter, r *http.Request, key string) (pgx.Tx, string, bool) {
 	var project string
-	if err == nil {
-		err = tx.QueryRow(r.Context(), `
-		select project_key from issues where key = $1
-	`, key).Scan(&project)
-	}
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		project, err = lockRecordedIssue(ctx, tx, key)
+		return err
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
-		return "", false
+		return nil, "", false
 	}
-	return project, true
+	return tx, project, true
 }
 
 func (s *Server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
@@ -344,7 +351,7 @@ func (s *Server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 	}
 	caller, _, admitted := core.AdmittedCallerOf(r)
 	if admitted && core.RouteScopeRefusal(caller.Credential, routing.Scopes{model.ScopePerson}) == nil {
-		read.ConversationSessions, err = s.stepConversationSessions(r.Context(), key, read.Tasks)
+		read.ConversationSessions, err = s.stepConversationSessions(r.Context(), w, key, read.Tasks)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -353,7 +360,7 @@ func (s *Server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *Server) stepConversationSessions(ctx context.Context, key string, tasks []model.StepTask) ([]string, error) {
+func (s *Server) stepConversationSessions(ctx context.Context, w http.ResponseWriter, key string, tasks []model.StepTask) ([]string, error) {
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil || viewer.Restricted {
 		return nil, err
@@ -417,7 +424,7 @@ func (s *Server) stepConversationSessions(ctx context.Context, key string, tasks
 			}
 		}
 	}
-	visible, err := s.AgentRosterVisibility(ctx, listed, false)
+	visible, err := s.AgentRosterVisibility(ctx, w, listed, false)
 	if err != nil {
 		return nil, err
 	}

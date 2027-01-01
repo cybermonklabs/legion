@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -830,8 +831,8 @@ func externalIssueForImport(ctx context.Context, q core.Queryer, ref, project, r
 }
 
 func ExternalProjectRefusal(ctx context.Context, q core.Queryer, ref, key, project string) error {
-	var ownerProject string
-	if err := q.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&ownerProject); err != nil {
+	ownerProject, err := issues.ProjectOf(ctx, q, key)
+	if err != nil {
 		return fmt.Errorf("read the project of %s, which holds %s: %w", key, ref, err)
 	}
 	if ownerProject == project {

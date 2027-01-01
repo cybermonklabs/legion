@@ -58,6 +58,9 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		"DISPATCH_MAX_DOC_CONNECTIONS": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MAX_DOC_CONNECTIONS", "5")
 		},
+		"DISPATCH_OPEN_DOCUMENTS_LIMIT": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_OPEN_DOCUMENTS_LIMIT", "8589934592")
+		},
 		"DISPATCH_CONNECTION_BUDGET": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(map[string]string{"DISPATCH_CONNECTION_PROCESSES": "1"}), "DISPATCH_CONNECTION_BUDGET", strconv.Itoa(store.ConnectionsPerProcess))
 		},
@@ -105,6 +108,9 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND", "2097152")
 		},
+		"DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND", "2097152")
+		},
 		"DISPATCH_MEANING_GRAPH_BUILD_CPUS": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MEANING_GRAPH_BUILD_CPUS", "4")
 		},
@@ -145,13 +151,6 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		},
 		"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": func(t *testing.T) {
 			startsThenRefusesThePlus(t, azureEmbedEnvironment(nil), "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE", "300000")
-		},
-		"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": func(t *testing.T) {
-			startsThenRefusesThePlus(t, signInEnvironment(map[string]string{
-				"DISPATCH_MERGE_WINDOW_REPOS":          "acme/widgets",
-				"DISPATCH_MERGE_WINDOW_WORKER_URL":     "http://merge-window.example:8780",
-				"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": "dispatch-approval",
-			}), "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID", "123456")
 		},
 		"DISPATCH_APP_ID": func(t *testing.T) {
 			load := func(value string) (*auth.AppConfig, error) {

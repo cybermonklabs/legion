@@ -11,7 +11,7 @@ import (
 )
 
 const taskWaitRows = `select w.id::text, a.task_key, w.attempt::text, w.launch, w.session, w.waiting_on,
-	w.wake_at, w.declared_at, w.ended_at
+	w.wake_at, w.own_job, w.declared_at, w.ended_at, coalesce(w.end_reason, '')
 	from workflow_task_waits w
 	join workflow_task_attempts a on a.issue_key = w.issue_key and a.id = w.attempt
 	where w.issue_key = $1`
@@ -19,7 +19,7 @@ const taskWaitRows = `select w.id::text, a.task_key, w.attempt::text, w.launch, 
 func scanTaskWait(row pgx.Row) (report.TaskWait, error) {
 	var wait report.TaskWait
 	err := row.Scan(&wait.ID, &wait.Task, &wait.Attempt, &wait.Launch, &wait.Session, &wait.WaitingOn,
-		&wait.WakeAt, &wait.DeclaredAt, &wait.EndedAt)
+		&wait.WakeAt, &wait.OwnJob, &wait.DeclaredAt, &wait.EndedAt, &wait.EndReason)
 	return wait, err
 }
 
@@ -48,11 +48,20 @@ func (w *TaskWorkflow) DeclareTaskWait(ctx context.Context, tx pgx.Tx, id string
 	wait, err := scanTaskWait(tx.QueryRow(ctx, taskWaitRows+` and w.id = $2::uuid`, w.Issue, id))
 	if err == nil {
 		if wait.Attempt != in.Attempt || wait.Launch != in.Launch || wait.Session != in.Session ||
-			wait.WaitingOn != in.WaitingOn || !wait.WakeAt.Equal(in.WakeAt) {
+			wait.WaitingOn != in.WaitingOn || !wait.WakeAt.Equal(in.WakeAt) ||
+			wait.OwnJob != nil && in.OwnJob != nil && *wait.OwnJob != *in.OwnJob {
 			return report.TaskWait{}, false, ErrTaskStale
 		}
+		learned := wait.OwnJob == nil && in.OwnJob != nil
+		if learned {
+			if _, err := tx.Exec(ctx, `update workflow_task_waits set own_job = $3 where issue_key = $1 and id = $2::uuid`,
+				w.Issue, id, in.OwnJob); err != nil {
+				return report.TaskWait{}, false, err
+			}
+			wait.OwnJob = in.OwnJob
+		}
 		wait.Current = w.taskWaitCurrent(wait)
-		return wait, false, nil
+		return wait, learned, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return report.TaskWait{}, false, err
@@ -63,9 +72,9 @@ func (w *TaskWorkflow) DeclareTaskWait(ctx context.Context, tx pgx.Tx, id string
 		return report.TaskWait{}, false, err
 	}
 	if _, err := tx.Exec(ctx, `insert into workflow_task_waits
-		(issue_key, id, attempt, launch, session, waiting_on, wake_at, declared_at)
-		values ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8)`,
-		w.Issue, id, in.Attempt, in.Launch, in.Session, in.WaitingOn, in.WakeAt, now); err != nil {
+		(issue_key, id, attempt, launch, session, waiting_on, wake_at, own_job, declared_at)
+		values ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9)`,
+		w.Issue, id, in.Attempt, in.Launch, in.Session, in.WaitingOn, in.WakeAt, in.OwnJob, now); err != nil {
 		return report.TaskWait{}, false, err
 	}
 	wait, err = scanTaskWait(tx.QueryRow(ctx, taskWaitRows+` and w.id = $2::uuid`, w.Issue, id))
@@ -73,7 +82,7 @@ func (w *TaskWorkflow) DeclareTaskWait(ctx context.Context, tx pgx.Tx, id string
 	return wait, err == nil, err
 }
 
-func (w *TaskWorkflow) EndTaskWait(ctx context.Context, tx pgx.Tx, id string, proof report.TaskWaitProof, now time.Time) (report.TaskWait, bool, error) {
+func (w *TaskWorkflow) EndTaskWait(ctx context.Context, tx pgx.Tx, id string, end report.TaskWaitEnd, now time.Time) (report.TaskWait, bool, error) {
 	wait, err := scanTaskWait(tx.QueryRow(ctx, taskWaitRows+` and w.id = $2::uuid`, w.Issue, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return wait, false, ErrTaskMissing
@@ -81,16 +90,16 @@ func (w *TaskWorkflow) EndTaskWait(ctx context.Context, tx pgx.Tx, id string, pr
 	if err != nil {
 		return wait, false, err
 	}
-	if wait.Task != proof.Task || wait.Attempt != proof.Attempt || wait.Launch != proof.Launch || wait.Session != proof.Session {
+	if wait.Task != end.Task || wait.Attempt != end.Attempt || wait.Launch != end.Launch || wait.Session != end.Session {
 		return report.TaskWait{}, false, ErrTaskStale
 	}
 	if wait.EndedAt != nil {
 		return wait, false, nil
 	}
-	if _, err := tx.Exec(ctx, `update workflow_task_waits set ended_at = $3 where issue_key = $1 and id = $2::uuid`,
-		w.Issue, id, now); err != nil {
+	if _, err := tx.Exec(ctx, `update workflow_task_waits set ended_at = $3, end_reason = nullif($4, '')
+		where issue_key = $1 and id = $2::uuid`, w.Issue, id, now, string(end.EndReason)); err != nil {
 		return report.TaskWait{}, false, err
 	}
-	wait.EndedAt = &now
+	wait.EndedAt, wait.EndReason = &now, end.EndReason
 	return wait, true, nil
 }

@@ -141,15 +141,10 @@ const (
 	TestHookNamespace      int32 = 0x484F4F4B
 	ProjectCopiesNamespace int32 = 0x434F5059
 	// LeaseNamespace, "LOOP" in ASCII, is the first key of a duty lease (DutyLease).
-	// packages/dispatch/e2e/acceptance/graph-sizing.sh reads its value off this line by pattern
-	// (check C10): keep the name, the type and the hexadecimal literal on one line, with no
-	// comment after it.
 	LeaseNamespace                 int32 = 0x4C4F4F50
 	MergeWindowPostBudgetNamespace int32 = 0x4d575254
 	HNSWFreezeWorkNamespace        int32 = 0x46525A45
 	DependencyTreeLockNamespace    int32 = 0x54524545
-	DecisionStepKey                int64 = 0x4444454349534E53
-	DecisionRestoreKey             int64 = 0x44524553544F5245
 	FilesBackfillKey               int64 = 0x4c45_4749_4f4e_3532
 	ProcessRegistryKey             int64 = 0x4450524F43524547
 	BuildAnnounceKey               int64 = 0x44414E4E4F554E43
@@ -227,9 +222,6 @@ const (
 	deliverySessionGroupsSQL = `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`
 	projectCopiesSQL         = `select pg_advisory_xact_lock($1, hashtext($2))`
 	projectCopiesTry         = `select pg_try_advisory_xact_lock($1, hashtext($2))`
-	decisionStepExclusive    = `select pg_advisory_lock($1)`
-	decisionStepTry          = `select pg_try_advisory_lock($1)`
-	decisionStepUnlock       = `select pg_advisory_unlock($1)`
 	projectArtifactsSQL      = `select pg_advisory_xact_lock(hashtext('project-artifacts:' || $1))`
 	documentRoomTransaction  = `select pg_advisory_xact_lock(hashtext($1))`
 	documentRoomSession      = `select pg_advisory_lock(hashtext($1))`
@@ -304,13 +296,10 @@ const (
 	meaningVectorsFillBatchSQL    = `select written, done, paused from public.meaning_vectors_fill_batch($1)`
 	gitHubSnippetCacheSQL         = `select pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0)`
 	mergeBotStagingStartSQL       = `select pg_advisory_xact_lock(hashtextextended($1,0))`
-	ciMergedHeadSQL               = `select pg_advisory_xact_lock(hashtext('ci-merged-head:' || lower($1) || ':' || $2))`
 	sessionMovesSQL               = `select pg_advisory_xact_lock(hashtextextended('session-moves:' || $1, 0))`
 	ciLaneControlsSQL             = `select pg_advisory_xact_lock(hashtext('ci_lane_controls'))`
 	ciLossSQL                     = `select pg_advisory_xact_lock(hashtextextended('ci-loss:' || $1, 0))`
 	mergeWindowBaseSQL            = `select pg_advisory_xact_lock(hashtextextended('merge_window_base:' || $1, 0))`
-	readinessPolicyExclusive      = `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-policy:' || $1, 0))`
-	readinessPolicyShared         = `select pg_advisory_xact_lock_shared(hashtextextended('merge-window-readiness-policy:' || $1, 0))`
 	readinessCheckSQL             = `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-check:' || $1 || ':' || $2, 0))`
 	pushWaitsSQL                  = `select pg_advisory_xact_lock(hashtextextended('dispatch:push-waits', 0))`
 	hnswFreezeWorkTry             = `select pg_try_advisory_lock($1, 0)`
@@ -502,19 +491,6 @@ var (
 		Statements:        []Statement{{Exclusive, Transaction, projectCopiesSQL}, {Tried, Transaction, projectCopiesTry}},
 		StatementCaptures: []StatementCapture{{Tried, Transaction, "e2000570"}},
 	}
-	DecisionStep = Row{
-		Name: "decision-step", Key: single(literal(DecisionStepKey)), Modes: Exclusive | Tried, Scopes: Session, Extent: Deployment,
-		Guards:     "Phases one and two of the decisions data migration.",
-		Why:        "Only one process runs those phases at a time, and phase one must finish before any booting process serves.",
-		Statements: []Statement{{Exclusive, Session, decisionStepExclusive}, {Tried, Session, decisionStepTry}}, unlockSQL: decisionStepUnlock,
-	}
-	DecisionRestore = Row{
-		Name: "decision-restore", Key: single(literal(DecisionRestoreKey)), Modes: Exclusive | Tried, Scopes: Session, Extent: Deployment,
-		Guards:        "Phase three of the decisions data migration: the restore of answered asks to their specs and the conversion of decisions documents (docs.DecisionStep.RestoreAndConvert).",
-		Why:           "Only one process runs phase three at a time. It holds this key and never decision-step, which it releases first, so a booting process that waits for decision-step while phase one owes a row never waits behind phase three.",
-		KeyCapturedAt: "e8ab7618",
-		Statements:    []Statement{{Exclusive, Session, decisionStepExclusive}, {Tried, Session, decisionStepTry}}, unlockSQL: decisionStepUnlock,
-	}
 	ProjectArtifacts = Row{
 		Name: "project-artifacts", Key: single(hashInput("project-artifacts:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards: "The list and limits of documents within a project.", ChanceMeeting: chance32,
@@ -656,7 +632,7 @@ var (
 	}
 	PullRequestLinkRead = Row{
 		Name: "pull-request-link-read", Key: single(extendedHash("pull-request-link-read:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "A pull request's owed link read and its attribution against the write of its head: the head write, the park of owed link reads and the walk of stored merged pull requests (delivery.AttributePullRequests) each take it before they read the pull request's rows, so one commits before the other reads them.",
+		Guards:        "A pull request's owed link read and its attribution against the write of its head: the head write, the park of owed link reads, the walk of stored merged pull requests (delivery.AttributePullRequests) and the binding of a plan's tasks to their pull requests each take it before they read the pull request's rows, so one commits before the other reads them.",
 		ChanceMeeting: chance64,
 		KeyCapturedAt: "7481eb71",
 		Statements:    []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}},
@@ -787,13 +763,6 @@ var (
 		KeyCapturedAt: "5284aea0",
 		Statements:    []Statement{{Exclusive, Transaction, mergeBotStagingStartSQL}},
 	}
-	CIMergedHead = Row{
-		Name: "ci-merged-head", Key: single(hashInput("ci-merged-head:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "The CI runs ci_merged_head_runs keeps of one repository's merged head: a write reads the head's kept runs and folds the listener's record into them, so two writers of one head, the merge and a settlement or either and a backfill, fold one after the other.",
-		ChanceMeeting: chance32,
-		KeyCapturedAt: "a3763285",
-		Statements:    []Statement{{Exclusive, Transaction, ciMergedHeadSQL}},
-	}
 	SessionMoves = Row{
 		Name: "session-moves", Key: single(extendedHash("session-moves:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards:        "The moves of one session id: a reservation's clear of the session's expired reservation and its insert, a consumption's read and mark of its reservation, and an assignment's read of the session's current move and its insert.",
@@ -821,13 +790,6 @@ var (
 		ChanceMeeting: chance64,
 		KeyCapturedAt: "d53d2670",
 		Statements:    []Statement{{Exclusive, Transaction, mergeWindowBaseSQL}},
-	}
-	MergeWindowReadinessPolicy = Row{
-		Name: "merge-window-readiness-policy", Key: single(extendedHash("merge-window-readiness-policy:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "One repository's GitHub readiness policy: a policy write's fence holds it exclusive, and a readiness write (a status's recent check run and a subject's store) holds it shared, so each readiness write reads the policy whole.",
-		ChanceMeeting: chance64,
-		KeyCapturedAt: "5a587ea0",
-		Statements:    []Statement{{Exclusive, Transaction, readinessPolicyExclusive}, {Shared, Transaction, readinessPolicyShared}},
 	}
 	MergeWindowReadinessCheck = Row{
 		Name: "merge-window-readiness-check", Key: single(extendedHash("merge-window-readiness-check:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
@@ -877,13 +839,13 @@ var Rows = []*Row{
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies, &LensKind,
 	&DeploymentIssueDependencies, &DependencyTree, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
 	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgramSet, &DeployProgram, &DeliverySessionGroups,
-	&ProjectCopies, &DecisionStep, &DecisionRestore,
+	&ProjectCopies,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&WorkflowTaskAttemptKeysFill,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &CommandBarItem, &GitHubSnippetCache, &MergeBotStagingStart,
-	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,
+	&SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &MigrationRun, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
 }
 

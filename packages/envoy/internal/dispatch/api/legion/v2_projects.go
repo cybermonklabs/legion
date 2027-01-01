@@ -7,8 +7,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -31,6 +32,10 @@ func (s *Server) listProjectPlansV2(w http.ResponseWriter, r *http.Request) {
 		workflowstore.PlansFilter{PlannedOrRated: query.PlannedOrRated, Limit: query.Limit, Offset: query.Offset})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if texttrees.Wanted(r) {
+		core.WriteTreesJSON(w, r, core.NewPage(finishedIssueReads(finished.Issues), finished.Total, query.PageQuery))
 		return
 	}
 	routing.WriteJSON(w, http.StatusOK, core.NewPage(finished.Issues, finished.Total, query.PageQuery))

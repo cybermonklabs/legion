@@ -1716,7 +1716,7 @@ func liveCommitRows() []liveCommitRow {
 			from, _ := room.marks(t)
 			closer := model.Actor{Kind: "user", ID: "carol"}
 			region := blockAskOn(t, room.service, room.artifactID, "region")
-			writeIssueAskStates(t, room.service, []asks.Ask{withdrawnAsk(region, closer)}, closer, false)
+			writeIssueAskStates(t, room.service, []asks.Ask{withdrawnAsk(region, closer)}, closer, nil)
 			room.stream.awaitEntries(t, from+1)
 			return classifiedRow{room: room, from: from, touched: [][]touchedJSON{{{ID: ids[1], Kind: "changed"}}}, both: func(t *testing.T) {
 				for index, entry := range room.stream.entries[from:] {

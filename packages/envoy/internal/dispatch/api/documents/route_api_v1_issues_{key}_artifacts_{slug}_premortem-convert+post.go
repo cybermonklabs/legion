@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -22,4 +23,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		Status: http.StatusOK, Response: PremortemReport{}, Request: PremortemConvertInput{},
 		Refusals: []routing.StatusBody{{Status: http.StatusGone, Body: core.ArtifactDeletedBody{}}},
 	},
+	WithholdsStoredSuccess: graphkit.WithholdsStoredGraphNodes((*PremortemReport).nodes),
 })

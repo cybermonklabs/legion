@@ -23,4 +23,5 @@ var RoutePostV1IssuesKeyNodesIdFindings = core.DeclareRoute(core.RouteDecl{
 		Status: http.StatusCreated, Response: lensFinding{}, Request: lensFindingInput{},
 		Refusals: []routing.StatusBody{{Status: http.StatusGone, Body: core.ArtifactDeletedBody{}}},
 	},
+	WithholdsStoredSuccess: withholdsStoredFinding,
 })

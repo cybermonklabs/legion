@@ -20,8 +20,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"after control characters and invisible format characters other than the zero-width joiner and "+
 		"non-joiner are removed. A later sign-in without a name keeps the stored name for the same account.",
 		peoplestore.MaxPersonNameRunes),
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).listPeople(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).listPeople(arg0, arg1)
 	},
 	Read:  routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	Shape: core.RouteShape{Status: http.StatusOK, Response: []core.DirectoryPerson{}},

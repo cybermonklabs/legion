@@ -14,8 +14,9 @@ const OwnerDerivesIssueEvents ownerrule.Rule = "append the issue events a write 
 // OwnerRepairsIssueTree restores closed ancestors and their documents and asks when a visible child reopens.
 const OwnerRepairsIssueTree ownerrule.Rule = "reopen the closed issues above a child"
 
-// OwnerJudgesSpecForm applies approved definitions across hidden spec ancestors without disclosing them.
-const OwnerJudgesSpecForm ownerrule.Rule = "judge the whole spec's approved definitions"
+// OwnerJudgesSpecForm applies approved definitions across hidden spec ancestors without disclosing them, and tells a
+// write that gives a check a CI job whether the check holds a result, whoever may see it.
+const OwnerJudgesSpecForm ownerrule.Rule = "judge a document's form by the whole spec and every recorded result"
 
 // OwnerFiltersIssueKeys distinguishes hidden keys from nonexistent keys without returning hidden content.
 const OwnerFiltersIssueKeys ownerrule.Rule = "withhold the issue keys a caller cannot see"

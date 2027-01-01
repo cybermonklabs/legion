@@ -14,17 +14,11 @@ body: |-
   marker's id (`BuildFanoutMarkerHeader`, `FanoutMarkerID`), the copy header's and the service
   frame's bounds as functions of the context cap (`CopyHeaderMaxBytes`,
   `ServiceFrameHeaderMaxBytes`) and the stage budgets (`MailboxMaxMsgSize`, the republish growth,
-  the stored-read page budget) with the least source limit `NotificationsSourceLimitMinBytes`,
-  87,197 bytes, the service-frame builder and decoder, which reads a registration
+  the stored-read page budget), the service-frame builder and decoder, which reads a registration
   marker's registration record (`MarkerSource`) and gives a session catch-up frame's retention
   gap, `Envoy-Gap-Kind: retention` with `Envoy-Gap-First-Seq` at the copy's own sequence, before
-  its copy (`Frame.GapBefore`, which `ServiceFrame.RetentionGap` writes), the keys of a context's
-  records in `envoy_context_records` and their subjects (`ContextHeadKey`, `ContextSyncKey`,
-  `ContextTopicKey`, `ContextAuthorityKey`, `ContextStagedKey`, `ContextCkey`, `TopicDigest`),
-  `RetirementRequestSubject` and `ContextSyncSubject`, and the codecs of the context operation
-  (`EncodeContextCommitAnswer`, `EncodeContextPartRequest`, `EncodeContextManifest`,
-  `EncodeContextPartAnswer`, `EncodeContextRefusal` and their decoders), a refusal answer naming
-  one of nine words, `ContextRefusalRetired` and `ContextRefusalUnknown` among them.
+  its copy (`Frame.GapBefore`, which `ServiceFrame.RetentionGap` writes), and
+  `RetirementRequestSubject` and `ContextSyncSubject`.
   `catchup.go` adds `ProgressReport` and `PredecessorSeq`, the `PredecessorMail` tail-answer
   piece, and inherited-read requests and answers,
   each with its encoder and decoder. `BuildInheritedReadAnswer` pages by the stored-read byte
@@ -46,17 +40,14 @@ body: |-
   id and the context id (`NativePositionKey`, `NativePosition.KeySubject`), and the
   predecessor-progress key `p.<pred>` (`PredecessorProgressKey`) hashes `envoy-pred-progress-v1`,
   the successor's session and context and the predecessor's session id, each 94 bytes as a subject
-  whatever the session ids' lengths. A native position carries `registration_stream`, the SHA-256
-  of the ENVOY_NOTIFICATIONS identity of its registration's resolved pair, which `RegistrationStream`
-  computes from that identity's bytes with no domain tag and no length prefix, refusing one that
-  `ValidStreamID` refuses. A native position names no source (an empty `source_stream_id` with
+  whatever the session ids' lengths. A native position names no source (an empty `source_stream_id` with
   `source_seq` 0) before its context handles a copy, and the position a context's registration
   writes carries the outcome `registered`. A write that handles nothing carries the outcome
   `accounted` (`OutcomeAccounted`): it advances `read_seq`, and `mailbox_seq` with it after
   activation, past copies the merged view excludes or past a marker that carries nothing for the
   host, or moves only the watermark (`accounted_seq`, `accounted_at`), keeps the source, and counts
   as neither a receipt nor a refusal. A transfer record (`EncodeTransfer`, `DecodeTransfer`) is
-  JSON in the context records' rules, `v` first: a session's last move between the two paths, `open`,
+  JSON with `v` first: a session's last move between the two paths, `open`,
   `closed` or `unknown`. It names the sign-in's change of path with its place and link and, once the
   old consumer may be deleted, the last number of the log that the old path settled, after which the
   native path starts, where that number was read (`StartSource`), the `FloorUnknownReason` where no

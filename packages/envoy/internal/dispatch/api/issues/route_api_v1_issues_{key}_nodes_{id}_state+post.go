@@ -24,4 +24,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		Status: http.StatusOK, Response: nodeStateWritten{}, Request: nodeStateInput{},
 		Refusals: []routing.StatusBody{{Status: http.StatusGone, Body: core.ArtifactDeletedBody{}}},
 	},
+	WithholdsStoredSuccess: withholdsStoredNodeState,
 })

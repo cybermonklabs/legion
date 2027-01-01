@@ -15,8 +15,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:      routing.Caller{Kind: routing.CallerPerson},
 	Sight:       routing.SightDeployment,
 	Description: "Test hook: publish one frame or seed an earlier page on every process's in-memory agent relay.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).publishAgentStreamFrame(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).publishAgentStreamFrame(arg0, arg1)
 	},
 	TestHook:   true,
 	WriteClass: routing.ScopeSession,

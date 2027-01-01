@@ -2,7 +2,6 @@ package legion
 
 import (
 	"context"
-
 	"errors"
 	"fmt"
 	"net/http"
@@ -17,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type projectControllerState struct {
@@ -118,14 +116,11 @@ func (s *Server) putProjectController(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) storeProjectController(ctx context.Context, key string, writer core.IssueWriter, session, statusSession *string, revision *int64) (legionwire.ProjectControllerRecord, error) {
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginProjectWrite(ctx, key)
 	if err != nil {
 		return legionwire.ProjectControllerRecord{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(key)); err != nil {
-		return legionwire.ProjectControllerRecord{}, err
-	}
 	before, err := readProjectController(ctx, tx, key)
 	if err != nil {
 		return legionwire.ProjectControllerRecord{}, err

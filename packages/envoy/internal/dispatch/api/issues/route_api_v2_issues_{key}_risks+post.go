@@ -35,6 +35,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: riskInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: riskWritten{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
+		WithholdsStoredSuccess: func(r *http.Request, stored []byte) (bool, error) {
+			return withholdsStoredRisk(s, r, stored)
+		},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.DocumentDeletedRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.RiskInputInvalid, Code: apicode.RiskInput},
