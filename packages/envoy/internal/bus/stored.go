@@ -1419,9 +1419,13 @@ func (c *Client) RequestCore(ctx context.Context, subject, reply string, header 
 		if err != nil {
 			return nil, err
 		}
-		answer, err := c.requestCoreOn(ctx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header},
+		var answer *nats.Msg
+		err = c.requestCoreOn(ctx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header}, nats.RequestChanLen,
 			func(requestCtx context.Context, request *nats.Msg) error {
 				return c.publishConfirmedOn(ctx, requestCtx, watch, request)
+			}, func(first *nats.Msg) bool {
+				answer = first
+				return true
 			})
 		if !sentNothingWhileDown(ctx, err) {
 			return answer, err
@@ -1429,66 +1433,77 @@ func (c *Client) RequestCore(ctx context.Context, subject, reply string, header 
 	}
 }
 
-func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, request *nats.Msg, publish func(context.Context, *nats.Msg) error) (*nats.Msg, error) {
+func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, request *nats.Msg, unreadKept int, publish func(context.Context, *nats.Msg) error, each func(*nats.Msg) (done bool)) error {
 	conn, life, subject := watch.conn, watch.life, request.Subject
 	if !lifeCurrent(life) {
-		return nil, c.unsentAtLoss(ctx, conn, subject)
+		return c.unsentAtLoss(ctx, conn, subject)
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
-	replies := make(chan *nats.Msg, nats.RequestChanLen)
+	replies := make(chan *nats.Msg, unreadKept)
 	subscription, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) { return conn.ChanSubscribe(request.Reply, replies) })
 	if !subscribed {
-		return nil, c.endedBeforeSend(ctx, conn, subject)
+		return c.endedBeforeSend(ctx, conn, subject)
 	}
 	if err != nil {
-		return nil, c.refusedAtSend(subject, err)
+		return c.refusedAtSend(subject, err)
 	}
 	// The unsubscribe needs nats.go's connection lock, which another write can hold for seconds, and an
 	// answer that has arrived does not wait for it.
 	defer endReplies(subscription, false)
+	read := func(answer *nats.Msg) (done bool, err error) {
+		if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
+			return true, nats.ErrNoResponders
+		}
+		return each(answer), nil
+	}
+	readArrived := func() (done bool, err error) {
+		for !done {
+			select {
+			case answer := <-replies:
+				done, err = read(answer)
+			default:
+				return false, nil
+			}
+		}
+		return true, err
+	}
 	err = publish(requestCtx, request)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		if errors.Is(err, ErrRequestLostWithConnection) {
-			select {
-			case answer := <-replies:
-				if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
-					return nil, nats.ErrNoResponders
-				}
-				return answer, nil
-			default:
+			if done, refused := readArrived(); done {
+				return refused
 			}
 		}
-		return nil, err
+		return err
 	}
 	c.replyWaitBeginsForTest()
 	replyCtx, stopHearing := endedByRefusal(requestCtx, watch.conn, err)
 	defer stopHearing()
-	var answer *nats.Msg
-	select {
-	case answer = <-replies:
-	case <-replyCtx.Done():
-		lost := lostWithConnection(requestCtx)
+	for {
 		select {
-		case answer = <-replies:
-		default:
+		case answer := <-replies:
+			if done, refused := read(answer); done {
+				return refused
+			}
+		case <-replyCtx.Done():
+			lost := lostWithConnection(requestCtx)
+			if done, refused := readArrived(); done {
+				return refused
+			}
 			if refused := refusalThatEnded(replyCtx); refused != nil {
-				return nil, refused
+				return refused
 			}
 			if lost {
-				return nil, fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, false))
+				return fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, false))
 			}
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				if err == nil {
-					return nil, fmt.Errorf("bus: request to %q: %w: %w", subject, ErrNoReply, ctxErr)
+					return fmt.Errorf("bus: request to %q: %w: %w", subject, ErrNoReply, ctxErr)
 				}
-				return nil, err
+				return err
 			}
-			return nil, requestCtx.Err()
+			return requestCtx.Err()
 		}
 	}
-	if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
-		return nil, nats.ErrNoResponders
-	}
-	return answer, nil
 }

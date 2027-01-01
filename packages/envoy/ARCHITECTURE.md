@@ -1824,6 +1824,15 @@ The four share one module, which pins their dependency versions, and one image; 
   A missing right shows only when the read's own time has ended, so the read ends before that limit.
   The auth service gives a connection its rights at the sign-in, so the check at the server's start opens a refused connection again.
 
+- `envoybus.DispatchFanout` asks fan-out who follows a topic, and no program opens it yet.
+  Fan-out answers Dispatch under one fixed reply prefix, and a connection has one reply prefix, so it has a NATS connection of its own beside the one of `envoybus.DispatchSessions`, with the same connection handling and reply probe.
+  Each slice of fan-out answers for its own sessions, so one question takes several answers.
+  It ends with an answer of each slice, or after 500 milliseconds, the wait for the connection included.
+  A slice without an answer makes the result an error that names the slice, beside the followers that the other slices gave.
+  A refusal and an answer that cannot be read count as no answer, and one ERROR line for the question says why.
+  An answer that fan-out marks as incomplete counts, and the result says that followers can be missing.
+  The question asks for every follower, so the caller leaves out each session that its reader may not see.
+
 - `envoybus.Publisher` stores a message under the id that its caller gives, so the stream keeps one copy of a message that two builds send on a session's old and new subject.
   It writes the origin record of a direct Send only where the acknowledgement is no duplicate, since a duplicate can name a copy that an earlier attempt stored.
   It refuses a copy of Dispatch's that leaves less than 8 KiB of the server's max payload free, as the listener's send route does.
