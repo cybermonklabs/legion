@@ -10,6 +10,7 @@ import {
   projectAsksWaitingCountQuery,
   projectsQuery,
 } from "../../api/queries";
+import { useReadAfterGap } from "../../api/read-after-gap";
 import { armAcceptedPress } from "../../components/focus-place";
 import { useReadPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
@@ -184,6 +185,8 @@ function ProjectPageContent(): ReactNode {
         ? "always"
         : true,
   });
+  const [projectsRead] = useReadAfterGap(issuesView === "done" ? [projectsQuery().queryKey] : []);
+  const named = projectsRead === undefined || projectsRead === "answered";
   const projectsReadAt = projects.dataUpdatedAt;
   const [refused, setRefused] = useState<{ project: string | undefined; readAt: number }>();
   const onNotReadable = useCallback(
@@ -227,7 +230,9 @@ function ProjectPageContent(): ReactNode {
   useDocumentTitle(
     project === undefined || route === undefined
       ? "Not found · Dispatch"
-      : `${route.project} · ${project.name} · Dispatch`,
+      : named
+        ? `${route.project} · ${project.name} · Dispatch`
+        : `${route.project} · Dispatch`,
     !standaloneAccess
   );
   if (route === undefined || route.kind === "document") {
@@ -297,9 +302,9 @@ function ProjectPageContent(): ReactNode {
         <div className="flex min-w-0 max-w-full items-center gap-2 md:max-w-[50%]">
           <h1
             className={`min-w-0 truncate text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
-            title={project.name}
+            title={named ? project.name : route.project}
           >
-            {project.name}
+            {named ? project.name : route.project}
           </h1>
           <Link
             className={`inline-flex min-h-11 shrink-0 items-center rounded-full px-3 text-xs font-semibold md:min-h-9 md:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary}`}

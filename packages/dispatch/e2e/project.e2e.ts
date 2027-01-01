@@ -565,8 +565,8 @@ test("on a phone an issue and its question that wait on a long address keep to t
   expect(drawn, "the turn line keeps inside the screen").toBeLessThan(screen);
 });
 
-// SLOW(>=2s): one project's Finished page at three layouts, each over two gaps with the list of projects held.
-test("after a gap the Finished page names its project by the key in its address until the list of projects answers, with the sidebar shown, with it hidden and on a phone", async ({
+// SLOW(>=2s): one project's view Done at three layouts, each over two gaps with the list of projects held.
+test("after a gap the view Done names its project by the key in its address until the list of projects answers, with the sidebar shown, with it hidden and on a phone", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
@@ -606,6 +606,7 @@ test("after a gap the Finished page names its project by the key in its address 
       };
     };
     const heading = page.getByRole("heading", { level: 1, name: /^(NAMED|Named project)$/u });
+    const doneTab = page.getByRole("tab", { name: /^Done/u });
     const place = () =>
       heading.evaluate((one) => {
         const { height, top } = one.getBoundingClientRect();
@@ -618,8 +619,8 @@ test("after a gap the Finished page names its project by the key in its address 
     ] as const) {
       withProject = true;
       await page.setViewportSize(size);
-      await page.goto("/projects/NAMED/finished");
-      await expect(page.getByRole("table", { name: "Finished issues" })).toBeVisible();
+      await page.goto("/projects/NAMED/issues?view=done");
+      await expect(page.getByText("This project has no done issues.")).toBeVisible();
       if (hidden) await page.getByRole("button", { name: "Hide sidebar" }).click();
       await expect(async () => {
         now += 5_000;
@@ -627,7 +628,7 @@ test("after a gap the Finished page names its project by the key in its address 
         await expect(heading).toHaveText("Named project", { timeout: 2_000 });
       }, `${where} the heading does not name the project`).toPass({ timeout: 15_000 });
       await expect(page).toHaveTitle("NAMED · Named project · Dispatch");
-      await heading.focus();
+      await doneTab.focus();
       const before = await place();
       for (const answer of ["with", "without"] as const) {
         const release = hold();
@@ -639,7 +640,7 @@ test("after a gap the Finished page names its project by the key in its address 
           `${where} the heading does not show the key while the list of projects is read again`
         ).toHaveText("NAMED");
         await expect(page).toHaveTitle("NAMED · Dispatch");
-        await expect(heading, `${where} the heading lost the focus`).toBeFocused();
+        await expect(doneTab, `${where} the tab Done lost the focus`).toBeFocused();
         expect(await place(), `${where} the heading moved or changed its height`).toEqual(before);
         withProject = answer === "with";
         now += 5_000;
@@ -651,7 +652,7 @@ test("after a gap the Finished page names its project by the key in its address 
             `${where} the name does not come back when the list answers with the project`
           ).toHaveText("Named project", { timeout: 15_000 });
           await expect(page).toHaveTitle("NAMED · Named project · Dispatch");
-          await expect(heading).toBeFocused();
+          await expect(doneTab).toBeFocused();
           expect(await place()).toEqual(before);
         } else {
           await expect(

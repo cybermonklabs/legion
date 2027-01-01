@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect } from "bun:test";
+import { afterEach, beforeEach, expect, setSystemTime } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -17,8 +17,9 @@ import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { test } from "../../__tests__/unmounting-test";
 import { doneIssuesKey } from "../../api/done-issues";
 import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
+import { projectsQuery } from "../../api/queries";
 import type { DispatchQueryClient } from "../../api/query-client";
-import { refreshQueries } from "../../api/query-refresh";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type { DispatchEvent } from "../../api/types";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { userPreferenceStorageKey } from "../shell/userPreference";
@@ -247,9 +248,72 @@ test("a project that went out of reach is never said to have no done issues", as
   noWordOfTheProject();
   await waitFor(() => expect(server.projectReads.length).toBeGreaterThan(asked));
   noWordOfTheProject();
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("CORE");
   projects.resolve();
   await screen.findByRole("heading", { name: "Page not found" });
   noWordOfTheProject();
+  expect(document.title).toBe("Not found · Dispatch");
+});
+
+const pastTheRefetchInterval = () => setSystemTime(Date.now() + MIN_REFETCH_INTERVAL_MS);
+
+test("after a lost connection Done names its project by the key until the list of projects is read again", async () => {
+  const server = answerDoneReads({ issues: doneIssues(1) });
+  const client = openProject();
+  try {
+    await waitFor(() => expect(keysShown()).toEqual(["CORE-1"]));
+    const heading = screen.getByRole("heading", { level: 1, name: "Core" });
+    expect(document.title).toBe("CORE · Core · Dispatch");
+    const asked = server.projectReads.length;
+    const list = Promise.withResolvers<void>();
+    server.hold = { projects: list.promise };
+
+    pastTheRefetchInterval();
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(heading.textContent).toBe("CORE"));
+    expect(heading).toHaveAttribute("title", "CORE");
+    expect(document.title).toBe("CORE · Dispatch");
+    await waitFor(() => expect(keysShown()).toEqual(["CORE-1"]));
+    expect(heading.textContent).toBe("CORE");
+    expect(server.projectReads.length).toBe(asked + 1);
+
+    await act(async () => list.resolve());
+    await waitFor(() => expect(heading.textContent).toBe("Core"));
+    expect(heading).toHaveAttribute("title", "Core");
+    expect(document.title).toBe("CORE · Core · Dispatch");
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("only a read of the projects begun after the lost connection gives Done the name back", async () => {
+  const server = answerDoneReads({ issues: doneIssues(1) });
+  const client = openProject();
+  try {
+    await waitFor(() => expect(keysShown()).toEqual(["CORE-1"]));
+    const heading = screen.getByRole("heading", { level: 1, name: "Core" });
+    const asked = server.projectReads.length;
+    const before = Promise.withResolvers<void>();
+    server.hold = { projects: before.promise };
+    pastTheRefetchInterval();
+    act(() => refreshQueries(client, [{ queryKey: projectsQuery().queryKey }]));
+    await waitFor(() => expect(server.projectReads.length).toBe(asked + 1));
+    expect(heading.textContent).toBe("Core");
+
+    const after = Promise.withResolvers<void>();
+    server.hold = { projects: after.promise };
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(heading.textContent).toBe("CORE"));
+    pastTheRefetchInterval();
+    await act(async () => before.resolve());
+    await waitFor(() => expect(server.projectReads.length).toBe(asked + 2));
+    expect(heading.textContent).toBe("CORE");
+
+    await act(async () => after.resolve());
+    await waitFor(() => expect(heading.textContent).toBe("Core"));
+  } finally {
+    setSystemTime();
+  }
 });
 
 test("a project with no done issue says so", async () => {
