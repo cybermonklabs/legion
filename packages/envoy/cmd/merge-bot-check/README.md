@@ -11,10 +11,13 @@ git fetch origin main && go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
 go run ./cmd/merge-bot-check goal --from <the cutover time, RFC 3339> --days 7
 go run ./cmd/merge-bot-check verdict-time --day YYYY-MM-DD --source-manifest sources.json --record verdict-time.json
 go run ./cmd/merge-bot-check staging --ref-prefix automation/merge-bot/ --since <RFC 3339> --until <RFC 3339> [--shared-cache required|none]
+go run ./cmd/merge-bot-check rehearsal --repo <the proof repository> --since <RFC 3339> --until <RFC 3339> --record rehearsal.json
 ```
 
-These commands only read. `required-set` requires `--repo owner/name` for a live read.
+These commands only read. `required-set` and `rehearsal` require `--repo owner/name` for a live read.
 The other commands default to `cybermonklabs/legion` and accept `--repo` to select another repository.
+`rehearsal` also reads the bot's log from Cloud Logging and the alert policies from Cloud Monitoring,
+with the token that `--google-token-command` prints (default `gcloud auth print-access-token`).
 GitHub reads use `GH_TOKEN` when set.
 `goal` and `verdict-time` send a read that GitHub refuses for a rate limit again at most 3 times; with `--github-token-command`, a 401 adds one more try with a new token.
 They send no refused read again more than 30 minutes after the first refusal since GitHub last answered one of the command's reads (a 401 is not an answer), so a limit that lifts later stops the command at once.

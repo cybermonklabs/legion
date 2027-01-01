@@ -74,7 +74,7 @@ func newSubcommand[R any](name, description string, collect func(context.Context
 	}
 }
 
-const usage = "usage: merge-bot-check <staging|cause|github-stack|required-set|writer|goal|untouched|verdict-time|failed-targets|executed-inputs> [flags]"
+const usage = "usage: merge-bot-check <staging|cause|github-stack|required-set|writer|goal|untouched|verdict-time|rehearsal|failed-targets|executed-inputs> [flags]"
 const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (for example, unreadable or empty evidence)."
 
 func main() {
@@ -119,7 +119,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	var o options
 	defaultRepo := productionRepo
-	if command.name == "required-set" {
+	if command.name == "required-set" || command.name == "rehearsal" {
 		defaultRepo = ""
 	}
 	fs.StringVar(&o.repo, "repo", defaultRepo, "GitHub owner/repository")

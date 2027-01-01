@@ -16,6 +16,7 @@ type options struct {
 	refPrefix, since, until                                              string
 	sharedCache                                                          string
 	githubTokenCommand                                                   string
+	googleTokenCommand, loggingAPI, monitoringAPI, logProject            string
 	jobMinutesFile                                                       string
 	mainRef                                                              string
 	sourceManifest                                                       string
@@ -35,4 +36,5 @@ var subcommands = []subcommand{
 	failingFirst(goalCommand()),
 	untouchedCommand(),
 	verdictTimeCommand(),
+	rehearsalCommand(),
 }
