@@ -2,7 +2,7 @@
  *  question, File as a new issue, and the first hit when the words only name a thing to find. */
 import { createIssue, createProject } from "./api";
 import { deciderRequests, setDecisions } from "./fake-decider-helpers";
-import { modelRequests } from "./fake-model-helpers";
+import { modelRequests, setModelRules } from "./fake-model-helpers";
 import { bar, box, needsStandIns, openBar } from "./going-plan-helpers";
 import { searchable } from "./search";
 import { expect, type Locator, type Page, test } from "./test";
@@ -211,8 +211,12 @@ test("a question entered before the server names the line goes as an Ask that th
   page,
 }) => {
   await pageBeforeTheLine(page);
+  const question = "who owns the hull survey";
   await setDecisions({ picks: {}, yes: ["asks"] });
-  await enterBeforeTheLine(page, "who owns the hull survey");
+  await setModelRules([
+    { contains: `Question: ${question}\n`, reply: { text: "Ana owns the hull survey." } },
+  ]);
+  await enterBeforeTheLine(page, question);
   const run = panel(page).getByTestId("plan-run");
   await expect(run.locator("[data-plan-answer]"), "the answer to the question").toBeVisible();
   await expect(run.getByRole("region", { name: "Plan" }), "no plan for a question").toHaveCount(0);
