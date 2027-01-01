@@ -366,6 +366,9 @@ func checkRouteMixSeed(m routeMix, ls *loopSeed) error {
 			if ls != nil && pollsSourceOf(name) != nil {
 				return fmt.Errorf("route mix %s: %s uses {%s}, which polls-seed.json fills and cannot be used with -loop-seed", m.Source, rt.Name, name)
 			}
+			if ls != nil && name == laterPageHole {
+				return fmt.Errorf("route mix %s: %s uses {%s} with -loop-seed", m.Source, rt.Name, name)
+			}
 			need, drawn := loopPlaceholders[name]
 			if !drawn {
 				continue

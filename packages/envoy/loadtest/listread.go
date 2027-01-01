@@ -147,7 +147,9 @@ func (m routeMix) readLaterPages(ctx context.Context, a *api, issues []seedIssue
 		if err := g.Wait(); err != nil {
 			return fmt.Errorf("route mix %s: count the pages of %s: %w", m.Source, rt.Name, err)
 		}
-		rt.laterPages = slices.Concat(pages...)
+		if rt.laterPages = slices.Concat(pages...); len(rt.laterPages) == 0 {
+			return fmt.Errorf("route mix %s: %s reads a page after the first, and none has one", m.Source, rt.Name)
+		}
 	}
 	return nil
 }
