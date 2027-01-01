@@ -335,23 +335,17 @@ Both sides read the same values (`oauthwire.Authority`), which come from the cla
   - A request that asks gets no word in three cases: for an actor's token, for a person on a broker that has neither `BROKER_PROJECT_ACCESS_URL` nor a Workspace domain, and for a machine that writes with an enrolled key where the session's name belongs to a machine that no exchange entry lists and no pane registration names its person.
     The broker then logs the session's name and the reason.
 
-  While Dispatch cannot say what kind of member the person is, a trade that asks is refused `temporarily_unavailable`, unless the broker keeps a `full` of the last hour.
+  While Dispatch cannot say what kind of member the person is, a trade that asks is refused `temporarily_unavailable`, unless the last answer of Dispatch that the broker keeps about them is `full`, however old it is.
   A trade that does not ask for the word is not refused for this.
 
-  The word is no proof.
-  At each sign-in at the hub the auth service compares a `full` with Dispatch's answer about the person, and refuses the session `member_limited` once the person is limited; its client then trades for a new token, which says `limited`.
-  A sign-in lasts at most ten minutes, and the answer that it compares with can be 30 seconds old.
-  While Dispatch cannot be asked, the sign-in takes a kept `full` that is up to an hour old.
-  So a session acts on an old `full` for up to ten and a half minutes, and for up to an hour and ten minutes while Dispatch cannot be asked.
+  The word stands until its token ends, and a sign-in at the hub takes it as the token has it.
+  The token ends when Dispatch tells the broker that the person became a restricted member, else when it expires, at the latest `BROKER_ACCESS_TOKEN_SECONDS` after its trade (900 seconds by default).
+  This is also so for a machine that writes with a person's enrolled key.
+  Where `BROKER_NATS_SERVER_NAMES` is set, the connections of a token that Dispatch's message ends go within ten seconds; elsewhere each stays until its login ends, ten minutes at most.
 
-  An auth service without `BROKER_PROJECT_ACCESS_URL` compares a `full` with the person's address in the same way.
-  So `cipherd` and `envoy-broker` need the same `BROKER_PROJECT_ACCESS_URL` and the same domains, since one writes the word and the other compares it.
-  Where the one that compares does not name the person's domain, it refuses each sign-in with a `full`, and the next token says `full` again: as `path_try_again` where it names no domain, and as `member_limited` where it names others.
-  Where the one that writes the word does not name it, a colleague's session counts as limited.
-
-  The sign-in compares nothing for a token that names no person.
-  So a machine that writes with a person's enrolled key acts on the word of its trade until its token ends.
-  It ends when Dispatch tells the broker that the person became a restricted member, else when it expires, `BROKER_ACCESS_TOKEN_SECONDS` after that trade (900 seconds by default).
+  Each copy of the broker that gives out tokens needs the same `BROKER_PROJECT_ACCESS_URL` and the same domains, since each writes the word.
+  Where one does not name a colleague's domain, that colleague's session counts as limited.
+  Where one has no `BROKER_PROJECT_ACCESS_URL`, the address alone decides, so a colleague whom Dispatch restricts gets `full` there, and gets it again after Dispatch's message.
 
 The object alone has one text, its members in this order with no white space, and a reader of that text refuses any other (`DecodeTokenAnswer`, `packages/envoy/listenerwire/native`; `decodeTokenAnswer`, `packages/contracts`).
 Inside an answer a JSON writer may escape a character of it, as Go writes `&` as `\u0026`, so a reader of an answer takes the members' values, refuses a member that is unknown, missing, malformed or there twice, and computes the digest from the values.

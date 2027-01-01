@@ -27,7 +27,12 @@ export function roleListener(sessionID: string) {
   const silent = new Map<string, "unasked" | "answer lost">()
   const calls: string[] = []
   const cuts: PromiseWithResolvers<void>[] = []
+  const epochs = new Map<string, number>()
+  const named: string[] = []
+  const late: (() => void)[] = []
+  let granted = 0
   let failingGiveBacks = 0
+  let lostGiveBacks = 0
   let registrations = 0
   let next: { readonly step: RoleStep; readonly role: string; reached(): void } | undefined
 
@@ -89,24 +94,45 @@ export function roleListener(sessionID: string) {
             holder: hidden.has(held.session) ? UNNAMED_HOLDER : held.session,
           }
         }
+        if (held?.session !== session || held.instance !== instance) {
+          granted += 1
+          epochs.set(key, granted)
+        }
+        const holderEpoch = epochs.get(key) ?? 0
         claims.set(key, { session, instance })
         if (silent.has(role)) throw new EnvoyUnansweredError("the listener did not answer")
         await passes("answer", role)
-        return { claimed: true, interest: noInterest(session), warnings: [] }
+        return { claimed: true, interest: noInterest(session), warnings: [], holderEpoch }
       },
-      unsubscribe: async ({ sessionID: session, topics, clientInstanceID: instance }) => {
+      unsubscribe: async ({
+        sessionID: session,
+        topics,
+        clientInstanceID: instance,
+        holderEpochs,
+      }) => {
         for (const topic of topics) {
           if (!topic.startsWith(ROLE_TOPIC_PREFIX)) continue
           const role = topic.slice(ROLE_TOPIC_PREFIX.length)
           await passes("give back", role)
           calls.push(`give back ${role} of ${instance}`)
+          named.push(`${role} ${holderEpochs?.[role]} of ${session}`)
           if (failingGiveBacks > 0) {
             failingGiveBacks -= 1
             throw new Error("the listener did not answer")
           }
-          const key = listenerRoleKey(role)
-          const held = claims.get(key)
-          if (held?.session === session && held.instance === instance) claims.delete(key)
+          const free = (): void => {
+            const key = listenerRoleKey(role)
+            const held = claims.get(key)
+            const stated = holderEpochs?.[role] ?? Number.POSITIVE_INFINITY
+            if (stated < (epochs.get(key) ?? 0)) return
+            if (held?.session === session && held.instance === instance) claims.delete(key)
+          }
+          if (lostGiveBacks > 0) {
+            lostGiveBacks -= 1
+            late.push(free)
+            throw new EnvoyUnansweredError("the listener did not answer")
+          }
+          free()
         }
       },
       getRole: async (role) => {
@@ -133,6 +159,7 @@ export function roleListener(sessionID: string) {
 
   return {
     calls,
+    named,
     client,
     passes,
     holders: (): Record<string, string> =>
@@ -160,6 +187,12 @@ export function roleListener(sessionID: string) {
     answerAgain: (): void => silent.clear(),
     failGiveBacks: (count: number): void => {
       failingGiveBacks = count
+    },
+    loseGiveBacks: (count: number): void => {
+      lostGiveBacks = count
+    },
+    lateGiveBacksArrive: (): void => {
+      for (const arrive of late.splice(0)) arrive()
     },
     cutAt(step: RoleStep, role: string): Promise<void> {
       const { promise, resolve: reached } = Promise.withResolvers<void>()

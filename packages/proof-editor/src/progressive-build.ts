@@ -298,10 +298,10 @@ export async function buildTheDocumentInBatches({
   };
 
   const writeTheReadersEdits = (tr: Transaction): void => {
-    const { doc } = view.state;
+    const { doc, selection } = view.state;
     ydoc.transact((ytr) => {
       ytr.meta.set("addToHistory", tr.getMeta("addToHistory") !== false);
-      updateYFragment(ydoc, liveWindow, doc, meta);
+      updateYFragment(ydoc, liveWindow, doc, meta, selection.$to);
     }, ySyncPluginKey);
     meta.mapping.delete(liveWindow);
     built = doc.childCount;
