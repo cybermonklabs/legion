@@ -1,0 +1,56 @@
+diff --git b/packages/daemon/internal/daemon/taskway_runs.go a/packages/daemon/internal/daemon/taskway_runs.go
+index 7bdbc267936..616247f7e8c 100644
+--- b/packages/daemon/internal/daemon/taskway_runs.go
++++ a/packages/daemon/internal/daemon/taskway_runs.go
+@@ -46,7 +46,6 @@ type taskwayRuns struct {
+ 	reports     *savedReports
+ 	now         func() time.Time
+ 	launches    taskwayLaunchReader
+-	placement   taskwayPlacement
+ 	claimOf     func(claim.Token) (supervise.Claim, bool)
+ 	hold        func(ctx context.Context, issue string) (taskWorkHold, error)
+ 	authority   taskwayLaunchAuthority
+@@ -198,12 +197,6 @@ type taskwayLaunchReader interface {
+ 	TaskClaimLaunches(ctx context.Context, token claim.Token) ([]store.SavedTaskLaunch, error)
+ }
+ 
+-// taskwayPlacement reads the tree an issue is placed in. The daemon's store is one: decide keeps it where the launch
+-// reader is one, and workHeld then tells a run in a tree its issue has left to wait, as taskTreeHold holds its launch.
+-type taskwayPlacement interface {
+-	IssueTree(ctx context.Context, issue string) (string, error)
+-}
+-
+ type taskwayLaunchAuthority interface {
+ 	TaskLaunchText(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (dispatch.TaskLaunchWord, error)
+ }
+@@ -214,7 +207,6 @@ func (t *taskwayRuns) decide(launches taskwayLaunchReader, claimOf func(claim.To
+ 	t.mu.Lock()
+ 	defer t.mu.Unlock()
+ 	t.launches, t.claimOf, t.hold, t.authority = launches, claimOf, hold, authority
+-	t.placement, _ = launches.(taskwayPlacement)
+ }
+ 
+ func (t *taskwayRuns) serve(agents *taskway.Agents, runs *taskway.Registry, post func(claim.Token, supervise.Event) bool,
+@@ -456,22 +448,6 @@ func (t *taskwayRuns) workHeld(ctx context.Context, claimOf func(claim.Token) (s
+ 		return shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskWait,
+ 			Reason: "This work is held back now. Ask again."}, true
+ 	}
+-	// A launch binds a kept worker's process and session before it finds the worker's issue gone from the worker's
+-	// tree (taskTreeHold), so the run can hold an open launch there until the next pass ends it.
+-	t.mu.RLock()
+-	placement := t.placement
+-	t.mu.RUnlock()
+-	if placement != nil && c.Tree != "" {
+-		placed, err := placement.IssueTree(ctx, c.Issue)
+-		switch {
+-		case err != nil:
+-			return shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskWait,
+-				Reason: "The daemon could not read whether this work may start. Ask again."}, true
+-		case placed != c.Tree:
+-			return shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskWait,
+-				Reason: "Your issue moved to another tree, and this run stays in the tree it left. End your turn now. Your task starts in the issue's tree."}, true
+-		}
+-	}
+ 	return shimwire.LauncherStartTaskAnswer{}, false
+ }
+ 

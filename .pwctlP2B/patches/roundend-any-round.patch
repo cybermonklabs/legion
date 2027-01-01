@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/supervise/table.go b/packages/daemon/internal/supervise/table.go
+index c4f37ef796f6..c4caeec2cb61 100644
+--- a/packages/daemon/internal/supervise/table.go
++++ b/packages/daemon/internal/supervise/table.go
+@@ -2487,7 +2487,7 @@ func (m *Machine) waitsOnRoundPod(round string) bool {
+ 		return false
+ 	}
+ 	pod := locatorPod(&m.awaitsPod.pod)
+-	return pod != "" && PodRound(pod) == round
++	return pod != ""
+ }
+ 
+ // startAfterPodRound tries again, as its pod's update round ends, a start that waited for that round, rather

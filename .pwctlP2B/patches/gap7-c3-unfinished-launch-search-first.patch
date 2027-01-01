@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 7dc7efea670..a000cf1bd24 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -714,7 +714,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 				return err
+ 			}
+ 		}
+-		if c.UnfinishedLaunch() || found && !c.StopHolds() && taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch}) {
++		if found && !c.StopHolds() && taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch}) {
+ 			s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
+ 			if _, err := s.recoverUnfinishedTaskProcess(ctx, m, true); err != nil {
+ 				if held := (unprovedEnd{}); errors.As(err, &held) {
