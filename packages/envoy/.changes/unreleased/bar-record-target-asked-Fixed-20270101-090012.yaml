@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A plan in the command bar that cannot tell which ask or comment a reply is for asks which one, and no longer posts the reply as a plain comment on the issue'
+time: 2027-01-01T09:00:12.000000000Z
+custom:
+  Issue: INFRA-1588

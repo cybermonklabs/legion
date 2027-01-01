@@ -908,6 +908,10 @@ func queryText(value any) string {
 	return fmt.Sprint(value)
 }
 
+// readRecords settles each slot the words point at from the records it reads. A record that the
+// words point at and no answer settles, such as the ask a reply is for, is asked for and never
+// left out, since the write without it lands somewhere the person did not mean: a reply to an ask
+// becomes a comment on its issue. Only a slot of no record is left out.
 func (f *filler) readRecords(slots []slot) error {
 	for _, members := range []bool{false, true} {
 		if err := f.listRecords(slots, members); err != nil {
@@ -917,7 +921,7 @@ func (f *filler) readRecords(slots []slot) error {
 	for _, s := range slots {
 		switch {
 		case !s.wanted || f.settled(s):
-		case !s.required:
+		case !s.required && s.list == "":
 			if err := f.leave("Left out: the " + s.noun + ", as I could not tell which one"); err != nil {
 				return err
 			}
