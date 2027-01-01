@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/url"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/ends"
@@ -302,6 +306,124 @@ func TestASignInWaitsForOneAnswerToAskWhetherItsPodHasEnded(t *testing.T) {
 	var prepared int
 	require.NoError(t, conn.QueryRow(t.Context(), `select count(*) from pg_prepared_statements where statement like '%nats_ended%'`, pgx.QueryExecModeSimpleProtocol).Scan(&prepared))
 	require.Equal(t, 1, prepared)
+}
+
+type door struct {
+	answers atomic.Int64
+	next    atomic.Pointer[heldAnswer]
+}
+
+type heldAnswer struct{ there, goOn chan struct{} }
+
+func (d *door) holdNext() *heldAnswer {
+	held := &heldAnswer{there: make(chan struct{}), goOn: make(chan struct{})}
+	d.next.Store(held)
+	return held
+}
+
+func (d *door) pass(ctx context.Context, client, server net.Conn) {
+	go func() {
+		_, _ = io.Copy(server, client)
+		_ = server.Close()
+	}()
+	answer := make([]byte, 64<<10)
+	for {
+		length, err := server.Read(answer)
+		if err != nil {
+			return
+		}
+		d.answers.Add(1)
+		if held := d.next.Swap(nil); held != nil {
+			close(held.there)
+			select {
+			case <-held.goOn:
+			case <-ctx.Done():
+				return
+			}
+		}
+		if _, err := client.Write(answer[:length]); err != nil {
+			return
+		}
+	}
+}
+
+func behindADoor(t *testing.T) (direct, behind ends.Store, d *door) {
+	t.Helper()
+	d = &door{}
+	dsn := storetest.URL(t)
+	parsed, err := url.Parse(dsn)
+	require.NoError(t, err)
+	address, _ := storetest.Relay(t, dsn, "disable", d.pass)
+	schema := parsed.Query().Get("search_path")
+	stores := make([]ends.Store, 2)
+	for i, at := range []string{dsn, address} {
+		config, err := pgxpool.ParseConfig(at)
+		require.NoError(t, err)
+		config.MaxConns = 3
+		config.AfterConnect = ends.Store{Schema: schema}.PrepareIsEnded
+		pool, err := pgxpool.NewWithConfig(t.Context(), config)
+		require.NoError(t, err)
+		t.Cleanup(pool.Close)
+		stores[i] = ends.Store{Pool: pool, Schema: schema}
+	}
+	return stores[0], stores[1], d
+}
+
+type isEnded func(ctx context.Context, pod, account string, issued time.Time) (bool, error)
+
+func (ask isEnded) inBackground(t *testing.T, pod, account string, issued time.Time) <-chan bool {
+	t.Helper()
+	answer := make(chan bool, 1)
+	go func() {
+		ended, err := ask(testwait.Context(t), pod, account, issued)
+		if err != nil {
+			t.Errorf("whether the pod %q or the account %q has ended: %v", pod, account, err)
+		}
+		answer <- ended
+	}()
+	return answer
+}
+
+func TestLoginsThatShareAReadEachGetTheirOwnAnswerOfAReadThatBeganAfterThem(t *testing.T) {
+	t.Parallel()
+	direct, behind, d := behindADoor(t)
+	ask := isEnded(behind.IsEndedTogether(1))
+	_, err := ask(t.Context(), podUID, account, time.Now())
+	require.NoError(t, err)
+
+	held := d.holdNext()
+	before := ask.inBackground(t, podUID, account, time.Now())
+	testwait.Receive(t, "the answer to the first login to reach the door", held.there)
+	pod, err := direct.EndPod(t.Context(), podUID, "its token leaked", by)
+	require.NoError(t, err)
+	end, err := direct.EndAccount(t.Context(), account, "its key leaked", by)
+	require.NoError(t, err)
+	reads := d.answers.Load()
+	type login struct {
+		pod, account string
+		issued       time.Time
+		ended        bool
+	}
+	const otherPod, otherAccount = "0f7c1c0e-1111-4222-8333-777788889999", "example-other@example-project.iam.gserviceaccount.com"
+	logins := []login{
+		{podUID, otherAccount, pod.At.Add(time.Hour), true},
+		{otherPod, otherAccount, pod.At.Add(-time.Hour), false},
+		{"", account, end.At, true},
+		{"", account, end.At.Add(time.Microsecond), false},
+		{account, podUID, end.At.Add(-time.Hour), false},
+		{podUID, account, end.At.Add(-time.Hour), true},
+	}
+	var answers []<-chan bool
+	for _, one := range logins {
+		answers = append(answers, ask.inBackground(t, one.pod, one.account, one.issued))
+	}
+	testwait.Quiet(t, "the answers to the logins while the read before them is under way", answers[0], 100*time.Millisecond, "that none goes out has no other sign")
+	close(held.goOn)
+	require.False(t, testwait.Receive(t, "the answer to the login from before the end", before))
+	for i, one := range logins {
+		require.Equal(t, one.ended, testwait.Receive(t, "the answer to a login from after the end", answers[i]), "login %d: %+v", i, one)
+	}
+	require.EqualValues(t, 1, d.answers.Load()-reads, "the reads for %d logins that waited at the same moment", len(logins))
 }
 
 func TestEachProcessReadsWhenAnyOfThemLastLooked(t *testing.T) {
