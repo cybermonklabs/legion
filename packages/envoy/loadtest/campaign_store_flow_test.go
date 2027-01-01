@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -193,11 +194,16 @@ func TestCampaignKeepsAndPricesTheOneTimesClonesOwnLife(t *testing.T) {
 		if j.Role == campaignRolePrepare && argAfter(j.Args, "--m1-life") != "60m" {
 			t.Errorf("prepare takes --m1-life %q, want 60m", argAfter(j.Args, "--m1-life"))
 		}
+		if want := map[string]string{campaignRolePrepare: "db-custom-2-7680"}[j.Role]; argAfter(j.Args, "--ready-tier") != want {
+			t.Errorf("the %s Job %s takes --ready-tier %q, want %q", j.Role, j.Name, argAfter(j.Args, "--ready-tier"), want)
+		}
 	}
 	var estimate struct {
 		Copies []struct {
-			Copy  string  `json:"copy"`
-			Hours float64 `json:"hours"`
+			Copy       string  `json:"copy"`
+			Hours      float64 `json:"hours"`
+			ReadyHours float64 `json:"ready_hours"`
+			USD        float64 `json:"usd"`
 		} `json:"copies"`
 	}
 	b, err = os.ReadFile(filepath.Join(tc.state, campaignEstimateFile))
@@ -210,6 +216,12 @@ func TestCampaignKeepsAndPricesTheOneTimesClonesOwnLife(t *testing.T) {
 	for _, cp := range estimate.Copies {
 		if cp.Copy == tableCopyPrepared && cp.Hours != 7 {
 			t.Errorf("the prepared copy costs %g instance-hours, want 6h plus its clone's 1h", cp.Hours)
+		}
+		if want := (3*6000 + 4*1000.0) / campaignMonthHours; cp.Copy == tableCopyPrepared && (cp.ReadyHours != 4 || math.Abs(cp.USD-want) > 0.01) {
+			t.Errorf("the prepared copy waits %g h for its clones and costs $%.2f, want 4 h after the 2 h of its build, at the small machine's price, and $%.2f", cp.ReadyHours, cp.USD, want)
+		}
+		if cp.Copy != tableCopyPrepared && cp.ReadyHours != 0 {
+			t.Errorf("the copy %s, which keeps its machine, is priced for %g h on another", cp.Copy, cp.ReadyHours)
 		}
 	}
 	for _, life := range []string{"29m", "30m1s", "0h"} {
