@@ -309,7 +309,7 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 		return err
 	}
 	if !boot {
-		w.readOrderForPass(ctx)
+		w.readOrderForPass(ctx, listingOrderLimit)
 	}
 	return store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		mirrored := summaries

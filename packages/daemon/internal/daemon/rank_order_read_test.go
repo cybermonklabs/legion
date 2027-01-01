@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -50,19 +52,26 @@ func newLateOrderRig(t *testing.T) *lateOrderRig {
 
 func (r *lateOrderRig) saveOrder(revision int64, keys ...string) {
 	r.t.Helper()
-	idle := 0
+	w := r.work.Load()
+	type work struct{ owed, reconciles uint64 }
+	var before work
 	testwait.Eventually(r.t, "admission to have nothing left to do before the new order is saved", func() bool {
-		w := r.work.Load()
 		owed, paid, _ := w.admission.OwedPasses()
+		now := work{owed: owed, reconciles: w.flowReasonVersion.Load()}
 		w.issueReconcileMu.Lock()
 		reading := w.issueReconcileReading.all || len(w.issueReconcileReading.issues) != 0
 		w.issueReconcileMu.Unlock()
-		if idle++; owed > paid || reading || w.owesIssueReconcile() {
-			idle = 0
-		}
-		return idle == 5
+		idle := w.taskIssues.idle() && owed <= paid && !reading && !w.owesIssueReconcile() && now == before
+		before = now
+		return idle
 	})
 	r.commit(revision, keys...)
+}
+
+func (q *taskIssueQueue) idle() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.issues) == 0 && len(q.retryReads) == 0 && len(q.retryAdmissions) == 0 && len(q.retryReplays) == 0 && !q.retryRoster
 }
 
 func (r *lateOrderRig) commit(revision int64, keys ...string) {
@@ -279,13 +288,20 @@ func TestTheDaemonsStartGivesAFreeSlotByTheCommittedOrderWithNoEvent(t *testing.
 	r.wantGrant(1, r.first)
 }
 
+type orderReader func(ctx context.Context, project string) (dispatch.RankOrder, error)
+
 type orderedStopDispatch struct {
 	*backlogStopDispatch
-	order *dispatch.HTTPClient
+	order orderReader
 }
 
 func (d orderedStopDispatch) RankOrder(ctx context.Context, project string) (dispatch.RankOrder, error) {
-	return d.order.RankOrder(ctx, project)
+	return d.order(ctx, project)
+}
+
+func (r *backlogStopRig) readOrder(limit time.Duration, order orderReader) {
+	r.w.dispatch = orderedStopDispatch{r.client, order}
+	r.w.orderReadLimit = limit
 }
 
 func (r *backlogStopRig) readOrderFrom(t *testing.T, limit time.Duration, serve http.HandlerFunc) {
@@ -296,8 +312,18 @@ func (r *backlogStopRig) readOrderFrom(t *testing.T, limit time.Duration, serve 
 		transport.CloseIdleConnections()
 		server.Close()
 	})
-	r.w.dispatch = orderedStopDispatch{r.client, dispatch.New(server.URL, 0, transport)}
-	r.w.orderReadLimit = limit
+	r.readOrder(limit, dispatch.New(server.URL, 0, transport).RankOrder)
+}
+
+func orderThatHangs(t *testing.T) orderReader {
+	return func(ctx context.Context, _ string) (dispatch.RankOrder, error) {
+		if _, limited := ctx.Deadline(); !limited {
+			t.Error("the pass gave its read of the order no limit")
+			return dispatch.RankOrder{}, errors.New("the read would never end")
+		}
+		<-ctx.Done()
+		return dispatch.RankOrder{}, ctx.Err()
+	}
 }
 
 func (r *backlogStopRig) haveOrder(t *testing.T, keys ...string) {
@@ -342,6 +368,15 @@ func (r *backlogStopRig) offerMove(t *testing.T, issue, changed string, change f
 	}
 }
 
+func (r *backlogStopRig) move(t *testing.T, issue, status string) {
+	t.Helper()
+	settled := make(chan error, 1)
+	r.offerMove(t, issue, "status", backlogStopTo(status), func(err error) { settled <- err })
+	if err := testwait.Receive(t, issue+"'s move to "+status+" to be settled", settled); err != nil {
+		t.Fatalf("the move of %s to %s came back for another delivery: %v", issue, status, err)
+	}
+}
+
 func (r *backlogStopRig) slotHolder(t *testing.T) string {
 	t.Helper()
 	holders := slotHolders(t, r.w.pool)
@@ -355,18 +390,21 @@ func TestAnOrderThatCannotBeReadHoldsNoEventAndNoSlotBack(t *testing.T) {
 	t.Parallel()
 	const waitingFirst, parked = "CAPTURE-972", "CAPTURE-973"
 	for _, answer := range []struct {
-		name  string
-		limit time.Duration
-		serve http.HandlerFunc
+		name string
+		read func(*testing.T, *backlogStopRig)
 	}{
-		{"500", time.Hour, func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, "unavailable", http.StatusInternalServerError)
+		{"500", func(t *testing.T, rig *backlogStopRig) {
+			rig.readOrderFrom(t, time.Hour, func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "unavailable", http.StatusInternalServerError)
+			})
 		}},
-		{"an unread order", time.Hour, func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"project":"CAPTURE","revision":null,"keys":null,"unread":{"code":"RANK_BOUND","reason":"the project holds more issues than one order places"}}`)
+		{"an unread order", func(t *testing.T, rig *backlogStopRig) {
+			rig.readOrderFrom(t, time.Hour, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"project":"CAPTURE","revision":null,"keys":null,"unread":{"code":"RANK_BOUND","reason":"the project holds more issues than one order places"}}`)
+			})
 		}},
-		{"no answer", 20 * time.Millisecond, func(_ http.ResponseWriter, req *http.Request) { <-req.Context().Done() }},
+		{"no answer", func(t *testing.T, rig *backlogStopRig) { rig.readOrder(20*time.Millisecond, orderThatHangs(t)) }},
 	} {
 		for _, event := range []struct {
 			name, issue, to, holder string
@@ -381,10 +419,12 @@ func TestAnOrderThatCannotBeReadHoldsNoEventAndNoSlotBack(t *testing.T) {
 				rig.addWaiting(t, waitingFirst, "C")
 				rig.list(parked, "D", "backlog")
 				rig.haveOrder(t, backlogStopRoot, waitingFirst, backlogStopWaiting)
+				answer.read(t, rig)
 				var asked atomic.Int64
-				rig.readOrderFrom(t, answer.limit, func(w http.ResponseWriter, req *http.Request) {
+				read := rig.w.dispatch.(orderedStopDispatch).order
+				rig.readOrder(rig.w.orderReadLimit, func(ctx context.Context, project string) (dispatch.RankOrder, error) {
 					asked.Add(1)
-					answer.serve(w, req)
+					return read(ctx, project)
 				})
 
 				acknowledged := make(chan error, 1)
@@ -404,7 +444,7 @@ func TestAnOrderThatCannotBeReadHoldsNoEventAndNoSlotBack(t *testing.T) {
 					t.Errorf("after %s the only slot is at %q, want %s by the last order the daemon read", event.name, got, event.holder)
 				}
 				lines := loggedMessages(t, rig.logs.String(), "could not read Dispatch's committed order before an admission pass")
-				if len(lines) == 0 || lines[0]["level"] != "WARN" || lines[0]["error"] == "" {
+				if len(lines) == 0 || lines[0]["level"] != "WARN" || cmp.Or(lines[0]["error"], any("")) == "" {
 					t.Errorf("the warnings about the order are %v, want each with its error", lines)
 				}
 			})
@@ -412,28 +452,127 @@ func TestAnOrderThatCannotBeReadHoldsNoEventAndNoSlotBack(t *testing.T) {
 	}
 }
 
-func TestAListingGivesAFreeSlotWithoutAnOwedPass(t *testing.T) {
+func TestEachPassGivesTheOrderItsOwnTime(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		above, atMost time.Duration
+		pass          func(*testing.T, *backlogStopRig)
+	}{
+		{"the owed pass", time.Second, 4 * time.Second, func(t *testing.T, rig *backlogStopRig) { rig.settleAdmission(t) }},
+		{"a listing", 0, time.Second, func(t *testing.T, rig *backlogStopRig) {
+			rig.w.wakeIssueReconcile(backlogStopWaiting)
+			rig.settle(t)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBacklogStopRig(t, true)
+			rig.haveOrder(t, backlogStopRoot, backlogStopWaiting)
+			var reads atomic.Int64
+			rig.readOrder(0, func(ctx context.Context, _ string) (dispatch.RankOrder, error) {
+				reads.Add(1)
+				end, limited := ctx.Deadline()
+				if left := time.Until(end); !limited || left <= tc.above || left > tc.atMost {
+					t.Errorf("%s gives its read of the order %s (limited %t), want more than %s and at most %s", tc.name, left, limited, tc.above, tc.atMost)
+				}
+				return dispatch.RankOrder{}, errors.New("no order now")
+			})
+			tc.pass(t, rig)
+			if reads.Load() == 0 {
+				t.Fatalf("%s read no order", tc.name)
+			}
+			for _, line := range loggedMessages(t, rig.logs.String(), "could not read Dispatch's committed order before an admission pass") {
+				if line["limit"] != float64(tc.atMost) {
+					t.Errorf("the warning of %s is %v, want it to name the limit %s", tc.name, line, tc.atMost)
+				}
+			}
+		})
+	}
+}
+
+func TestATodoIsInTheLineOnceTheReadBeforeItHasHadItsTime(t *testing.T) {
 	t.Parallel()
 	const first = "CAPTURE-972"
 	rig := newBacklogStopRig(t, true)
-	rig.addWaiting(t, first, "C")
-	rig.haveOrder(t, backlogStopRoot, backlogStopWaiting, first)
-	rig.readOrderFrom(t, time.Hour, func(w http.ResponseWriter, req *http.Request) {
-		serveSecondOrder(t, w, req, first, backlogStopWaiting)
-	})
-	rig.offerMove(t, backlogStopRoot, "status", backlogStopTo(record.DoneStatus), func(err error) {
-		if err != nil {
-			t.Errorf("the close came back for another delivery: %v", err)
+	rig.list(first, "C", "backlog")
+	rig.haveOrder(t, backlogStopRoot, first, backlogStopWaiting)
+	hangs, asked := orderThatHangs(t), make(chan struct{})
+	var reads atomic.Int64
+	rig.readOrder(0, func(ctx context.Context, project string) (dispatch.RankOrder, error) {
+		if reads.Add(1) == 1 {
+			if end, _ := ctx.Deadline(); time.Until(end) > 3*time.Second {
+				t.Errorf("the listing holds back the next one until %s, want 3 s at most", end)
+			}
+			close(asked)
+			return hangs(ctx, project)
 		}
+		return dispatch.RankOrder{Project: project, Revision: 2, Keys: []string{backlogStopRoot, first, backlogStopWaiting}}, nil
 	})
-	rig.settle(t)
-	if owed, paid, _ := rig.w.admission.OwedPasses(); owed <= paid {
-		t.Fatalf("after the close %d passes are owed and %d paid, want one owed that never runs", owed, paid)
-	}
-	rig.w.wakeIssueReconcile(first)
-	rig.settle(t)
+	running, stop := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		rig.w.runIssueReconciliation(running, clock.Real(), time.Now)
+	}()
+	defer func() {
+		stop()
+		<-stopped
+	}()
+	rig.w.wakeIssueReconcile(backlogStopWaiting)
+	testwait.Receive(t, "a listing to ask for the order", asked)
+	rig.move(t, first, "todo")
+	testwait.Eventually(t, first+" to be in the line", func() bool {
+		issue := readIssue(t, rig.w.pool, first)
+		return issue != nil && issue.Phase == phase.Admitted && issue.DispatchStatus == "todo"
+	})
+	rig.move(t, backlogStopRoot, record.DoneStatus)
+	testwait.Eventually(t, "the free slot to be given", func() bool {
+		holder := rig.slotHolder(t)
+		return holder != "" && holder != backlogStopRoot
+	})
 	if got := rig.slotHolder(t); got != first {
-		t.Errorf("after a listing and no owed pass the free slot is at %q, want %s, which is first in the order the listing reads", got, first)
+		t.Errorf("the free slot went to %s, want %s, which was in the line first", got, first)
+	}
+}
+
+func TestATodoThatComesWhileTheOwedPassWaitsForTheOrderGetsTheSlot(t *testing.T) {
+	t.Parallel()
+	const first = "CAPTURE-972"
+	rig := newBacklogStopRig(t, true)
+	rig.list(first, "C", "backlog")
+	rig.haveOrder(t, backlogStopRoot, first, backlogStopWaiting)
+	asked, end := make(chan struct{}), make(chan struct{})
+	var reads atomic.Int64
+	rig.readOrder(time.Hour, func(_ context.Context, project string) (dispatch.RankOrder, error) {
+		if reads.Add(1) == 1 {
+			close(asked)
+			<-end
+			return dispatch.RankOrder{}, errors.New("the read reached its limit")
+		}
+		return dispatch.RankOrder{Project: project, Revision: 2, Keys: []string{backlogStopRoot, first, backlogStopWaiting}}, nil
+	})
+	_, _, last := rig.w.admission.OwedPasses()
+	passed := make(chan error, 1)
+	go func() {
+		_, err := rig.w.applyOwedAdmissionPass(t.Context(), "a pass whose read of the order hangs", intake.OwedPass{Since: last.Began})
+		passed <- err
+	}()
+	testwait.Receive(t, "the owed pass to ask for the order", asked)
+	rig.move(t, first, "todo")
+	rig.settle(t)
+	rig.move(t, backlogStopRoot, record.DoneStatus)
+	close(end)
+	if err := testwait.Receive(t, "the owed pass to end", passed); err != nil {
+		t.Fatal(err)
+	}
+	if got := rig.slotHolder(t); got != "" {
+		t.Fatalf("the pass gave the slot to %s, want none: it read the issues before %s was in the line", got, first)
+	}
+	rig.settle(t)
+	rig.settleAdmission(t)
+	if got := rig.slotHolder(t); got != first {
+		t.Errorf("the free slot is at %q, want %s, which went to todo while the owed pass waited for the order", got, first)
 	}
 }
 
@@ -442,10 +581,11 @@ func TestASaveWhileAPassReadsTheIssuesCountsForItsSlot(t *testing.T) {
 	const first = "CAPTURE-972"
 	for _, tc := range []struct {
 		name string
+		owed bool
 		pass func(*testing.T, *backlogStopRig)
 	}{
-		{"the owed pass", func(t *testing.T, rig *backlogStopRig) { rig.settleAdmission(t) }},
-		{"a listing", func(t *testing.T, rig *backlogStopRig) {
+		{"the owed pass", true, func(t *testing.T, rig *backlogStopRig) { rig.settleAdmission(t) }},
+		{"a listing", false, func(t *testing.T, rig *backlogStopRig) {
 			rig.w.wakeIssueReconcile(backlogStopWaiting)
 			rig.settle(t)
 		}},
@@ -475,6 +615,9 @@ func TestASaveWhileAPassReadsTheIssuesCountsForItsSlot(t *testing.T) {
 			if got := rig.slotHolder(t); got != first {
 				t.Errorf("the free slot is at %q, want %s, which was saved first while %s read the issues", got, first, tc.name)
 			}
+			if _, _, last := rig.w.admission.OwedPasses(); last.Owed != tc.owed {
+				t.Errorf("the slot came from the pass %+v, want it from %s alone", last, tc.name)
+			}
 		})
 	}
 }
@@ -484,9 +627,8 @@ func TestTwoNewIssuesOfOnePassGoByTheOrderThatItReads(t *testing.T) {
 	const earlier, first = "CAPTURE-980", "CAPTURE-981"
 	rig := newBacklogStopRig(t, true)
 	rig.haveOrder(t, backlogStopRoot, backlogStopWaiting)
-	rig.readOrderFrom(t, time.Hour, func(w http.ResponseWriter, req *http.Request) {
-		serveSecondOrder(t, w, req, first, earlier)
-	})
+	order := dispatch.RankOrder{Project: "CAPTURE", Revision: 1, Keys: []string{backlogStopRoot, backlogStopWaiting}}
+	rig.readOrder(time.Hour, func(context.Context, string) (dispatch.RankOrder, error) { return order, nil })
 	for _, key := range []string{backlogStopRoot, backlogStopWaiting} {
 		rig.offerMove(t, key, "status", backlogStopTo(record.DoneStatus), func(err error) {
 			if err != nil {
@@ -499,6 +641,7 @@ func TestTwoNewIssuesOfOnePassGoByTheOrderThatItReads(t *testing.T) {
 	if got := rig.slotHolder(t); got != "" {
 		t.Fatalf("%s holds the slot that must be free", got)
 	}
+	order = dispatch.RankOrder{Project: "CAPTURE", Revision: 2, Keys: []string{first, earlier}}
 	rig.list(earlier, "A", "todo")
 	rig.list(first, "B", "todo")
 	rig.w.wakeIssueReconcile(earlier)
