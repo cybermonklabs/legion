@@ -91,19 +91,19 @@ func seededCallers() []seededCaller {
 		{"carol", cookie(carol), model.Viewer{Person: carol, AtOwnSignIn: true, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true}},
 		{"carol's command bar run at her sign-in", commandBarRun(func(a *model.Actor) { a.ID = carol }), model.Viewer{Person: carol, AtOwnSignIn: true, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true}},
 		{"dave", cookie(dave), model.Viewer{Person: dave, AtOwnSignIn: true, Open: true, Sees: []string{"OTHER", "PUB"}, AnyPrivate: true}},
-		{"carol's token naming PRIV", personalToken(carol, "PRIV"), model.Viewer{Person: carol, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
-		{"alice's token naming PRIV", personalToken(alice, "PRIV"), model.Viewer{Person: alice, Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
-		{"bob's token naming PRIV", personalToken(bob, "PRIV"), model.Viewer{Person: bob, Restricted: true, Sees: []string{"PRIV"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
-		{"carol's token naming no project", personalToken(carol), model.Viewer{Person: carol, Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
-		{"the shared agent token", model.Actor{Credential: &model.Credential{}}, model.Viewer{Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
+		{"carol's token naming PRIV", personalToken(carol, "PRIV"), model.Viewer{Person: carol, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}, LoginProjects: []string{"PRIV"}}},
+		{"alice's token naming PRIV", personalToken(alice, "PRIV"), model.Viewer{Person: alice, Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}, LoginProjects: []string{"PRIV"}}},
+		{"bob's token naming PRIV", personalToken(bob, "PRIV"), model.Viewer{Person: bob, Restricted: true, Sees: []string{"PRIV"}, AnyPrivate: true, Lists: []string{"PRIV"}, LoginProjects: []string{"PRIV"}}},
+		{"carol's token naming no project", personalToken(carol), model.Viewer{Person: carol, Open: true, Sees: []string{"PUB"}, AnyPrivate: true, LoginProjects: []string{}}},
+		{"the shared agent token", model.Actor{Credential: &model.Credential{}}, model.Viewer{Open: true, Sees: []string{"PUB"}, AnyPrivate: true, LoginProjects: []string{}}},
 		{"a service-account token naming PRIV", model.Actor{Service: new("system:serviceaccount:legion:worker"), Credential: &model.Credential{Projects: []string{"PRIV"}}},
-			model.Viewer{Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
+			model.Viewer{Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}, LoginProjects: []string{"PRIV"}}},
 		{"a broker token of a person with no people row", model.Actor{Kind: "session", ID: "ses_newbie", Owner: new(newbie), Credential: &model.Credential{Scopes: model.Scopes, Session: "ses_newbie"}},
-			model.Viewer{Person: newbie, Session: "ses_newbie", Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
+			model.Viewer{Person: newbie, Session: "ses_newbie", Open: true, Sees: []string{"PUB"}, AnyPrivate: true, LoginProjects: []string{}}},
 		{"alice's broker token that lost PRIV and kept PUB", model.Actor{Kind: "session", ID: "ses_alice", Owner: new(alice), Credential: &model.Credential{Session: "ses_alice", Projects: []string{"PUB"}, LostProjects: []string{"PRIV"}}},
-			model.Viewer{Person: alice, Session: "ses_alice", Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Lists: []string{"PUB"}, Issued: []string{"PUB", "PRIV"}}},
+			model.Viewer{Person: alice, Session: "ses_alice", Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Lists: []string{"PUB"}, Issued: []string{"PUB", "PRIV"}, LoginProjects: []string{"PUB"}}},
 		{"alice's broker token that lost its only project PRIV", model.Actor{Kind: "session", ID: "ses_alice", Owner: new(alice), Credential: &model.Credential{Session: "ses_alice", LostProjects: []string{"PRIV"}}},
-			model.Viewer{Person: alice, Session: "ses_alice", Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Issued: []string{"PRIV"}}},
+			model.Viewer{Person: alice, Session: "ses_alice", Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Issued: []string{"PRIV"}, LoginProjects: []string{}}},
 	}
 }
 
@@ -267,11 +267,22 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"RoleProjectClause":          RoleProjectClause("p.key", "$1"),
 		"HiddenPrivateProjectClause": HiddenPrivateProjectClause("p.key", "$1"),
 		"HiddenSessionClause":        HiddenSessionClause("s.id", "$1"),
+		"SessionLoginClause":         SessionLoginClause("s.id", "$1"),
 		"UnfoundSessionClause":       UnfoundSessionClause("s.id", "$1"),
 		"PartyClause":                PartyClause("n.parties", "$1"),
 		"DeliveryClause":             DeliveryClause("d.target", "d.session_id", "$1"),
 		"HiddenProjectsCTE":          HiddenProjectsCTE,
 		"ProtectedProjectsSQL":       ProtectedProjectsSQL("e.subject_project", "e.owner", "e.target_project_keys", "e.copied_project_keys"),
+		"LimitedPeopleCTE":           LimitedPeopleCTE,
+		"AnyLimitedMemberSQL":        AnyLimitedMemberSQL,
+		"WriterLoginsSQL":            WriterLoginsSQL("e.actor", "e.caused_by"),
+		"LoginProjectsSQL":           LoginProjectsSQL("e.caused_by", "e.project_key"),
+		"LoginClause":                LoginClause("e.caused_by", "e.project_key", "$1"),
+		"ShownJoin":                  ShownJoin("array[c.author]"),
+		"WordsSQL":                   WordsSQL("c.id::text", "c.author", "c.edited_at", "comment.edited", "null"),
+		"AnsweredSQL":                AnsweredSQL("m.in_reply_to::text", "null"),
+		"OthersLoginsSQL":            OthersLoginsSQL("shown.authors", "$1"),
+		"LoginsSQL":                  LoginsSQL("e.caused_by", "'{}'::text[]", "e.project_key"),
 	} {
 		if !strings.HasPrefix(fragment, Marker+name+" */") {
 			t.Errorf("%s = %q, want it to start with %q", name, fragment[:min(len(fragment), 60)], Marker+name+" */")
@@ -534,5 +545,6 @@ func TestRoleProjectsSQLReadsALegionNameAsRoleProject(t *testing.T) {
 
 func viewersEqual(a, b model.Viewer) bool {
 	return a.Person == b.Person && a.Session == b.Session && a.AtOwnSignIn == b.AtOwnSignIn && a.Restricted == b.Restricted &&
-		a.Open == b.Open && a.All == b.All && a.AnyPrivate == b.AnyPrivate && slices.Equal(a.Sees, b.Sees) && slices.Equal(a.Lists, b.Lists) && slices.Equal(a.Issued, b.Issued)
+		a.Open == b.Open && a.All == b.All && a.AnyPrivate == b.AnyPrivate && slices.Equal(a.Sees, b.Sees) && slices.Equal(a.Lists, b.Lists) && slices.Equal(a.Issued, b.Issued) &&
+		(a.LoginProjects == nil) == (b.LoginProjects == nil) && slices.Equal(a.LoginProjects, b.LoginProjects)
 }

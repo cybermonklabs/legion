@@ -329,6 +329,7 @@ func (r *settlementReconciliation) nameVersion(
 	tx pgx.Tx,
 	lock store.OwnerLock,
 	version int,
+	who model.Actor,
 ) error {
 	for index, planned := range r.events {
 		switch payload := planned.event.Payload.(type) {
@@ -342,7 +343,7 @@ func (r *settlementReconciliation) nameVersion(
 	}
 	for _, ask := range r.retracted {
 		_, removed, err := asks.Settle(ctx, unsentAsks(ctx, tx), lock, ask.ID, asks.NowRemoved(
-			asks.Resolution("retracted", fmt.Sprintf("%s %d", asks.SettlementRetractionReason, version), SettlementActor, time.Now()),
+			asks.Resolution("retracted", fmt.Sprintf("%s %d", asks.SettlementRetractionReason, version), who, time.Now()),
 		))
 		if err != nil {
 			return fmt.Errorf("retract deleted ask block: %w", err)
@@ -446,7 +447,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 		return settlementReconciliation{}, err
 	}
 
-	actor := credit.actor
+	actor := credit.writer()
 	// kept for one release: stored-ask-state
 	shown, err := shownAsks(ctx, tx, read)
 	if err != nil {
@@ -506,6 +507,9 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 			blockActor, known := credit.askSources.author(block.id, actor)
 			if !known {
 				continue
+			}
+			if blockActor.SameAs(SettlementActor) {
+				blockActor = credit.settlementActor()
 			}
 			if author, stored := credit.askSources.recorded[block.id]; !stored || !author.SameAs(blockActor) {
 				reconciled.askAuthors[block.id] = blockActor

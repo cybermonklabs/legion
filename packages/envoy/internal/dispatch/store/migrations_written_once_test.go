@@ -153,6 +153,7 @@ var writtenAgain = map[string]string{
 	"function session_content_visible":                                 "the first one answers a full member by fewer records, and no row keeps what it answered",
 	"function workflow_sync_step":                                      "the first one stores a step's row without the projects of its writer, which the fill of the later release adds",
 	"trigger workflow_step_node_update on workflow_nodes":              "the first one passes over a change of the writer alone, and the fill of the later release writes each step's row again",
+	"view event_delivery":                                              "a view holds no row, and the later one only adds a column after those of the first one",
 	"view workflow_review_checks_owed":                                 "a view holds no row, so nothing keeps what the first one answered",
 	"function workflow_truncate_step_order":                            "the first one also empties two tables that a later release turns into views",
 	"trigger zz_row_security_stamp_unfilled on document_blocks":        "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",

@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -13,7 +14,7 @@ import (
 )
 
 var undeliveredCommentQuery = `
-	select c.issue_key, c.artifact_id::text, coalesce(ar.project_key, ''), coalesce(ar.slug, ''), now(),
+	select c.issue_key, c.artifact_id::text, coalesce(ar.project_key, ''), coalesce(ar.slug, ''), now(), ` + access.AnyLimitedMemberSQL + `,
 	       c.deleted_at is null
 	       and exists (select 1 from comment_mentions m where m.comment_id = c.id and m.target = $2)
 	       and not exists (
@@ -25,7 +26,7 @@ var undeliveredCommentQuery = `
 	where c.id = $1`
 
 const undeliveredMessageQuery = `
-	select m.issue_key, null, '', '', now(),
+	select m.issue_key, null, '', '', now(), ` + access.AnyLimitedMemberSQL + `,
 	       m.deleted_at is null
 	       and not exists (
 	           select 1 from message_deliveries d
@@ -35,20 +36,20 @@ const undeliveredMessageQuery = `
 	where m.id = $1 and m.target = $2`
 
 const undeliveredSendersQuery = `
-	select distinct sender from (
-		select actor as sender from events where id = $1
+	select distinct sender, coalesce(array_to_string(caused_by, ','), '') from (
+		select actor, caused_by from events where id = $1
 		union all
-		select author from comments where id = case when $2 = 'comment' then nullif($3::text, '')::uuid end
+		select author, null from comments where id = case when $2 = 'comment' then nullif($3::text, '')::uuid end
 		union all
-		select requested_by from comment_deliveries
+		select requested_by, null from comment_deliveries
 		where comment_id = case when $2 = 'comment' then nullif($3::text, '')::uuid end and target = $4 and attempt = any($5::int[])
 		union all
-		select author from messages where id = case when $2 = 'message' then nullif($3::text, '')::uuid end
+		select author, null from messages where id = case when $2 = 'message' then nullif($3::text, '')::uuid end
 		union all
-		select requested_by from message_deliveries
+		select requested_by, null from message_deliveries
 		where message_id = case when $2 = 'message' then nullif($3::text, '')::uuid end and attempt = any($5::int[])
-	) senders
-	where sender ->> 'kind' <> 'system'`
+	) senders (sender, caused_by)
+	where sender ->> 'kind' <> 'system' or caused_by is not null`
 
 const firstTryQuery = `
 	select min(first_tried_at), coalesce(bool_and(attempt_count = 0 and last_error is null), false)
@@ -62,7 +63,7 @@ func readUndeliveredPost(ctx context.Context, tx pgx.Tx, end rolesend.End) (sent
 	}
 	var slug string
 	if err := tx.QueryRow(ctx, query, end.Post.ID, target, end.Attempts).
-		Scan(&sent.owner.IssueKey, &sent.owner.ArtifactID, &sent.project, &slug, &sent.stopped, &owed); err != nil || !owed {
+		Scan(&sent.owner.IssueKey, &sent.owner.ArtifactID, &sent.project, &slug, &sent.stopped, &sent.limited, &owed); err != nil || !owed {
 		return sent, false, err
 	}
 	about := "dispatch://" + sent.project + "/artifact/" + slug
