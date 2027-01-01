@@ -39,6 +39,16 @@ func TestCopySearchFillReportsTimesAndRates(t *testing.T) {
 			if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, out); err != nil {
 				t.Fatal(err)
 			}
+			var ahead float64
+			if err := db.Pool.QueryRow(t.Context(), `with placed as (select kind, row_number() over (order by ctid) as place from public.search_items),
+				shares as (select p.place, count(*) filter (where p.kind = k.kind) over (partition by k.kind order by p.place)::float8 / k.total as share
+					from placed p cross join (select kind, count(*) as total from public.search_items group by kind) k)
+				select max(ahead) from (select max(share) - min(share) as ahead from shares group by place) places`).Scan(&ahead); err != nil {
+				t.Fatal(err)
+			}
+			if ahead > 0.5 {
+				t.Errorf("at one place of search_items a kind is %.0f%% of its rows ahead of another, want the kinds to take turns", 100*ahead)
+			}
 			raw, err := os.ReadFile(filepath.Join(out, "copy-fills.json"))
 			if err != nil {
 				t.Fatal(err)

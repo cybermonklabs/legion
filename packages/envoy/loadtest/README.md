@@ -469,6 +469,7 @@ After the last batch it writes the word counts, then the stored words of long te
 Each of these steps is recorded as it commits, so the same command goes on after the last one where a fill was stopped.
 The command compares all five counts from live source tables with the recorded source times the multiple and with `search_items`.
 Only equal counts produce the `search-fill` success step and remove the cursor schema.
+The fill takes the kinds in turns: each batch comes from the kind that is furthest behind its share, so that documents and files with long texts are spread over the whole table. pg_textsearch gives each worker of a parallel index build one unbroken piece of the table, and with the files at the end one worker had over half of the work.
 `copy-fills.json` records these counts, start and end times, and measured rows per second overall and by kind, uploaded files apart from documents as `file`.
 Before any server starts on the database, run the same guarded command with `-mark-serving` instead of `-copy-id ID -out DIR`; the cluster scripts do this for each start path.
 The mark follows the database's newest image-copy census, requires that copy's successful fill, and survives cloning. Before a census exists, it does nothing.

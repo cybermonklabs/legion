@@ -33,15 +33,19 @@ var copyStateSteps = []string{copyStepSearchServing, copyStepSearchFillFailed, c
 const copySearchFillDDL = `create schema if not exists loadtest_fills;
 create table if not exists loadtest_fills.search_items_fill (
  singleton boolean primary key default true check (singleton),
- kind text not null default '', id text not null default '',
  done boolean not null default false, completed_at timestamptz,
  copy_id text not null,
  started_at timestamptz not null default clock_timestamp()
 );
-create table if not exists loadtest_fills.search_items_rates (
+create table if not exists loadtest_fills.search_items_kinds (
  kind text primary key,
- rows bigint not null,
- seconds double precision not null
+ place integer not null,
+ total bigint not null,
+ taken bigint not null default 0,
+ id text not null default '',
+ done boolean not null default false,
+ rows bigint not null default 0,
+ seconds double precision not null default 0
 )`
 
 var copySearchFillPauses = []string{"search_items.search_items_word_counts_insert", "search_items.search_items_bm25_terms_insert"}
@@ -334,7 +338,7 @@ func runCopySearchFill(ctx context.Context, db *store.Store, opts copyOptions, o
 		}
 		record.EndedAt = time.Now().UTC()
 		record.RowsPerSecondByKind = make(map[string]float64, 5)
-		rows, err := db.Pool.Query(ctx, `select kind,rows,seconds from loadtest_fills.search_items_rates order by kind`)
+		rows, err := db.Pool.Query(ctx, `select kind,rows,seconds from loadtest_fills.search_items_kinds order by kind`)
 		if err != nil {
 			return err
 		}
@@ -378,7 +382,7 @@ func runCopySearchFill(ctx context.Context, db *store.Store, opts copyOptions, o
 		 values ($1,$2,'',0,$3::jsonb) on conflict (copy_id,step,table_name,replica) do update set record=excluded.record,done_at=now()`, copyID, copyStepSearchFill, raw); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `drop table if exists loadtest_fills.search_items_indexes; drop table if exists loadtest_fills.search_items_rates; drop table if exists loadtest_fills.search_items_fill; drop schema if exists loadtest_fills`, pgx.QueryExecModeSimpleProtocol); err != nil {
+		if _, err := tx.Exec(ctx, `drop table if exists loadtest_fills.search_items_indexes; drop table if exists loadtest_fills.search_items_kinds; drop table if exists loadtest_fills.search_items_fill; drop schema if exists loadtest_fills`, pgx.QueryExecModeSimpleProtocol); err != nil {
 			return err
 		}
 		return nil
@@ -451,11 +455,11 @@ const (
 )
 
 type copySearchFillStep struct {
-	kind, id          string
-	rows              int
-	finished, newKind bool
-	held              time.Duration
-	leftOut           map[string]string
+	kind, id   string
+	size, rows int
+	finished   bool
+	held       time.Duration
+	leftOut    map[string]string
 }
 
 func (mp *copyMultiplier) fillSearchItems(ctx context.Context, logger *log.Logger, files bool, indexes copyIndexSet) error {
@@ -500,10 +504,14 @@ func fillCopySearchItems(ctx context.Context, db *store.Store, progress copyProg
 		return err
 	}
 	sources := copySearchSources(form, files)
-	for size := 1; ; {
+	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error { return listCopySearchKinds(ctx, tx, sources) }); err != nil {
+		return fmt.Errorf("list the kinds of search_items: %w", err)
+	}
+	sizes := make(map[string]int, len(sources))
+	for {
 		var step copySearchFillStep
 		if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) (err error) {
-			step, err = fillCopySearchBatch(ctx, tx, form, sources, files, size)
+			step, err = fillCopySearchBatch(ctx, tx, form, sources, files, sizes)
 			if err != nil {
 				return err
 			}
@@ -516,27 +524,54 @@ func fillCopySearchItems(ctx context.Context, db *store.Store, progress copyProg
 		if step.finished {
 			return nil
 		}
-		size = store.NextTimedBatch(size, copySearchFillBatch, step.held, copySearchFillBatchTarget, step.newKind)
+		sizes[step.kind] = store.NextTimedBatch(step.size, copySearchFillBatch, step.held, copySearchFillBatchTarget, false)
 	}
+}
+
+func listCopySearchKinds(ctx context.Context, tx pgx.Tx, sources []copySearchSource) error {
+	var begun, ordered bool
+	if err := tx.QueryRow(ctx, `select exists (select from loadtest_fills.search_items_kinds), exists (select from information_schema.columns
+		where table_schema='loadtest_fills' and table_name='search_items_fill' and column_name='kind')`).Scan(&begun, &ordered); err != nil {
+		return err
+	}
+	if ordered {
+		return errors.New("an older loadgen began this fill and writes one kind after the other; create a fresh copy")
+	}
+	if begun {
+		return nil
+	}
+	for place, source := range sources {
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`insert into loadtest_fills.search_items_kinds (kind,place,total) select $1::text,$2::integer,count(*) from %s`, source.from), source.label(), place); err != nil {
+			return fmt.Errorf("count the %s items: %w", source.label(), err)
+		}
+	}
+	return nil
 }
 
 // fillCopySearchBatch hands the next keys to the server's queue worker code, which is what writes a
 // search item. The worker takes the lowest ids first, so the keys go in below every row that already
 // waits: the batch takes its own keys and leaves the others queued. Whatever their ids, it takes text
 // files after every other row unless the ask puts them first.
-func fillCopySearchBatch(ctx context.Context, tx pgx.Tx, form versions.Form, sources []copySearchSource, files bool, size int) (copySearchFillStep, error) {
+func fillCopySearchBatch(ctx context.Context, tx pgx.Tx, form versions.Form, sources []copySearchSource, files bool, sizes map[string]int) (copySearchFillStep, error) {
 	started := time.Now()
 	var step copySearchFillStep
-	if err := tx.QueryRow(ctx, `select kind,id,done from loadtest_fills.search_items_fill for update`).Scan(&step.kind, &step.id, &step.finished); err != nil {
+	if err := tx.QueryRow(ctx, `select done from loadtest_fills.search_items_fill for update`).Scan(&step.finished); err != nil {
 		return step, err
 	}
 	if step.finished {
 		return step, nil
 	}
-	at := max(0, slices.IndexFunc(sources, func(s copySearchSource) bool { return s.label() == step.kind }))
+	if err := tx.QueryRow(ctx, `select kind,id from loadtest_fills.search_items_kinds
+		where not done order by taken::float8/greatest(total,1),place limit 1`).Scan(&step.kind, &step.id); err != nil {
+		return step, err
+	}
+	at := slices.IndexFunc(sources, func(s copySearchSource) bool { return s.label() == step.kind })
+	if at < 0 {
+		return step, fmt.Errorf("the fill lists the kind %q, which this copy does not fill", step.kind)
+	}
 	source := sources[at]
-	step.kind = source.label()
-	predicate, args := "true", []any{size}
+	step.size = max(1, sizes[step.kind])
+	predicate, args := "true", []any{step.size}
 	if step.id != "" {
 		predicate, args = fmt.Sprintf("%s > $2::%s", source.key, source.keyType), append(args, step.id)
 	}
@@ -572,21 +607,14 @@ func fillCopySearchBatch(ctx context.Context, tx pgx.Tx, form versions.Form, sou
 		}
 		step.rows, step.id = len(keys)-len(step.leftOut), keys[len(keys)-1]
 	}
-	nextKind, nextID := step.kind, step.id
-	if len(keys) < size {
-		if at+1 < len(sources) {
-			nextKind, nextID, step.newKind = sources[at+1].label(), "", true
-		} else {
-			step.finished = true
-		}
-	}
 	step.held = time.Since(started)
-	if _, err := tx.Exec(ctx, `insert into loadtest_fills.search_items_rates(kind,rows,seconds) values ($1,$2,$3)
-		on conflict(kind) do update set rows=search_items_rates.rows+excluded.rows,seconds=search_items_rates.seconds+excluded.seconds`,
-		step.kind, step.rows, step.held.Seconds()); err != nil {
+	if _, err := tx.Exec(ctx, `update loadtest_fills.search_items_kinds
+		set id=$2,taken=taken+$3,done=$4,rows=rows+$5,seconds=seconds+$6 where kind=$1`,
+		step.kind, step.id, len(keys), len(keys) < step.size, step.rows, step.held.Seconds()); err != nil {
 		return step, err
 	}
-	_, err = tx.Exec(ctx, `update loadtest_fills.search_items_fill set kind=$1,id=$2,done=$3,completed_at=case when $3 then now() end`, nextKind, nextID, step.finished)
+	err = tx.QueryRow(ctx, `update loadtest_fills.search_items_fill f set done=every.done,completed_at=case when every.done then now() end
+		from (select bool_and(done) as done from loadtest_fills.search_items_kinds) every returning f.done`).Scan(&step.finished)
 	return step, err
 }
 
