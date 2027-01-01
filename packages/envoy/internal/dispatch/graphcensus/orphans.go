@@ -18,21 +18,37 @@ import (
 
 var SweepActor = model.Actor{Kind: "system", ID: "dispatch-block-index"}
 
+const orphanWalkRows = 2000
+
+const documentNodeKeys = `select id as key from graph_nodes where kind = '` + graphstore.KindArtifact + `' and id > $1 order by id`
+
 func OrphanedDocumentNodes(ctx context.Context, q store.Queryer, limit int) ([]string, error) {
-	rows, err := q.Query(ctx, `
-		select n.id from graph_nodes n
-		where n.kind = '`+graphstore.KindArtifact+`' and `+orphanedDocumentNode("n")+`
-		order by n.id
-		limit $1
-	`, limit)
-	if err != nil {
-		return nil, fmt.Errorf("read the orphaned document nodes: %w", err)
+	var orphaned []string
+	for after := ""; ; {
+		through, more, err := store.KeysetStep(ctx, q, orphanWalkRows, documentNodeKeys, after)
+		if err != nil {
+			return nil, fmt.Errorf("read the next document nodes of the walk for orphans: %w", err)
+		}
+		if through == "" {
+			return orphaned, nil
+		}
+		rows, err := q.Query(ctx, `
+			select n.id from graph_nodes n
+			where n.kind = '`+graphstore.KindArtifact+`' and n.id > $1 and n.id <= $2 and `+orphanedDocumentNode("n")+`
+			order by n.id
+			limit $3
+		`, after, through, limit-len(orphaned))
+		if err != nil {
+			return nil, fmt.Errorf("read the orphaned document nodes: %w", err)
+		}
+		if orphaned, err = pgx.AppendRows(orphaned, rows, pgx.RowTo[string]); err != nil {
+			return nil, fmt.Errorf("read the orphaned document nodes: %w", err)
+		}
+		if len(orphaned) == limit || !more {
+			return orphaned, nil
+		}
+		after = through
 	}
-	orphaned, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the orphaned document nodes: %w", err)
-	}
-	return orphaned, nil
 }
 
 func orphanedDocumentNode(n string) string {
