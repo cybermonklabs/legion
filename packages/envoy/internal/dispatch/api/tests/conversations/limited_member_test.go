@@ -3,18 +3,22 @@
 package conversations_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -136,9 +140,7 @@ func TestALimitedMembersPostGoesToASessionOnlyWithALoginThatNamesItsProject(t *t
 				issue := testserver.CreateTestIssue(t, handler, "TEST", "Rebuild the quay")
 				login := func(named string) {
 					t.Helper()
-					apitest.SeedExec(t, database, "the projects that the session's logins named", `
-						insert into agent_sessions (id, person, target_project_keys) values ($1, 'alice', $2::text[])
-						on conflict (id) do update set target_project_keys = excluded.target_project_keys`, post.to, named)
+					seedLogins(t, database, post.to, named)
 				}
 				if post.failure == ownWords {
 					apitest.SeedExec(t, database, "the tie of the session to its owner",
@@ -197,16 +199,30 @@ func TestALimitedMembersPostGoesToASessionOnlyWithALoginThatNamesItsProject(t *t
 	}
 }
 
-func TestALimitedMembersWordsReachNoAgentOutsideTheirProject(t *testing.T) {
-	t.Parallel()
-	const guest, project, holder = "bob@example.com", "TEST", "s1"
-	sessions := []string{holder, "s2"}
-	type sends = func(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Sender
-	for _, way := range []struct {
-		name     string
-		byPerson bool
-		sends    sends
-	}{
+func seedLogins(t *testing.T, database *store.Store, session, projects string) {
+	t.Helper()
+	apitest.SeedExec(t, database, "the projects that the logins of "+session+" named", `
+		insert into agent_sessions (id, person, target_project_keys) values ($1, 'alice', $2::text[])
+		on conflict (id) do update set target_project_keys = excluded.target_project_keys`, session, projects)
+}
+
+func awaitAllSent(t *testing.T, database *store.Store, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() (int, bool) {
+		owed := apitest.CountRows(t, database, `select (select count(*) from event_delivery where published_at is null)
+			+ (select count(*) from delivery_intents where state = 'pending')`)
+		return int(owed), owed == 0
+	})
+}
+
+type limitedWriter struct {
+	name     string
+	byPerson bool
+	sends    func(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Sender
+}
+
+func waysALimitedMemberWrites(guest, project string) []limitedWriter {
+	return []limitedWriter{
 		{"at sign-in", true, func(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Sender {
 			return func(method, path string, body any) *httptest.ResponseRecorder {
 				return apitest.DispatchRequest(t, rig.Handler, method, path, body, guest)
@@ -224,7 +240,14 @@ func TestALimitedMembersWordsReachNoAgentOutsideTheirProject(t *testing.T) {
 		{"through their agent", false, func(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Sender {
 			return rig.AgentOf(t, guest, project)
 		}},
-	} {
+	}
+}
+
+func TestALimitedMembersWordsReachNoAgentOutsideTheirProject(t *testing.T) {
+	t.Parallel()
+	const guest, project, holder = "bob@example.com", "TEST", "s1"
+	sessions := []string{holder, "s2"}
+	for _, way := range waysALimitedMemberWrites(guest, project) {
 		for at, inside := range sessions {
 			outside := sessions[1-at]
 			t.Run(way.name+", and "+inside+" works in the project", func(t *testing.T) {
@@ -246,9 +269,7 @@ func TestALimitedMembersWordsReachNoAgentOutsideTheirProject(t *testing.T) {
 				}
 				testserver.SeedMember(t, rig.Database, rig.Deps, guest, "restricted", project)
 				for session, named := range map[string]string{inside: "{OTHER,TEST}", outside: "{OTHER}"} {
-					apitest.SeedExec(t, rig.Database, "the projects that the logins of "+session+" named", `
-						insert into agent_sessions (id, person, target_project_keys) values ($1, 'alice', $2::text[])
-						on conflict (id) do update set target_project_keys = excluded.target_project_keys`, session, named)
+					seedLogins(t, rig.Database, session, named)
 				}
 				send := way.sends(t, rig)
 				created := func(path string, body map[string]any) string {
@@ -298,11 +319,7 @@ func TestALimitedMembersWordsReachNoAgentOutsideTheirProject(t *testing.T) {
 						}
 					}
 				}
-				testwait.Until(t, "every event and every delivery to leave", func() (int, bool) {
-					owed := apitest.CountRows(t, rig.Database, `select (select count(*) from event_delivery where published_at is null)
-						+ (select count(*) from delivery_intents where state = 'pending')`)
-					return int(owed), owed == 0
-				})
+				awaitAllSent(t, rig.Database, "every event and every delivery to leave")
 
 				left := listener.Sent()
 				published.Mu.Lock()
@@ -524,5 +541,84 @@ func TestTheVersionOfAnAcceptedSuggestionNamesThePersonWhoSuggestedIt(t *testing
 	}
 	if editor != "alice" || cause != "{bob@example.com}" {
 		t.Errorf("the version is by %s and names %s as its cause, want alice and bob", editor, cause)
+	}
+}
+
+// TestALimitedMemberCannotTellAnAgentElsewhereFromNoAgent holds that what a limited member writes to an agent of another
+// project, and to an id that no agent has, gives one answer, both at once and after the delivery has ended.
+func TestALimitedMemberCannotTellAnAgentElsewhereFromNoAgent(t *testing.T) {
+	t.Parallel()
+	const guest, project = "bob@example.com", "TEST"
+	const elsewhere, nobody = "s1", "s7"
+	varies := regexp.MustCompile(`TEST-\d+|"([a-z_]*seq(uence)?|id|number)":\d+|"event_ids":\[[0-9,]*\]|"(etag|rank)":"[^"]*"`)
+	for _, way := range waysALimitedMemberWrites(guest, project) {
+		t.Run(way.name, func(t *testing.T) {
+			t.Parallel()
+			envoy, listener := apitest.NewMentionListener(t)
+			lookups := func() int {
+				listener.Mu.Lock()
+				defer listener.Mu.Unlock()
+				return listener.LookupsAnswered
+			}
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+				EnvoyURL: envoy.URL, EnvoyTimeout: apitest.PastAnyRun, OutboxPublisher: &apitest.RecordingOutboxPublisher{}, Relay: true,
+			})
+			machine := apitest.MintPersonalToken(t, rig.Handler, "alice", "alice's machine", []string{}).Token
+			other := apitest.CreateInteractionIssue(t, rig.Handler, "OTHER", "Paint the boat", "before").Key
+			apitest.WantStatus(t, "the agent works elsewhere", apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+other+"/comments",
+				map[string]any{"body": "Done.", "actor": apitest.NamedSession(elsewhere)}, machine), http.StatusCreated)
+			seedLogins(t, rig.Database, elsewhere, "{OTHER}")
+			apitest.CreateInteractionIssue(t, rig.Handler, project, "Sweep the quay", "before")
+			issues := map[string]string{}
+			for _, session := range []string{elsewhere, nobody} {
+				issues[session] = apitest.CreatedIssue(t, "an issue", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
+					map[string]any{"project": project, "title": "Rebuild the quay " + uuid.NewString()}, "alice")).Key
+			}
+			testserver.SeedMember(t, rig.Database, rig.Deps, guest, "restricted", project)
+			send := way.sends(t, rig)
+
+			reads := map[string]map[string]string{elsewhere: {}, nobody: {}}
+			keep := func(session, what string, response *httptest.ResponseRecorder) {
+				if response.Code >= http.StatusMultipleChoices {
+					t.Errorf("%s, for %s: %d %s, want a success", what, session, response.Code, response.Body.String())
+				}
+				body := strings.ReplaceAll(response.Body.String(), session, "the-agent")
+				reads[session][what] = fmt.Sprintf("%d %s", response.Code, varies.ReplaceAllString(perRequestValues.ReplaceAllString(body, "-"), "-"))
+			}
+			for session, issue := range issues {
+				at, comments := "/api/v1/issues/"+issue, "/api/v1/issues/"+issue+"/comments"
+				steer := []map[string]any{{"target": "session:" + session, "delivery": "steer"}}
+				edited := apitest.DecodeBody[struct{ ID string }](t, apitest.WantStatus(t, "a comment to edit",
+					send(http.MethodPost, comments, map[string]any{"body": "Soon."}), http.StatusCreated)).ID
+				for _, write := range []struct {
+					what, method, path string
+					body               map[string]any
+					mentions           bool
+				}{
+					{"a mention", http.MethodPost, comments, map[string]any{"body": "Please look.", "mentions": steer}, true},
+					{"a message", http.MethodPost, at + "/messages", map[string]any{"body": "Please look.", "target": "session:" + session, "delivery": "steer"}, false},
+					{"an edit", http.MethodPatch, "/api/v1/comments/" + edited, map[string]any{"body": "Please look, [it](dispatch://agent/" + session + ")."}, true},
+					{"an assignment", http.MethodPatch, at, map[string]any{"route": "session:" + session}, false},
+				} {
+					before := lookups()
+					keep(session, "the answer to "+write.what, send(write.method, write.path, write.body))
+					awaitAllSent(t, rig.Database, "the delivery of "+write.what+" to end")
+					if after := lookups(); write.mentions && after != before {
+						t.Errorf("%s of %s asked the listener %d times, want none", write.what, session, after-before)
+					}
+				}
+				for _, version := range []string{"v1", "v2"} {
+					for _, list := range []string{"", "/comments", "/messages", "/events"} {
+						keep(session, "/api/"+version+"/issues/{key}"+list,
+							apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/"+version+"/issues/"+issue+list, nil, guest))
+					}
+				}
+			}
+			for what, got := range reads[elsewhere] {
+				if want := reads[nobody][what]; got != want {
+					t.Errorf("%s tells an agent of another project from no agent:\n%s\n%s", what, got, want)
+				}
+			}
+		})
 	}
 }
