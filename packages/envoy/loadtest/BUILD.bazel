@@ -672,6 +672,7 @@ go_library(
         "sse.go",
         "standins.go",
         "standins_window.go",
+        "start_tables.go",
         "step_files.go",
         "step_log.go",
         "stepcheck.go",
@@ -3240,6 +3241,44 @@ go_test_part(
     ],
 )
 
+# gazelle:exclude start_tables_test.go
+# keep
+go_test(
+    name = "loadtest_start_tables_test",
+    size = "small",
+    srcs = [
+        "start_tables_test.go",
+        "testmain_test.go",
+    ],
+    data = [
+        "cluster/cilane.sh",
+        "cluster/cluster.sh",
+        "cluster/failover.sh",
+        "cluster/prewindow.sh",
+        "cluster/readiness-graphs.sql",
+        "cluster/readiness-owed-indexes.sql",
+        "cluster/readiness-residency.sql",
+        "cluster/readiness-retirement.sql",
+        "cluster/readiness-search.sql",
+        "cluster/recall.sh",
+        "cluster/scratch.sh",
+        "cluster/shapes.sh",
+        "cluster/standins.sh",
+        "common.sh",
+    ],
+    deadline = 60,
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+    ],
+)
+
 # gazelle:exclude attribution_pass_test.go
 # gazelle:exclude background_embedding_raise_test.go
 # gazelle:exclude background_held_test.go
@@ -4492,6 +4531,7 @@ go_test(
 # gazelle:exclude shapes_connection_memory_test.go
 # gazelle:exclude shapes_neighbour_hours_test.go
 # gazelle:exclude shapes_report_test.go
+# gazelle:exclude shapes_start_tables_test.go
 # keep
 go_test(
     name = "loadtest_shape_report_test",
@@ -4523,6 +4563,7 @@ go_test(
         "shapes_neighbour_hours_test.go",
         "shapes_report_fixture_test.go",
         "shapes_report_test.go",
+        "shapes_start_tables_test.go",
         "shown_fixture_test.go",
         "testmain_test.go",
     ],
