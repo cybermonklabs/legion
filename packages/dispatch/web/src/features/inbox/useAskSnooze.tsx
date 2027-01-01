@@ -1,3 +1,4 @@
+import type { InboxRow } from "@legion/contracts";
 import {
   partialMatchKey,
   type Query,
@@ -14,11 +15,9 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-
 import { askSnoozeRequest, type WriteRequest } from "../../api/client";
 import { inboxAsksKeys, inboxKey, inboxQuery, myAsksKey, myInboxKey } from "../../api/queries";
 import { holdBackReads } from "../../api/query-client";
-import type { InboxRow } from "../../api/types";
 import { snoozeWritten } from "../../api/write-events";
 import type { WritePress } from "../../components/focus-place";
 import type { KeptNote } from "../writes/KeptWriteNotice";

@@ -9,7 +9,22 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { INBOX_DISMISSED_PAGE } from "@legion/contracts";
+import {
+  type ApprovalGateLine,
+  type Artifact,
+  type Ask,
+  type AskRead,
+  type Comment,
+  type CredentialPendingRow,
+  type DispatchEvent,
+  INBOX_DISMISSED_PAGE,
+  type InboxRow,
+  type Issue,
+  type IssueDetails,
+  type MyRepliesResponse,
+  type MyReplyRow,
+  type Project,
+} from "@legion/contracts";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
@@ -101,21 +116,6 @@ import {
   projectsQuery,
 } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import type {
-  ApprovalGateLine,
-  Artifact,
-  Ask,
-  AskRead,
-  Comment,
-  CredentialPendingRow,
-  DispatchEvent,
-  InboxRow,
-  Issue,
-  IssueDetails,
-  MyRepliesResponse,
-  MyReplyRow,
-  Project,
-} from "../../api/types";
 import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
 import type { DocumentRuntimeValue } from "../doc/runtime";
 import { IssueHeader } from "../issue/IssueHeader";
@@ -2870,6 +2870,39 @@ test("the assignee control's trigger counts a selection of several rather than n
     unmount();
     getAsk.mockRestore();
     getInbox.mockRestore();
+  }
+});
+
+test("the Assignee row lists the people both in the Filter panel and in Inbox options on a phone", async () => {
+  const user = userEvent.setup();
+  const listUsers = mockPeople();
+  try {
+    const rows = filterRows();
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+    const getAsk = mockAskReads(rows);
+    const { unmount } = renderInbox();
+    try {
+      await within(await screen.findByTestId("inbox-list")).findByText("Which approach?");
+      await openAssignee(user);
+      const panel = await screen.findByRole("listbox", { name: "Assignee options" });
+      expect(await within(panel).findByRole("option", { name: /^bob/ })).toBeInTheDocument();
+    } finally {
+      unmount();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+
+    const restore = await renderPhoneInbox();
+    try {
+      await user.click(screen.getByRole("button", { name: "Inbox options" }));
+      await user.click(await screen.findByRole("button", { name: "Filter by assignee" }));
+      const phone = await screen.findByRole("listbox", { name: "Assignee options" });
+      expect(await within(phone).findByRole("option", { name: /^bob/ })).toBeInTheDocument();
+    } finally {
+      restore();
+    }
+  } finally {
+    listUsers.mockRestore();
   }
 });
 

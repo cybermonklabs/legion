@@ -1,12 +1,11 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { Definition } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { createElement } from "react";
-
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { ApiError, api, NetworkError, RequestTimeoutError } from "../../api/client";
-import type { Definition } from "../../api/types";
 import { WriteBoundError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
@@ -56,7 +55,7 @@ test("a pending Define reads its completion after the draft stream ends", async 
   restores.push(post, stream, get);
   const completed = await runningDefine(signedIn(), { ask_id: "ask-1" }, "lease").definition;
   expect(completed).toBe(definition);
-  expect(stream.mock.calls[0]?.[0]).toBe("/api/v2/definitions/definition-lease/stream");
+  expect(stream.mock.calls[0]?.[0]).toBe("/api/v2/definitions/definition-lease");
   expect(get).toHaveBeenCalledTimes(1);
 });
 

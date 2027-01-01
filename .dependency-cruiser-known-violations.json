@@ -1165,12 +1165,6 @@
   },
   {
     "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/FieldChoices.tsx",
-    "to": "packages/dispatch/web/src/features/refs/reference-reads-held.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/components/MultiSelect.tsx",
     "to": "packages/dispatch/web/src/features/shell/keymap.ts",
     "owner": "INFRA-7732"
@@ -1881,18 +1875,6 @@
     "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/hooks/usePressAndFocus.ts",
     "to": "packages/dispatch/web/src/features/shell/roving.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-ui-reads-no-data",
-    "from": "packages/dispatch/web/src/components/FieldChoices.tsx",
-    "to": "@tanstack/react-query",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-ui-reads-no-data",
-    "from": "packages/dispatch/web/src/components/FieldChoices.tsx",
-    "to": "packages/dispatch/web/src/api/queries.ts",
     "owner": "INFRA-7732"
   },
   {
