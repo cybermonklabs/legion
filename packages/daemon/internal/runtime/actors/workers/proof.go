@@ -143,7 +143,7 @@ func (p Proof) computeStopped(ctx context.Context, worker actors.Worker) (bool, 
 	case instance.ID != worker.InstanceID:
 		return instance.ID != 0, nil
 	}
-	return instance.Status == "TERMINATED" || instance.Status == "STOPPED", nil
+	return instance.Status != "RUNNING", nil
 }
 
 // Terminated reports whether the kubelet reported each container of the pod terminated, and when
