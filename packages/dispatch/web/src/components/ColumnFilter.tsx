@@ -114,9 +114,8 @@ export function ColumnFilter<TData>({
       options={options}
       searchLabel={`Search ${name}`}
       selected={picks}
-      size={size}
       triggerAriaLabel={picks.length === 0 ? named : `${named}: ${picks.length} picked`}
-      triggerGlyph={{ icon: "funnel", tinted: picks.length > 0 }}
+      triggerGlyph={{ icon: "funnel", size, tinted: picks.length > 0 }}
     />
   );
 }

@@ -56,6 +56,7 @@ import {
   MenuSubTrigger,
   MenuTrigger,
   PaletteScope,
+  PickerTrigger,
   Popover,
   PopoverClose,
   PopoverPopup,
@@ -179,6 +180,13 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
         </SelectGroup>
       </SelectPopup>
     </Select>,
+  ],
+  [
+    "PickerTrigger",
+    <span key="picker">
+      <PickerTrigger>Version 2</PickerTrigger>
+      <PickerTrigger look="compact">Labels</PickerTrigger>
+    </span>,
   ],
   [
     "Combobox",
