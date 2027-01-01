@@ -678,16 +678,20 @@ func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 			"the decision changed since it was read; read it again and keep what it says now")
 		return
 	}
-	if kept := decision.Kept; kept != nil {
+	stands := func(kept *model.DecisionKeep) bool {
+		if kept == nil {
+			return false
+		}
 		present := body
 		present.TextSHA256 = kept.TextSHA256
 		keeper := apiform.SetBy(apiform.IdentityOf(model.Actor{Kind: "user", ID: kept.KeptBy}))
-		if apiform.ChangesNothing(body, present, keeper, apiform.IdentityOf(actor)) {
-			routing.WriteJSON(w, http.StatusOK, *kept)
-			return
-		}
+		return apiform.ChangesNothing(body, present, keeper, apiform.IdentityOf(actor))
 	}
-	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision)
+	if stands(decision.Kept) {
+		routing.WriteJSON(w, http.StatusOK, *decision.Kept)
+		return
+	}
+	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision, stands)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -807,14 +811,22 @@ func (s *Server) recordIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.recordCheckResultFrom(w, r, checkkit.ResultWrite{CheckResultInput: core.V2Body[checkkit.CheckResultInput](r)})
+	input := core.V2Body[checkkit.CheckResultInput](r)
+	if s.RefuseResultRole(w, r, core.V2BodyBytes(r), input.Actor, "issue") {
+		return
+	}
+	s.recordCheckResultFrom(w, r, checkkit.ResultWrite{CheckResultInput: input})
 }
 
 func (s *Server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.dryRunCheckResultFrom(w, r, checkkit.ResultWrite{CheckResultInput: core.V2Body[checkkit.CheckResultInput](r)})
+	input := core.V2Body[checkkit.CheckResultInput](r)
+	if s.RefuseResultRole(w, r, core.V2BodyBytes(r), input.Actor, "issue") {
+		return
+	}
+	s.dryRunCheckResultFrom(w, r, checkkit.ResultWrite{CheckResultInput: input})
 }
 
 func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
