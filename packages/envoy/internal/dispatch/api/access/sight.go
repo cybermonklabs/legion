@@ -95,7 +95,7 @@ func SightRowRefusal(ctx context.Context, q core.Queryer, route core.ApiRoute, p
 	if err == nil && !sees && route.IDs != nil && route.IDs.OrDefinition {
 		found, sees, err = ReadSightDefinition(asof.WithoutCut(ctx), q, path.PathValue("id"), viewer)
 	}
-	if err != nil || found && sees {
+	if err != nil || found && (sees || route.Method == http.MethodGet && route.Pattern == "/api/v2/issues/{key}/comments") {
 		return nil, err
 	}
 	code, message := SightNotFound(route.ProjectOf, route.IDs)
