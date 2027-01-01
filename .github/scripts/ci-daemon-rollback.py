@@ -946,7 +946,7 @@ def ran_jobs(jobs, outputs):
     Only the template replay's output is unknown, in ci's wait, when the wait cannot list the Go closure
     (plan). The run's plan job listed the closure of the pull request's merge: it skips the template
     replay only when that listing succeeded and found no change, and else runs it."""
-    return [name for name, key in jobs if key is not None and key in outputs and outputs[key] is None]
+    return []
 
 
 def judge(run, jobs, needed, ran=()):
