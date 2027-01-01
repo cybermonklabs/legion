@@ -11,7 +11,7 @@ import {
   ROW_ATTRIBUTE,
   ROW_SELECTOR,
 } from "../../features/inbox/inbox-row";
-import { type InboxListRow, rowId } from "../../features/inbox/list-row";
+import { inboxRowOf } from "../../features/inbox/list-row";
 import {
   AskAnswerWritesContext,
   AskClarificationWritesContext,
@@ -21,7 +21,7 @@ import {
 } from "../../features/inbox/outstanding-answers";
 import { type InboxOwnSend, InboxOwnSendContext } from "../../features/inbox/send-form-landing";
 import type { WritePress } from "../focus-place";
-import type { PlacedRow } from "./selection-place";
+import type { ListRow, PlacedRow } from "./selection-place";
 
 export function useInboxAskForm() {
   const host = useContext(InboxOwnSendContext);
@@ -94,7 +94,8 @@ function askOfRow(id: string): string {
   return id.startsWith("reply:") ? id.slice("reply:".length) : id;
 }
 
-export function useInboxOwnSend({
+export function useInboxOwnSend<Row extends ListRow>({
+  idOf,
   inInbox,
   presented,
   readsAdopted,
@@ -105,14 +106,15 @@ export function useInboxOwnSend({
   threads,
   viewStop,
 }: {
+  idOf: (row: Row) => string;
   inInbox: (id: string) => boolean;
-  presented: RefObject<readonly PlacedRow[]>;
+  presented: RefObject<readonly PlacedRow<Row>[]>;
   readsAdopted: boolean;
   release: () => void;
   renders: RefObject<number>;
-  retained: () => InboxListRow | undefined;
+  retained: () => Row | undefined;
   shownId: string | undefined;
-  threads: readonly InboxListRow[];
+  threads: readonly Row[];
   viewStop: () => HTMLElement | null;
 }) {
   const pendingAsks = useRef(
@@ -193,19 +195,22 @@ export function useInboxOwnSend({
     if (mark?.settledAt === undefined || activeComposer(id) !== undefined) return false;
     return noNewerPress(mark.ask);
   };
-  const held = (row: InboxListRow): boolean => {
-    const id = rowId(row);
+  const held = (row: Row): boolean => {
+    const id = idOf(row);
+    const inbox = inboxRowOf(row);
     const askId =
-      row.kind === "ask"
-        ? row.ask.id
-        : row.kind === "answered"
-          ? row.answered.id
-          : row.thread.kind === "ask"
-            ? row.thread.thread_id
-            : undefined;
+      inbox === undefined
+        ? undefined
+        : inbox.kind === "ask"
+          ? inbox.ask.id
+          : inbox.kind === "answered"
+            ? inbox.answered.id
+            : inbox.thread.kind === "ask"
+              ? inbox.thread.thread_id
+              : undefined;
     if (askId !== undefined && pendingAsks.current.has(askId)) return true;
     const send =
-      row.kind === "thread" && row.thread.kind !== "ask" ? activeComposer(id) : undefined;
+      inbox?.kind === "thread" && inbox.thread.kind !== "ask" ? activeComposer(id) : undefined;
     if (send !== undefined) return send.status !== "refused";
     const mark = sentHere.current.get(id);
     return mark !== undefined && (mark.settledAt === undefined || !readsAdopted);
@@ -217,17 +222,24 @@ export function useInboxOwnSend({
     refusedHere.current.delete(askReplyRow(id));
     const subject = retained();
     const rows: string[] = [];
-    const askThread = (row: InboxListRow | undefined) =>
-      row?.kind === "thread" && row.thread.kind === "ask" && row.thread.thread_id === id;
+    const askThread = (row: Row | undefined) => {
+      const inbox = inboxRowOf(row);
+      return (
+        inbox?.kind === "thread" && inbox.thread.kind === "ask" && inbox.thread.thread_id === id
+      );
+    };
+    const subjectRow = inboxRowOf(subject);
     if (
-      (subject?.kind === "ask" && subject.ask.id === id) ||
-      presented.current.some(({ row }) => rowId(row) === id)
+      (subjectRow?.kind === "ask" && subjectRow.ask.id === id) ||
+      presented.current.some(({ row }) => idOf(row) === id)
     ) {
       rows.push(id);
     }
     if (askThread(subject) || threads.some(askThread)) rows.push(askReplyRow(id));
-    const answered = (row: InboxListRow | undefined) =>
-      row?.kind === "answered" && row.answered.id === id;
+    const answered = (row: Row | undefined) => {
+      const inbox = inboxRowOf(row);
+      return inbox?.kind === "answered" && inbox.answered.id === id;
+    };
     if (
       answered(subject) ||
       threads.some(answered) ||
@@ -276,13 +288,17 @@ export function useInboxOwnSend({
     if (outcome.kind !== "landed" || outcome.readBack === undefined) return;
     const { readBack } = outcome;
     const subject = retained();
-    const matches = (row: InboxListRow | undefined) =>
-      row?.kind === "thread" && row.thread.kind !== "ask" && row.thread.thread_id === id;
+    const matches = (row: Row | undefined) => {
+      const inbox = inboxRowOf(row);
+      return (
+        inbox?.kind === "thread" && inbox.thread.kind !== "ask" && inbox.thread.thread_id === id
+      );
+    };
     const row = matches(subject)
       ? subject
       : (threads.find(matches) ?? presented.current.find(({ row }) => matches(row))?.row);
     if (row === undefined) return;
-    markSent(rowId(row), readBack, false, undefined, outcome.send.focus ?? null);
+    markSent(idOf(row), readBack, false, undefined, outcome.send.focus ?? null);
     release();
   });
 
@@ -348,8 +364,8 @@ export function useInboxOwnSend({
         if (!drawn.has(id)) reviewedHere.current.delete(id);
       }
     },
-    contextFor: (subject: InboxListRow | undefined): InboxOwnSend => {
-      const paneId = subject === undefined ? undefined : rowId(subject);
+    contextFor: (subject: Row | undefined): InboxOwnSend => {
+      const paneId = subject === undefined ? undefined : idOf(subject);
       renderedHost.current = {
         canLand: (form) => {
           const id = form.closest(ROW_SELECTOR)?.getAttribute(ROW_ATTRIBUTE) ?? paneId;
@@ -413,4 +429,4 @@ export function useInboxOwnSend({
   };
 }
 
-export type OwnSendHold = ReturnType<typeof useInboxOwnSend>;
+export type OwnSendHold<Row extends ListRow> = ReturnType<typeof useInboxOwnSend<Row>>;

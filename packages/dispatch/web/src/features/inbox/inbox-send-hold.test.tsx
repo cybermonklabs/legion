@@ -86,8 +86,9 @@ function OwnSendHold({
   const [, setReleased] = useState(0);
   const renders = useRef(0);
   renders.current += 1;
-  const presented = useRef<readonly PlacedRow[]>([]);
+  const presented = useRef<readonly PlacedRow<InboxListRow>[]>([]);
   const ownSend = useInboxOwnSend({
+    idOf: rowId,
     inInbox: () => true,
     presented,
     readsAdopted: true,
@@ -1184,8 +1185,9 @@ function KeptHostInbox({
   const [, setReleased] = useState(0);
   const renders = useRef(0);
   renders.current += 1;
-  const presented = useRef<readonly PlacedRow[]>([]);
+  const presented = useRef<readonly PlacedRow<InboxListRow>[]>([]);
   const ownSend = useInboxOwnSend({
+    idOf: rowId,
     inInbox: () => true,
     presented,
     readsAdopted: true,

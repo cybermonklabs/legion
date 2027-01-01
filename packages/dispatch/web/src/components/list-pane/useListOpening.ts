@@ -1,9 +1,10 @@
 import type { RefObject } from "react";
 import type { PaneSelection } from "./pane-selection";
 import { useAnswerFocusAcrossInboxSplit, useReadingViewLanding } from "./ReadingView";
+import type { ListRow } from "./selection-place";
 import { type InboxMode, useSearchFocusAcrossLayouts } from "./useInboxLayout";
 
-export function useListOpening({
+export function useListOpening<Row extends ListRow>({
   bulkBarRef,
   bulkBarShown,
   columns,
@@ -22,7 +23,7 @@ export function useListOpening({
   onOpen: () => void;
   paneRef: RefObject<HTMLDivElement | null>;
   paneScroller: () => HTMLElement | null;
-  paneSelection: PaneSelection;
+  paneSelection: PaneSelection<Row>;
   phonePage: boolean;
   phoneSearching: boolean;
   searchRef: RefObject<HTMLInputElement | null>;

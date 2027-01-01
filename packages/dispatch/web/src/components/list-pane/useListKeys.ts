@@ -4,7 +4,6 @@ import { focusAnswerField } from "../../features/inbox/answer-place";
 import { outsideAskCard } from "../../features/inbox/ask-card";
 import { askCardActions, useAskCardKeys } from "../../features/inbox/ask-card-keys";
 import { ROW_SELECTOR } from "../../features/inbox/inbox-row";
-import { type InboxListRow, rowDocumentAddress } from "../../features/inbox/list-row";
 import { ASK_OPTION_KEYS, askOptionForKey, inOwnCard } from "../../features/inbox/option-digits";
 import { PANE_DOCUMENT_LOADING_SELECTOR } from "../../features/inbox/PaneDocument";
 import { PANE_READER_MOVE } from "../../features/inbox/pane-placement";
@@ -27,7 +26,8 @@ import {
 import { useAddressNavigate } from "../../lib/page-address";
 import type { PaneSelection } from "./pane-selection";
 import { INBOX_REPLY_BOX, type ReadingViewTarget } from "./ReadingView";
-import { ROW_OWNER_SELECTOR, rowPaneKeys } from "./row-pane-keys";
+import { rowPaneKeys } from "./row-pane-keys";
+import type { ListRow } from "./selection-place";
 import type { InboxMode } from "./useInboxLayout";
 import { focusedRow, rowAround } from "./useListFocus";
 
@@ -38,10 +38,11 @@ export interface RowFacts {
   readonly replies: boolean;
 }
 
-export function useListKeys({
+export function useListKeys<Row extends ListRow>({
   BULK_PICKER_SELECTOR,
   bulkBarShown,
   composing,
+  documentAddress,
   done,
   facts,
   focusInList,
@@ -57,6 +58,7 @@ export function useListKeys({
   move,
   openFocused,
   openPhoneSearch,
+  ownPage,
   paneIsBehind,
   paneRef,
   paneReturn,
@@ -74,12 +76,13 @@ export function useListKeys({
   BULK_PICKER_SELECTOR: string;
   bulkBarShown: boolean;
   composing: boolean;
+  documentAddress: (row: Row) => string | undefined;
   done: boolean;
-  facts: (row: InboxListRow) => RowFacts;
+  facts: (row: Row) => RowFacts;
   focusInList: () => boolean;
   focusInPane: () => boolean;
   hand: () => HTMLElement | null;
-  handRow: () => InboxListRow | undefined;
+  handRow: () => Row | undefined;
   inHand: (selector: string) => HTMLElement | null;
   keymapScope: KeymapScope;
   keysOnShownRow: boolean;
@@ -89,11 +92,12 @@ export function useListKeys({
   move: (delta: 1 | -1, event: Event, onFocus?: (id: string) => void, deferPane?: boolean) => void;
   openFocused: (target?: ReadingViewTarget, event?: Event) => void;
   openPhoneSearch: () => void;
+  ownPage: (() => string | undefined) | undefined;
   paneIsBehind: () => boolean;
   paneRef: RefObject<HTMLDivElement | null>;
   paneReturn: RefObject<string | null>;
   paneScroller: () => HTMLElement | null;
-  paneSelection: PaneSelection;
+  paneSelection: PaneSelection<Row>;
   paneWayBack: () => (() => void) | null;
   phonePage: boolean;
   rowFocus: RefObject<HTMLElement | null>;
@@ -338,7 +342,10 @@ export function useListKeys({
     backFromText: true,
     copyControl: COPY_REF_SELECTOR,
     copyOpensRow: () => mode === "list" && handFacts()?.copyOpens === true,
-    documentAddress: () => rowDocumentAddress(handRow(), undefined),
+    documentAddress: () => {
+      const row = handRow();
+      return row === undefined ? undefined : documentAddress(row);
+    },
     focusInList,
     focusedRow,
     hand,
@@ -351,14 +358,7 @@ export function useListKeys({
       else openFocused(undefined, event);
     },
     opensRow: () => mode === "list" && focusedRow() !== null,
-    ownPage: () => {
-      const owner = inHand(ROW_OWNER_SELECTOR);
-      const row = handRow();
-      if (owner === null) return row?.kind === "answered" ? row.answered.entries[0].ref : undefined;
-      return mode === "list" && row?.kind !== "ask" && owner instanceof HTMLAnchorElement
-        ? owner.href
-        : undefined;
-    },
+    ownPage,
     reply: {
       box: INBOX_REPLY_BOX,
       opensRow: mode === "list",

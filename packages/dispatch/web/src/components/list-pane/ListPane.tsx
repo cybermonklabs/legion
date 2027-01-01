@@ -16,20 +16,18 @@ import {
 } from "../../features/inbox/inbox-open-timing";
 import type { InboxRoute } from "../../features/inbox/inbox-route";
 import { ROW_ATTRIBUTE, ROW_SELECTOR } from "../../features/inbox/inbox-row";
-import { type InboxListRow, rowId } from "../../features/inbox/list-row";
 import type { InboxDismissRow } from "../../features/inbox/useInboxDismiss";
 import { type KeyBinding, type KeymapScope, useKeymap } from "../../features/shell/keymap";
 import { ViewportAnchor } from "../../features/shell/ViewportAnchor";
-import { useNavigationState } from "../../lib/page-address";
 import { landMarkedControl, type MarkedPlace, useLastMarkedPlace } from "../SelectionBar";
 import { holdRows } from "./hold-rows";
 import { changeEndAfterKeep } from "./keep-start";
 import { ListPaneFrame } from "./ListPaneFrame";
 import { type OwnSendHold, useInboxOwnSend } from "./own-send-landing";
-import { type PaneSelection, usePaneSelection } from "./pane-selection";
+import { type ListAddress, type PaneSelection, usePaneSelection } from "./pane-selection";
 import { PANE_SCROLLER_SELECTOR, type ReadingViewTarget } from "./ReadingView";
 import type { RowPaneKeys } from "./row-pane-keys";
-import type { PlacedRow } from "./selection-place";
+import type { ListRow, PlacedRow } from "./selection-place";
 import { useInboxHandOff } from "./useInboxHandOff";
 import { type InboxMode, useInboxLayout, usePhoneItem } from "./useInboxLayout";
 import { focusedRow, type PhoneBarFocus, rowAround, useListFocus } from "./useListFocus";
@@ -43,16 +41,11 @@ const NO_LANDING: MarkedPlace = { land: () => false, rows: () => [] };
 
 const NOTHING: ReadonlySet<string> = new Set();
 
-export interface ListAddress {
-  readonly route: InboxRoute;
-  readonly viewer: string | undefined;
-}
-
-export interface PageActs {
+export interface PageActs<Row extends ListRow> {
   readonly barSnoozing: ReadonlySet<string>;
-  readonly changeUnderWay: (row: InboxListRow) => boolean;
+  readonly changeUnderWay: (row: Row) => boolean;
   readonly leftByReader: (id: string) => boolean;
-  readonly replyUnderWay: (row: InboxListRow, list: ListPaneState) => boolean;
+  readonly replyUnderWay: (row: Row, list: ListPaneState<Row>) => boolean;
   readonly snoozeRefused: (id: string) => boolean;
   readonly snoozing: ReadonlySet<string>;
   readonly takenByReader: (id: string) => boolean;
@@ -76,9 +69,9 @@ export interface ListSearch {
   readonly setSearching: (open: boolean) => void;
 }
 
-export interface HoldInput {
-  readonly askWriteOut: (id: string, own: OwnSendHold) => boolean;
-  readonly bands: readonly { readonly key: string; readonly rows: readonly InboxListRow[] }[];
+export interface HoldInput<Row extends ListRow> {
+  readonly askWriteOut: (id: string, own: OwnSendHold<Row>) => boolean;
+  readonly bands: readonly { readonly key: string; readonly rows: readonly Row[] }[];
   readonly done: boolean;
   readonly filter: InboxRoute;
   readonly groupBy: NonNullable<InboxRoute["group"]>;
@@ -94,10 +87,10 @@ export interface HoldInput {
   readonly writtenHere: RefObject<ReadonlyMap<string, number | null>>;
 }
 
-export interface Placement<Bands> {
+export interface Placement<Row extends ListRow, Bands> {
   readonly bands: Bands;
-  readonly drawn: readonly PlacedRow[];
-  readonly listed: readonly PlacedRow[];
+  readonly drawn: readonly PlacedRow<Row>[];
+  readonly listed: readonly PlacedRow<Row>[];
 }
 
 export type RowWindow = DismissedWindowHandle;
@@ -113,11 +106,22 @@ export interface ListViewport {
   readonly leaving: (id: string) => boolean;
 }
 
-export type ListKeys = RowPaneKeys & { readonly openOption: KeyBinding };
+export type ListKeys = RowPaneKeys & {
+  readonly all: readonly KeyBinding[];
+  readonly openOption: KeyBinding;
+};
 
-export type { OwnSendHold, PhoneBarFocus, PlacedRow, ReadingViewTarget, RowFacts };
+export type {
+  ListAddress,
+  ListRow,
+  OwnSendHold,
+  PhoneBarFocus,
+  PlacedRow,
+  ReadingViewTarget,
+  RowFacts,
+};
 
-export interface ListPaneState extends PaneSelection {
+export interface ListPaneState<Row extends ListRow> extends PaneSelection<Row> {
   readonly answered: AskAnswered;
   readonly armPaneKey: () => void;
   readonly armPhoneBarKey: () => void;
@@ -130,7 +134,7 @@ export interface ListPaneState extends PaneSelection {
   readonly focusInPane: () => boolean;
   readonly focusedRow: () => HTMLElement | null;
   readonly hand: () => HTMLElement | null;
-  readonly handRow: () => InboxListRow | undefined;
+  readonly handRow: () => Row | undefined;
   readonly inHand: (selector: string) => HTMLElement | null;
   readonly keys: ListKeys;
   readonly keysOnShownRow: boolean;
@@ -147,7 +151,7 @@ export interface ListPaneState extends PaneSelection {
   readonly openFocused: (target?: ReadingViewTarget, event?: Event) => void;
   readonly openRow: (id: string, event?: Event, target?: ReadingViewTarget) => void;
   readonly openTiming: RefObject<InboxOpenSelection | undefined>;
-  readonly own: OwnSendHold;
+  readonly own: OwnSendHold<Row>;
   readonly ownStop: () => HTMLElement | null;
   readonly paneScroller: () => HTMLElement | null;
   readonly phoneBarFocus: RefObject<PhoneBarFocus | null>;
@@ -168,72 +172,75 @@ export interface ListPaneState extends PaneSelection {
   // biome-ignore lint/plugin/free-element-prop: the list's anchor, which ListPane draws around the rows the page gives it
   readonly viewportAnchor: (children: ReactNode) => ReactNode;
   cardsLeft: ReadonlySet<string> | undefined;
-  handHeld: PlacedRow | undefined;
-  held: readonly PlacedRow[];
+  handHeld: PlacedRow<Row> | undefined;
+  held: readonly PlacedRow<Row>[];
   keptBands: ReadonlySet<string>;
   landAtPlace: MarkedPlace;
   layout: string | undefined;
   listQuery: string | undefined;
   replying: ReadonlySet<string>;
-  subject: InboxListRow | undefined;
+  subject: Row | undefined;
 }
 
-export interface ListPaneProps<Bands> {
+export interface ListPaneProps<Row extends ListRow, Bands> {
   // biome-ignore lint/plugin/free-element-prop: the content above the list, which the page draws from the handle after ListPane's hooks
-  readonly aboveList?: (list: ListPaneState) => ReactNode;
-  readonly acts: PageActs;
+  readonly aboveList?: (list: ListPaneState<Row>) => ReactNode;
+  readonly acts: PageActs<Row>;
   readonly address: ListAddress;
-  readonly afterSettle: (list: ListPaneState) => void;
+  readonly afterSettle: (list: ListPaneState<Row>) => void;
   // biome-ignore lint/plugin/free-element-prop: the page's providers, which wrap the frame ListPane draws
-  readonly around?: (list: ListPaneState, frame: ReactNode) => ReactNode;
+  readonly around?: (list: ListPaneState<Row>, frame: ReactNode) => ReactNode;
   // biome-ignore lint/plugin/free-element-prop: the selection bar, which the page draws from its marks and the handle
-  readonly bar?: (list: ListPaneState) => ReactNode;
-  readonly beforeSettle: (list: ListPaneState) => void;
-  readonly candidates: readonly InboxListRow[];
+  readonly bar?: (list: ListPaneState<Row>) => ReactNode;
+  readonly beforeSettle: (list: ListPaneState<Row>) => void;
+  readonly candidates: readonly Row[];
   readonly composing: boolean;
   readonly dismissRows: (rows: readonly InboxDismissRow[]) => void;
-  readonly drawn: RefObject<readonly PlacedRow[]>;
-  readonly facts: (row: InboxListRow) => RowFacts;
-  readonly handle: RefObject<ListPaneState | null>;
+  readonly documentAddress: (row: Row) => string | undefined;
+  readonly drawn: RefObject<readonly PlacedRow<Row>[]>;
+  readonly facts: (row: Row) => RowFacts;
+  readonly handle: RefObject<ListPaneState<Row> | null>;
+  readonly idOf: (row: Row) => string;
   // biome-ignore lint/plugin/free-element-prop: the head line, which the page draws from its controls and the handle
-  readonly head?: (list: ListPaneState) => ReactNode;
-  readonly hold: HoldInput;
+  readonly head?: (list: ListPaneState<Row>) => ReactNode;
+  readonly hold: HoldInput<Row>;
   readonly itemControlsHosts: {
     readonly column: HTMLSpanElement | null;
     readonly phone: HTMLSpanElement | null;
   };
   readonly keymapScope: KeymapScope;
-  readonly keys: (list: ListPaneState) => readonly KeyBinding[];
+  readonly keys: (list: ListPaneState<Row>) => readonly KeyBinding[];
   // biome-ignore lint/plugin/free-element-prop: the list column, which the page draws from its placed rows and the handle
-  readonly list?: (list: ListPaneState, placed: Placement<Bands>) => ReactNode;
+  readonly list?: (list: ListPaneState<Row>, placed: Placement<Row, Bands>) => ReactNode;
   readonly marks: ListMarks;
   // biome-ignore lint/plugin/free-element-prop: the notices under the list, which the page draws from the handle
-  readonly notices?: (list: ListPaneState) => ReactNode;
+  readonly notices?: (list: ListPaneState<Row>) => ReactNode;
   readonly onOpen: () => void;
   readonly onOpenRowLeft: (id: string) => void;
   readonly openFoldedBand: (group: string) => void;
+  readonly ownPage: (list: ListPaneState<Row>) => string | undefined;
   // biome-ignore lint/plugin/free-element-prop: the reading pane or view, which the page draws for the row the handle shows
-  readonly pane?: (list: ListPaneState) => ReactNode;
+  readonly pane?: (list: ListPaneState<Row>) => ReactNode;
   readonly paneClassName?: string;
-  readonly place?: (list: ListPaneState) => Placement<Bands>;
+  readonly place?: (list: ListPaneState<Row>) => Placement<Row, Bands>;
   readonly readsAdopted: boolean;
   readonly ready: boolean;
   readonly refs: {
     readonly list: RefObject<HTMLElement | null>;
     readonly listScroller: RefObject<HTMLElement | null>;
   };
-  readonly rowsById: ReadonlyMap<string, InboxListRow>;
+  readonly rowsById: ReadonlyMap<string, Row>;
   readonly scroller: RefObject<HTMLElement | null> | undefined;
   readonly search: ListSearch;
   readonly split: boolean;
   readonly stillListed: (id: string) => boolean;
   readonly undrawn: UndrawnRows;
-  readonly viewport: (list: ListPaneState) => ListViewport;
+  readonly viewport: (list: ListPaneState<Row>) => ListViewport;
   // biome-ignore lint/plugin/free-element-prop: what the page shows while its reads are loading or failed, in the list's place
   readonly waiting?: ReactNode;
 }
 
-export function ListPane<Bands>({
+export function ListPane<Row extends ListRow, Bands = undefined>({
   aboveList,
   acts,
   address,
@@ -244,9 +251,11 @@ export function ListPane<Bands>({
   candidates,
   composing,
   dismissRows,
+  documentAddress,
   drawn,
   facts,
   handle,
+  idOf,
   head,
   hold,
   itemControlsHosts,
@@ -258,6 +267,7 @@ export function ListPane<Bands>({
   onOpen,
   onOpenRowLeft,
   openFoldedBand,
+  ownPage,
   pane: paneContent,
   paneClassName,
   place,
@@ -272,10 +282,9 @@ export function ListPane<Bands>({
   undrawn,
   viewport: pageViewport,
   waiting,
-}: ListPaneProps<Bands>): ReactNode {
+}: ListPaneProps<Row, Bands>): ReactNode {
   const { list: listRef, listScroller } = refs;
   const queryClient = useQueryClient();
-  const entryState = useNavigationState();
   const { columns, listWidth, phonePage, setListWidth, tightHead } = useInboxLayout(split);
   /** This list's own part of the page, with its rows and the reading view: the bar's hand-off
    *  looks for its target here (`usePaneSelection`'s `region`), so the drawer's list never
@@ -353,14 +362,15 @@ export function ListPane<Bands>({
     if (begun?.askId === undefined) return false;
     return changeEndAfterKeep(begun, begun.askId) !== null;
   };
-  const paneSelection = usePaneSelection({
+  const paneSelection: PaneSelection<Row> = usePaneSelection({
+    address,
+    idOf,
     answerRecorded,
     bulkSnoozing: acts.barSnoozing,
     candidates,
     changeUnderWay: acts.changeUnderWay,
     columns,
     drawUndrawnRow,
-    filter: address.route,
     focusUndrawnRow: (id) => {
       const window = rowWindow.current;
       if (window === null) return false;
@@ -384,9 +394,9 @@ export function ListPane<Bands>({
     rowsReady: ready,
     snoozeRefused: acts.snoozeRefused,
     snoozing: acts.snoozing,
-    viewer: address.viewer,
   });
-  const ownSend = useInboxOwnSend({
+  const ownSend: OwnSendHold<Row> = useInboxOwnSend({
+    idOf,
     inInbox: stillListed,
     presented: drawn,
     readsAdopted,
@@ -483,6 +493,7 @@ export function ListPane<Bands>({
     rowFocus,
     rowFocusPlace,
   } = useListFocus({
+    idOf,
     bulkBarRef: marks.bar,
     byId: rowsById,
     columns,
@@ -511,6 +522,7 @@ export function ListPane<Bands>({
     BULK_PICKER_SELECTOR: marks.picker,
     bulkBarShown: marks.shown,
     composing,
+    documentAddress,
     done: windowed,
     facts,
     focusInList,
@@ -526,6 +538,7 @@ export function ListPane<Bands>({
     move,
     openFocused,
     openPhoneSearch: search.open,
+    ownPage: () => ownPage(list),
     paneIsBehind,
     paneRef,
     paneReturn,
@@ -570,9 +583,9 @@ export function ListPane<Bands>({
    *  names and the bar's order read this list. */
   const listedRowIds = (): string[] =>
     windowed
-      ? drawn.current.map(({ row }) => rowId(row))
+      ? drawn.current.map(({ row }) => idOf(row))
       : rows().map((row) => row.dataset.inboxRow ?? "");
-  const list: ListPaneState = {
+  const list: ListPaneState<Row> = {
     ...paneSelection,
     answered,
     armPaneKey,
@@ -592,7 +605,25 @@ export function ListPane<Bands>({
     held: [],
     inHand,
     keptBands: NOTHING,
-    keys,
+    keys: {
+      ...keys,
+      all: [
+        keys.next,
+        keys.previous,
+        keys.arrows,
+        ...keys.scroll,
+        keys.openRow,
+        keys.openOption,
+        keys.reply,
+        keys.open,
+        keys.copyRef,
+        keys.back,
+        keys.leaveReading,
+        keys.readPane,
+        keys.search,
+        keys.leaveSearch,
+      ],
+    },
     keysOnShownRow,
     landAtPlace: NO_LANDING,
     layout: undefined,
@@ -700,13 +731,14 @@ export function ListPane<Bands>({
   // with it and mounting a fresh one a commit later.
   const frame = (listColumn: ReactNode, loaded: boolean): ReactNode => (
     <ListPaneFrame
+      idOf={idOf}
       aboveList={loaded ? aboveList?.(list) : null}
       around={around === undefined ? undefined : (section) => around(list, section)}
+      automatic={address.automatic}
       bar={loaded ? bar?.(list) : null}
       barItemControlsHost={itemControlsHosts.column}
       bulkBarShown={marks.shown}
       columns={columns}
-      entryState={entryState}
       forgetPaneReturn={forgetPaneReturn}
       head={columns ? head?.(list) : null}
       holdPane={holdPane}
@@ -740,6 +772,7 @@ export function ListPane<Bands>({
   }
 
   const { cardsLeft, handHeld, held, keptBands, layout, listQuery, replying } = holdRows({
+    idOf,
     anchor: viewport.current?.interacted() ?? null,
     askWriteOut: (id) => hold.askWriteOut(id, ownSend),
     bands: hold.bands,

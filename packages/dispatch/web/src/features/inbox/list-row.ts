@@ -225,3 +225,13 @@ export function rowDocumentAddress(
       : undefined;
   return item === undefined ? undefined : (documentAddress(item, artifacts) ?? thread.ref);
 }
+
+export function isInboxRow<Row extends { readonly kind: string }>(
+  row: Row
+): row is Row & InboxListRow {
+  return row.kind === "answered" || row.kind === "ask" || row.kind === "thread";
+}
+
+export function inboxRowOf(row: { readonly kind: string } | undefined): InboxListRow | undefined {
+  return row !== undefined && isInboxRow(row) ? row : undefined;
+}
