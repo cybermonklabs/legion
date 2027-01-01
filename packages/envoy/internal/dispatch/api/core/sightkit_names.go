@@ -142,7 +142,6 @@ var (
 	PersonCredential              = sightkit.PersonCredential
 	PersonNodeKindsBesideComments = sightkit.PersonNodeKindsBesideComments
 	PersonNodeProof               = sightkit.PersonNodeProof
-	ServiceCallerRefusal          = sightkit.ServiceCallerRefusal
 	SessionPositionRefusal        = sightkit.SessionPositionRefusal
 	SightRows                     = sightkit.SightRows
 	errNotPlanArchitect           = sightkit.ErrNotPlanArchitect
@@ -737,10 +736,6 @@ func proofStoreFault(ctx context.Context, err error) string {
 
 func provesBoxSession(actor model.Actor) bool {
 	return sightkit.ProvesBoxSession(actor)
-}
-
-func provesServiceAlone(caller model.Actor) bool {
-	return sightkit.ProvesServiceAlone(caller)
 }
 
 func requestNativeSessionID(r *http.Request) (string, error) {
