@@ -124,6 +124,7 @@ class ReadOnlyDispatchTest(unittest.TestCase):
 
     def test_a_refusal_carries_the_code_of_its_whole_body(self):
         for status, code, wrong in ((404, "ISSUE_NOT_FOUND", False), (404, "NO_ROUTE", True),
+                                    (410, "API_ROUTE_ENDED", True), (410, "ARTIFACT_DELETED", False),
                                     (400, "INVALID_PROJECT", False), (400, "QUERY_KEY_UNKNOWN", True)):
             with self.subTest(code=code):
                 body = json.dumps({"detail": "d" * 500} | problem(status, code) | {"detail": "d" * 500}).encode()
@@ -949,7 +950,7 @@ class TheLocalCommandRoute(unittest.TestCase):
 
     def test_a_refusal_through_the_command_carries_its_code(self):
         for code, by_code, by_line, wrong in (("NO_ROUTE", 404, 404, True), ("ISSUE_NOT_FOUND", 404, 404, False),
-                                              ("ARTIFACT_DELETED", 410, 410, False),
+                                              ("ARTIFACT_DELETED", 410, 410, False), ("API_ROUTE_ENDED", 410, 410, True),
                                               ("THREAD_FORBIDDEN", 403, 403, False),
                                               ("QUERY_KEY_UNKNOWN", None, 400, True)):
             for stated, status in ((b"", by_code), (f"dispatch: status: {by_line}\n".encode(), by_line)):
