@@ -1,0 +1,10 @@
+file words2.py 340168ee7799fdb75af549f9920f7eec604847ec1d3b484df7d6f1b288266bca
+file docs-8651.sql d6cdb89639146f5a42e8e5beba2c882c59a14d857111767e68a093780190b0c6
+file words-step.py 566306ab52032a4dc3457f4e9b55326109af64dac2cbe283fac06987cf17282a
+file words-moment3.py 9d2db6a7febd5d2a365b09156e62c30928792eebd4279403f407c58114084561
+file words-rule.sql 6cc068196c74f4e6041d52aa2228e8ae8ffa680115bd0af08537e59c5f489374
+step server debug_io_direct=data track_io_timing=on autovacuum=on checkpoint_timeout=300 max_wal_size=8192 maintenance_work_mem=65536 autovacuum_naptime=60
+step script words2.py moment db=z_own_ends places=yes table=z_places.documents rule=three final=b more=VFHGP forms=V lists=ACD early=words-moment3.py writers=8 documents=200 saves=5600 rounds=6 enough=18 hits=10 hold=2 seconds=3600 limit=600
+step sizes z_own_ends z_places.document_words
+step sizes z_own_ends z_places.documents
+step sql words-rule.sql z_own_ends
