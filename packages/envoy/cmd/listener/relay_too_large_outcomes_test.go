@@ -231,7 +231,8 @@ func TestAGapCarriedByATooLargeNoticeCountsOneGapNotice(t *testing.T) {
 // message's too_large notice and counts its refusal.
 func TestAGapTheFrameHasNoRoomForGoesWithTheNextFrame(t *testing.T) {
 	t.Parallel()
-	oweMark := func(rig *outcomeRig, sessionID string) string {
+	oweMark := func(t *testing.T, rig *outcomeRig, sessionID string) string {
+		awaitRelayPassEnd(t, rig.relays)
 		oweRepositoryGap(rig.relays, sessionID)
 		return rig.relays.owedRepositoryGap(sessionID)
 	}
@@ -241,7 +242,7 @@ func TestAGapTheFrameHasNoRoomForGoesWithTheNextFrame(t *testing.T) {
 	}
 	repository := func(t *testing.T, rig *outcomeRig, sessionID string) string {
 		rig.register(t, sessionID)
-		return oweMark(rig, sessionID)
+		return oweMark(t, rig, sessionID)
 	}
 	for _, row := range []struct {
 		name, sessionID string
@@ -255,7 +256,7 @@ func TestAGapTheFrameHasNoRoomForGoesWithTheNextFrame(t *testing.T) {
 		{"that mark, and a restart before the next frame", "ses_gap_room_mark_restart", bus.RelayGapRepositoryWithheld, repository, true},
 		{"that mark beside the stream's gap, for a host that confirms it", "ses_gap_room_confirms", bus.RelayGapRepositoryWithheld, func(t *testing.T, rig *outcomeRig, sessionID string) string {
 			registerPastItsStartAs(t, rig.relayRig, confirmingRegistration(t, sessionID, nil))
-			return oweMark(rig, sessionID)
+			return oweMark(t, rig, sessionID)
 		}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
