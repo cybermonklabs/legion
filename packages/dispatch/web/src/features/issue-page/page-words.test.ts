@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { Actor, AskResolution } from "../../api/types";
+import type { Actor, AskResolution } from "@legion/contracts";
 import { compiledBlockSchema } from "../doc/schema";
 import { ASK_RESOLUTION_WORDS, askResolutionBadge } from "../refs/actor";
 import { freeze } from "./page-structure";

@@ -138,7 +138,7 @@ func planSettle(askID string, change Change, held heldAnswer) (settlement, error
 	if held.marked {
 		var nodes []graphstore.Node
 		var err error
-		if nodes, tuples, err = answerFacts(askID, change, held); err != nil {
+		if nodes, tuples, err = AnswerFacts(askID, change, held.values, held.relations); err != nil {
 			return settlement{}, err
 		}
 		for index := range tuples {
@@ -305,13 +305,7 @@ func scanHeldAnswer(row pgx.Row, askID string) (heldAnswer, error) {
 	return held, nil
 }
 
-func AnswerFacts(askID, state string, answer *model.AskAnswer, resolution *model.AskResolution, who model.Actor, at time.Time, event int64) ([]graphstore.Node, []graphstore.Tuple, error) {
-	change := Recorded(state, answer, resolution)
-	change.Who, change.At, change.Event = who, at, event
-	return answerFacts(askID, change, heldAnswer{})
-}
-
-func answerFacts(askID string, change Change, held heldAnswer) ([]graphstore.Node, []graphstore.Tuple, error) {
+func AnswerFacts(askID string, change Change, values map[string]string, relations map[string][]string) ([]graphstore.Node, []graphstore.Tuple, error) {
 	var nodes []graphstore.Node
 	var tuples []graphstore.Tuple
 	add := func(tuple graphstore.Tuple, asserted bool) {
@@ -323,12 +317,12 @@ func answerFacts(askID string, change Change, held heldAnswer) ([]graphstore.Nod
 		add(graphstore.Tuple{Attribute: attribute, ToKind: graphstore.KindValue, ToID: to}, true)
 	}
 	retract := func(attribute string) {
-		if current, holds := held.values[attribute]; holds {
+		if current, holds := values[attribute]; holds {
 			add(graphstore.Tuple{Attribute: attribute, ToKind: graphstore.KindValue, ToID: current}, false)
 		}
 	}
 	relate := func(kind graphstore.LinkKind, login string) {
-		for _, current := range held.relations[kind.String()] {
+		for _, current := range relations[kind.String()] {
 			if current != login {
 				add(graphstore.Tuple{Kind: kind, ToKind: graphstore.KindPerson, ToID: current}, false)
 			}

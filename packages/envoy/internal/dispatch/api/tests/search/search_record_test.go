@@ -1124,38 +1124,21 @@ func TestSearchFallbackReasonReadsTheContexts(t *testing.T) {
 // embeddings is held (holdMeaningStatements), so its meaning statement waits rather than answers,
 // and once Postgres shows it waiting the test ends it with pg_cancel_backend, which Postgres answers
 // with SQLSTATE 57014, the error of a statement_timeout (SearchStatementEnded); the keyword read,
-// which reads no embedding, answers. A server that hedges (Deps.SearchHedgeAfter) starts that read
-// beside the meaning statement (runHedgedMeaningSearch): there the test ends the meaning statement
-// only once that read has answered, and the record lists the same steps.
+// which reads no embedding, answers.
 //
 // The bound (endSearchStatementsAt) is an hour, so it ends no statement of these searches. A bound
 // short enough to end the held meaning statement also bounds the bm25 read that runs before it in
 // its transaction (readBM25), which a loaded machine can make outlast it, and the record then lists
 // a timed-out bm25_read and no meaning statement. A meaning statement its bound ends is
-// TestASearchWithNoHedgeFallsBackAfterTheBound's.
+// TestASearchFallsBackToItsKeywordsAfterItsBound's.
 func TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback(t *testing.T) {
 	t.Parallel()
-	for _, server := range []struct {
-		name       string
-		hedgeAfter time.Duration
-	}{
-		{name: "on a server with no hedge"},
-		{name: "on a server that hedges", hedgeAfter: 25 * time.Millisecond},
-	} {
-		t.Run(server.name, func(t *testing.T) {
-			requireTheKeywordFallbackRecorded(t, server.hedgeAfter)
-		})
-	}
-}
-
-func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
-	t.Helper()
 	const bound = time.Hour
 	trace := &apitest.StatementTrace{}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: &apitest.FakeEmbedder{}, Tracer: trace, SearchHedgeAfter: hedgeAfter})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: &apitest.FakeEmbedder{}, Tracer: trace})
 	testserver.EndSearchStatementsAt(t, served, bound)
 	(*api.ServerSearchFallbackBudgetForTest(served)) = apitest.PastTheRun
-	meaning, keyword := hedgeStatements()
+	meaning, _ := meaningAndKeywordStatements()
 	issue := apitest.CreateInteractionIssue(t, handler, "TIMED", "Celestial navigation device maintenance", "Routine upkeep notes.")
 	search := func(t *testing.T, words, agent string) (*httptest.ResponseRecorder, testserver.StoredSearchRecord) {
 		t.Helper()
@@ -1170,7 +1153,7 @@ func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
 			handler.ServeHTTP(recorder, request)
 			answered <- recorder
 		}()
-		endHeldMeaningStatement(t, database, trace, mark, meaning, keyword, hedgeAfter > 0, answered)
+		endHeldMeaningStatement(t, database, trace, mark, meaning, answered)
 		answer := testwait.Receive(t, "the search to answer", answered)
 		after := time.Now()
 		release()
