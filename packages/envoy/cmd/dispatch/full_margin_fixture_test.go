@@ -41,6 +41,19 @@ func saveFullMarginFixture(t *testing.T, name string, shape admittedShape, h *me
 	if err != nil {
 		t.Fatal(err)
 	}
+	if shape.name == "headings" {
+		tag, err := h.database.Pool.Exec(testwait.Context(t), `
+			update public.document_block_text_store set kept_text = kept_text || ' fixture fault'
+			where (artifact_id, block_id, version) = (
+				select artifact_id, block_id, version from public.document_block_text_store
+				where artifact_id = $1 order by block_id, version limit 1
+			)
+		`, artifactID)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("change one block in the sealed headings fixture: %s: %v", tag, err)
+		}
+		t.Log("changed exactly one headings block after fingerprinting the live fill")
+	}
 	db := h.database.Pool.Config()
 	h.database.Pool.Close()
 	if err := storetest.WaitForNoClientSessions(t, db.ConnString()); err != nil {
