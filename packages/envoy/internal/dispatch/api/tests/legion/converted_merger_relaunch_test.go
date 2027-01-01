@@ -491,11 +491,12 @@ func TestAPlansMergerTakesANewPlaceAfterACheckoutMismatch(t *testing.T) {
 }
 
 // TestAPlansMergerWhoseIDAnImportedReviewerHadKeepsTheRulesOfAnOrdinaryTask imports a plan whose
-// reviewer has an attempt. A later plan removes the reviewer, and the next names its id again as a
-// merger of acme/widgets#73, so the merger's attempt follows the imported reviewer's attempt. Launch
-// 1 at HeadCommit ends with checkout_mismatch, the head moves, and launch 2 at the present head takes
-// a new place there, as on main: only an attempt that follows an imported merger's attempt keeps the
-// converted merger's rules (ConvertedMerger).
+// reviewer of acme/widgets#73 has an attempt, so only its role tells that attempt from a converted
+// merger's. A later plan removes the reviewer, and the next names its id again as a merger of
+// acme/widgets#73, so the merger's attempt follows the imported reviewer's attempt. Launch 1 at
+// HeadCommit ends with checkout_mismatch, the head moves, and launch 2 at the present head takes a
+// new place there, as on main: only an attempt that follows an imported merger's attempt keeps the
+// converted merger's rules (TaskWorkflow.ConvertedMerger).
 func TestAPlansMergerWhoseIDAnImportedReviewerHadKeepsTheRulesOfAnOrdinaryTask(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
@@ -514,7 +515,7 @@ func TestAPlansMergerWhoseIDAnImportedReviewerHadKeepsTheRulesOfAnOrdinaryTask(t
 	importID, planID := uuid.NewString(), uuid.NewString()
 	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{"import_id": importID, "team_run": team,
 		"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": []map[string]any{work,
-			{"id": task, "role": "reviewer", "merges": false, "attests": []string{"work"}}}},
+			{"id": task, "role": "reviewer", "merges": false, "attests": []string{"work"}, "repository": repo, "pull_request": pull}}},
 		"attempts": []map[string]any{{"id": reviewed, "task": task, "team_run": team, "current": true, "legacy_task": "default"}}}), importID, planID, 1)
 	apitest.WantStatus(t, "a plan removes the imported reviewer", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
 		"source": "default", "generation": 1, "tasks": []map[string]any{work},
@@ -545,6 +546,66 @@ func TestAPlansMergerWhoseIDAnImportedReviewerHadKeepsTheRulesOfAnOrdinaryTask(t
 		p.PullRequest != pull || p.Repository != repo {
 		t.Fatalf("launch 2 is placed at %+v, want a place on %s#%d at %s", p, repo, pull, apitest.LifecycleNextHead)
 	}
+}
+
+// TestAMergerAttemptThatAnImportContinuationHoldsIsAConvertedMerger imports a converted plan whose
+// merger of acme/widgets#73 has no attempt. The older daemon's merge step then continues as the
+// merger's attempt (PUT /workflow/import/continuation), with launch 1 in the issue's workspace at
+// HeadCommit. The daemon ends launch 1 at a handoff; launch 2 at HeadCommit is placed and ends with
+// checkout_mismatch, and the pull request's head moves to LifecycleNextHead, which no producer
+// reported. Launch 3 there is refused: the continuation holds the attempt, so it keeps a converted
+// merger's rules (TaskWorkflow.ConvertedMerger), where a merger that a plan names takes a new place
+// (TestAPlansMergerTakesANewPlaceAfterACheckoutMismatch).
+func TestAMergerAttemptThatAnImportContinuationHoldsIsAConvertedMerger(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	issue := rig.Issue.Key
+	const repo, pull = "acme/widgets", 73
+	rig.ServeTaskPullIdentity(repo, pull)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(issue), repo)
+	see := func(head string) {
+		t.Helper()
+		apitest.WriteHead(t, rig.Database, repo, pull, head, "open", issue)
+		apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
+	}
+	see(apitest.HeadCommit)
+	importID, planID, team := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
+		"import_id": importID, "team_run": team, "attempts": []any{},
+		"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": []map[string]any{
+			{"id": "default", "role": "merger", "merges": false, "repository": repo, "pull_request": pull}}},
+	}), importID, planID, 1)
+	run := uuid.NewSHA1(uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record")), []byte(issue+"/1/default/step/2/1"))
+	step := apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue))), map[string]any{
+		"role": "merger", "type": "", "agent": "legion-leg-leg-1-merger"})
+	rig.WriteStep(t, rig.Issue, run.String(), step)
+	apitest.WantStatus(t, "record the older daemon's checkout", rig.Send(t,
+		rig.StepRoute(t, testserver.TourStep{Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set"}),
+		testserver.StepWriteOf(rig.Issue, run.String(), map[string]any{"start_commit": apitest.HeadCommit}), ""), http.StatusOK)
+	attempt := run.String()
+	place := report.Placement{Workspace: "issue", PlaceKey: "legion/" + issue, Repository: repo, PullRequest: pull, Revision: apitest.HeadCommit}
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import/continuation", rig.Daemon, map[string]any{
+		"import_id": importID, "plan_id": planID, "generation": 1, "start": 1,
+		"attempt": map[string]any{"id": attempt, "task": "default", "team_run": team, "current": true,
+			"role": "merger", "legacy_task": "default", "legacy_place": 2, "started_at": apitest.StepStart,
+			"launches": []map[string]any{{"number": 1, "binding_id": uuid.NewSHA1(run, []byte("launch/1")).String(),
+				"agent_key": step["agent"], "session": rig.Worker(t, "session-continued-merger").Token, "placement": place}}},
+	}), importID, planID, 1)
+	path := "/runs/" + attempt + "/launches/"
+	apitest.WantStatus(t, "the daemon ends the continued launch 1 at a handoff",
+		rig.Call(t, http.MethodDelete, path+"1", rig.Daemon, nil), http.StatusOK)
+	second := report.Binding{TeamRun: team, BindingID: uuid.NewString(), Repository: repo, PullRequest: pull,
+		Revision: apitest.HeadCommit, ReadinessRevision: rig.LaunchRevision(t, attempt)}
+	apitest.WantStatus(t, "launch 2 at launch 1's head",
+		rig.Call(t, http.MethodPut, path+"2"+apitest.DurableReportBind, rig.Daemon, second), http.StatusOK)
+	end := rig.RequestFor(t, http.MethodDelete, path+"2?result="+report.CheckoutMismatch, rig.Daemon, nil)
+	end.Header.Set("X-Dispatch-Task-Binding", second.BindingID)
+	apitest.WantStatus(t, "the daemon ends launch 2 with checkout_mismatch", rig.Serve(end), http.StatusOK)
+	see(apitest.LifecycleNextHead)
+	third := report.Binding{TeamRun: team, Session: rig.Worker(t, "session-continued-merger-3").Token, BindingID: uuid.NewString(),
+		Repository: repo, PullRequest: pull, Revision: apitest.LifecycleNextHead, ReadinessRevision: rig.LaunchRevision(t, attempt)}
+	apitest.WantStatus(t, "launch 3 at a head that no producer reported",
+		rig.Call(t, http.MethodPut, path+"3"+apitest.DurableReportBind, rig.Daemon, third), http.StatusConflict)
 }
 
 // TestAnImportThatHoldsNoAttemptsLeavesItsPlanAsOnMain imports a plan with "attempts": null, as the
