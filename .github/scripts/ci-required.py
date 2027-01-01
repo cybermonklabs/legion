@@ -744,16 +744,22 @@ def blob_texts(objects):
     return {oid: data.decode('utf-8', 'surrogateescape') for oid, data in blob_contents(objects).items()}
 
 
-def graph_inputs(commit):
-    """The mode and object of each path of commit's tree, the key of commit's inputs of the graph, and the files that
-    Bazel reads outside the packages of the graph: the module and Bazel files and each file that the module files, a
-    module extension or a repository rule name, also by a label relative to the .bzl file's package. Bazel records no
-    read of a file that a repository rule only runs or takes as an attribute."""
+def tree_entries(commit):
+    """The mode and object of each path of commit's tree."""
     entries = {}
     for row in git('ls-tree', '-rz', '--full-tree', commit).split('\0')[:-1]:
         metadata, _, path = row.partition('\t')
         mode, _, oid = metadata.split()
         entries[path] = (mode, oid)
+    return entries
+
+
+def graph_inputs(commit):
+    """The mode and object of each path of commit's tree, the key of commit's inputs of the graph, and the files that
+    Bazel reads outside the packages of the graph: the module and Bazel files and each file that the module files, a
+    module extension or a repository rule name, also by a label relative to the .bzl file's package. Bazel records no
+    read of a file that a repository rule only runs or takes as an attribute."""
+    entries = tree_entries(commit)
     modules = [path for path in entries if path == 'MODULE.bazel' or path.endswith('.MODULE.bazel')]
     starlark = [path for path in entries if path.endswith('.bzl')]
     texts = blob_texts([entries[path][1] for path in modules + starlark])
@@ -779,9 +785,15 @@ def graph_inputs(commit):
     return entries, digest.hexdigest(), declared
 
 
+def repository_name(label):
+    """The name that MODULE.bazel gives the repository of a label or a canonical repository name."""
+    return label.partition('//')[0].rpartition('+')[2].lstrip('@')
+
+
 def repository_reads(workspace, entries):
-    """Each file of this repository that a repository rule read while Bazel read the graph, and of them the Go files
-    that only VET_TAGS_REPOSITORY read. Bazel records these reads in the marker file of each repository that it
+    """Each file of this repository that a repository rule read while Bazel read the graph; of them the Go files that
+    only VET_TAGS_REPOSITORY read, and the files that a rule read which listed no directory of this repository; and the
+    repositories whose rule listed one. Bazel records these reads in the marker file of each repository that it
     fetched."""
     bazel = os.environ.get('LEGION_TARGET_BAZEL') or os.environ.get('BAZEL') or 'bazel'
     external = Path(subprocess.check_output([bazel, 'info', 'output_base'], cwd=workspace, text=True).strip(),
@@ -790,17 +802,42 @@ def repository_reads(workspace, entries):
     if not markers:
         sys.exit(f'Bazel left no repository marker in {external}, so the graph cannot name the files that repository '
                  'rules read')
-    reads, whole = set(), set()
+    reads, whole, fixed, listing = set(), set(), set(), set()
     for marker in markers:
-        vet_tags = marker.name.removesuffix('.marker').rpartition('+')[2].lstrip('@') == VET_TAGS_REPOSITORY
-        for line in marker.read_text(encoding='utf-8', errors='surrogateescape').splitlines():
-            if line.startswith('FILE:@@//'):
-                path = line.removeprefix('FILE:@@//').rpartition(' ')[0]
-                if path in entries:
-                    reads.add(path)
-                    if not (vet_tags and path.endswith('.go')):
-                        whole.add(path)
-    return reads, reads - whole
+        name = repository_name(marker.name.removesuffix('.marker'))
+        lines = marker.read_text(encoding='utf-8', errors='surrogateescape').splitlines()
+        files = {line.removeprefix('FILE:@@//').rpartition(' ')[0] for line in lines if line.startswith('FILE:@@//')}
+        files &= entries.keys()
+        reads |= files
+        whole.update(path for path in files if not (name == VET_TAGS_REPOSITORY and path.endswith('.go')))
+        if any(line.startswith(('DIRENTS:@@//', 'DIRTREE:@@//')) for line in lines):
+            listing.add(name)
+        else:
+            fixed |= files
+    return reads, reads - whole, fixed, listing
+
+
+def loading_packages(repositories, entries):
+    """The packages whose BUILD file loads a file of one of these repositories, directly or through other .bzl files.
+    A load statement takes only a literal label."""
+    builds = {path.rpartition('/')[0]: path for path in entries if path.rpartition('/')[2] in ('BUILD', 'BUILD.bazel')}
+    files = [*builds.values(), *(path for path in entries if path.endswith(('.bzl', '.scl')))]
+    texts = blob_texts([entries[path][1] for path in files])
+    loaders, found = {}, set()
+    for path in files:
+        parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
+        own = next((parent for parent in parents if parent in builds), '')
+        for label in re.findall(r'^load\(\s*"([^"]+)"', texts[entries[path][1]], re.MULTILINE):
+            if repository_name(label) in repositories:
+                found.add(path)
+            package, _, name = label.rpartition(':')
+            loaders.setdefault(f'{package[2:] if package else own}/{name}'.lstrip('/'), set()).add(path)
+    queue = list(found)
+    while queue:
+        for path in loaders.get(queue.pop(), set()) - found:
+            found.add(path)
+            queue.append(path)
+    return {package for package, path in builds.items() if path in found}
 
 
 class GoSource:
@@ -905,8 +942,11 @@ def saved_dispatch_graph(entries, key):
 
 def own_readers(readers):
     """For each target of this repository, the targets of this repository that read it, directly or through targets of
-    other repositories."""
+    other repositories; and for each target of another repository that a target of this repository reads, the targets
+    of this repository that it reads, directly or through targets of other repositories."""
     own = {}
+    outer = {label: set() for label, names in readers.items()
+             if not label.startswith('//') and any(name.startswith('//') for name in names)}
     for label, names in readers.items():
         if label.startswith('//'):
             found, seen, queue = set(), set(), list(names)
@@ -918,52 +958,144 @@ def own_readers(readers):
                     seen.add(reader)
                     queue.extend(readers.get(reader, ()))
             own[label] = found
-    return own
+            for name in seen & outer.keys():
+                outer[name].add(label)
+    return own, outer
 
 
-def dispatch_graph(base):
+def graph_targets(query, workspace):
+    """Of the targets that a query of the comparison base names: what each reads, the class and the size of each rule,
+    and the source files."""
+    inputs, rules, files = {}, {}, set()
+    for _, entry in query_rows(query, cwd=workspace, attrs='size', rule_inputs=True):
+        if entry['type'] == 'RULE':
+            rule = entry['rule']
+            inputs[rule['name']] = rule.get('ruleInput', [])
+            size = next((attr.get('stringValue') for attr in rule.get('attribute', []) if attr['name'] == 'size'), None)
+            rules[rule['name']] = (rule['ruleClass'], size)
+        elif entry['type'] == 'GENERATED_FILE':
+            inputs[entry['generatedFile']['name']] = [entry['generatedFile']['generatingRule']]
+        elif entry['type'] == 'SOURCE_FILE':
+            inputs[entry['sourceFile']['name']] = []
+            files.add(entry['sourceFile']['name'])
+    return inputs, rules, files
+
+
+def graph_test(label, rule_class):
+    return rule_class.endswith('_test') and (label.startswith(f'//{DISPATCH_WEB}:') or label in GRAPH_TESTS)
+
+
+def label_package(label):
+    return label[2:].partition(':')[0]
+
+
+def updated_graph(graph, base, entries, declared):
+    """The base's graph, made from the kept graph of another commit of main, and the files that repository rules read
+    for it. A target, or what it reads, can differ only in a package whose BUILD file or list of files differs, or
+    whose BUILD file loads what a repository rule makes of the tree's directories (graph['listed']). So Bazel reads
+    these packages of the graph, and each package that they bring into it, and no other. None where a file differs that
+    can change any package: the selector, a symbolic link, a submodule, a .bzl file that the graph loads, or a file that
+    Bazel reads outside the packages (graph['fixed']), except for the rules whose packages it reads again."""
+    old = tree_entries(graph['base'])
+    changed = {path for path in entries.keys() | old.keys() if entries.get(path) != old.get(path)}
+    loaded = {label[2:].replace(':', '/').lstrip('/') for label in graph['loads']}
+    links = {path for tree in (old, entries) for path in changed & tree.keys() if tree[path][0] in ('120000', '160000')}
+    if SELECTOR in changed or graph['listed'] is None or links or changed & (loaded | declared | set(graph['fixed'])):
+        return None
+    workspace = comparison_workspace(base)
+    started = time.monotonic()
+    builds = ('BUILD', 'BUILD.bazel')
+    trees = [{path.rpartition('/')[0] for path in tree if path.rpartition('/')[2] in builds} for tree in (old, entries)]
+    stale = set(graph['listed'])
+    for path in changed:
+        if old.get(path, ('',))[0] != entries.get(path, ('',))[0] or path.rpartition('/')[2] in builds:
+            parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
+            stale.update(next((parent for parent in parents if parent in tree), '') for tree in trees)
+    kept = {label for label in graph['targets'] if label_package(label) not in stale}
+    tests = kept.intersection(graph['tests'])
+    inputs, loads, read = {}, set(graph['loads']), set()
+    for label, names in graph['readers'].items():
+        for name in kept.intersection(names):
+            inputs.setdefault(name, set()).add(label)
+    unread = {label_package(label) for label in graph['tests']} & stale
+    while True:
+        if unread:
+            pool = ' '.join(f'//{package}:*' for package in sorted(unread))
+            added, rules, files = graph_targets(f'let pool = set({pool}) in $pool + buildfiles($pool)', workspace)
+            inputs.update((label, names) for label, names in added.items() if label_package(label) in unread)
+            tests.update(label for label, (kind, size) in rules.items() if size == 'small' and graph_test(label, kind))
+            loads.update(label for label in files if label.startswith('//') and label.endswith(('.bzl', '.scl')))
+            read |= unread
+        found, queue, unread, readers = set(tests), list(tests), set(), {}
+        while queue:
+            reader = queue.pop()
+            for name in inputs.get(reader, ()):
+                if not name.startswith('//') and name not in graph['outer']:
+                    return None
+                for label in [name] if name.startswith('//') else graph['outer'][name]:
+                    readers.setdefault(label, set()).add(reader)
+                    if label not in found:
+                        found.add(label)
+                        queue.append(label)
+                        if label not in kept and label_package(label) not in read:
+                            unread.add(label_package(label))
+        if not unread:
+            break
+    reads, constraints = unpack_reads(graph['reads'], old)
+    print(f'Read the Bazel graph of {base} from that of {graph["base"]} and {len(read)} packages in '
+          f'{time.monotonic() - started:.0f} s', file=sys.stderr)
+    # A repository rule can read a file that is new since the other commit, which that commit's reads do not show.
+    outside = (entries.keys() & set(graph['outside'])) | declared | (entries.keys() - old.keys())
+    return {**graph, 'base': base, 'outside': sorted(outside), 'tests': sorted(tests),
+            'targets': sorted(found | kept | loads), 'loads': sorted(loads),
+            'readers': {label: sorted(names) for label, names in sorted(readers.items())}}, reads & entries.keys()
+
+
+def dispatch_graph(base, update=False):
     """Bazel's graph of the base's small tests of packages/dispatch and GRAPH_TESTS: for each target of this repository
     in their inputs, the targets that read it, and the .bzl files that their packages load; and the files that
     repository rules read for it. LEGION_DISPATCH_GRAPH names a file that keeps the graph for the next selection on a
-    base with the same inputs (graph_inputs)."""
+    base with the same inputs (graph_inputs). With update, a kept graph of another commit also serves, after Bazel has
+    read the packages in which the two commits can differ (updated_graph)."""
     cache = os.environ.get('LEGION_DISPATCH_GRAPH')
     entries, key, declared = graph_inputs(base)
     if saved := saved_dispatch_graph(entries, key):
         print(f'Read the Bazel graph of {saved[0]["base"]} from {cache}: {base} has the same inputs of the graph',
               file=sys.stderr)
         return saved
+    if update and cache and os.path.isfile(cache):
+        with open(cache) as file:
+            if updated := updated_graph(json.load(file), base, entries, declared):
+                return updated
     started = time.monotonic()
     workspace = comparison_workspace(base)
-    tests, targets, loads, readers = set(), set(), set(), {}
-    for _, entry in query_rows(DISPATCH_GRAPH_QUERY, cwd=workspace, rule_inputs=True):
-        if entry['type'] == 'RULE':
-            rule = entry['rule']
-            label = rule['name']
-            for name in rule.get('ruleInput', []):
-                readers.setdefault(name, set()).add(label)
-            if rule['ruleClass'].endswith('_test') and (label.startswith(f'//{DISPATCH_WEB}:') or label in GRAPH_TESTS):
-                tests.add(label)
-        elif entry['type'] == 'GENERATED_FILE':
-            label = entry['generatedFile']['name']
-            readers.setdefault(entry['generatedFile']['generatingRule'], set()).add(label)
-        elif entry['type'] == 'SOURCE_FILE':
-            label = entry['sourceFile']['name']
-            if label.endswith(('.bzl', '.scl')):
-                loads.add(label)
-        else:
-            continue
-        if label.startswith('//'):
-            targets.add(label)
+    inputs, rules, files = graph_targets(DISPATCH_GRAPH_QUERY, workspace)
+    readers = {}
+    for label, names in inputs.items():
+        for name in names:
+            readers.setdefault(name, set()).add(label)
+    tests = {label for label, (kind, _) in rules.items() if graph_test(label, kind)}
+    targets = {label for label in inputs if label.startswith('//')}
+    loads = {label for label in files if label.endswith(('.bzl', '.scl'))}
     if not tests:
         sys.exit(f'Bazel named no small test of //{DISPATCH_WEB} in the comparison base')
     if not loads & targets:
         sys.exit('Bazel named no .bzl file that the packages of the graph load in the comparison base')
-    reads, constraints = repository_reads(workspace, entries)
+    reads, constraints, fixed, listing = repository_reads(workspace, entries)
+    # A target that reads one of such a repository can read others when the directories differ: then no update serves.
+    listed = (None if any(repository_name(label) in listing for label in readers)
+              else sorted(loading_packages(listing, entries) & {label_package(label) for label in targets}))
+    readers, outer = own_readers(readers)
     graph = {'key': key, 'base': base, 'reads': pack_reads(reads, constraints, entries),
              'outside': sorted((reads - constraints) | declared),
              'tests': sorted(tests), 'targets': sorted(targets), 'loads': sorted(loads & targets),
-             'readers': {name: sorted(labels) for name, labels in sorted(own_readers(readers).items())
-                         if name in targets and labels}}
+             'readers': {name: sorted(labels) for name, labels in sorted(readers.items())
+                         if name in targets and labels},
+             # What updated_graph needs: the targets of this repository that each target of another repository reads,
+             # where this repository reads it, the packages that load what a rule makes of the tree's directories, and
+             # the files that the other rules read.
+             'outer': {name: sorted(labels) for name, labels in sorted(outer.items())},
+             'listed': listed, 'fixed': sorted(fixed)}
     print(f'Read the Bazel graph of {len(tests)} tests and {len(targets)} targets in '
           f'{time.monotonic() - started:.0f} s', file=sys.stderr)
     if cache:
@@ -1149,7 +1281,7 @@ def select(base, head, mode='required'):
         related = (related_targets(changed, new_tree, script_tests, census) | labels_in(readers, new_tree) |
                    labels_in(removed, new_tree))
         if reads_dispatch_graph(changed, old_tree, dispatch_inputs):
-            graph, reads = dispatch_graph(base)
+            graph, reads = dispatch_graph(base, update=True)
             if broken := broken_dispatch_rows(graph, reads):
                 print(f'::error::{broken} So this selects every small test of //{DISPATCH_WEB} and '
                       f'{" ".join(sorted(GRAPH_TESTS))}.', file=sys.stderr)
