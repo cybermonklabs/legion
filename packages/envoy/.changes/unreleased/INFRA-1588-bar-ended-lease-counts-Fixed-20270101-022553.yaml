@@ -1,0 +1,5 @@
+kind: Fixed
+body: When the command bar's agent process exits, or the server stops it, a run whose lease had already ended stays for the next claim, which counts that stop of its work, so the third such stop fails the run AGENT_KILLED. Before, the exit put such a run back in the queue with nothing counted whenever the agent held more than one run, so a run whose work never ended was claimed again for ever and the runs queued behind it waited. A run whose lease is live goes back to the queue with nothing counted, as before, so a deploy costs a run none of its three tries.
+time: 2027-01-01T02:25:53Z
+custom:
+  Issue: INFRA-1588

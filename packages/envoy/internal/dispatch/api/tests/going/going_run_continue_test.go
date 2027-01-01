@@ -138,3 +138,44 @@ func TestAContinueCarriesOnTheApprovedChangesThatDidNotRun(t *testing.T) {
 		})
 	}
 }
+
+// TestAContinueWithNothingToCarryAsksAgain: the Retry under an answer sends the answer's words
+// again as a follow-up of its run, which proposed no plan, so nothing is carried. The follow-up
+// is a new run: the model is asked once more, and the new run's reply is its new answer. The
+// same follow-up sent again answers 200 with that run and asks the model nothing.
+func TestAContinueWithNothingToCarryAsksAgain(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
+	const words = "when does the winter ferry leave"
+	const first, again = "The winter ferry leaves at nine.", "The winter ferry leaves at ten, from the north pier."
+	c := w.Converse(t, w.Alice)
+	c.Ask(t, words, first, &apitest.ScriptedDecisions{})
+	answered := c.Last
+	if run := w.Reaches(t, apitest.CommandBarRuns+"/"+answered, "done"); !strings.Contains(run.Reply, first) {
+		t.Fatalf("the first run replied %q, want %q", run.Reply, first)
+	}
+	if plan := apitest.DispatchRequest(t, w.Alice, http.MethodGet, apitest.CommandBarRuns+"/"+answered+"/plan", nil, ""); !strings.Contains(plan.Body.String(), "GOING_PLAN_NOT_FOUND") {
+		t.Fatalf("the answered run has a plan, so a Continue of it carries something: %d %s", plan.Code, plan.Body)
+	}
+	calls := c.Writer.Count()
+	c.Ask(t, words, again, &apitest.ScriptedDecisions{})
+	retried := c.Last
+	if retried == answered {
+		t.Fatalf("the Continue of %s answered that run, want a new one", answered)
+	}
+	if asked := c.Writer.Count() - calls; asked != 1 {
+		t.Errorf("the Continue asked the model %d times, want once", asked)
+	}
+	if run := w.Reaches(t, apitest.CommandBarRuns+"/"+retried, "done"); !strings.Contains(run.Reply, again) || strings.Contains(run.Reply, first) {
+		t.Errorf("the Continue replied %q, want the new answer %q alone", run.Reply, again)
+	}
+	twice := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns,
+		going.GoingRunInputForTest{Words: words, Line: "ask", Continues: answered}, "")
+	if got := apitest.DecodeBody[struct{ ID string }](t, twice).ID; twice.Code != http.StatusOK || got != retried {
+		t.Fatalf("a second Continue answered %d with run %s, want 200 with the run the first made, %s: %s", twice.Code, got, retried, twice.Body)
+	}
+	if asked := c.Writer.Count() - calls; asked != 1 {
+		t.Errorf("the second Continue asked the model again: %d calls since the first answer, want 1", asked)
+	}
+}

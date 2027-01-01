@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 
@@ -434,7 +435,7 @@ func (w *Work) Write(ctx context.Context, system, input string) (string, error) 
 	if w.a.Writer == nil {
 		return "", errNoWriter
 	}
-	return w.checked(ctx, input, func(ctx context.Context, bound going.Bound) (changeplan.Written, error) {
+	return w.checked(ctx, input, changeplan.WriteTime, func(ctx context.Context, bound going.Bound, _ func()) (changeplan.Written, error) {
 		return w.a.Writer.Write(ctx, bound, system, input)
 	})
 }
@@ -453,7 +454,8 @@ var (
 	errNoBound  = &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(), Message: "the server charged a prose call and sent no bound"}
 )
 
-func (w *Work) checked(ctx context.Context, input string, write func(context.Context, going.Bound) (changeplan.Written, error)) (string, error) {
+func (w *Work) checked(ctx context.Context, input string, deadline time.Duration,
+	write func(context.Context, going.Bound, func()) (changeplan.Written, error)) (string, error) {
 	projects := w.namedProjects(input)
 	charge := w.request(agentwire.KindGrant)
 	charge.Prose, charge.Projects = true, projects
@@ -467,8 +469,17 @@ func (w *Work) checked(ctx context.Context, input string, write func(context.Con
 	}
 	check := &grantCheck{w: w, request: w.request(agentwire.KindGrant)}
 	check.request.Projects = projects
+	sent := func() { w.a.calling(w.run.ID, w.run.LeaseToken, deadline) }
+	defer w.a.called(w.run.ID, w.run.LeaseToken)
+	gate := func(ctx context.Context) error {
+		if err := check.run(ctx); err != nil {
+			return err
+		}
+		sent()
+		return nil
+	}
 	started := w.a.now()
-	written, err := write(agentloop.WithGate(ctx, check.run), going.Bound{OutputTokens: answer.Bound.OutputTokens, Effort: answer.Bound.Effort})
+	written, err := write(agentloop.WithGate(ctx, gate), going.Bound{OutputTokens: answer.Bound.OutputTokens, Effort: answer.Bound.Effort}, sent)
 	w.pace.Add(int64(written.Paced))
 	w.model.Add(max(int64(w.a.now().Sub(started)-written.Paced), 0))
 	w.tokens.Add(int64(written.Tokens))
