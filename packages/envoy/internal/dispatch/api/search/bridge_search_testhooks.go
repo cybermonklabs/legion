@@ -140,3 +140,5 @@ const SearchTermModeStepForTest = searchTermModeStep
 var RunSearchCountsOnForTest = runSearchCountsOn
 
 var RunKeyFillOnForTest = runKeyFillOn
+
+var SearchRecordSeenSQLForTest = searchRecordSeenSQL
