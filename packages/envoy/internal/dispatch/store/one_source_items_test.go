@@ -2,19 +2,24 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const itemsFactsCorrected, itemsFollowGraph, itemsCompared = 20270101000000, 20270101000100, 20270101000200
+const itemsFactsCorrected, itemsAnswerActCorrected, itemsFollowGraph, itemsCompared = 20270101000000, 20270101000020, 20270101000100, 20270101000200
 
 const (
 	factsAnsweredAsk = "90000000-0000-4000-8000-000000000005"
@@ -195,36 +200,93 @@ func TestOneSourceFactsCorrectWhoActedForTheAnswerer(t *testing.T) {
 	}
 }
 
-func TestOneSourceFactsLetAnAnswerBesideTheCorrectionStand(t *testing.T) {
-	t.Parallel()
-	database := openMigratedTestStore(t, migrationBefore(t, itemsFactsCorrected))
+func seedUnstatedAct(t *testing.T, database *Store) {
+	t.Helper()
 	seedCommandBar(t, database)
 	seedItems(t, database)
 	execFixture(t, t.Context(), database, "answer a question whose act the graph lacks",
 		answeredRowSQL(factsAsk, `{"act":`+factsFirstAct+`}`)+answerFactSQL(factsAsk, "answered_at", "one", 1, true))
+}
+
+const (
+	secondAnswerActs = `states ` + factsSecondAct + ` of event 3, minute 3, by answerer 3`
+	lockDiffering    = "  perform from public.asks"
+)
+
+func secondAnswerSQL() string {
+	return answeredRowSQL(factsAsk, `{"act":`+factsSecondAct+`}`) +
+		answerFactSQL(factsAsk, "answered_at", "two", 3, true) + answerFactSQL(factsAsk, "answer_act", factsSecondAct, 3, true)
+}
+
+func TestOneSourceFactsLetAnAnswerBesideTheCorrectionStand(t *testing.T) {
+	t.Parallel()
+	database := openMigratedTestStore(t, migrationBefore(t, itemsAnswerActCorrected))
+	seedUnstatedAct(t, database)
 	answering, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = answering.Rollback(context.WithoutCancel(t.Context())) }()
+	if _, err := answering.Exec(t.Context(), secondAnswerSQL()); err != nil {
+		t.Fatal(err)
+	}
+	database.locking.RetryBudget = time.Millisecond
+	err = database.migrate(t.Context(), migrationsThrough(t, itemsAnswerActCorrected))
+	var refused *pgconn.PgError
+	if !errors.As(err, &refused) || refused.Code != pgerrcode.LockNotAvailable || !strings.HasPrefix(refused.Message, "could not obtain lock on row") {
+		t.Fatalf("beside an open answer the correction ends with %v, want it refused at once with %s", err, pgerrcode.LockNotAvailable)
+	}
+	var applied bool
+	if err := database.Pool.QueryRow(t.Context(), `select exists (select from schema_migrations where version = $1)`, itemsAnswerActCorrected).Scan(&applied); err != nil {
+		t.Fatal(err)
+	}
+	if acts := actsOf(t, database, factsAsk); applied || acts != "" {
+		t.Errorf("the refused correction left its version behind: %t, and these facts: %q", applied, acts)
+	}
+
+	pausing := &actsWhileTheRunnerPauses{Clock: clock.Real(), act: func() {
+		if err := answering.Commit(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}}
+	database.locking.RetryBudget, database.locking.Clock = 0, pausing
+	if err := database.migrate(t.Context(), migrationsThrough(t, itemsAnswerActCorrected)); err != nil {
+		t.Fatal(err)
+	}
+	if pausing.pauses != 1 {
+		t.Errorf("the runner paused %d times, want once, until the answer was stored", pausing.pauses)
+	}
+	if acts := actsOf(t, database, factsAsk); acts != secondAnswerActs {
+		t.Errorf("the graph has\n%s\nwant\n%s", acts, secondAnswerActs)
+	}
+}
+
+func TestOneSourceFactsLetAnAnswerBeforeTheLockStand(t *testing.T) {
+	t.Parallel()
+	database := openMigratedTestStore(t, migrationBefore(t, itemsAnswerActCorrected))
+	seedUnstatedAct(t, database)
+	text, migrating := migrationText(t, database, itemsAnswerActCorrected)
+	if count := strings.Count(text, lockDiffering); count != 1 {
+		t.Fatalf("the correction locks the questions in %d places, want one", count)
+	}
+	holding, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holding.Rollback(context.WithoutCancel(t.Context())) }()
 	var backend int32
-	if err := answering.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&backend); err != nil {
+	if err := holding.QueryRow(t.Context(), `select pg_backend_pid() from pg_advisory_xact_lock(1)`).Scan(&backend); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := answering.Exec(t.Context(), answeredRowSQL(factsAsk, `{"act":`+factsSecondAct+`}`)+
-		answerFactSQL(factsAsk, "answered_at", "two", 3, true)+answerFactSQL(factsAsk, "answer_act", factsSecondAct, 3, true)); err != nil {
-		t.Fatal(err)
-	}
-	text, migrating := migrationText(t, database, itemsFactsCorrected)
 	corrected := make(chan error, 1)
 	go func() {
-		_, err := migrating.Exec(context.WithoutCancel(t.Context()), text)
+		_, err := migrating.Exec(context.WithoutCancel(t.Context()), strings.Replace(text, lockDiffering, "  perform pg_advisory_xact_lock(1);\n"+lockDiffering, 1))
 		corrected <- err
 	}()
-	testwait.Until(t, "the correction to wait for the answer", func() (struct{}, bool) {
+	testwait.Until(t, "the correction to have looked at the questions", func() (struct{}, bool) {
 		select {
 		case err := <-corrected:
-			t.Fatalf("the correction ended beside an open answer: %v", err)
+			t.Fatalf("the correction ended before its lock: %v", err)
 		default:
 		}
 		var waiting bool
@@ -233,14 +295,15 @@ func TestOneSourceFactsLetAnAnswerBesideTheCorrectionStand(t *testing.T) {
 		}
 		return struct{}{}, waiting
 	})
-	if err := answering.Commit(t.Context()); err != nil {
+	execFixture(t, t.Context(), database, "answer the question again", secondAnswerSQL())
+	if err := holding.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-corrected; err != nil {
 		t.Fatal(err)
 	}
-	if acts, want := actsOf(t, database, factsAsk), `states `+factsSecondAct+` of event 3, minute 3, by answerer 3`; acts != want {
-		t.Errorf("the graph has\n%s\nwant\n%s", acts, want)
+	if acts := actsOf(t, database, factsAsk); acts != secondAnswerActs {
+		t.Errorf("the graph has\n%s\nwant\n%s", acts, secondAnswerActs)
 	}
 }
 

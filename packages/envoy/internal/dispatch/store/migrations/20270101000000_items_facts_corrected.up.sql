@@ -1,11 +1,11 @@
--- 20270101000000_items_facts_corrected.up.sql - each answer says in the graph who acted for the one who
--- answered, and no fact names a comment, a question or a message in another spelling than its row.
+-- 20270101000000_items_facts_corrected.up.sql - no fact names a comment, a question or a message in another
+-- spelling than its row, and each comment has its node.
 --
 -- pgmigrate:statement-timeout 3h
 --
--- The guards of 20270101000100 refuse a row that differs from the graph. So this file corrects the two
--- facts that a server of the release before can leave wrong, and it stops where only that release can
--- write what is missing:
+-- The guards of 20270101000100 refuse a row that differs from the graph. So this file corrects the spelling
+-- that a server of the release before can leave wrong, and it stops where only that release can write what
+-- is missing:
 -- - a message that its background copy has not made a comment yet. moved_posts_copy records that copy,
 --   and a database without the table has no such copy.
 -- - a comment without a node, which its background work writes.
@@ -15,18 +15,14 @@
 -- The mentions of a text keep the spelling of that text, so each statement here names the kinds of fact
 -- that it reads.
 --
--- It looks at every comment and every question, which can outlast the limit of a statement, and takes no
--- lock for that. Then it locks the questions whose act differs, in the order of their ids, as an answer
--- locks its question, and compares each again in the next statement, which sees what an answer wrote
--- meanwhile. The fact gets the time, the writer and the event of the answer. A question that is open
--- again has those of its reopening.
+-- It looks at every comment and every question, which can outlast the limit of a statement, and locks only
+-- the nodes and the facts that it corrects.
 do $$
 declare
   copied boolean := true;
   without_node bigint;
   first_ids text;
   too_long text;
-  differing uuid[];
 begin
   if to_regclass('public.moved_posts_copy') is not null then
     execute 'select exists (select from public.moved_posts_copy where done)' into copied;
@@ -78,37 +74,5 @@ begin
   if too_long is not null then
     raise exception 'items_follow_graph: %', too_long using errcode = 'check_violation';
   end if;
-
-  select array_agg(asked.id) into differing
-  from public.asks asked
-  left join lateral (
-    select case when fact.asserted then fact.to_id::jsonb end as act
-    from public.graph_tuples fact
-    where fact.from_kind = 'ask' and fact.from_id = asked.id::text and fact.kind = 'answer_act' and fact.to_kind = 'value'
-    order by fact.seq desc limit 1
-  ) stated on true
-  where nullif(asked.answer -> 'act', 'null') is distinct from stated.act;
-
-  perform from public.asks where id = any (differing) order by id for no key update;
-
-  insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-  select 'ask', asked.id::text, 'answer_act', 'value', coalesce(held.act::text, stated.to_id),
-    answered.at, answered.who, answered.source_event, held.act is not null
-  from public.asks asked
-  cross join lateral (select nullif(asked.answer -> 'act', 'null') as act) held
-  cross join lateral (
-    select fact.at, fact.who, fact.source_event
-    from public.graph_tuples fact
-    where fact.from_kind = 'ask' and fact.from_id = asked.id::text and fact.kind = 'answered_at' and fact.to_kind = 'value'
-    order by fact.seq desc limit 1
-  ) answered
-  left join lateral (
-    select fact.to_id, case when fact.asserted then fact.to_id::jsonb end as act
-    from public.graph_tuples fact
-    where fact.from_kind = 'ask' and fact.from_id = asked.id::text and fact.kind = 'answer_act' and fact.to_kind = 'value'
-    order by fact.seq desc limit 1
-  ) stated on true
-  where asked.id = any (differing) and held.act is distinct from stated.act
-  order by asked.id;
 end
 $$;
