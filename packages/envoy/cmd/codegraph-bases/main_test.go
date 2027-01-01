@@ -67,8 +67,10 @@ esac
 			collect := []string{"gc", "--store", store}
 			pending := filepath.Join(store, "pending-index-deletions", fmt.Sprintf("%x.json", sha256.Sum256([]byte(checkout))))
 			type receiptTimes struct {
-				QueuedAt         time.Time `json:"queuedAt"`
-				HolderObservedAt time.Time `json:"holderObservedAt"`
+				QueuedAt time.Time `json:"queuedAt"`
+				Holders  map[string]struct {
+					ObservedAt time.Time `json:"observedAt"`
+				} `json:"holders"`
 			}
 			readReceipt := func() receiptTimes {
 				t.Helper()
@@ -104,7 +106,7 @@ esac
 				collected := time.Now()
 				invoke(collect)
 				held := readReceipt()
-				if !within(held.QueuedAt, before, collected) || !within(held.HolderObservedAt, collected, time.Now()) {
+				if !within(held.QueuedAt, before, collected) || !within(held.Holders[".codegraph"].ObservedAt, collected, time.Now()) {
 					t.Fatalf("a collection under the reader left %+v, want the queue time of the enqueue and the holder time of the collection", held)
 				}
 				if err := reader.Close(); err != nil {
@@ -114,11 +116,11 @@ esac
 				invoke(retire)
 			}
 			first := readReceipt()
-			if !within(first.QueuedAt, before, time.Now()) || name == "direct" && !first.HolderObservedAt.IsZero() {
+			if !within(first.QueuedAt, before, time.Now()) || name == "direct" && !first.Holders[".codegraph"].ObservedAt.IsZero() {
 				t.Fatalf("%s left %+v, want the queue time of the command and no holder", name, first)
 			}
 			invoke(collect)
-			if again := readReceipt(); !again.QueuedAt.Equal(first.QueuedAt) || !again.HolderObservedAt.Equal(first.HolderObservedAt) {
+			if again := readReceipt(); !again.QueuedAt.Equal(first.QueuedAt) || !again.Holders[".codegraph"].ObservedAt.Equal(first.Holders[".codegraph"].ObservedAt) {
 				t.Fatalf("a collection with no holder changed the stored times: first %+v, now %+v", first, again)
 			}
 			if body, err := os.ReadFile(database); err != nil || string(body) != "legacy index" {

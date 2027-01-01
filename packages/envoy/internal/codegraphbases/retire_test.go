@@ -723,7 +723,7 @@ func TestRetirementOwnerRetriesATokenlessWriterHeldDirectory(t *testing.T) {
 			}
 			pending := retirePendingFile(c, checkout)
 			record, err := readJSONFile[pendingIndexDeletion](pending)
-			if err != nil || record.QueuedAt.IsZero() || record.HolderObservedAt.Before(record.QueuedAt) {
+			if err != nil || record.QueuedAt.IsZero() || retirementLatestHolder(record).Before(record.QueuedAt) {
 				t.Errorf("first enqueue did not durably record the retry's queue time and its exclusive holder: %+v, %v", record, err)
 			}
 			removal, witnessedTarget := record.Removals[filepath.Base(target)]
@@ -743,8 +743,8 @@ func TestRetirementOwnerRetriesATokenlessWriterHeldDirectory(t *testing.T) {
 			}
 			assertLegacyIndex(t, target, true)
 			held, err := readJSONFile[pendingIndexDeletion](pending)
-			if err != nil || !held.QueuedAt.Equal(record.QueuedAt) || held.HolderObservedAt.Before(record.HolderObservedAt) {
-				t.Errorf("held retry changed its queue time or lost its holder: %v, %v, %v", held.QueuedAt, held.HolderObservedAt, err)
+			if err != nil || !held.QueuedAt.Equal(record.QueuedAt) || retirementLatestHolder(held).Before(retirementLatestHolder(record)) {
+				t.Errorf("held retry changed its queue time or lost its holder: %v, %v, %v", held.QueuedAt, retirementLatestHolder(held), err)
 			}
 			if tc.replaced {
 				if err := os.Rename(target, filepath.Join(t.TempDir(), "parked")); err != nil {
@@ -2014,8 +2014,8 @@ printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready","conten
 			t.Fatal(err)
 		}
 		lifecycleRelease(t, reader)
-		if record, err := readJSONFile[pendingIndexDeletion](retirePendingFile(c, entry.checkout)); err != nil || !record.QueuedAt.Equal(queued) || !record.HolderObservedAt.Equal(queued) {
-			t.Fatalf("premise: receipt queued at %s with holder seen at %s (%v), want 2026-12-31T03:00:00Z for both", record.QueuedAt, record.HolderObservedAt, err)
+		if record, err := readJSONFile[pendingIndexDeletion](retirePendingFile(c, entry.checkout)); err != nil || !record.QueuedAt.Equal(queued) || !retirementLatestHolder(record).Equal(queued) {
+			t.Fatalf("premise: receipt queued at %s with holder seen at %s (%v), want 2026-12-31T03:00:00Z for both", record.QueuedAt, retirementLatestHolder(record), err)
 		}
 	}
 	previous := retirementCheckoutTimeout
@@ -2282,7 +2282,8 @@ func TestRetirementQueueOrderSurvivesAReceiptRewrite(t *testing.T) {
 			}
 			label := map[string]string{a: "a", b: "b"}
 			for checkout, saved := range map[string]receipt{a: row.a, b: row.b} {
-				record := pendingIndexDeletion{Version: pendingIndexDeletionVersion, Checkout: checkout, QueuedAt: saved.queued, HolderObservedAt: saved.holder}
+				record := pendingIndexDeletion{Version: pendingIndexDeletionVersion, Checkout: checkout, QueuedAt: saved.queued,
+					Removals: map[string]retirementRemoval{".codegraph": {}}, Holders: map[string]retirementIndexHolder{".codegraph": {ObservedAt: saved.holder}}}
 				path := retirePendingFile(c, checkout)
 				if err := writeJSONFile(path, record); err != nil {
 					t.Fatal(err)
@@ -2298,9 +2299,9 @@ func TestRetirementQueueOrderSurvivesAReceiptRewrite(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !stored.QueuedAt.Equal(saved.queued) || !stored.HolderObservedAt.Equal(saved.holder) || !info.ModTime().Equal(saved.written) {
+				if !stored.QueuedAt.Equal(saved.queued) || !retirementLatestHolder(stored).Equal(saved.holder) || !info.ModTime().Equal(saved.written) {
 					t.Fatalf("premise: receipt %s holds queued %s, holder %s, written %s; want %s, %s, %s", label[checkout],
-						stored.QueuedAt, stored.HolderObservedAt, info.ModTime().UTC(), saved.queued, saved.holder, saved.written)
+						stored.QueuedAt, retirementLatestHolder(stored), info.ModTime().UTC(), saved.queued, saved.holder, saved.written)
 				}
 			}
 			pending, err := c.listPendingRetirements(filepath.Join(c.Root, pendingDeletions))
@@ -2531,9 +2532,9 @@ printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready"}\n' "$P
 					if err != nil {
 						t.Fatal(err)
 					}
-					if !record.QueuedAt.Equal(want.queued) || !record.HolderObservedAt.Equal(want.holder) {
+					if !record.QueuedAt.Equal(want.queued) || !retirementLatestHolder(record).Equal(want.holder) {
 						t.Fatalf("premise %s: %s receipt queued at %s with holder seen at %s, want %s and %s",
-							when, label[want.checkout], record.QueuedAt, record.HolderObservedAt, want.queued, want.holder)
+							when, label[want.checkout], record.QueuedAt, retirementLatestHolder(record), want.queued, want.holder)
 					}
 					lifecycleExists(t, pending+".attempt", want.attempt)
 				}
@@ -2678,7 +2679,7 @@ func TestRetirementOwnerAdmitsAReceiptQueuedUnderAReaderInOneAttempt(t *testing.
 	}
 	lifecycleRelease(t, reader)
 	receipt := retirePendingFile(c, checkout)
-	if record, err := readJSONFile[pendingIndexDeletion](receipt); err != nil || record.HolderObservedAt.IsZero() || record.QueuedAt.IsZero() {
+	if record, err := readJSONFile[pendingIndexDeletion](receipt); err != nil || retirementLatestHolder(record).IsZero() || record.QueuedAt.IsZero() {
 		t.Fatalf("premise: the receipt queued under a reader has no holder time or no queue time: %+v, %v", record, err)
 	}
 	c.CodeGraph = lifecycleCLI(t, `
@@ -2742,7 +2743,7 @@ func TestRetirementOwnerCanPassAnEarlierInvisibleMarkedReceipt(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				record.QueuedAt, record.HolderObservedAt = time.Now().Add(-30*time.Minute), time.Time{}
+				record.QueuedAt, record.Holders = time.Now().Add(-30*time.Minute), nil
 				if err := writeJSONFile(olderReceipt, record); err != nil {
 					t.Fatal(err)
 				}
@@ -2828,7 +2829,7 @@ func TestRetirementOwnerCanPassAnEarlierDiscoveryTimeout(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			older.QueuedAt, older.HolderObservedAt = time.Now().Add(-40*time.Minute), time.Time{}
+			older.QueuedAt, older.Holders = time.Now().Add(-40*time.Minute), nil
 			if err := writeJSONFile(oldReceipt, older); err != nil {
 				t.Fatal(err)
 			}
@@ -2965,7 +2966,7 @@ func TestRetirementOwnerCanPassAnEarlierUnavailableCheckoutAtProbeCapacity(t *te
 				if err != nil {
 					t.Fatal(err)
 				}
-				record.QueuedAt, record.HolderObservedAt = deadline.Add(time.Duration(i)*time.Second-time.Hour), time.Time{}
+				record.QueuedAt, record.Holders = deadline.Add(time.Duration(i)*time.Second-time.Hour), nil
 				if err := writeJSONFile(receipt, record); err != nil {
 					t.Fatal(err)
 				}
@@ -3565,7 +3566,7 @@ func TestR175AliasCannotRetireAReplacementAfterRetryPreflight(t *testing.T) {
 		t.Fatal(err)
 	}
 	receipt, err := readJSONFile[pendingIndexDeletion](pending)
-	if err != nil || len(receipt.Removals) != 0 || len(receipt.RetryTargets) != 1 || receipt.QueuedAt.IsZero() || receipt.HolderObservedAt.Before(receipt.QueuedAt) {
+	if err != nil || len(receipt.Removals) != 0 || len(receipt.RetryTargets) != 1 || receipt.QueuedAt.IsZero() || retirementLatestHolder(receipt).Before(receipt.QueuedAt) {
 		t.Fatalf("first enqueue did not save exactly one unwitnessed retry: %+v, %v", receipt, err)
 	}
 	lifecycleExists(t, filepath.Join(canonical, retirementDirectoryToken), false)
@@ -3805,7 +3806,7 @@ func TestR175DefaultCommandPersistsTokenlessExclusiveRetry(t *testing.T) {
 		t.Fatalf("default command left no retry that retired the database: legacy stat %v, first receipt %+v, read %v\n%s", err, record, receiptErr, &log)
 	}
 	if receiptErr != nil || len(record.RetryTargets) != 1 || len(record.Removals) != 0 ||
-		record.QueuedAt.IsZero() || record.HolderObservedAt.Before(record.QueuedAt) {
+		record.QueuedAt.IsZero() || retirementLatestHolder(record).Before(record.QueuedAt) {
 		t.Fatalf("default command did not durably save its first retry queue time and holder: %+v, %v", record, receiptErr)
 	}
 	assertLegacyIndex(t, index, false)
@@ -3872,8 +3873,9 @@ printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"
 		t.Fatalf("retiring the visible retry rewrote the hidden recovery: was %s, got %s", before, after)
 	}
 	last, err := readJSONFile[pendingIndexDeletion](pending)
-	if err != nil || len(last.RetryTargets) != 0 || len(last.Removals) != 1 || !last.QueuedAt.Equal(first.QueuedAt) || last.HolderObservedAt.Before(first.HolderObservedAt) {
-		t.Fatalf("hidden sibling, queue time or holder time lost after scoped retry: %+v, %v", last, err)
+	siblingName := filepath.Base(sibling)
+	if err != nil || len(last.RetryTargets) != 0 || len(last.Removals) != 1 || !last.QueuedAt.Equal(first.QueuedAt) || last.Holders[siblingName].ObservedAt.Before(first.Holders[siblingName].ObservedAt) {
+		t.Fatalf("hidden sibling, queue time or its holder time lost after scoped retry: %+v, %v", last, err)
 	}
 }
 
@@ -4012,7 +4014,7 @@ func TestR175InterruptedRetryRollsBackDespiteRetargetedAlias(t *testing.T) {
 	restored, err := readJSONFile[pendingIndexDeletion](pending)
 	next := restored.Removals[filepath.Base(original)]
 	if err != nil || next.DirectoryToken != witness.DirectoryToken || next.RequiredAlias != witness.RequiredAlias ||
-		!restored.QueuedAt.Equal(interrupted.QueuedAt) || restored.HolderObservedAt.Before(interrupted.HolderObservedAt) {
+		!restored.QueuedAt.Equal(interrupted.QueuedAt) || retirementLatestHolder(restored).Before(retirementLatestHolder(interrupted)) {
 		t.Fatalf("rollback lost the original alias witness, queue time or holder time: %+v, %v", restored, err)
 	}
 }
@@ -4101,7 +4103,7 @@ func TestR175BusyReceiptWithoutRecordCannotAcknowledgeRetirement(t *testing.T) {
 			}
 			saved, err := readJSONFile[pendingIndexDeletion](pending)
 			if err != nil || len(saved.RetryTargets) != 1 || len(saved.Removals) != 0 ||
-				saved.QueuedAt.IsZero() || saved.HolderObservedAt.Before(saved.QueuedAt) {
+				saved.QueuedAt.IsZero() || retirementLatestHolder(saved).Before(saved.QueuedAt) {
 				t.Fatalf("released receipt lock did not allow the original durable retry: %+v, %v", saved, err)
 			}
 			assertLegacyIndex(t, original, true)
@@ -4266,8 +4268,9 @@ func TestR175DiscardedRetryPreservesItsSiblingRecovery(t *testing.T) {
 		t.Fatalf("replacement did not report UNKNOWN: %v", err)
 	}
 	after, err := readJSONFile[pendingIndexDeletion](pending)
-	if err != nil || len(after.RetryTargets) != 0 || len(after.Removals) != 1 || !after.QueuedAt.Equal(before.QueuedAt) || after.HolderObservedAt.Before(before.HolderObservedAt) {
-		t.Fatalf("discarding a replaced retry removed its sibling recovery, queue time or holder time: %+v, %v", after, err)
+	siblingName := filepath.Base(sibling)
+	if err != nil || len(after.RetryTargets) != 0 || len(after.Removals) != 1 || !after.QueuedAt.Equal(before.QueuedAt) || after.Holders[siblingName].ObservedAt.Before(before.Holders[siblingName].ObservedAt) {
+		t.Fatalf("discarding a replaced retry removed its sibling recovery, queue time or sibling holder time: %+v, %v", after, err)
 	}
 	if got := readRetirementRemovalBytes(t, pending, filepath.Base(sibling)); string(got) != string(originalRecovery) {
 		t.Fatalf("discarding a replaced retry rewrote the original recovery: %s", got)
@@ -4340,7 +4343,7 @@ func TestR175RetargetDuringFirstUnlinkKeepsRecovery(t *testing.T) {
 	lifecycleExists(t, filepath.Join(original, retirementMarker), true)
 	after, err := readJSONFile[pendingIndexDeletion](pending)
 	if err != nil || len(after.RetryTargets) != 0 || after.Removals[filepath.Base(original)].Marker == "" ||
-		!after.QueuedAt.Equal(before.QueuedAt) || after.HolderObservedAt.Before(before.HolderObservedAt) {
+		!after.QueuedAt.Equal(before.QueuedAt) || retirementLatestHolder(after).Before(retirementLatestHolder(before)) {
 		t.Fatalf("retarget during the first unlink discarded the marked conversion receipt: %+v, %v", after, err)
 	}
 	if err := c.retryPendingRetirements(t.Context()); err != nil {

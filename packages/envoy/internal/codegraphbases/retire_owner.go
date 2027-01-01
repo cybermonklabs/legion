@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,14 +27,14 @@ import (
 const retirementPoll = 250 * time.Millisecond
 const retirementWarmBudget = 2 * time.Second
 const retirementWarmRefresh = 10 * time.Second
-const retirementHolderRefresh = time.Minute
+const retirementRetryBackoffLimit = time.Minute
 
 const retirementRetryBackoff = retirementPoll
 
 type retirementBackoff struct {
-	at       time.Time
-	wait     time.Duration
-	revision uint64
+	at      time.Time
+	wait    time.Duration
+	content [sha256.Size]byte
 }
 
 var errRetirementDeferred = errors.New("retirement verification deferred")
@@ -318,24 +319,24 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 			mu.Lock()
 			hold, idle := holds[entry.name], active[entry.name] == nil
 			mu.Unlock()
-			if hold != nil && idle && hold.probes != nil {
-				held, err := c.observeRetirementHold(dir, entry.name, hold)
+			freed := false
+			if hold != nil && idle {
+				state, err := attempter.observeRetirementHold(dir, entry.name, hold)
 				if err != nil {
 					attempter.log("pending retirement %q: %v", entry.checkout, err)
 				}
-				if held {
+				switch state {
+				case retirementHoldHeld, retirementHoldBusy:
 					probedInSweep[entry.name] = true
 					hold.watch(watch)
-					if hold.checkoutDir >= 0 && c.retirementHeld != nil {
-						c.retirementHeld(hold.checkout, hold.index, hold.checkoutDir)
-					}
 					continue
+				case retirementHoldFreed:
+					freed = true
 				}
-				hold.close()
 			}
 			mu.Lock()
 			delay, delayed := backoff[entry.name]
-			if delayed && delay.revision != entry.revision {
+			if freed || delayed && delay.content != entry.content {
 				delete(backoff, entry.name)
 				delayed = false
 			}
@@ -355,11 +356,12 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 				mu.Unlock()
 				continue
 			}
-			var seen time.Time
-			if hold := holds[entry.name]; hold != nil {
-				seen = hold.seen
-				delete(holds, entry.name)
+			fresh := holds[entry.name] == nil
+			hold = holds[entry.name]
+			if fresh {
+				hold = new(retirementHold)
 			}
+			delete(holds, entry.name)
 			probed := make(chan struct{})
 			active[entry.name] = probed
 			mu.Unlock()
@@ -370,26 +372,14 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 			}
 			probeDone := sync.OnceFunc(func() { close(probed) })
 			attemptSnapshot := sweepStart
-			warm := retirementHold{checkoutDir: -1}
-			if c.retirementHeld != nil {
-				attempter.retirementHeld = func(checkout, index string, checkoutDir int) {
-					c.retirementHeld(checkout, index, checkoutDir)
-					if fd, err := unix.Openat(checkoutDir, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0); err == nil {
-						if warm.checkoutDir >= 0 {
-							unix.Close(warm.checkoutDir)
-						}
-						warm = retirementHold{checkout: checkout, index: index, checkoutDir: fd}
-					}
-				}
-			}
 			running.Go(func() {
 				defer probeDone()
-				admitted, probing, refused := false, false, false
+				admitted, kept, refused, skipped := false, false, false, false
 				defer func() {
 					mu.Lock()
 					delete(active, entry.name)
 					mu.Unlock()
-					if admitted || probing {
+					if admitted || kept && fresh {
 						watch.signal()
 					}
 				}()
@@ -412,40 +402,39 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 					probeDone()
 					return slot, nil
 				}
-				observation := &retirementObservation{hidden: hidden, holderSeen: seen}
+				observation := &retirementObservation{hidden: hidden}
+				observation.probeHolders = func() (bool, error) {
+					state, err := attempter.probeRetirementHolders(dir, entry.name, hold)
+					observation.holderSeen = hold.seen()
+					skipped = state == retirementHoldHeld
+					return skipped, err
+				}
 				if err := attempter.retryRetirement(ctx, dir, entry.checkout, filepath.Join(queue, entry.name), attemptSnapshot, admit, observation); err != nil && ctx.Err() == nil {
 					attempter.log("pending retirement %q: %v", entry.checkout, err)
 				}
-				if len(observation.held) != 0 && !admitted && ctx.Err() == nil {
-					hold, err := openRetirementHold(dir, entry.name, observation.held)
-					if err != nil {
-						attempter.log("pending retirement %q: probe the index holder: %v", entry.checkout, err)
-					} else {
-						hold.checkout, hold.index, hold.checkoutDir = warm.checkout, warm.index, warm.checkoutDir
-						warm.checkoutDir = -1
-						hold.watch(watch)
-						mu.Lock()
-						holds[entry.name] = hold
-						probing = true
-						mu.Unlock()
-					}
-				}
 				if ctx.Err() == nil {
 					record, err := readJSONFile[pendingIndexDeletion](filepath.Join(queue, entry.name))
+					if err == nil {
+						kept = hold.keep(record, observation.held)
+					}
 					mu.Lock()
-					if probing || refused || err != nil {
+					if kept {
+						hold.watch(watch)
+						holds[entry.name] = hold
+					}
+					if skipped || refused || err != nil {
 						delete(backoff, entry.name)
 					} else {
 						wait := retirementRetryBackoff
 						if previous := backoff[entry.name]; previous.wait != 0 {
-							wait = min(2*previous.wait, retirementHolderRefresh)
+							wait = min(2*previous.wait, retirementRetryBackoffLimit)
 						}
-						backoff[entry.name] = retirementBackoff{at: poll.Now().Add(wait), wait: wait, revision: record.Revision}
+						backoff[entry.name] = retirementBackoff{at: poll.Now().Add(wait), wait: wait, content: record.content()}
 					}
 					mu.Unlock()
 				}
-				if warm.checkoutDir >= 0 {
-					unix.Close(warm.checkoutDir)
+				if !kept {
+					hold.close()
 				}
 				logs.next()
 			})
@@ -609,73 +598,144 @@ func (w *retirementQueueWatch) close() {
 	}
 }
 
+type retirementHoldState int
+
+const (
+	retirementHoldHeld retirementHoldState = iota
+	retirementHoldAttempt
+	retirementHoldFreed
+	retirementHoldBusy
+)
+
 type retirementHold struct {
-	revision        uint64
-	seen, stored    time.Time
-	probes          []retirementHoldProbe
-	checkout, index string
-	checkoutDir     int
+	probes map[string]*retirementHoldProbe
 }
 
 type retirementHoldProbe struct {
-	path          string
-	device, inode uint64
-	locks         []int
+	path     string
+	identity retirementIdentity
+	locks    []int
+	seen     time.Time
 }
 
-func openRetirementHold(queueDir int, name string, paths []string) (*retirementHold, error) {
-	record, err := readJSONFile[pendingIndexDeletion](fmt.Sprintf("/proc/self/fd/%d/%s", queueDir, name))
+type retirementHoldTarget struct {
+	path     string
+	identity retirementIdentity
+}
+
+func (r pendingIndexDeletion) heldIndexes() map[string]retirementHoldTarget {
+	targets := make(map[string]retirementHoldTarget)
+	for name, holder := range r.Holders {
+		if !holder.Held {
+			continue
+		}
+		if removal, ok := r.Removals[name]; ok {
+			if completeRetirementDirectoryIdentity(removal) {
+				targets[name] = retirementHoldTarget{removal.DirectoryPath, removal.Directory}
+			}
+		} else if retry, ok := r.RetryTargets[name]; ok {
+			targets[name] = retirementHoldTarget{retry.Path, retry.Identity}
+		}
+	}
+	return targets
+}
+
+func openRetirementHoldProbe(target retirementHoldTarget) (*retirementHoldProbe, error) {
+	dir, err := unix.Open(target.path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
 	}
-	hold := &retirementHold{revision: record.Revision, seen: record.HolderObservedAt, stored: record.HolderObservedAt, checkoutDir: -1}
-	slices.Sort(paths)
-	for _, path := range slices.Compact(paths) {
-		dir, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-		if err != nil {
-			hold.close()
-			return nil, err
-		}
-		probe := retirementHoldProbe{path: path, locks: []int{dir}}
-		hold.probes = append(hold.probes, probe)
-		var stat unix.Stat_t
-		if err := unix.Fstat(dir, &stat); err != nil {
-			hold.close()
-			return nil, err
-		}
-		probe.device, probe.inode = stat.Dev, stat.Ino
-		for _, entry := range []string{legacyLock, legacyDatabase, retirementAlias} {
-			if fd, err := unix.Openat(dir, entry, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0); err == nil {
-				probe.locks = append(probe.locks, fd)
-			}
-		}
-		hold.probes[len(hold.probes)-1] = probe
+	probe := &retirementHoldProbe{path: target.path, identity: target.identity, locks: []int{dir}}
+	var stat unix.Stat_t
+	if err := unix.Fstat(dir, &stat); err != nil {
+		probe.close()
+		return nil, err
 	}
-	return hold, nil
+	if (retirementIdentity{uint64(stat.Dev), stat.Ino}) != target.identity {
+		probe.close()
+		return nil, fmt.Errorf("%w: %q", errRetirementRetryTargetChanged, target.path)
+	}
+	for _, entry := range []string{legacyLock, legacyDatabase, retirementAlias} {
+		if fd, err := unix.Openat(dir, entry, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0); err == nil {
+			probe.locks = append(probe.locks, fd)
+		}
+	}
+	return probe, nil
 }
 
-func (h *retirementHold) held() bool {
-	for _, probe := range h.probes {
-		var stat unix.Stat_t
-		if err := unix.Lstat(probe.path, &stat); err != nil || stat.Dev != probe.device || stat.Ino != probe.inode {
-			return false
-		}
-		locked, busy := 0, false
-		for _, fd := range probe.locks {
-			if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
-				busy = errors.Is(err, unix.EWOULDBLOCK)
-				break
+func (p *retirementHoldProbe) state() retirementHoldState {
+	var stat unix.Stat_t
+	if err := unix.Lstat(p.path, &stat); err != nil || (retirementIdentity{uint64(stat.Dev), stat.Ino}) != p.identity {
+		return retirementHoldAttempt
+	}
+	state, locked := retirementHoldFreed, 0
+	for _, fd := range p.locks {
+		if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+			state = retirementHoldAttempt
+			if errors.Is(err, unix.EWOULDBLOCK) {
+				state = retirementHoldHeld
 			}
-			locked++
+			break
 		}
-		for _, fd := range probe.locks[:locked] {
-			_ = unix.Flock(fd, unix.LOCK_UN)
-		}
-		if busy {
-			return true
+		locked++
+	}
+	for _, fd := range p.locks[:locked] {
+		_ = unix.Flock(fd, unix.LOCK_UN)
+	}
+	return state
+}
+
+func (p *retirementHoldProbe) close() {
+	for _, fd := range p.locks {
+		unix.Close(fd)
+	}
+	p.locks = nil
+}
+
+func (h *retirementHold) add(index string, probe *retirementHoldProbe) {
+	if h.probes == nil {
+		h.probes = make(map[string]*retirementHoldProbe)
+	}
+	h.probes[index] = probe
+}
+
+func (h *retirementHold) drop(index string) {
+	if probe := h.probes[index]; probe != nil {
+		probe.close()
+		delete(h.probes, index)
+	}
+}
+
+func (h *retirementHold) prune(targets map[string]retirementHoldTarget) {
+	for index, probe := range h.probes {
+		if target, ok := targets[index]; !ok || target.path != probe.path || target.identity != probe.identity {
+			h.drop(index)
 		}
 	}
-	return false
+}
+
+func (h *retirementHold) seen() map[string]time.Time {
+	seen := make(map[string]time.Time, len(h.probes))
+	for index, probe := range h.probes {
+		seen[index] = probe.seen
+	}
+	return seen
+}
+
+func (h *retirementHold) keep(record pendingIndexDeletion, held map[string]time.Time) bool {
+	targets := record.heldIndexes()
+	h.prune(targets)
+	for index, at := range held {
+		target, ok := targets[index]
+		if !ok || h.probes[index] != nil {
+			continue
+		}
+		if probe, err := openRetirementHoldProbe(target); err == nil {
+			probe.seen = at
+			h.add(index, probe)
+		}
+	}
+	return len(targets) != 0
 }
 
 func (h *retirementHold) watch(w *retirementQueueWatch) {
@@ -685,39 +745,74 @@ func (h *retirementHold) watch(w *retirementQueueWatch) {
 }
 
 func (h *retirementHold) close() {
-	for _, probe := range h.probes {
-		for _, fd := range probe.locks {
-			unix.Close(fd)
-		}
-	}
-	h.probes = nil
-	if h.checkoutDir >= 0 {
-		unix.Close(h.checkoutDir)
-		h.checkoutDir = -1
+	for index := range h.probes {
+		h.drop(index)
 	}
 }
 
-func (c Consumer) observeRetirementHold(queueDir int, name string, hold *retirementHold) (bool, error) {
+func (c Consumer) observeRetirementHold(queueDir int, name string, hold *retirementHold) (retirementHoldState, error) {
 	lock, err := lockRetirementEntry(queueDir, name+".lock", true)
 	if errors.Is(err, errLegacyBusy) {
-		return true, nil
+		return retirementHoldBusy, nil
 	}
 	if err != nil {
-		return false, err
+		return retirementHoldAttempt, err
 	}
 	defer unix.Close(lock)
+	return c.probeRetirementHolders(queueDir, name, hold)
+}
+
+func (c Consumer) probeRetirementHolders(queueDir int, name string, hold *retirementHold) (retirementHoldState, error) {
 	receipt := fmt.Sprintf("/proc/self/fd/%d/%s", queueDir, name)
 	record, err := readJSONFile[pendingIndexDeletion](receipt)
-	if err != nil || record.Revision != hold.revision {
-		return false, nil
+	if err != nil {
+		hold.close()
+		if errors.Is(err, os.ErrNotExist) {
+			return retirementHoldAttempt, nil
+		}
+		return retirementHoldAttempt, fmt.Errorf("read the index holders of %q: %w", filepath.Join(pendingDeletions, name), privateRetirementError(err))
+	}
+	targets := record.heldIndexes()
+	hold.prune(targets)
+	state := retirementHoldHeld
+	if len(targets) == 0 {
+		state = retirementHoldAttempt
+	}
+	for _, index := range record.indexes() {
+		if _, ok := targets[index]; !ok {
+			state = retirementHoldAttempt
+		}
 	}
 	at := c.retirementNow()
-	if !hold.held() {
-		return false, nil
+	changed := false
+	for _, index := range slices.Sorted(maps.Keys(targets)) {
+		target := targets[index]
+		probe, fresh := hold.probes[index], false
+		if probe == nil {
+			if probe, err = openRetirementHoldProbe(target); err != nil {
+				state = max(state, retirementHoldAttempt)
+				continue
+			}
+			hold.add(index, probe)
+			fresh = true
+		}
+		switch probe.state() {
+		case retirementHoldHeld:
+			if fresh {
+				c.log("retire-index %q: %v", target.path, errLegacyBusy)
+			}
+			probe.seen = at
+		case retirementHoldFreed:
+			changed = record.observeHolder(index, probe.seen, false) || changed
+			hold.drop(index)
+			state = max(state, retirementHoldFreed)
+		default:
+			hold.drop(index)
+			state = max(state, retirementHoldAttempt)
+		}
 	}
-	hold.seen = at
-	if at.Sub(hold.stored) < retirementHolderRefresh || !record.observeHolder(at) {
-		return true, nil
+	if !changed {
+		return state, nil
 	}
 	record.Revision++
 	body, err := json.Marshal(record)
@@ -725,10 +820,9 @@ func (c Consumer) observeRetirementHold(queueDir int, name string, hold *retirem
 		err = atomicWriteInDirectory(receipt, append(body, '\n'), 0600)
 	}
 	if err != nil {
-		return true, fmt.Errorf("record the observed holder of %q: %w", filepath.Join(pendingDeletions, name), err)
+		return retirementHoldAttempt, fmt.Errorf("record the released holder of %q: %w", filepath.Join(pendingDeletions, name), err)
 	}
-	hold.revision, hold.stored = record.Revision, at
-	return true, nil
+	return state, nil
 }
 
 type retirementLogFilter struct {
