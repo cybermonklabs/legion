@@ -75,8 +75,10 @@ func TestEveryUseOfTheLoginsTablesIsInTheDatabaseThatItsSettingNames(t *testing.
 	settings := []string{offersNative, startsOnNative, config.NATSLoginDatabaseVariable + "=" + loginURL,
 		"BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS=" + holdPublic}
 	s.start(t, settings)
-	s.holdWriters(t, holdKey)
+	operator := s.bootstrapHold(t, holdKey)
+	stopWriters(t, operator)
 	s.requireOperatorWritesAndReads(t)
+	endStop(t, operator)
 	p := s.session(t, "ses_moved")
 	login, broker := connectTo(t, loginURL), connectTo(t, s.databaseURL)
 	p.holdListForAnHour(t, login)
@@ -86,8 +88,8 @@ func TestEveryUseOfTheLoginsTablesIsInTheDatabaseThatItsSettingNames(t *testing.
 	}
 
 	for table, want := range map[string]int{
-		"nats_hold": 1, "nats_hold_log": 3, "connection_label_key": 1,
-		"session_paths": 1, "session_path_changes": 1, "session_path_refusals": 1, "session_lists": 1, "nats_cuts": 1, "nats_login_schema_migrations": 5,
+		"nats_hold": 1, "nats_hold_log": 4, "connection_label_key": 1,
+		"session_paths": 1, "session_path_changes": 1, "session_path_refusals": 1, "session_lists": 1, "nats_cuts": 1, "nats_login_schema_migrations": 6,
 	} {
 		if got := rowsOf(t, login, table); got != want {
 			t.Errorf("the login's database holds %d rows of %s, want %d", got, table, want)
@@ -183,7 +185,7 @@ func TestTheAuthServiceStartsWhileTheLoginsDatabaseIsAway(t *testing.T) {
 			through.route(database)
 			s.start(t, settings)
 			if row.readsStops {
-				s.holdWriters(t, holdKey)
+				s.bootstrapHold(t, holdKey)
 			}
 			p := s.session(t, "ses_on_native")
 			before, _, _ := p.token(t, s.brokers[0])
@@ -330,7 +332,7 @@ func TestASignInAtTheHubTakesOneTripForEachStatementToTheLoginsDatabase(t *testi
 			s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
 			s.start(t, settings)
 			if row.readsTheHold {
-				s.holdWriters(t, holdKey)
+				s.bootstrapHold(t, holdKey)
 			}
 			s.start(t, settings)
 			p, trips := s.firstSignIn(t, login)
@@ -359,7 +361,7 @@ func TestEachSilentConnectionToTheLoginsDatabaseRefusesOneSignInAtMost(t *testin
 		"BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS=" + holdPublic,
 		fmt.Sprintf("BROKER_NATS_HOLD_POOL_SIZE=%d", poolSize), fmt.Sprintf("BROKER_NATS_PATH_POOL_SIZE=%d", poolSize),
 	})
-	s.holdWriters(t, holdKey)
+	s.bootstrapHold(t, holdKey)
 	sessions, tokens := make([]pathSession, 1+3*poolSize), map[string]string{}
 	for i := range sessions {
 		sessions[i] = s.session(t, fmt.Sprintf("ses_%d", i))
@@ -714,6 +716,15 @@ func (s *pathStand) holdClient(t *testing.T, broker *brokerProcess, key ed25519.
 		t.Fatal(err)
 	}
 	return client
+}
+
+func (s *pathStand) bootstrapHold(t *testing.T, key ed25519.PrivateKey) *holdrecord.Client {
+	t.Helper()
+	operator := s.holdClient(t, s.brokers[0], key)
+	if err := operator.Bootstrap(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	return operator
 }
 
 const loginStop = "restore-1"

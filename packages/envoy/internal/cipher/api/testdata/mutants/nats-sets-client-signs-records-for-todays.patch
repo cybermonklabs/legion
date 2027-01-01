@@ -1,0 +1,14 @@
+# nats-sets-client-signs-records-for-todays: the operator's client signs each record of the new servers' stop as one of today's.
+# package: ./internal/holdrecord/
+# must fail: TestAWholeStopOfEachSet/the_new_servers
+--- a/packages/envoy/internal/holdrecord/client.go
++++ b/packages/envoy/internal/holdrecord/client.go
+@@ -272,7 +272,7 @@
+ 	if len(c.cfg.SigningKey) == 0 {
+ 		return Record{}, errNoSigningKey
+ 	}
+-	sig, err := signedrecord.Sign(c.cfg.SigningKey, c.cfg.Set.Record(holdID, kind, key, expectedGen+1, value))
++	sig, err := signedrecord.Sign(c.cfg.SigningKey, signedrecord.Record(holdID, kind, key, expectedGen+1, value))
+ 	if err != nil {
+ 		return Record{}, fmt.Errorf("holdrecord: sign the %s record %s of hold %s: %w", kind, key, holdID, err)
+ 	}

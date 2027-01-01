@@ -125,7 +125,7 @@ func TestASignInTakesOneTripForEachStatement(t *testing.T) {
 	unused(holds)
 	for n := range 2 {
 		requireTrips(fmt.Sprintf("read %d of the hold on a connection", n+1), 1, func() {
-			_, _, err := natshold.Read(t.Context(), holds, login.Schema)
+			_, _, err := natshold.Store{Pool: holds, Schema: login.Schema}.Read(t.Context())
 			require.NoError(t, err)
 		})
 	}

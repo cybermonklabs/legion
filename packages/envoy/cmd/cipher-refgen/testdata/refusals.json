@@ -9,6 +9,19 @@
       "503 DATABASE_UNAVAILABLE",
       "503 ROSTER_UNAVAILABLE"
     ],
+    "DELETE /v1/nats-hold/native/records": [
+      "400 bad_request",
+      "400 bad_signature",
+      "403 not_operator",
+      "403 service_ended",
+      "409 below_floor",
+      "409 gen_mismatch",
+      "409 hold_mismatch",
+      "429 RATE_LIMITED",
+      "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
+      "503 issuer_unavailable"
+    ],
     "DELETE /v1/nats-hold/records": [
       "400 bad_request",
       "400 bad_signature",
@@ -101,6 +114,26 @@
     "GET /v1/nats-hold/cutover": [
       "403 not_operator",
       "403 service_ended",
+      "429 RATE_LIMITED",
+      "503 DATABASE_UNAVAILABLE",
+      "503 issuer_unavailable"
+    ],
+    "GET /v1/nats-hold/native": [
+      "400 bad_request",
+      "403 not_operator",
+      "403 service_ended",
+      "404 no_row",
+      "409 bad_signature",
+      "409 below_floor",
+      "429 RATE_LIMITED",
+      "503 DATABASE_UNAVAILABLE",
+      "503 issuer_unavailable"
+    ],
+    "GET /v1/nats-hold/native/records": [
+      "400 bad_request",
+      "403 not_operator",
+      "403 service_ended",
+      "409 below_floor",
       "429 RATE_LIMITED",
       "503 DATABASE_UNAVAILABLE",
       "503 issuer_unavailable"
@@ -520,6 +553,23 @@
       "500 INTERNAL",
       "503 ISSUER_UNAVAILABLE"
     ],
+    "POST /v1/nats-hold/native/restore": [
+      "400 bad_request",
+      "400 bad_signature",
+      "400 bad_transition",
+      "403 not_operator",
+      "403 service_ended",
+      "409 below_floor",
+      "409 clock_skew",
+      "409 gen_mismatch",
+      "409 hold_mismatch",
+      "409 row_exists",
+      "413 too_large",
+      "429 RATE_LIMITED",
+      "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
+      "503 issuer_unavailable"
+    ],
     "POST /v1/nats-hold/restore": [
       "400 bad_request",
       "400 bad_signature",
@@ -836,6 +886,37 @@
       "403 not_operator",
       "403 service_ended",
       "409 below_floor",
+      "409 hold_mismatch",
+      "413 too_large",
+      "429 RATE_LIMITED",
+      "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
+      "503 issuer_unavailable"
+    ],
+    "PUT /v1/nats-hold/native": [
+      "400 bad_request",
+      "400 bad_signature",
+      "400 bad_transition",
+      "403 not_operator",
+      "403 service_ended",
+      "404 no_row",
+      "409 below_floor",
+      "409 clock_skew",
+      "409 gen_mismatch",
+      "409 hold_mismatch",
+      "413 too_large",
+      "429 RATE_LIMITED",
+      "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
+      "503 issuer_unavailable"
+    ],
+    "PUT /v1/nats-hold/native/records": [
+      "400 bad_request",
+      "400 bad_signature",
+      "403 not_operator",
+      "403 service_ended",
+      "409 below_floor",
+      "409 gen_mismatch",
       "409 hold_mismatch",
       "413 too_large",
       "429 RATE_LIMITED",

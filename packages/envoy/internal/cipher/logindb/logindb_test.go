@@ -281,5 +281,18 @@ func TestTheHoldsTablesAreTheSameInBothLists(t *testing.T) {
 	}
 	brokers := of(storetest.Open(t).Pool)
 	require.Len(t, brokers, 5)
-	require.Equal(t, brokers, of(own.Pool), "the hold's tables of the login's own list against those of the broker's")
+	todays, native := map[string][]string{}, map[string][]string{}
+	for name, parts := range of(own.Pool) {
+		if !strings.HasPrefix(name, "nats_hold_native") {
+			todays[name] = parts
+			continue
+		}
+		for i := range parts {
+			parts[i] = strings.ReplaceAll(parts[i], "nats_hold_native", "nats_hold")
+		}
+		native[strings.Replace(name, "nats_hold_native", "nats_hold", 1)] = parts
+	}
+	require.Equal(t, brokers, todays, "the hold's tables of the login's own list against those of the broker's")
+	delete(todays, "nats_cutover")
+	require.Equal(t, todays, native, "the tables of the new servers' stop against those of today's")
 }

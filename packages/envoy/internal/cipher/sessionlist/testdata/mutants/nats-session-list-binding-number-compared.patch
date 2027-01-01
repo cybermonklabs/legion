@@ -3,7 +3,7 @@
 # must fail: TestARenewedCredentialKeepsItsSessionsList/a_binding_with_a_new_number
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -74,7 +74,9 @@
+@@ -95,7 +95,9 @@
  	}
  	ctx, cancel := deps.clock().WithTimeout(ctx, listLimit)
  	defer cancel()
@@ -13,4 +13,4 @@
 +	id, differs, err := deps.Lists(ctx, answer.Session, list, ends.Sub(deps.now()))
  	switch {
  	case err != nil:
- 		return "", pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)
+ 		return "", noRightsNow(answer.Session, err)

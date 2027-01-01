@@ -1,0 +1,14 @@
+# nats-operator-in-a-store-deletes-without-a-row: the operator in a store's account may delete a store while nobody can read whether writing is stopped.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheOperatorInAStoresAccount/operator-store
+--- a/packages/envoy/natsgrant/held_rows.go
++++ b/packages/envoy/natsgrant/held_rows.go
+@@ -101,7 +101,7 @@
+ 	for _, stream := range streams {
+ 		publish = append(publish, jsAPI+"STREAM.INFO."+stream, jsAPI+"CONSUMER.LIST."+stream, jsAPI+"CONSUMER.INFO."+stream+".*")
+ 	}
+-	if phase == OperatorPhaseReleased || phase == OperatorPhasePrepare {
++	if phase != OperatorPhaseHeld {
+ 		for _, stream := range streams {
+ 			if slices.Contains(RoleServiceStores(), stream) {
+ 				publish = append(publish, jsAPI+"STREAM.DELETE."+stream)

@@ -1,0 +1,16 @@
+# nats-sets-stop-admits-programs: a stop of all writing refuses no program.
+# package: ./internal/cipher/natscallout/
+# must fail: TestWithNoTagEveryUserIsPlacedAsOnMain/held
+# must fail: TestTheOperatorsGrantIsTheHoldsPhase/held
+# package: ./cmd/cipherd/
+# must fail: TestAStopOfOneSetStopsNobodyOnTheOther
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -358,7 +358,6 @@
+ 	case err != nil:
+ 		return Decision{}, refuse(labelHoldUnknown, holdUnknownReason).because(err)
+ 	case phase == natsgrant.OperatorPhaseHeld:
+-		return Decision{}, refuse(labelHeld, heldReason)
+ 	}
+ 	decision.Grant = deps.answered(decision.Grant)
+ 	return decision, nil

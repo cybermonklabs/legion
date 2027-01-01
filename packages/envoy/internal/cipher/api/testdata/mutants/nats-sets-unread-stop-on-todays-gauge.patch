@@ -1,0 +1,14 @@
+# nats-sets-unread-stop-on-todays-gauge: an unread stop of the new servers shows on the gauge of today's.
+# package: ./cmd/cipherd/
+# must fail: TestAStopOfOneSetStopsNobodyOnTheOther
+--- a/packages/envoy/internal/cipher/natscallout/metrics.go
++++ b/packages/envoy/internal/cipher/natscallout/metrics.go
+@@ -200,7 +200,7 @@
+ 	if unknown {
+ 		value = 1
+ 	}
+-	m.holdUnknown.set(m.set, value)
++	m.holdUnknown.set(nil, value)
+ }
+ 
+ func (m *Metrics) record(kind string, refused *Refusal, took time.Duration) {

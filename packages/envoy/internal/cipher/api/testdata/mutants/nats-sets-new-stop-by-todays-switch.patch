@@ -1,0 +1,14 @@
+# nats-sets-new-stop-by-todays-switch: the switch of today's stop is that of the new servers' too.
+# package: ./cmd/cipherd/
+# must fail: TestTheNewServersNeedNoRowWhileTheirSwitchIsOff
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -647,7 +647,7 @@
+ 		callout.today.Store(service)
+ 		if cfg.NATS.NativeURLs != nil {
+ 			go callout.answerNewServers(ctx, cfg.NATS, onNewServers(deps, func(metrics *natscallout.Metrics) *natscallout.HoldView {
+-				if !cfg.NATS.NativeHoldRead {
++				if !cfg.NATS.HoldRead {
+ 					return nil
+ 				}
+ 				return holdView(natshold.Store{Pool: holdPool, Schema: login.Schema, Set: signedrecord.Native}, cfg.NATS.HoldSigningKeys, nativeHoldFloor, metrics)

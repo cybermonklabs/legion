@@ -1,0 +1,15 @@
+# nats-operator-in-a-store-deletes-every-store: outside a hold the operator in a store's account may delete each store there, and not those of the role service alone.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheOperatorInAStoresAccount/operator-store
+# must fail: TestTheOperatorInAStoresAccount/operator-mailboxes
+--- a/packages/envoy/natsgrant/held_rows.go
++++ b/packages/envoy/natsgrant/held_rows.go
+@@ -103,7 +103,7 @@
+ 	}
+ 	if phase == OperatorPhaseReleased || phase == OperatorPhasePrepare {
+ 		for _, stream := range streams {
+-			if slices.Contains(RoleServiceStores(), stream) {
++			if len(RoleServiceStores()) > 0 {
+ 				publish = append(publish, jsAPI+"STREAM.DELETE."+stream)
+ 			}
+ 		}

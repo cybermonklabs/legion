@@ -1,0 +1,14 @@
+# nats-sets-restore-reads-the-journal-by-todays-lines: a restore of the new servers' row judges the journal by the lines of today's.
+# package: ./internal/holdrecord/
+# must fail: TestAWholeStopOfEachSet/the_new_servers
+--- a/packages/envoy/internal/cipher/api/handlers_nats_hold_restore.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_hold_restore.go
+@@ -436,7 +436,7 @@
+ 	if journal == nil {
+ 		return holdrecord.Done{}, errors.New("there is no done record")
+ 	}
+-	if err := signedrecord.Verify(s.deps.NATSHold.Keys, journal.Sig, s.holdStore().Set.Record(holdID, natshold.KindDone, journal.Key, journal.Gen, journal.Value)); err != nil {
++	if err := signedrecord.Verify(s.deps.NATSHold.Keys, journal.Sig, signedrecord.Record(holdID, natshold.KindDone, journal.Key, journal.Gen, journal.Value)); err != nil {
+ 		return holdrecord.Done{}, err
+ 	}
+ 	var d holdrecord.Done

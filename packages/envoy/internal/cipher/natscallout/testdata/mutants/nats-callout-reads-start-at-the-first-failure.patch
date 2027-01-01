@@ -3,10 +3,10 @@
 # must fail: TestEachReadStandsAtZeroForEachWayItCanEnd
 --- a/packages/envoy/internal/cipher/natscallout/metrics.go
 +++ b/packages/envoy/internal/cipher/natscallout/metrics.go
-@@ -85,11 +85,6 @@
- 				"does not read or does not pass its check). token stands in the broker's own database, the others in the login's."),
+@@ -133,11 +133,6 @@
  	}
  	m.login(LoginState{Level: noLevel})
+ 	m.holdReading(false)
 -	for _, of := range readResults {
 -		for _, result := range of.results {
 -			m.reads.Declare(readLabels(of.read, result)...)

@@ -1,0 +1,14 @@
+# nats-sets-one-stop-record-for-both: the auth service of the new servers reads the stop of today's.
+# package: ./cmd/cipherd/
+# must fail: TestAStopOfOneSetStopsNobodyOnTheOther
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -650,7 +650,7 @@
+ 				if !cfg.NATS.NativeHoldRead {
+ 					return nil
+ 				}
+-				return holdView(natshold.Store{Pool: holdPool, Schema: login.Schema, Set: signedrecord.Native}, cfg.NATS.HoldSigningKeys, nativeHoldFloor, metrics)
++				return holdView(natshold.Store{Pool: holdPool, Schema: login.Schema}, cfg.NATS.HoldSigningKeys, nativeHoldFloor, metrics)
+ 			}))
+ 		}
+ 		go func() {

@@ -1,0 +1,14 @@
+# nats-sets-restore-reads-the-log-by-todays-lines: a restore of the new servers' row judges its log by the lines of today's.
+# package: ./internal/holdrecord/
+# must fail: TestAWholeStopOfEachSet/the_new_servers
+--- a/packages/envoy/internal/cipher/api/handlers_nats_hold_restore.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_hold_restore.go
+@@ -135,7 +135,7 @@
+ 		}
+ 		return nil
+ 	}
+-	lines := s.holdStore().Set.HoldRow(latest.Gen, latest.Phase, latest.HoldID, latest.SignedAt)
++	lines := signedrecord.HoldRow(latest.Gen, latest.Phase, latest.HoldID, latest.SignedAt)
+ 	if err := signedrecord.Verify(s.deps.NATSHold.Keys, latest.Sig, lines); err != nil {
+ 		return fmt.Errorf("%w: the entry at gen %d: %w", errHoldLogUnknown, latest.Gen, err)
+ 	}
