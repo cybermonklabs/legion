@@ -4,6 +4,7 @@ package legion_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -295,6 +296,112 @@ func TestAVerifiedCloseWaitsForNoProductionTaskWithNoCheckToRun(t *testing.T) {
 	}
 	close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
 	testserver.WantClosed(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), core.CloseOutcomeClosedForTest)
+}
+
+// TestADryRunOfAnAgentsCloseToDonePredictsTheUnreportedProductionTask holds a dry run of a status
+// write to done to the answer of the write itself (INFRA-10393). The issue's delivery merged, the
+// Verification's after_merge check k1 has a standing pass at the merge, and the generated production
+// task has no report at that merge. An agent's write to done is refused 409 ISSUE_CHECKS_NOT_PASSING
+// naming the task and its report at the merge, and so is the agent's dry run on each route that takes
+// one. A person's dry run on the same routes passes: the refusal is for a writer that is not a person.
+// After the dry runs the issue is still open.
+func TestADryRunOfAnAgentsCloseToDonePredictsTheUnreportedProductionTask(t *testing.T) {
+	t.Parallel()
+	merge := strings.Repeat("a", 40)
+	f := deliverProductionInput(t, ownCheckAfterMerge)
+	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", merge)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	passAfterMerge(t, f, "k1", merge)
+	task := productionTaskOf(t, f).Key
+	asAgent := func(method, path string, body map[string]any) *httptest.ResponseRecorder {
+		body["actor"] = map[string]any{"kind": "session", "id": "session-0123456789abcdef"}
+		return apitest.SessionRequest(t, f.Handler, method, path, body)
+	}
+	for _, route := range []struct{ name, method, path, field string }{
+		{"POST status-change", http.MethodPost, apitest.LegionStatusChangePath(f.Issue.Key), "status"},
+		{"PUT state", http.MethodPut, apitest.IssueStatePath(f.Issue.Key), "state"},
+		{"PATCH v2", http.MethodPatch, "/api/v2/issues/" + f.Issue.Key, "status"},
+	} {
+		dry := asAgent(route.method, route.path, map[string]any{route.field: "done", "dry_run": true})
+		t.Logf("%s: the agent's dry run answered %d %s", route.name, dry.Code, dry.Body)
+		apitest.CloseCheckRefusal(t, dry, http.StatusConflict, "ISSUE_CHECKS_NOT_PASSING", task, "report at the merge")
+		person := apitest.DispatchRequest(t, f.Handler, route.method, route.path, map[string]any{route.field: "done", "dry_run": true}, "alice")
+		apitest.RequireTaken(t, route.name+": a person's dry run of the close", person, http.StatusOK)
+	}
+	var status string
+	var closed bool
+	if err := f.Database.Pool.QueryRow(t.Context(), `select status, closed_at is not null from issues where key = $1`, f.Issue.Key).Scan(&status, &closed); err != nil {
+		t.Fatalf("read %s's status: %v", f.Issue.Key, err)
+	}
+	if closed || status == "done" {
+		t.Fatalf("after the dry runs %s is %q, closed %t; want it open", f.Issue.Key, status, closed)
+	}
+	written := asAgent(http.MethodPatch, "/api/v1/issues/"+f.Issue.Key, map[string]any{"status": "done"})
+	t.Logf("the agent's write answered %d %s", written.Code, written.Body)
+	apitest.CloseCheckRefusal(t, written, http.StatusConflict, "ISSUE_CHECKS_NOT_PASSING", task, "report at the merge")
+}
+
+// TestAnAgentsCloseWithChildrenIsRefusedBeforeItClosesAny holds a real status change that also closes
+// children to the refusal of the named issue (INFRA-10393). The steps of a status change commit one by
+// one, descendants first, so a refusal the named issue meets only at its own step would leave its
+// children closed. The agent's close of the issue with its open child is refused 409
+// ISSUE_CHECKS_NOT_PASSING naming the production task, and the child is still open.
+func TestAnAgentsCloseWithChildrenIsRefusedBeforeItClosesAny(t *testing.T) {
+	t.Parallel()
+	merge := strings.Repeat("a", 40)
+	f := deliverProductionInput(t, ownCheckAfterMerge)
+	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", merge)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	passAfterMerge(t, f, "k1", merge)
+	task := productionTaskOf(t, f).Key
+	child := apitest.CreateChildIssue(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), f.Issue.Key, "Part of the work.").Key
+	closed := apitest.SessionRequest(t, f.Handler, http.MethodPost, apitest.LegionStatusChangePath(f.Issue.Key), map[string]any{
+		"status": "done", "include_children": true, "actor": map[string]any{"kind": "session", "id": "session-0123456789abcdef"},
+	})
+	t.Logf("the agent's close of %s with its child %s answered %d %s", f.Issue.Key, child, closed.Code, closed.Body)
+	apitest.CloseCheckRefusal(t, closed, http.StatusConflict, "ISSUE_CHECKS_NOT_PASSING", task, "report at the merge")
+	for _, key := range []string{child, f.Issue.Key} {
+		var status string
+		var isClosed bool
+		if err := f.Database.Pool.QueryRow(t.Context(), `select status, closed_at is not null from issues where key = $1`, key).Scan(&status, &isClosed); err != nil {
+			t.Fatalf("read %s's status: %v", key, err)
+		}
+		if isClosed || status == "done" {
+			t.Errorf("after the refused close %s is %q, closed %t; want it open", key, status, isClosed)
+		}
+	}
+}
+
+// TestAnAgentsCloseIsNotHeldByAProductionTaskWhoseVerificationWaitsForApproval holds the refusal to
+// the production checks the verified close and the production task read (INFRA-10393). The project's
+// Verification needs approval and has none, and its draft lists the after_merge check k1. The verified
+// close and the production task read no checks of such a Verification (checkkit.RequiredCheckBlocksOf),
+// so the task has no check to run and its report cannot come. An agent's status write to done is not
+// refused for that task: it closes the issue.
+func TestAnAgentsCloseIsNotHeldByAProductionTaskWhoseVerificationWaitsForApproval(t *testing.T) {
+	t.Parallel()
+	merge := strings.Repeat("a", 40)
+	f := deliverProductionInput(t, "")
+	apitest.WantStatus(t, "make the project's Verification need approval", apitest.DispatchRequest(t, f.Handler, http.MethodPut,
+		"/api/v1/projects/"+core.LegionProjectOfForTest(f.Issue.Key)+"/gated-steps", map[string]any{"steps": []string{model.GatedStepSpec}}, "alice"), http.StatusOK)
+	apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md", ownCheckAfterMerge)
+	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", merge)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	passAfterMerge(t, f, "k1", merge)
+	task := productionTaskOf(t, f).Key
+	closed := apitest.SessionRequest(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+f.Issue.Key, map[string]any{
+		"status": "done", "actor": map[string]any{"kind": "session", "id": "session-0123456789abcdef"},
+	})
+	t.Logf("the agent's write to done with the production task %s unreported and the Verification waiting for approval answered %d %s",
+		task, closed.Code, closed.Body)
+	apitest.RequireTaken(t, "an agent's close while the Verification waits for approval", closed, http.StatusOK)
+	var status string
+	if err := f.Database.Pool.QueryRow(t.Context(), `select status from issues where key = $1`, f.Issue.Key).Scan(&status); err != nil {
+		t.Fatalf("read %s's status: %v", f.Issue.Key, err)
+	}
+	if status != "done" {
+		t.Errorf("after the agent's close %s is %q; want done", f.Issue.Key, status)
+	}
 }
 
 func deliverProductionInput(t *testing.T, verification string) testserver.TaskSettlementFixture {
