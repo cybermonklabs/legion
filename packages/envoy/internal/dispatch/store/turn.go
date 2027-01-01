@@ -277,6 +277,7 @@ func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
 		took := time.Since(w.started)
 		if !granted {
 			w.queue.end(w.turn)
+			w.forgetLoad()
 		}
 		if w.request != nil {
 			w.request.noteWait(took)
@@ -782,6 +783,7 @@ func (t *turnTx) end() {
 		t.over, t.endedAt = true, time.Now()
 	}
 	t.writer.queue.end(t.writer.turn)
+	t.writer.forgetLoad()
 }
 
 func turnOf(tx any) *turnTx {

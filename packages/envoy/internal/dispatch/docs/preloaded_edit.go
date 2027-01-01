@@ -74,6 +74,7 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, owner s
 			}
 			return nil
 		},
+		Forget: func() { *edit = preloadedEdit{} },
 	}
 }
 

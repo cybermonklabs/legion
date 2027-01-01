@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
+	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -592,6 +593,46 @@ func TestAnEvictedRoomsLoadRecordGoesWithIt(t *testing.T) {
 		_, recorded := service.roomLoads.Load(artifactID)
 		return !recorded
 	})
+}
+
+//nolint:paralleltest // it forces collections of the whole process (runtime.GC, in its wait for the closed document to be collected).
+func TestAClosedDocumentGoesWhileTheConnectionThatStoredItsLastEditStaysOpen(t *testing.T) {
+	for _, edit := range []struct {
+		name  string
+		waits bool
+	}{
+		{name: "an edit that builds on the document"},
+		{name: "an edit that waits for a missing one", waits: true},
+	} {
+		t.Run(edit.name, func(t *testing.T) {
+			service, room, writer, reader, history, _ := openGuardedPageRoom(t, false)
+			update := history.predecessor
+			if edit.waits {
+				update = history.update
+			}
+			writer.sendSync(ygsync.EncodeUpdate(update))
+			writer.readUntil("the edit's answer", func() bool { return len(writer.statuses) == 2 })
+			waitForLandedAppends(t, service, room)
+			if waiting := service.srv.GetDoc(room).PendingStats().Guarded > 0; waiting != edit.waits {
+				t.Fatalf("the document holds an edit that waits for a missing one: %t, want %t", waiting, edit.waits)
+			}
+			closed := weak.Make(service.srv.GetDoc(room))
+			_, _ = writer.connection.Close(), reader.connection.Close()
+			closeDocumentRoom(t, service, room)
+
+			waitFor(t, 30*time.Second, "the closed document to be collected while the connection that stored its last edit stays open", func() bool {
+				runtime.GC()
+				return closed.Value() == nil
+			})
+			appends, err := service.store.Pool.RoomAppends()
+			if err != nil {
+				t.Fatalf("read the pool of the append connections: %v", err)
+			}
+			if appends.Stat().IdleConns() == 0 {
+				t.Fatal("no append connection is open and idle, so this test says nothing about what one keeps")
+			}
+		})
+	}
 }
 
 func TestEditingALiveReadsTreeChangesNoLaterRead(t *testing.T) {
