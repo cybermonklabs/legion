@@ -3,13 +3,13 @@
 # must fail: TestAnAnswerThatIsNoneRefusesTheKeptRestrictedAndServesNobody
 --- a/packages/envoy/internal/cipher/projectaccess/kept.go
 +++ b/packages/envoy/internal/cipher/projectaccess/kept.go
-@@ -146,9 +146,6 @@
- 		kept = keptNone
+@@ -161,9 +161,6 @@
  	default:
  		kept = keptLabel(member.Kind)
--	}
+ 	}
 -	if kept != keptRestricted && !Unanswered(cause) {
 -		return "", cause
+-	}
+ 	if kept == keptFull && member.AsOf.IsZero() {
+ 		kept = keptUnreadable
  	}
- 	if kept == keptFull && c.keptAnswerExpired(member.AsOf) {
- 		kept = keptStale
