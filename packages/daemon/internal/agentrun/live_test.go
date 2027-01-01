@@ -224,14 +224,11 @@ func TestOwnTurnsOnOhMyPi(t *testing.T) {
 		waits:  "Call your tool bash, without async, with exactly the command `%s` and with the timeout 400. ",
 		writes: "one shell command",
 		results: func(t *testing.T, r *rig, _, output string) int {
-			count := 0
-			for _, entry := range ohMyPiEntries(t, dsn, r.opened) {
-				if textHolds(entry.shown(), output) {
-					t.Logf("the model got the result in %.600s", entry.line)
-					count++
-				}
+			rows := ohMyPiResults(ohMyPiEntries(t, dsn, r.opened), output)
+			for _, row := range rows {
+				t.Logf("the model got the result in %.600s", row)
 			}
-			return count
+			return len(rows)
 		},
 		asked: func(t *testing.T, r *rig) []string {
 			return slices.DeleteFunc(ohMyPiRows(t, dsn, r.opened), func(row string) bool { return !strings.Contains(row, `"role":"user"`) })
@@ -345,23 +342,44 @@ func (e ohMyPiEntry) inBackground() bool {
 	return details.Async.State == "running"
 }
 
+// ohMyPiCalls are the IDs of the tool calls whose arguments hold text.
+func ohMyPiCalls(entries []ohMyPiEntry, text string) (calls []string) {
+	for _, entry := range entries {
+		if entry.Type != "message" || entry.Message.Role != "assistant" {
+			continue
+		}
+		var blocks []struct {
+			Type      string          `json:"type"`
+			ID        string          `json:"id"`
+			Arguments json.RawMessage `json:"arguments"`
+		}
+		_ = json.Unmarshal(entry.Message.Content, &blocks)
+		for _, block := range blocks {
+			if block.Type == "toolCall" && block.ID != "" && textHolds(block.Arguments, text) {
+				calls = append(calls, block.ID)
+			}
+		}
+	}
+	return calls
+}
+
+// ohMyPiResults are the rows that bring output to the model. The result of a call that holds the output itself,
+// such as the one that writes it into the file and reads it back, brings nothing: the model had the output before.
+func ohMyPiResults(entries []ohMyPiEntry, output string) (rows []string) {
+	own := ohMyPiCalls(entries, output)
+	for _, entry := range entries {
+		if textHolds(entry.shown(), output) && !slices.Contains(own, entry.Message.ToolCallID) {
+			rows = append(rows, entry.line)
+		}
+	}
+	return rows
+}
+
 func ohMyPiRuns(t *testing.T, dsn, id, text string) bool {
-	var calls []string
+	entries := ohMyPiEntries(t, dsn, id)
 	started, ended := map[string]bool{}, map[string]bool{}
-	for _, entry := range ohMyPiEntries(t, dsn, id) {
+	for _, entry := range entries {
 		switch {
-		case entry.Type == "message" && entry.Message.Role == "assistant":
-			var blocks []struct {
-				Type      string          `json:"type"`
-				ID        string          `json:"id"`
-				Arguments json.RawMessage `json:"arguments"`
-			}
-			_ = json.Unmarshal(entry.Message.Content, &blocks)
-			for _, block := range blocks {
-				if block.Type == "toolCall" && textHolds(block.Arguments, text) {
-					calls = append(calls, block.ID)
-				}
-			}
 		case entry.Type == "custom" && entry.CustomType == "tool_execution_start":
 			started[entry.call()] = true
 		case entry.Type == "custom" && entry.CustomType == "job_result":
@@ -370,7 +388,42 @@ func ohMyPiRuns(t *testing.T, dsn, id, text string) bool {
 			ended[entry.Message.ToolCallID] = true
 		}
 	}
-	return slices.ContainsFunc(calls, func(call string) bool { return started[call] && !ended[call] })
+	return slices.ContainsFunc(ohMyPiCalls(entries, text), func(call string) bool { return started[call] && !ended[call] })
+}
+
+// TestTheResultsOfOhMyPi counts the rows of Oh My Pi's conversation that bring a job's output to the model: each
+// delivery and each answer to a call that asked for it, but not the answer to the model's own write of it.
+func TestTheResultsOfOhMyPi(t *testing.T) {
+	const (
+		delivered = `{"type":"custom_message","customType":"async-result","content":"Background job sleep-1 has completed: 5c9e"}`
+		write     = `{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"w","arguments":{"command":"printf 5c9e > f && cat f"}}]}}`
+		written   = `{"type":"message","message":{"role":"toolResult","toolCallId":"w","content":[{"type":"text","text":"5c9e"}]}}`
+		poll      = `{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"p","arguments":{"job":"sleep-1"}}]}}`
+		polled    = `{"type":"message","message":{"role":"toolResult","toolCallId":"p","content":[{"type":"text","text":"5c9e"}]}}`
+		said      = `{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"5c9e"}]}}`
+		told      = `{"type":"message","message":{"role":"user","content":[{"type":"text","text":"The job said 5c9e."}]}}`
+	)
+	for _, tc := range []struct {
+		rows []string
+		want int
+	}{
+		{[]string{delivered, write, written, said}, 1},
+		{[]string{write, written}, 0},
+		{[]string{delivered, poll, polled}, 2},
+		{[]string{delivered, delivered}, 2},
+		{[]string{told, write, written}, 1},
+	} {
+		entries := make([]ohMyPiEntry, len(tc.rows))
+		for i, row := range tc.rows {
+			entries[i].line = row
+			if err := json.Unmarshal([]byte(row), &entries[i]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := ohMyPiResults(entries, "5c9e"); len(got) != tc.want {
+			t.Errorf("the rows %q bring the output %d times, want %d: %q", tc.rows, len(got), tc.want, got)
+		}
+	}
 }
 
 func textHolds(raw json.RawMessage, text string) bool {
