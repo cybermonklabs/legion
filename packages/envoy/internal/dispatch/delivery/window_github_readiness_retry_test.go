@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// readinessReadsOfSeven is how many times the fake GitHub has answered a read of #7.
 func readinessReadsOfSeven(fake *windowTestGitHub) int {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
@@ -136,7 +135,6 @@ func TestReadinessRepairAsksForARetryTimeThatFallsDuringItsRun(t *testing.T) {
 	if err := r.Pass(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// #8's own read is not the subject: its facts are #7's, stored below.
 	_ = r.sweepGitHubReadiness(ctx)
 	if readGitHubReadinessTest(t, r) == nil {
 		t.Fatal("setup: the sweep stored no facts of #7")
@@ -213,9 +211,6 @@ func readinessConflictAsked(t *testing.T, r *WindowReconcile, clk *clocktest.Fak
 	return next.Sub(clk.Now())
 }
 
-// seedNativeReadinessSubject makes #7 a Legion task subject (seedNativeConflictReadinessSubject), and
-// nativeReadinessTestPull is GitHub's answer for it with the task's pull request IDs and
-// GitHub's conflict result mergeable at base.
 func seedNativeReadinessSubject(t *testing.T, r *WindowReconcile) {
 	t.Helper()
 	seedWindowRepository(t, t.Context(), r.pool)
@@ -438,8 +433,6 @@ func readinessSnapshotOfSeven(t *testing.T, ctx context.Context, r *WindowReconc
 	return readinessSnapshotOfSevenAt(t, ctx, r, gitAsGitHub)
 }
 
-// readinessSnapshotOfSevenGit is #7 and its readiness with the git worker's answer for #7's head at
-// the snapshot's base from answers, by base, whatever GitHub's own conflict result.
 func readinessSnapshotOfSevenGit(t *testing.T, ctx context.Context, r *WindowReconcile, answers map[string]conflicts.Verdict) (mergewindow.PullRequest, mergewindow.Readiness) {
 	t.Helper()
 	return readinessSnapshotOfSevenAt(t, ctx, r, func(s mergewindow.Snapshot) mergewindow.Snapshot {
@@ -685,11 +678,9 @@ func TestALandingsFailedBatchIsNotReadAgainAtOnceBesideAnotherBatchOfIt(t *testi
 func TestAReadThatGetsATestMergeOfAnOlderBaseKeepsNoGitHubConflictResult(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct{ baseRefOID, head string }{
-		// #21295 on 2027-01-01: baseRefOid and the test merge name the same older commit.
 		"base_of_the_pull_request": {baseRefOID: "older-base", head: "head-7"},
-		// #21012 on 2027-01-01: the test merge is newer than baseRefOid and older than the tip.
-		"between_base_and_tip": {baseRefOID: "oldest-base", head: "head-7"},
-		"another_head":         {baseRefOID: "oldest-base", head: "previous-head"},
+		"between_base_and_tip":     {baseRefOID: "oldest-base", head: "head-7"},
+		"another_head":             {baseRefOID: "oldest-base", head: "previous-head"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -739,8 +730,6 @@ func TestAReadThatGetsATestMergeOfAnOlderBaseKeepsNoGitHubConflictResult(t *test
 			if _, got := readinessSnapshotOfSevenGit(t, ctx, r, conflict); got.Ready || got.Unread != "" {
 				t.Fatalf("a landing's member that git answers conflicts with the tip = %+v; want it out", got)
 			}
-			// Dispatch's record of the tip can lag the tip that the read saw: the landing's member
-			// still counts only a read at the tip it lands on.
 			if _, err := r.pool.Exec(ctx, `update merge_window_repositories set base_sha = 'older-base' where repo = 'acme/widgets'`); err != nil {
 				t.Fatal(err)
 			}
