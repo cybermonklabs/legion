@@ -226,7 +226,10 @@ func vacuum(ctx context.Context, conn *pgx.Conn, t table, wait time.Duration) (r
 	}
 	// set_config returns the value it set, so this one statement both changes the session's timeouts
 	// and reports its lock_timeout: no statement runs between that change and the VACUUM.
-	if err = conn.QueryRow(ctx, "select set_config('lock_timeout', $1, false), "+pgmigrate.ClearTimeoutsSQL, lockTimeoutSetting(wait)).Scan(&result.lockTimeout, nil, nil); err != nil {
+	if _, err = conn.Exec(ctx, "select set_config('lock_timeout', $1, false), "+pgmigrate.ClearTimeoutsSQL, lockTimeoutSetting(wait)); err != nil {
+		return
+	}
+	if err = conn.QueryRow(ctx, `select current_setting('lock_timeout')`).Scan(&result.lockTimeout); err != nil {
 		return
 	}
 	_, err = conn.Exec(ctx, `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE) `+pgx.Identifier{t.Schema, t.Name}.Sanitize())
