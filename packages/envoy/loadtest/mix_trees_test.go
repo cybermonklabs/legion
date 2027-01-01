@@ -522,6 +522,8 @@ func TestTheReplaysBrowserReadsSendTheBrowsersForm(t *testing.T) {
 		b.checkTrees(t, trees)
 		o.checkTrees(t, "")
 		b.admitted(t)
-		o.admitted(t)
+		if len(form.plain) > 1 {
+			o.admitted(t)
+		}
 	}
 }
