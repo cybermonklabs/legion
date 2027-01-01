@@ -111,13 +111,23 @@ WAIT_SECONDS = 84 * 60
 # replay.
 TESTPG = "packages/daemon/internal/testpg/"
 REPLAY_SOURCE = CHECKER + "replay.go"
-# The declarations of the checker that name what the replay builds, as gofmt writes them. Any other form,
-# or a second assignment of replayPackages in the checker's package, leaves the closure unknown.
+# The declarations of the checker that name what the replay builds, as gofmt writes them. Any other form
+# leaves the closure unknown.
 REPLAY_MODULE = re.compile(r'(?m)^const replayModule = "([^"\\\n]*)"$')
 REPLAY_DIRECTORY = re.compile(r'(?m)^const daemon = "([^"\\\n]+)"$')
 REPLAY_PACKAGES = re.compile(r"(?m)^var replayPackages = \[\]string\{\n((?:\t[^\n]*\n)*?)\}$")
 REPLAY_PACKAGE = re.compile(r'\t(replayModule \+ )?"([^"\\\n]+)",')
-REPLAY_PACKAGES_SET = re.compile(r"(?<![\w.])replayPackages\s*(?:\[[^\]\n]*\]\s*)?(?::|<<|>>|&\^|[-+*/%&|^])?=(?!=)")
+# Each other mention of replayPackages in the checker's non-test files must only read it: `range
+# replayPackages`, `len(replayPackages)`, or an element `replayPackages[i]` that the statement does not
+# assign, increment or take the address of. Any other mention leaves the closure unknown: an assignment,
+# a copy into it, a slice of it, its address, a call that takes it whole, or a comment that names it.
+REPLAY_PACKAGES_NAME = re.compile(r"(?<![\w.])replayPackages(?!\w)")
+REPLAY_PACKAGES_READ = re.compile(r"(?:(?<![\w.])range |(?<![\w.])len\()$")
+REPLAY_PACKAGES_ELEMENT = re.compile(r"\[[^\]\[:\n]*\](?!\s*(?:\+\+|--|(?::|<<|>>|&\^|[-+*/%&|^])?=(?!=)))")
+# A statement, or the start of an argument list, whose left side holds an element among others:
+# `replayPackages[0], x = ...`.
+REPLAY_PACKAGES_ASSIGNED = re.compile(
+    r"\s*(?:[\w.*\[\]]+\s*,\s*)*replayPackages\[[^\]\n]*\]\s*(?:,\s*[\w.*\[\]]+\s*)*(?::|<<|>>|&\^|[-+*/%&|^])?=(?!=)")
 # The build the replay's runner makes, whatever runs plan: ubuntu's amd64 runner with cgo.
 GO_ENV = {"GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "1", "GOFLAGS": ""}
 GO_LIST_FIELDS = "ImportPath,Dir,Standard,Module,Match,Deps,Incomplete,Error,DepsErrors,EmbedFiles,TestEmbedFiles,XTestEmbedFiles"
@@ -264,8 +274,7 @@ def replay_roots(tree):
     for name, matches in found.items():
         if len(matches) != 1:
             raise ClosureError(f"{CHECKER} holds {len(matches)} declarations of the form `{name} = ...` that plan reads, not 1")
-    if len(REPLAY_PACKAGES_SET.findall(text)) != 1:
-        raise ClosureError(f"{CHECKER} assigns replayPackages outside its declaration")
+    replay_packages_read(text)
     module, packages = found["const replayModule"][0], []
     for line in found["var replayPackages"][0].splitlines():
         element = REPLAY_PACKAGE.fullmatch(line)
@@ -276,6 +285,26 @@ def replay_roots(tree):
         raise ClosureError(f"{REPLAY_SOURCE}: replayPackages names no package")
     # replay.go: build = append(build, "./"+strings.TrimPrefix(pkg, replayModule)), in tree/daemon.
     return found["const daemon"][0], ["./" + (pkg[len(module):] if pkg.startswith(module) else pkg) for pkg in packages]
+
+
+def replay_packages_read(text):
+    """Raise ClosureError unless each mention of replayPackages in text, the checker's non-test Go
+    source, other than its declaration, only reads it (REPLAY_PACKAGES_NAME)."""
+    for mention in REPLAY_PACKAGES_NAME.finditer(text):
+        start, end = mention.span()
+        line_start = text.rfind("\n", 0, start) + 1
+        before = text[line_start:start]
+        if before == "var " and text.startswith(" = []string{", end):
+            continue
+        if REPLAY_PACKAGES_READ.search(before) and (not before.endswith("len(") or text.startswith(")", end)):
+            continue
+        statement = max(text.rfind(mark, 0, start) for mark in "\n{;(") + 1
+        if (not before.endswith("&") and REPLAY_PACKAGES_ELEMENT.match(text, end)
+                and not REPLAY_PACKAGES_ASSIGNED.match(text, statement)):
+            continue
+        line_end = text.find("\n", end)
+        line = text[line_start:len(text) if line_end < 0 else line_end].strip()
+        raise ClosureError(f"{CHECKER} uses replayPackages in a form plan does not read: {line!r}")
 
 
 def go_values(out, what):
