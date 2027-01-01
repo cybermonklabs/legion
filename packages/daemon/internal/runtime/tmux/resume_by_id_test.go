@@ -411,7 +411,7 @@ func TestAClaudeCodeResumeByIDAloneFindsTheTranscriptOfItsWorkspace(t *testing.T
 	})
 	for name, lines := range map[string]string{
 		"an empty transcript":                    "",
-		"a transcript without a message":         `{"type":"queue-operation","operation":"enqueue"}` + "\n",
+		"a transcript without a conversation":    `{"type":"queue-operation","operation":"enqueue"}` + "\n",
 		"a transcript that ends in its one line": claudeMessage[:30],
 	} {
 		for form, recorded := range map[string]bool{"by its id": false, "by its recorded file": true} {
@@ -433,6 +433,16 @@ func TestAClaudeCodeResumeByIDAloneFindsTheTranscriptOfItsWorkspace(t *testing.T
 			})
 		}
 	}
+	t.Run("a transcript of a message that joined a turn, by its recorded file", func(t *testing.T) {
+		t.Parallel()
+		f := claudeHomed(t)
+		spec, transcript := claudeByID(t, f)
+		writeTranscript(t, transcript, `{"type":"attachment","attachment":{"type":"queued_command","prompt":"a message"}}`+"\n", time.Now())
+		spec.ResumeSession, spec.ResumeSessionFile, spec.ResumeSessionID = "", transcript, resumeSessionID
+		if _, err := f.Resume(ctx, nil, spec); err != nil {
+			t.Errorf("Resume of Claude Code session %s whose transcript %s holds one queued message = %v", resumeSessionID, transcript, err)
+		}
+	})
 	t.Run("a transcript that cannot be read", func(t *testing.T) {
 		t.Parallel()
 		f := claudeHomed(t)

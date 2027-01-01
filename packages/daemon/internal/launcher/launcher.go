@@ -1224,6 +1224,9 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		}
 		env = mergeEnv(env, []string{claudeSaveSocketVariable + "=" + visible})
 	}
+	if err := keeper.checkResumed(); err != nil {
+		return abandon(err)
+	}
 	m.gitLocks.learn(ctx, shimwire.EnvValue(env, "LEGION_WORKSPACE"))
 	env = mergeEnv(env, []string{WorkspaceRecreatedVariable + "=" + strconv.FormatBool(recreated)})
 	env = testPGEnv(env, m.cfg.TestPostgres, m.cfg.fixedRoot())

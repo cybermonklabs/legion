@@ -440,28 +440,28 @@ func TranscriptPath(configDir, directory, session string) string {
 	return filepath.Join(configDir, "projects", projectName.ReplaceAllString(directory, "-"), session+".jsonl")
 }
 
-// HoldsMessage is whether the transcript at path has a message of the user or of Claude. Claude Code
-// finds no conversation in a transcript without one, and ends instead of resuming it.
-func HoldsMessage(path string) (bool, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = file.Close() }()
-	lines := bufio.NewReader(file)
+// HoldsConversation is whether a transcript has a line that Claude Code resumes: one of the user, of Claude,
+// of the system or an attachment, and not of a subagent. Claude Code finds no conversation in a transcript
+// without one, and ends.
+func HoldsConversation(transcript io.Reader) (bool, error) {
+	lines := bufio.NewReader(transcript)
 	for {
 		line, err := lines.ReadBytes('\n')
 		var entry struct {
-			Type string `json:"type"`
+			Type        string `json:"type"`
+			IsSidechain bool   `json:"isSidechain"`
 		}
-		if json.Unmarshal(line, &entry) == nil && (entry.Type == "user" || entry.Type == "assistant") {
-			return true, nil
+		if json.Unmarshal(line, &entry) == nil && !entry.IsSidechain {
+			switch entry.Type {
+			case "user", "assistant", "attachment", "system":
+				return true, nil
+			}
 		}
 		if errors.Is(err, io.EOF) {
 			return false, nil
 		}
 		if err != nil {
-			return false, fmt.Errorf("read the transcript %s: %w", path, err)
+			return false, err
 		}
 	}
 }

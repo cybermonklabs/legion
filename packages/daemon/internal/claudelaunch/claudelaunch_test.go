@@ -3,12 +3,14 @@ package claudelaunch
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
@@ -210,29 +212,30 @@ func TestResolvedFollowsTheLinksOfADirectoryItCanRead(t *testing.T) {
 	}
 }
 
-func TestATranscriptHoldsAConversationOnceItHasAMessage(t *testing.T) {
+func TestATranscriptHoldsAConversationOnceItHasALineThatClaudeCodeResumes(t *testing.T) {
 	t.Parallel()
-	const queued, user, assistant = `{"type":"queue-operation","operation":"enqueue"}`, `{"type":"user","message":{"role":"user"}}`, `{"type":"assistant","message":{"role":"assistant"}}`
+	const queued, user = `{"type":"queue-operation","operation":"enqueue"}` + "\n", `{"type":"user","message":{"role":"user"}}` + "\n"
 	for name, tc := range map[string]struct {
 		lines string
 		want  bool
 	}{
-		"no line":                           {"", false},
-		"no message":                        {queued + "\n", false},
-		"a message cut off":                 {queued + "\n" + user[:20], false},
-		"a message of the user":             {queued + "\n" + user + "\n", true},
-		"a message with no end of its line": {user, true},
-		"a message of Claude after a line that is no JSON": {"x\n" + assistant + "\n", true},
+		"no line":                          {"", false},
+		"a message of the user":            {queued + user, true},
+		"a message with no end of line":    {strings.TrimSuffix(user, "\n"), true},
+		"a message cut off":                {queued + user[:20], false},
+		"an answer after a line, no JSON":  {"x\n" + `{"type":"assistant","message":{"role":"assistant"}}` + "\n", true},
+		"a message that joined a turn":     {`{"type":"attachment","attachment":{"type":"queued_command"}}` + "\n", true},
+		"the start of a shortened history": {`{"type":"system","subtype":"compact_boundary"}` + "\n", true},
+		"a message with no person behind":  {`{"type":"user","isMeta":true,"message":{"role":"user"}}` + "\n", true},
+		"a message of a subagent":          {`{"type":"user","isSidechain":true,"message":{"role":"user"}}` + "\n", false},
+		"lines that Claude Code keeps for itself": {queued + `{"type":"cost-state"}` + "\n" + `{"type":"mode"}` + "\n" + `{"type":"summary"}` + "\n" +
+			`{"type":"file-history-snapshot"}` + "\n" + `{"type":"last-prompt"}` + "\n", false},
 	} {
-		path := filepath.Join(t.TempDir(), "transcript.jsonl")
-		if err := os.WriteFile(path, []byte(tc.lines), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if got, err := HoldsMessage(path); err != nil || got != tc.want {
-			t.Errorf("%s: HoldsMessage = %t, %v; want %t", name, got, err, tc.want)
+		if got, err := HoldsConversation(strings.NewReader(tc.lines)); err != nil || got != tc.want {
+			t.Errorf("%s: HoldsConversation = %t, %v; want %t", name, got, err, tc.want)
 		}
 	}
-	if _, err := HoldsMessage(filepath.Join(t.TempDir(), "missing.jsonl")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("HoldsMessage of a file that is not there = %v, want os.ErrNotExist", err)
+	if _, err := HoldsConversation(iotest.ErrReader(io.ErrUnexpectedEOF)); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("HoldsConversation of a transcript that cannot be read = %v, want the error of the read", err)
 	}
 }

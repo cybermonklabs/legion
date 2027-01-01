@@ -551,6 +551,25 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 	return writeMarker(k.transcript.path)
 }
 
+func (k *claudeKeeper) checkResumed() error {
+	if k == nil || !k.resumes {
+		return nil
+	}
+	file, err := rolefile.OpenFile(k.transcript.path, unix.O_RDONLY, 0)
+	if err != nil {
+		return fmt.Errorf("resume Claude Code session %s: %w", k.session, err)
+	}
+	defer file.Close()
+	holds, err := claudelaunch.HoldsConversation(file)
+	if err != nil {
+		return fmt.Errorf("resume Claude Code session %s: read %s: %w", k.session, k.transcript.path, err)
+	}
+	if !holds {
+		return fmt.Errorf("resume Claude Code session %s: %s holds no line that Claude Code resumes: %w", k.session, k.transcript.path, shimwire.SessionGone)
+	}
+	return nil
+}
+
 func (k *claudeKeeper) connect(ctx context.Context) error {
 	if k.conn != nil && !k.conn.IsClosed() {
 		return nil
