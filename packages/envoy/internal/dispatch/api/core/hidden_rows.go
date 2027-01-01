@@ -22,7 +22,7 @@ func (s *Server) RequireCallerReads(w http.ResponseWriter, r *http.Request, miss
 	readable, err := s.CallerReadsRow(r, caller, of)
 	if err == nil && !readable {
 		if replay, keyed := w.(*ReplayedRefusal); keyed {
-			replay.hidden = true
+			replay.Hidden = true
 		}
 		err = s.hiddenRowRefusal(r, missing)
 	}

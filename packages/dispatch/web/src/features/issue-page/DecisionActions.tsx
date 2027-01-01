@@ -191,14 +191,11 @@ function DecisionControls({
     else drafts?.delete(decision.ref);
     if (!open && !pending) send.reset();
   };
-  const { acts, cancel, formLeft } = useChangeCancel<HTMLParagraphElement>(() => change(false));
+  const { cancel, formLeft, opener } = useChangeCancel(() => change(false));
   return (
     <>
       {reads}
-      <p
-        className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-2 xl:any-pointer-coarse:gap-y-4 xl:any-pointer-coarse:py-2"
-        ref={acts}
-      >
+      <p className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-2 xl:any-pointer-coarse:gap-y-4 xl:any-pointer-coarse:py-2">
         <PaletteScope name="page-decision">
           {decision.waiting_review ? (
             <Button
@@ -220,6 +217,7 @@ function DecisionControls({
             <Button
               aria-expanded={changing}
               onClick={() => change(!changing)}
+              ref={opener}
               tabIndex={tabStops ? undefined : -1}
               {...ROW_ACTION_MARKS.change}
               {...pageChrome}
@@ -351,7 +349,7 @@ function ChangeComposer({
   onSend: () => void;
   pending: boolean;
   quote: string;
-  ref: ChangeCancel<HTMLParagraphElement>["formLeft"];
+  ref: ChangeCancel["formLeft"];
   source: TextSource | undefined;
 }): ReactNode {
   const { reads: quoteReads, text: quoted } = usePlainHeadline(block, undefined, {
