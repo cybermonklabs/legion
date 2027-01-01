@@ -3,11 +3,11 @@
 # must fail: TestHubFileReload
 --- a/packages/envoy/infra/gcp/clusteredhub_kube.go
 +++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
-@@ -454,6 +454,7 @@
- 	}
+@@ -452,6 +452,7 @@
  	configMap, container := pulumi.Map{}, pulumi.Map{}
+ 	podPatch, recoveryConf := pulumi.Array{}, pulumi.Map{"$tplYaml": pulumi.String(s.recoveryConfTemplate)}
  	if s.fileConfigMap == "" {
 +		annotations["envoy-infra.sjawhar.dev/auth-conf"] = pulumi.String(s.authConf)
- 		configMap["merge"] = pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}}
+ 		configMap["merge"] = pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf), clusteredHubRecoveryConf: recoveryConf}}
  	} else {
  		annotations[clusteredHubNatsConfAnnotation] = pulumi.Map{"$tplYaml": pulumi.String(clusteredHubNatsConfTemplate)}
