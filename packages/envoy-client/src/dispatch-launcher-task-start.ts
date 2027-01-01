@@ -1,4 +1,5 @@
 import type { RequestCredential } from "./bearer";
+import { type DeadlineTimer, defaultDeadlineTimer } from "./dispatch-launcher-cli-shared";
 import { parseV2Error } from "./dispatch-launcher-send";
 
 const TASK_START_BASE_DELAY_MS = 1_000;
@@ -41,16 +42,7 @@ export interface ConflictIdentity {
   readonly reason: string;
 }
 
-export interface DeadlineTimer {
-  schedule(ms: number, fn: () => void): { cancel(): void };
-}
-
-const defaultDeadlineTimer: DeadlineTimer = {
-  schedule(ms, fn) {
-    const id = setTimeout(fn, ms);
-    return { cancel: () => clearTimeout(id) };
-  },
-};
+export type { DeadlineTimer } from "./dispatch-launcher-cli-shared";
 
 class DeadlineExceeded extends Error {}
 
@@ -101,8 +93,8 @@ function taskStartPath(sessionId: string): string {
 function buildQueryString(pending: readonly PendingLaunch[]): string {
   if (pending.length === 0) return "";
   const params = new URLSearchParams();
-  for (const p of pending) {
-    params.append("reported", `${p.attempt}:${p.launch}`);
+  for (const launch of new Set(pending.map((p) => `${p.attempt}:${p.launch}`))) {
+    params.append("reported", launch);
   }
   return `?${params.toString()}`;
 }
@@ -127,8 +119,9 @@ function parsed409(body: string): { attempt?: string; launch?: number } {
 
 export async function authenticatedTaskStart(
   sessionId: string,
-  dispatchUrl: string,
-  credential: RequestCredential,
+  login: () => Promise<
+    { config: { url: string; credential: RequestCredential } } | { reason: string }
+  >,
   pending: readonly PendingLaunch[],
   fetchImpl?: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>,
   sleepImpl?: (ms: number) => Promise<void>,
@@ -157,9 +150,17 @@ export async function authenticatedTaskStart(
 
   const queryString = buildQueryString(pending);
   const path = taskStartPath(sessionId);
-  const url = `${dispatchUrl}${path}${queryString}`;
-
   try {
+    let resolution: Awaited<ReturnType<typeof login>>;
+    try {
+      resolution = await raceAbort(login(), ac.signal);
+    } catch (error) {
+      if (error instanceof DeadlineExceeded) return timedOut();
+      return { ok: false, reason: "task start: cannot read the worker login" };
+    }
+    if ("reason" in resolution) return { ok: false, reason: resolution.reason };
+    const { url: dispatchUrl, credential } = resolution.config;
+    const url = `${dispatchUrl}${path}${queryString}`;
     for (let attempt_i = 0; ; attempt_i++) {
       if (ac.signal.aborted) return timedOut();
 
@@ -218,6 +219,7 @@ export async function authenticatedTaskStart(
         responseBody = await raceAbort(response.text(), ac.signal);
       } catch (e) {
         if (e instanceof DeadlineExceeded) return timedOut();
+        if (response.status === 200) continue;
       }
 
       if (response.status === 200) {
@@ -336,4 +338,4 @@ export async function authenticatedTaskStart(
   }
 }
 
-export { buildQueryString, TASK_JSON, TASK_START_TIMEOUT_MS, taskStartPath };
+export { buildQueryString, TASK_JSON, TASK_START_TIMEOUT_MS };

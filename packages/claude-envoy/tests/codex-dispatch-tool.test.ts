@@ -454,10 +454,6 @@ describe("Codex dispatch tool subcommand classification", () => {
         "tryExec's call of that exec, bounded in time; its only callers are the three fixed-argv lookups below",
       "../envoy-client/src/dispatch-proxy.ts: started = Bun.spawn([...run.command], {":
         "dispatch proxy's caller-named command, which the tool refuses (`proxy.process`)",
-      '../envoy-client/src/dispatch-launcher-commit-check.ts: const gitChild = spawn("git", ["ls-remote", "--heads", "--", repository], {':
-        'gitLsRemoteHasCommit, called from checkCommitPushed; the only caller is checkReportCommit for implementer role; the repository argument is validated by isValidRepoPath (/^[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$/, no . or .. segments) and prefixed with "https://github.com/"; argv is the fixed ["ls-remote", "--heads", "--", url]; spawn runs without shell; timeout kills the child',
-      '../envoy-client/src/dispatch-launcher-commit-check.ts: const ghChild = execFile("gh", [':
-        'ghQueryPull, called from checkCommitPushed; the only caller is checkReportCommit for implementer role; the repository argument is validated by isValidRepoPath and feeds into a fixed API path "repos/{validated}/pulls/{int}"; argv is the fixed ["api", path, "--jq", "{merged: .merged, head_sha: .head.sha}"]; GH_HOST is pinned to "github.com"; execFile runs without shell',
     }
     const reviewedExecCalls = [
       'const remoteList = await tryExec(exec, "jj", ["git", "remote", "list"], cwd, REMOTE_LOOKUP_MS);',
@@ -472,12 +468,7 @@ describe("Codex dispatch tool subcommand classification", () => {
     expect(sites.sort()).toEqual(Object.keys(reviewedSites).sort())
     expect(execCalls.sort()).toEqual([...reviewedExecCalls].sort())
     expect(watchedSpawns).toEqual(reviewedWatchedSpawns)
-    expect(childProcessImporters.sort()).toEqual(
-      [
-        "../envoy-client/src/dispatch-cwd.ts",
-        "../envoy-client/src/dispatch-launcher-commit-check.ts",
-      ].sort(),
-    )
+    expect(childProcessImporters.sort()).toEqual(["../envoy-client/src/dispatch-cwd.ts"].sort())
 
     const steeringFlag =
       /^--(?:cwd|chdir|dir|directory|working-directory|workdir|env|environment|shell|command|program|exec)(?:-|$)/
@@ -499,34 +490,20 @@ describe("Codex dispatch tool subcommand classification", () => {
     const bundleText = await readFile(dispatchBundle, "utf8")
     const baseline = scanBundle(bundleText)
 
-    const ghCallMatch = /const ghChild = (\w+)\(/.exec(bundleText)
-    if (ghCallMatch === null || ghCallMatch[1] === undefined) {
-      throw new Error("ghChild call site not found in bundle")
-    }
-    const compiledId = ghCallMatch[1]
-
-    let injectedBundle: string
-    if (compiledId !== "execFile") {
-      const injectedLine = `    const injectedChild = ${compiledId}("node", ["--version"], {`
-      const eol = bundleText.indexOf("\n", ghCallMatch.index)
-      injectedBundle =
-        bundleText.slice(0, eol + 1) + injectedLine + "\n" + bundleText.slice(eol + 1)
-    } else {
-      const syntheticAlias = "execFile_control"
-      const importLine = `import { execFile as ${syntheticAlias} } from "child_process";`
-      const callLine = `    const injectedChild = ${syntheticAlias}("node", ["--version"], {`
-      const launcherMarker = "// ../envoy-client/src/dispatch-launcher-commit-check.ts"
-      const markerIdx = bundleText.indexOf(launcherMarker)
-      expect(markerIdx).toBeGreaterThan(0)
-      const afterMarker = bundleText.indexOf("\n", markerIdx) + 1
-      injectedBundle =
-        bundleText.slice(0, afterMarker) +
-        importLine +
-        "\n" +
-        callLine +
-        "\n" +
-        bundleText.slice(afterMarker)
-    }
+    const syntheticAlias = "execFile_control"
+    const importLine = `import { execFile as ${syntheticAlias} } from "child_process";`
+    const callLine = `    const injectedChild = ${syntheticAlias}("node", ["--version"], {`
+    const sourceMarker = "// ../envoy-client/src/dispatch-cwd.ts"
+    const markerIdx = bundleText.indexOf(sourceMarker)
+    expect(markerIdx).toBeGreaterThan(0)
+    const afterMarker = bundleText.indexOf("\n", markerIdx) + 1
+    const injectedBundle =
+      bundleText.slice(0, afterMarker) +
+      importLine +
+      "\n" +
+      callLine +
+      "\n" +
+      bundleText.slice(afterMarker)
 
     const injectedScan = scanBundle(injectedBundle)
     expect(injectedScan.sites.length).toBe(baseline.sites.length + 1)

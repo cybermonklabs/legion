@@ -533,7 +533,7 @@ describe("report command replaces first-send", () => {
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     };
 
-    const reportBody = JSON.stringify({ outcome: "completed", summary: "done" });
+    const reportBody = JSON.stringify({ body: "completed", summary: "done" });
     const code = await runReportCommand(
       ["--body", reportBody],
       {
@@ -550,7 +550,7 @@ describe("report command replaces first-send", () => {
     const saved = readSavedRequest(savedFile);
     const completedBody = JSON.parse(saved.body);
     expect(completedBody).toMatchObject({
-      outcome: "completed",
+      body: "completed",
       summary: "done",
       launch: STARTED_TASK.launch,
       binding_id: STARTED_TASK.binding_id,
@@ -571,11 +571,11 @@ describe("report command replaces first-send", () => {
     };
 
     const reportBody = JSON.stringify({
-      outcome: "completed",
+      body: "completed",
       summary: "done",
       launch: STARTED_TASK.launch,
       binding_id: STARTED_TASK.binding_id,
-      extra: 42,
+      return_to: 42,
     });
     const code = await runReportCommand(
       ["--body", reportBody],
@@ -592,11 +592,11 @@ describe("report command replaces first-send", () => {
     const saved = readSavedRequest(join(dir, `${output.key}.json`));
     const completedBody = JSON.parse(saved.body);
     expect(completedBody).toMatchObject({
-      outcome: "completed",
+      body: "completed",
       summary: "done",
       launch: STARTED_TASK.launch,
       binding_id: STARTED_TASK.binding_id,
-      extra: 42,
+      return_to: 42,
     });
     expect(sentBody).toBe(saved.body);
   });
@@ -614,7 +614,7 @@ describe("report command replaces first-send", () => {
     };
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed", launch: 999 })],
+      ["--body", JSON.stringify({ summary: "completed", launch: 999 })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -645,7 +645,7 @@ describe("report command replaces first-send", () => {
     };
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed", binding_id: "wrong-bind" })],
+      ["--body", JSON.stringify({ summary: "completed", binding_id: "wrong-bind" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -676,7 +676,7 @@ describe("report command replaces first-send", () => {
     };
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed", session: "injected-session" })],
+      ["--body", JSON.stringify({ summary: "completed", session: "injected-session" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",

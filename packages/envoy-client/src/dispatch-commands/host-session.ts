@@ -42,7 +42,8 @@ export type HostSession =
 
 function hostSession(
   hostName: string | undefined,
-  env: Readonly<Record<string, string>>
+  env: Readonly<Record<string, string>>,
+  fallbackSession?: string
 ): HostSession {
   const host = HOSTS.find((name) => name === hostName);
   if (host === undefined) {
@@ -53,7 +54,7 @@ function hostSession(
           : `dispatch: DISPATCH_HOST is ${JSON.stringify(hostName)}, not omp, claude or codex.`,
     };
   }
-  const [sessionId, sessionVariable] =
+  const [localSession, sessionVariable] =
     host === "claude"
       ? [
           env["ENVOY_SESSION_ID"] ?? env["CLAUDE_CODE_SESSION_ID"],
@@ -62,6 +63,7 @@ function hostSession(
       : host === "codex"
         ? [registeredCodexSession(env) ?? env["CODEX_THREAD_ID"], "CODEX_THREAD_ID"]
         : [env["DISPATCH_SESSION_ID"], "DISPATCH_SESSION_ID"];
+  const sessionId = localSession ?? fallbackSession;
   if (sessionId === undefined) {
     return {
       problem: `dispatch: ${sessionVariable} is not set, so this call has no session to act as. The host plugin sets it in an agent's shell.`,
@@ -79,9 +81,10 @@ export type HostSessionDirectory =
 
 export function hostSessionDirectory(
   hostName: string | undefined,
-  env: Readonly<Record<string, string>>
+  env: Readonly<Record<string, string>>,
+  fallbackSession?: string
 ): HostSessionDirectory {
-  const hosted = hostSession(hostName, env);
+  const hosted = hostSession(hostName, env, fallbackSession);
   if ("problem" in hosted) return hosted;
   try {
     return { ...hosted, dir: sessionDirectory(env, hosted.sessionId) };
@@ -156,9 +159,10 @@ export type CallSession =
 export function callSession(
   hostless: boolean,
   hostName: string | undefined,
-  env: Readonly<Record<string, string>>
+  env: Readonly<Record<string, string>>,
+  fallbackSession?: string
 ): CallSession | { readonly problem: string } {
-  if (!hostless) return hostSessionDirectory(hostName, env);
+  if (!hostless) return hostSessionDirectory(hostName, env, fallbackSession);
   return {
     host: undefined,
     sessionId: env["DISPATCH_SESSION_ID"],

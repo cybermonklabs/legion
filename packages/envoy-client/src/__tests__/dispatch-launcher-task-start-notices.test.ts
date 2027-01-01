@@ -102,7 +102,7 @@ describe("task start: notice selection includes answered files", () => {
     makeReport(dir, "refused-report", 2);
     makeAnswer(dir, "refused-report", 403, '{"error":"forbidden"}');
 
-    const { io, stderr, stdout } = collectIo();
+    const { io, stdout } = collectIo();
     io.fetchImpl = taskFetch(5);
 
     const code = await runTaskStartCommand(
@@ -116,8 +116,8 @@ describe("task start: notice selection includes answered files", () => {
     );
 
     expect(code).toBe(0);
-    expect(stdout.join("")).toContain(VALID_200_BODY.text);
-    const errText = stderr.join("");
+    expect(stdout.join("").endsWith(VALID_200_BODY.text)).toBe(true);
+    const errText = stdout.join("");
     expect(errText).toContain("saved a report that does not count");
     expect(errText).toContain("refused-report");
   });
@@ -128,7 +128,7 @@ describe("task start: notice selection includes answered files", () => {
     makeReport(dir, "late-report", 2);
     makeAnswer(dir, "late-report", 200, '{"status":"historical"}');
 
-    const { io, stderr, stdout } = collectIo();
+    const { io, stdout } = collectIo();
     io.fetchImpl = taskFetch(5);
 
     const code = await runTaskStartCommand(
@@ -142,8 +142,8 @@ describe("task start: notice selection includes answered files", () => {
     );
 
     expect(code).toBe(0);
-    expect(stdout.join("")).toContain(VALID_200_BODY.text);
-    expect(stderr.join("")).toContain("late-report");
+    expect(stdout.join("").endsWith(VALID_200_BODY.text)).toBe(true);
+    expect(stdout.join("")).toContain("late-report");
   });
 
   test("accepted wait (200 answer) still shows notice", async () => {
@@ -152,7 +152,7 @@ describe("task start: notice selection includes answered files", () => {
     makeWait(dir, "accepted-wait", 2);
     makeAnswer(dir, "accepted-wait", 200, '{"status":"accepted"}');
 
-    const { io, stderr, stdout } = collectIo();
+    const { io, stdout } = collectIo();
     io.fetchImpl = taskFetch(5);
 
     const code = await runTaskStartCommand(
@@ -166,8 +166,8 @@ describe("task start: notice selection includes answered files", () => {
     );
 
     expect(code).toBe(0);
-    expect(stdout.join("")).toContain(VALID_200_BODY.text);
-    expect(stderr.join("")).toContain("accepted-wait");
+    expect(stdout.join("").endsWith(VALID_200_BODY.text)).toBe(true);
+    expect(stdout.join("")).toContain("accepted-wait");
   });
 
   test("accepted report (200 non-historical answer) suppressed", async () => {
@@ -176,7 +176,7 @@ describe("task start: notice selection includes answered files", () => {
     makeReport(dir, "accepted-report", 2);
     makeAnswer(dir, "accepted-report", 200, '{"status":"accepted"}');
 
-    const { io, stderr, stdout } = collectIo();
+    const { io, stdout } = collectIo();
     io.fetchImpl = taskFetch(5);
 
     const code = await runTaskStartCommand(
@@ -190,9 +190,9 @@ describe("task start: notice selection includes answered files", () => {
     );
 
     expect(code).toBe(0);
-    expect(stdout.join("")).toContain(VALID_200_BODY.text);
-    expect(stderr.join("")).not.toContain("accepted-report");
-    expect(stderr.join("")).not.toContain("saved a report");
+    expect(stdout.join("").endsWith(VALID_200_BODY.text)).toBe(true);
+    expect(stdout.join("")).not.toContain("accepted-report");
+    expect(stdout.join("")).not.toContain("saved a report");
   });
 
   test("different attempt suppressed", async () => {
@@ -200,7 +200,7 @@ describe("task start: notice selection includes answered files", () => {
     const { socketPath } = sock(dir);
     makeReport(dir, "other-report", 2, { attempt: "other-attempt" });
 
-    const { io, stderr } = collectIo();
+    const { io, stdout } = collectIo();
     io.fetchImpl = taskFetch(5);
 
     const code = await runTaskStartCommand(
@@ -214,7 +214,7 @@ describe("task start: notice selection includes answered files", () => {
     );
 
     expect(code).toBe(0);
-    expect(stderr.join("")).not.toContain("other-report");
+    expect(stdout.join("")).not.toContain("other-report");
   });
 
   test("same launch suppressed", async () => {
@@ -222,7 +222,7 @@ describe("task start: notice selection includes answered files", () => {
     const { socketPath } = sock(dir);
     makeReport(dir, "same-launch-rpt", 5);
 
-    const { io, stderr } = collectIo();
+    const { io, stdout } = collectIo();
     io.fetchImpl = taskFetch(5);
 
     const code = await runTaskStartCommand(
@@ -236,7 +236,7 @@ describe("task start: notice selection includes answered files", () => {
     );
 
     expect(code).toBe(0);
-    expect(stderr.join("")).not.toContain("same-launch-rpt");
+    expect(stdout.join("")).not.toContain("same-launch-rpt");
   });
 });
 
@@ -247,7 +247,7 @@ describe("task start: notice ordering by number, saved_at, key", () => {
     makeReport(dir, "old-report", 2, { number: 3 });
     makeReport(dir, "new-report", 3, { number: 9 });
 
-    const { io, stderr } = collectIo();
+    const { io, stdout } = collectIo();
     io.fetchImpl = taskFetch(5);
 
     const code = await runTaskStartCommand(
@@ -261,7 +261,7 @@ describe("task start: notice ordering by number, saved_at, key", () => {
     );
 
     expect(code).toBe(0);
-    const errText = stderr.join("");
+    const errText = stdout.join("");
     expect(errText).toContain("new-report");
     expect(errText).not.toContain("old-report");
   });
@@ -272,7 +272,7 @@ describe("task start: notice ordering by number, saved_at, key", () => {
     makeReport(dir, "aaa-report", 2, { number: 9, saved_at: "2027-01-01T00:00:00.000Z" });
     makeReport(dir, "zzz-report", 3, { number: 9, saved_at: "2027-01-01T00:00:00.000Z" });
 
-    const { io, stderr } = collectIo();
+    const { io, stdout } = collectIo();
     io.fetchImpl = taskFetch(5);
 
     const code = await runTaskStartCommand(
@@ -286,7 +286,7 @@ describe("task start: notice ordering by number, saved_at, key", () => {
     );
 
     expect(code).toBe(0);
-    const errText = stderr.join("");
+    const errText = stdout.join("");
     expect(errText).toContain("zzz-report");
     expect(errText).not.toContain("aaa-report");
   });
@@ -297,7 +297,7 @@ describe("task start: notice ordering by number, saved_at, key", () => {
     makeReport(dir, "no-number", 2);
     makeReport(dir, "has-number", 3, { number: 1 });
 
-    const { io, stderr } = collectIo();
+    const { io, stdout } = collectIo();
     io.fetchImpl = taskFetch(5);
 
     const code = await runTaskStartCommand(
@@ -311,7 +311,7 @@ describe("task start: notice ordering by number, saved_at, key", () => {
     );
 
     expect(code).toBe(0);
-    const errText = stderr.join("");
+    const errText = stdout.join("");
     expect(errText).toContain("has-number");
     expect(errText).not.toContain("no-number");
   });
@@ -322,7 +322,7 @@ describe("task start: notice ordering by number, saved_at, key", () => {
     makeReport(dir, "early-time", 2, { number: 5, saved_at: "2026-12-01T00:00:00.000Z" });
     makeReport(dir, "late-time", 3, { number: 5, saved_at: "2027-01-15T00:00:00.000Z" });
 
-    const { io, stderr } = collectIo();
+    const { io, stdout } = collectIo();
     io.fetchImpl = taskFetch(5);
 
     const code = await runTaskStartCommand(
@@ -336,7 +336,7 @@ describe("task start: notice ordering by number, saved_at, key", () => {
     );
 
     expect(code).toBe(0);
-    const errText = stderr.join("");
+    const errText = stdout.join("");
     expect(errText).toContain("late-time");
     expect(errText).not.toContain("early-time");
   });
@@ -537,11 +537,12 @@ describe("saveRequest: number persistence", () => {
       session: SESSION_ID,
       saved_at: new Date().toISOString(),
     });
+    const waitKey = crypto.randomUUID();
     const waitResult = saveRequest(dir, {
-      key: crypto.randomUUID(),
+      key: waitKey,
       kind: "wait",
       method: "PUT",
-      path: "/api/v2/issues/INFRA-100/workflow/waits/" + crypto.randomUUID(),
+      path: "/api/v2/issues/INFRA-100/workflow/waits/" + waitKey,
       body: '{"task_wait":{}}',
       own_job: false,
       issue: "INFRA-100",

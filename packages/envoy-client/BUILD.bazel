@@ -41,6 +41,7 @@ _RUNTIME_READS = {
         "src/__tests__/dispatch-launcher-cli.test.ts",
         "src/__tests__/dispatch-launcher-cli-integration.test.ts",
         "src/__tests__/dispatch-launcher-cli-integration-extra.test.ts",
+        "src/__tests__/dispatch-launcher-managed-identity.test.ts",
         "src/__tests__/dispatch-proxy-process.test.ts",
         "src/__tests__/results-reading-one-line.test.ts",
         "test/ci-report-step.ts",
