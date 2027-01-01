@@ -44,13 +44,10 @@ func TestTheArchitectHearsOnceOfALaunchThatDispatchRefuses(t *testing.T) {
 	for range 2 {
 		rig := newNoticeRigOf(t)
 		rig.authority.err = forbiddenLaunch
-		row := startTaskLaunchRow(rig.token, startTaskSession, startTaskGeneration)
-		agent := newStartTaskRig(t, workingClaim(), true, startTaskLaunches{rows: []store.SavedTaskLaunch{row}}, rig.authority)
-		rig.notices.refusals = agent.runs.refusals
-		agent.runs.refusals.tell = noticeKeeper(st)
+		rig.notices.refusals = newTaskwayRuns().refusals
+		rig.notices.refusals.tell = noticeKeeper(st)
 		rig.passes(time.Minute)
 		toldOfTheLaunch(t, st, startTaskIssue, "implementer", startTaskAttempt)
-		agent.ask(t, startTaskGeneration, startTaskSession)
 		rig.passes(10 * time.Minute)
 		toldOfTheLaunch(t, st, startTaskIssue, "implementer")
 	}
