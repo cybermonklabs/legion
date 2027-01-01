@@ -424,6 +424,8 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 		{name: "not decided: a try for another session took nothing, and the next one goes to the reader, which holds the role now", mentions: []mention{{other, next, "pending"}}, arrange: tryTookNothing, holds: true, waits: true},
 		{name: "not decided: the answer of a try for another session was lost, who held the role at it is not known, and the next one goes to that session", mentions: []mention{{other, next, "pending"}}, arrange: lostAnswer, waits: true},
 		{name: "none: the answer of a try was lost, and a later attempt that is on its way stands in its place", mentions: []mention{{other, "", "pending"}, {other, next, "pending"}}, arrange: lostAnswerOfFirst, heldAtSend: reader},
+		{name: "none: the answer of a try was lost, and a Retry delivered since, since the first attempt goes out again where the Retry ends unread", mentions: []mention{{other, "", "pending"}, {other, next, "sent"}}, arrange: lostAnswerOfFirst, heldAtSend: reader},
+		{name: "none: a try for the reader took nothing, and a Retry delivered since", mentions: []mention{{other, reader, "pending"}, {other, next, "sent"}}, arrange: tryTookNothing, heldAtSend: reader},
 		{name: "the answer of a try was lost, and the mention's time has run out", mentions: []mention{{other, "", "resumed"}}, arrange: lostAndRunOut, key: keyOf(other)},
 		{name: "none: at listener a try goes to another session, which its attempt names, though the reader holds the role now", mentions: []mention{{other, next, "pending"}}, arrange: lostAnswer, holds: true, atListener: true},
 		{name: "none: the mention is on its way to another session, which holds the role, and that session's record does not answer", mentions: onItsWay, unread: true},

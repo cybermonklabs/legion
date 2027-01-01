@@ -137,11 +137,16 @@ func (a mentionAttempt) heldKey(deps Deps, commentID, sessionID string) string {
 	return contracts.AgentSendDedupeKey(sessionID, a.key(commentID))
 }
 
-// intentAttemptStateSQL is the state a copy decision reads of the comment_deliveries row named d. A
-// pending attempt whose mention a later attempt delivered reads failed. The relay sends it no more,
-// and settles attempt 1 only once its event is published, so a copy of that event would wait for it
-// until its intent's bound. An earlier send of it may have landed, so the copy goes under its key.
-var intentAttemptStateSQL = `case when d.state = 'pending' and ` + model.MentionAttemptDeliveredLaterSQL("d") + ` then 'failed' else d.state end`
+// intentAttemptStateSQL is the state a copy decision reads of the comment_deliveries row named d, and
+// atService is the parameter that says whether roles go through the role service. Through the listener a
+// pending attempt whose mention a later attempt delivered reads failed: the relay sends it no more, and
+// settles attempt 1 only once its event is published, so a copy of that event would wait for it until its
+// intent's bound. An earlier send of it may have landed, so the copy goes under its key. Through the role
+// service the later attempt can still end unread, and this one is then sent again, so it stays pending: the
+// copy does not wait for it (goesBeforeTheCopy), and does not go under its key (mayStillCome).
+func intentAttemptStateSQL(atService string) string {
+	return `case when not ` + atService + ` and d.state = 'pending' and ` + model.MentionAttemptDeliveredLaterSQL("d") + ` then 'failed' else d.state end`
+}
 
 // ofEventSQL is whether the attempt whose intent is joined as i (attemptIntentSQL) is of the event
 // whose id is param, the one event whose copies may go under that attempt's key while it has not
@@ -165,7 +170,7 @@ func readCopyAttempts(
 	deps.relaying.addTo(sending)
 	err = deps.lanes.statement(func() error {
 		rows, err := deps.Store.Pool.Query(ctx, `
-			select d.target, coalesce(m.delivery, d.delivery), d.delivery, d.attempt, i.dedupe_id, `+intentAttemptStateSQL+`, `+model.MentionSessionSQL("d")+`,
+			select d.target, coalesce(m.delivery, d.delivery), d.delivery, d.attempt, i.dedupe_id, `+intentAttemptStateSQL("$4")+`, `+model.MentionSessionSQL("d")+`,
 			       `+model.MentionAbandonedSQL("d")+`, `+ofEventSQL("$3")+`, `+model.MentionAttemptStandsSQL("d")+`,
 			       $4 and d.target like 'role:%' and coalesce(i.last_error = any($5) or i.id = any($6::uuid[]) and i.state = 'pending' and i.first_tried_at is not null and i.last_error is null, false),
 			       i.holder_at_send, i.holder_epoch_at_send, coalesce(i.id::text, '')
@@ -409,8 +414,8 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 // decideRoleIntentCopy decides the copy of a comment that goes to role's next holder: one that a role
 // route keeps, or any that goes through the role service. holder is the session that holds role now,
 // and empty for a role that no session holds. It reads the attempts of targets, the targets of the
-// event's own intents, a pending one that a later attempt delivered as failed (intentAttemptStateSQL),
-// and leaves out each one that waits for the later release (model.MentionLeftToLaterReleaseSQL):
+// event's own intents, each in the state that intentAttemptStateSQL gives it, and leaves out each one
+// that waits for the later release (model.MentionLeftToLaterReleaseSQL):
 //   - an attempt of a mention of role itself that is taken (sent, or kept for that role), or a taken
 //     one that names holder, delivered the comment already, so the copy is skipped;
 //   - a pending one that a send is still coming for holds the copy back (errIntentCopyWaits), since
