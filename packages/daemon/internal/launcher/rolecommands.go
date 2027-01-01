@@ -184,10 +184,14 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 		}
 		return fmt.Errorf("%w: %s for role %s", errCommandUnreported, command.Argv[0], m.role)
 	}
-	return cmp.Or(unheld, m.awaitRoleCommand(ctx, command, wait, func() {
+	err = m.awaitRoleCommand(ctx, command, wait, func() {
 		_ = process.cmd.Process.Kill()
 		_ = m.endSpaces(space)
-	}))
+	})
+	if unheld != nil && errors.Is(err, errCommandLeft) {
+		return fmt.Errorf("%w: %w", err, unheld)
+	}
+	return cmp.Or(unheld, err)
 }
 
 func (m *manager) roleOutput() (stdout, stderr io.Writer) {
