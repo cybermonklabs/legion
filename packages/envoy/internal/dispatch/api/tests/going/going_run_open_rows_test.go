@@ -51,7 +51,6 @@ const (
 
 var openReadsOfNoProject = map[string]string{
 	"/api/v2/ci-reconcile-passes":                          "the CI reconciler's passes, their counts and states, which are no project's record",
-	"/api/v2/credential-requests":                          "the deployment's pending credential requests, which are no project's record",
 	"/api/v2/me/asks/waiting-count":                        "a count of the person's own waiting asks, which holds no word of any record",
 	"/api/v2/me/marks":                                     "the person's own marks: each names a record by its kind and id and holds flags and times, no word of the record; a mark on an issue names it by its key",
 	"/api/v2/members":                                      openRowsOfPeople,
