@@ -69,7 +69,6 @@ go_test(
         "claim_refresh_one_read_hooks_test.go",
         "claim_refresh_one_read_test.go",
         "claim_test.go",
-        "claim_topics_hooks_test.go",
         "delete_copy_behind_test.go",
         "delete_leader_lost_test.go",
         "entry_owner_test.go",

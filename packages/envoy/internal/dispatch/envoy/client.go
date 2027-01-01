@@ -751,11 +751,12 @@ func closeBody(response *http.Response) {
 // Sessions returns every session the listener lists asked with include=unresponsive, each carrying
 // its own State: each it holds a registration for, live and unresponsive alike, and each it holds
 // none for within its gone horizon whose known-session record it holds and whose plugin answers
-// its probe of the session's relay subject, unresponsive, built from that record as sessionOf
-// reads it. It answers ErrRefilling (a *RefillingError) while the listener refuses the list as
-// refilling, or ErrUnavailable, a list whose probe of such a session failed among them. A caller
-// tests each row's State, never its membership of the list: a list without the unresponsive rows
-// reads every stalled session as ended, which is the whole of dispatch://INFRA-392.
+// its probe of the session's relay subject, or that it had no time to probe, unresponsive, built
+// from that record as sessionOf reads it. It answers ErrRefilling (a *RefillingError) while the
+// listener refuses the list as refilling, or ErrUnavailable, a list whose probe of such a session
+// failed among them. A caller tests each row's State, never its membership of the list: a list
+// without the unresponsive rows reads every stalled session as ended, which is the whole of
+// dispatch://INFRA-392.
 func (c *Client) Sessions(ctx context.Context) ([]Session, error) {
 	rows, err := c.listSessions(ctx, nil)
 	if err != nil {

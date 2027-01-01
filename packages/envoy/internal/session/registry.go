@@ -1937,10 +1937,6 @@ func (r *SessionRegistry) uncachedLocked(entry kvwatch.Entry, now time.Time) (Se
 	return cs.entry, nil
 }
 
-// goneIDsLocked lists, sorted, every session the registry reads gone that it still knows of: each row the
-// cache holds whose state is gone (Lookup: past the gone horizon, or past its deadline while it is
-// retained), and each whose row left the cache within the retention, which LastSeenEntry answers a final
-// heartbeat for.
 func (r *SessionRegistry) goneIDsLocked(now time.Time) []string {
 	ids := make([]string, 0, len(r.lastSeen))
 	for id := range r.lastSeen {

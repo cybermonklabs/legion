@@ -223,8 +223,8 @@ func (s *DispatchSessions) Successors(ctx context.Context, session string) (list
 	return *answer.Successors, nil
 }
 
-// Roles answers each session that holds a role, and each that runs with no registration. The latter have no
-// presence record, so EverySession leaves them out.
+// Roles answers each session that holds a role, and each that runs with no registration or that the listener
+// had no time to probe. Those without a registration have no presence record, so EverySession leaves them out.
 func (s *DispatchSessions) Roles(ctx context.Context) (listenerwire.SessionsRolesAnswer, error) {
 	request := listenerwire.SessionsRolesRequest{RequestID: rand.Text()}
 	return callDispatch(ctx, s, native.DispatchEndpointSessionsRoles, request, false, listenerwire.DecodeSessionsRolesAnswer, func(a listenerwire.SessionsRolesAnswer) error {

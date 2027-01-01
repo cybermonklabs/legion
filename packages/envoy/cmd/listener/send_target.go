@@ -129,21 +129,22 @@ func (t sendTarget) verdict(address, payload string) forwardVerdict {
 	return recordDeliveryModeVerdict(address, t.known, payload)
 }
 
-func (t *sendTarget) judgeEntry(logger *logging.Logger, heard relayProbe, err error) {
+func (t *sendTarget) judgeEntry(ctx context.Context, logger *logging.Logger, probe relayProber) (probed bool) {
+	heard, err := relayUnprobed, error(nil)
+	if probed = t.entry.Delivery == session.DeliveryConsumer; probed {
+		heard, err = probe(ctx)
+	}
 	if heard == relayFailed {
 		logger.Warn("listener connection probe did not complete; the session counts as connected",
 			slog.String("session_id", t.sessionID), slog.String("error", err.Error()))
 	}
 	t.judged = judgeSession(sessionReading{standing: true, heard: heard, modeless: len(t.entry.Capabilities) == 0, alias: t.alias})
+	return probed
 }
 
 func (t *sendTarget) connection(ctx context.Context, d *listenerDeps, logger *logging.Logger, connectedOnly bool) string {
 	if t.hasEntry {
-		heard, err := relayUnprobed, error(nil)
-		if t.entry.Delivery == session.DeliveryConsumer {
-			heard, err = d.probeOf(t.sessionID)(ctx)
-		}
-		t.judgeEntry(logger, heard, err)
+		t.judgeEntry(ctx, logger, d.probeOf(t.sessionID))
 	}
 	if connectedOnly && !t.judged.connected() {
 		return sessionStateStopped

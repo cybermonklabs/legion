@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/refusal"
@@ -1837,8 +1836,7 @@ func (d *listenerDeps) allowedByRecord(topics []string) func(session.KnownSessio
 		}
 		return slices.DeleteFunc(slices.Clone(topics), func(topic string) bool {
 			if d.repositories != nil && strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
-				owner, name, single := copyrules.GithubSubjectRepository(topic)
-				return !complete || !single || !repositoryAmong(repositories, owner, name)
+				return !complete || !repositoryOfTopicAmong(repositories, topic)
 			}
 			refused, err := hold.topicRefused(record.SessionID, topic)
 			return err != nil || refused

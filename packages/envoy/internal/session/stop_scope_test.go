@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -390,11 +391,13 @@ func TestAClaimPutsBackOnlyTheTopicsThatItsOwnWriteTookOff(t *testing.T) {
 		lands         []bool
 		then          func(t *testing.T, s stopScopeRig)
 		registersAt   int
+		newer         string
 		want          []string
 		scopeOf       string
 	}{
 		{name: "control: nothing after the claim's write", topics: both, claims: []string{"INFRA", "PRIV"}, registersAt: 1, want: both},
 		{name: "the session unfollows after the claim's write", topics: both, claims: []string{"INFRA", "PRIV"}, then: unfollows, registersAt: 1},
+		{name: "the answer is lost", topics: both, claims: []string{"INFRA", "PRIV"}, lands: []bool{true}, registersAt: 1, want: both},
 		{name: "the answer is lost, and the session unfollows before the next try", topics: both, claims: []string{"INFRA", "PRIV"}, lands: []bool{true}, then: unfollows, registersAt: 1},
 		{name: "the answer is lost, the session unfollows, and the registration comes after the next try's look", topics: both, claims: []string{"INFRA", "PRIV"}, lands: []bool{true}, then: unfollows, registersAt: 2},
 		{name: "the answer is lost, and the registration comes after the next try's look", topics: both, claims: []string{"INFRA", "PRIV"}, lands: []bool{true}, registersAt: 2, want: both},
@@ -409,6 +412,10 @@ func TestAClaimPutsBackOnlyTheTopicsThatItsOwnWriteTookOff(t *testing.T) {
 			s.registers(t, "admission-b", "PRIV")
 		}, want: both},
 		{name: "the claim's write is not stored, and the session unfollows", topics: both, claimedBefore: true, claims: []string{"PRIV"}, lands: []bool{false}, then: unfollowsForPriv, want: []string{stopScopeTopic}},
+		{name: "the registration is of another project", topics: both, claims: []string{"INFRA"}, registersAt: 1, newer: "OTHER"},
+		{name: "the registration is of another project, and the answer is lost", topics: both, claims: []string{"INFRA"}, lands: []bool{true}, registersAt: 1, newer: "OTHER"},
+		{name: "the registration is of another project, and the session unfollows after the claim's write", topics: both, claims: []string{"INFRA"}, then: unfollows, registersAt: 1, newer: "OTHER"},
+		{name: "the registration is of another project, the answer is lost, and the session unfollows before the next try", topics: both, claims: []string{"INFRA"}, lands: []bool{true}, then: unfollows, registersAt: 1, newer: "OTHER"},
 		{name: "the claim's write is not stored, and the session unfollows its only topic", topics: []string{stopScopeLeft}, claimedBefore: true, claims: []string{"INFRA", "PRIV"}, lands: []bool{false}, then: unfollowsForPriv},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -431,11 +438,11 @@ func TestAClaimPutsBackOnlyTheTopicsThatItsOwnWriteTookOff(t *testing.T) {
 			if len(row.lands) > 0 {
 				writes = s.losesAnswers(t, then, row.lands...)
 			}
-			looks := 0
+			looks, newer := 0, cmp.Or(row.newer, "PRIV")
 			live := func(ctx context.Context) (SessionEntry, bool, error) {
 				entry, found, err := s.r.StoredByWriter(ctx, stopScopeSession)
 				if looks++; looks == row.registersAt {
-					s.registersLive(t, "admission-b", "PRIV")
+					s.registersLive(t, "admission-b", newer)
 				}
 				if looks == 2 && len(row.lands) == 0 {
 					then()
@@ -448,7 +455,7 @@ func TestAClaimPutsBackOnlyTheTopicsThatItsOwnWriteTookOff(t *testing.T) {
 			if !ran || writes != nil && int(writes.Load()) < len(row.lands) {
 				t.Fatalf("setup: the other write ran: %t; the unanswered writes: want %d", ran, len(row.lands))
 			}
-			s.requireScope(t, "PRIV")
+			s.requireScope(t, newer)
 			record := storedRecord(t, s.known, stopScopeSession)
 			if !slices.Equal(record.Topics, row.want) {
 				t.Errorf("the record holds topics %v, want %v", record.Topics, row.want)

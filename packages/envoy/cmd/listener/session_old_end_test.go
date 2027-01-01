@@ -469,7 +469,7 @@ func TestARegistrationWhoseCreateIsInFlightTellsAtOnceOnlyALossThatNoNoticeTells
 			}
 			answer := listenerwire.SubscribeResponse{Delivery: &listenerwire.DeliveryAnswer{StreamID: streamID, Gap: new(true)}}
 			request := httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", nil).WithContext(testwait.Context(t))
-			rig.deps.tellExpiry(request, rig.deps.clk().Now().Add(time.Minute), body, sessionDeliveryOutcome{answer: answer.Delivery, streamFirst: front + 1}, &answer, rig.harness.config.logger)
+			rig.deps.tellExpiry(request, rig.deps.clk().Now().Add(time.Minute), body, sessionDeliveryOutcome{answer: answer.Delivery, creating: true, streamFirst: front + 1}, &answer, rig.harness.config.logger)
 			if answer.Delivery.GapKey != nil || *answer.Delivery.Gap != row.want {
 				t.Fatalf("the answer says gap %t under the key %+v; want gap %t and no key", *answer.Delivery.Gap, answer.Delivery.GapKey, row.want)
 			}

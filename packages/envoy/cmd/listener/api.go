@@ -788,14 +788,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			enrolment = enrollWhileProbing(ctx, d, logger, target, item, send, request.ConnectedOnly,
 				arrived.Add(listenerSendRequestBudget-sendRequestBound(directSendPublishReserve)))
 		}
-		if target.hasEntry {
-			heard, probeErr := relayUnprobed, error(nil)
-			if target.entry.Delivery == session.DeliveryConsumer {
-				heard, probeErr = probe(ctx)
-			} else {
-				item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession, readers...)
-			}
-			target.judgeEntry(logger, heard, probeErr)
+		if target.hasEntry && !target.judgeEntry(ctx, logger, probe) {
+			item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession, readers...)
 		}
 		epoch, streamID := enrolment()
 		state, lastSeen := target.judged.state(), target.entry.UpdatedAt

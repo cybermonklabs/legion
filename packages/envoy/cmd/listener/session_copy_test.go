@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -60,8 +62,13 @@ func grantsBesideDispatch(machine string) map[string]natsgrant.Permissions {
 func newDispatchSendRig(t *testing.T, grant natsgrant.Permissions) *senderLimitRig {
 	t.Helper()
 	server, seed := startGrantedServer(t, grant)
+	return newDispatchSendRigThrough(t, server, seed, server.URL())
+}
+
+func newDispatchSendRigThrough(t *testing.T, server *testnats.Granted, seed, url string) *senderLimitRig {
+	t.Helper()
 	owner := connectOwner(t, server)
-	granted, err := bus.Connect([]string{server.URL()}, heldClient(t, bus.WithEnvironment(testnats.SeedOnly(seed)))...)
+	granted, err := bus.Connect([]string{url}, heldClient(t, bus.WithEnvironment(testnats.SeedOnly(seed)))...)
 	if err != nil {
 		t.Fatalf("connect as the granted user: %v", err)
 	}
@@ -256,9 +263,16 @@ func TestEachPublisherWritesItsOwnSessionForm(t *testing.T) {
 
 func TestADirectSendIsEnrolledWhileItsProbeWaits(t *testing.T) {
 	t.Parallel()
-	rig := newDispatchSendRig(t, natsgrant.Dispatch("form-slow-probe", storeWords))
+	server, seed := startGrantedServer(t, natsgrant.Dispatch("form-slow-probe", storeWords))
+	calls := testnats.StartProxy(t, server.URL())
+	rig := newDispatchSendRigThrough(t, server, seed, calls.URL())
 	const target = "ses_form_slow_probe"
 	fields := map[string]any{"direct_send": rig.enroll(t, target)}
+	fake := clocktest.New(time.Now())
+	rig.deps.clock = fake
+	enrolledBy := fake.Now().Add(listenerSendRequestBudget - sendRequestBound(directSendPublishReserve))
+	lookup := calls.Withhold(bus.ExceptionTopicPrefix+contracts.LegacyAgentSubject(target), "")
+	t.Cleanup(lookup.Release)
 	wire, reads, giveUp := testnats.Connect(t, rig.url), make(chan *natsgo.Msg, 1<<10), testwait.Context(t)
 	if _, err := wire.ChanSubscribe("$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket, reads); err != nil {
 		t.Fatalf("subscribe to the reads of the sessions' entries: %v", err)
@@ -266,7 +280,16 @@ func TestADirectSendIsEnrolledWhileItsProbeWaits(t *testing.T) {
 	if err := wire.FlushWithContext(giveUp); err != nil {
 		t.Fatalf("flush that subscription: %v", err)
 	}
-	var readFirst atomic.Bool
+	var readFirst, slow atomic.Bool
+	go func() {
+		select {
+		case <-lookup.Held():
+			fake.Advance(1700 * time.Millisecond)
+			slow.Store(true)
+			lookup.Release()
+		case <-giveUp.Done():
+		}
+	}()
 	rig.deps.probeRequest = func(context.Context, string, string, natsgo.Header) (*natsgo.Msg, error) {
 		for !readFirst.Load() && giveUp.Err() == nil {
 			select {
@@ -275,13 +298,20 @@ func TestADirectSendIsEnrolledWhileItsProbeWaits(t *testing.T) {
 			case <-giveUp.Done():
 			}
 		}
-		return &natsgo.Msg{Data: []byte(bus.RelayReplyDone)}, nil
+		for readFirst.Load() && slices.ContainsFunc(fake.Armed(), enrolledBy.Equal) && giveUp.Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+		fake.Advance(connectionProbeTimeout)
+		return nil, bus.ErrNoReply
 	}
 
 	stored, origins := rig.storedBy(t, func() {
 		rig.sendAs(t, testDispatchPrincipal, target, fields).requireStatus(t, "the direct send", http.StatusOK)
 	})
 
+	if !slow.Load() {
+		t.Error("UNKNOWN: the listener looked up no stored copy before it enrolled the send")
+	}
 	if !readFirst.Load() {
 		t.Error("the listener read the session's entry for the enrolment only after the probe was answered")
 	}

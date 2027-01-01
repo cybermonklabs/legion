@@ -4,9 +4,7 @@ package main
 
 import (
 	"fmt"
-	"net/http/httptest"
 	"slices"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/session"
@@ -46,20 +44,7 @@ func TestTesterAReturningSessionThatGetsNoMailIsToldItsRelaysFrontGapAtItsNextRe
 					return slices.ContainsFunc(report.Notices, func(notice session.ExpiryKey) bool { return notice.StreamID == front })
 				})
 			}
-			held, release := make(chan struct{}), make(chan struct{})
-			let := sync.OnceFunc(func() { close(release) })
-			t.Cleanup(let)
-			rig.deps.consumers.beforeAnswer = sync.OnceFunc(func() {
-				close(held)
-				<-release
-			})
-			body, answers := rig.registration(t, expiryReturn{confirms: row.confirms}), make(chan *httptest.ResponseRecorder, 1)
-			go func() { answers <- rig.send(t, body) }()
-			frontGapReceive(t, "the registration to be held before it writes the session's record", held)
-			frontGapStep(t, "the front report of the relay that the registration started to land in the record", reportsFront)
-			let()
-			first := expiryAnswerOf(t, frontGapReceive(t, "the registration's answer", answers))
-			rig.deps.consumers.beforeAnswer = nil
+			first := rig.comeBackBehindItsRelay(t, expiryReturn{confirms: row.confirms}, func() {}, func() {})
 			if !first.gap || first.key != nil && first.key.StreamID == front {
 				t.Fatalf("the answer to %s's return is %s, want the gap of the expired message at %d", rig.sessionID, first.raw, lost.Sequence)
 			}

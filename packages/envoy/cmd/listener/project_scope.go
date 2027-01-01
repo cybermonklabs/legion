@@ -881,7 +881,7 @@ func (d *listenerDeps) githubTopicsLeaving(sessionID string, entry session.Sessi
 		if !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
 			continue
 		}
-		if owner, name, single := copyrules.GithubSubjectRepository(topic); !single || !repositoryAmong(repositories, owner, name) {
+		if !repositoryOfTopicAmong(repositories, topic) {
 			leaving = append(leaving, topic)
 		}
 	}
