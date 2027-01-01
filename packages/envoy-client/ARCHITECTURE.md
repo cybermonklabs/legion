@@ -153,6 +153,7 @@ This package has no `AGENTS.md`.
   A role is taken by force only at the epoch that its lease has just named, so a holder that came in between keeps it.
   `opened` runs at each opening of the library, and the plugin says there again which roles it wants: a library that opens after a time on the relay knows none.
   `roleAnswered` says of a role whether this session holds it, for what the plugin keeps only while it does; while the host claims a lost role again, it says nothing.
+  `awaitsRole` names a role that the plugin asks for again until its holder lets it go: the host does not tell the agent that another session holds it, and the registry gives such a claim up only where the plugin says so (`giveUpClaim`).
   `claimUnderWay` has the words for that time, so that a tool that is asked who holds the role does not name this session.
   A tool that is asked to claim the role in that time waits for this claim instead of taking the role.
   An order of the live view comes with `reply` where Dispatch waits for an answer.

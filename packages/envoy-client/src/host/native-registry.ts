@@ -29,6 +29,7 @@ export interface NativeRegistryOptions {
   readonly began: (topics: readonly string[]) => void;
   readonly ended: (topics: readonly string[]) => void;
   readonly roleMoved: (isHeld: boolean) => void;
+  readonly awaitsRole?: ((role: RoleName) => boolean) | undefined;
 }
 
 export interface NativeRegistry extends SessionRegistry {
@@ -38,6 +39,7 @@ export interface NativeRegistry extends SessionRegistry {
   roles(): readonly RoleName[];
   claimUnderWay(role: string): string | undefined;
   tellGrant(role: string, text: string): void;
+  giveUpClaim(role: string): void;
 }
 
 const roleName = (role: string): RoleName => parseRoleClaimKey(listenerRoleKey(role));
@@ -77,8 +79,11 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
     }
   };
 
-  const giveUp = async (role: string): Promise<string | undefined> => {
+  const giveUpClaim = (role: string): void => {
     void native.releaseRole(roleName(role), "release").catch(() => undefined);
+  };
+  const giveUp = async (role: string): Promise<string | undefined> => {
+    if (options.awaitsRole?.(roleName(role)) !== true) giveUpClaim(role);
     const { holder } = await listener.getRole(role).catch(() => ({ holder: sessionID }));
     return holder === sessionID ? undefined : holder;
   };
@@ -128,12 +133,14 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
       if (held.has(key) && !isClaimedAgain) return { claimed: true, warnings: [] };
       if (lost.delete(key) && soft === true)
         return { claimed: false, holder: (await giveUp(role)) ?? UNNAMED_HOLDER };
+      const isAskedFor = waiting.has(key) && options.awaitsRole?.(name) === true;
       const answer = waiting.get(key) ?? Promise.withResolvers<boolean>();
       waiting.set(key, answer);
       try {
         const claim = async (): Promise<boolean> => {
-          if (soft === true) native.wantRole(name, previousSessionID);
-          else if (!isClaimedAgain) await native.takeRole(name);
+          if (soft === true) {
+            if (!isAskedFor) native.wantRole(name, previousSessionID);
+          } else if (!isClaimedAgain) await native.takeRole(name);
           return await answer.promise;
         };
         const isHeld = await answerWithin(claim());
@@ -189,5 +196,6 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
     roles: () => [...held.values()],
     claimUnderWay: (role) => native.claimUnderWay(roleName(role)),
     tellGrant: (role, text) => native.tellGrant(roleName(role), text),
+    giveUpClaim,
   };
 }

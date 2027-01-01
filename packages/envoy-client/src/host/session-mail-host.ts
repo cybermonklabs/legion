@@ -219,6 +219,7 @@ export interface SessionMailHostSetup extends OpenRecord {
   readonly outage: SessionOutage;
   readonly claimRole: (role: RoleName, previous?: string) => void;
   readonly roleAnswered: (role: RoleName, isHeld: boolean) => void;
+  readonly awaitsRole?: ((role: RoleName) => boolean) | undefined;
   readonly note: UnsavedNote;
   readonly clock: NativeClock;
   readonly clockOffset: () => number | undefined;
@@ -1793,6 +1794,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     earlierHere,
     claimRole: setup.claimRole,
     roleAnswered: setup.roleAnswered,
+    awaitsRole: setup.awaitsRole,
     takeBack: (role) => putOff((mail) => rowOf(mail.role) === roleKey(role)),
     note,
     owe: oweLine,

@@ -122,13 +122,16 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   So the hook that records the move also notes which thread the process left (`leftSessionFile`), and a server that starts in the new thread moves the role from there (`leftSession`).
   Where another process still has the older session registered, the role stays with it, and the server asks again at each heartbeat (`waitsForLeftRole`) until that registration ends or expires.
   Until then the session counts as having no role, and the claim, the registration and the role record of the older session stay as they are.
-  After `ROLE_CLAIM_WAIT_MS`, which is longer than the registration of a killed process lasts, the older session runs on elsewhere, so the agent is told once who has the role, and told again only if the role comes after all.
+  After `ROLE_CLAIM_WAIT_MS`, which is longer than a killed process keeps its registration or counts as live on the native path, the older session runs on elsewhere, so the agent is told once who has the role, and told again only if the role comes after all.
   Where the person moves on to a third thread while the role is still with the older session, the wait goes on there, and the time until the agent is told starts again.
   For that the server follows the notes from thread to thread up to the first one that has a role record or a noted request for a role (`threadsLeft`), whether it moved on itself or started in the third thread.
   In the older thread itself, that thread's own role record decides.
   Where the session has no role after that, the server goes on with the thread before it, at a start and at a heartbeat.
   The wait ends where the session takes another role, and where the older session no longer has that role.
   A note goes once the move of the role to its thread is settled, so a server that starts after a stop waits on.
+  The native path waits in the same way, since there too only the server's own claim moves the role after a `/resume` and to a server that starts in the new thread.
+  There a refusal that names no holder decides nothing, and the wait goes on.
+  While the server waits for a role (`awaitsRole`), the transport does not tell the agent that another session holds it, and the server itself tells how the wait ends.
   Claude Code asks once, since there another process with the older session is another terminal.
 
 - A claim that the listener took up before the `/clear` can register the older id again after it.

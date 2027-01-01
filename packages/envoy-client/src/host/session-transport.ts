@@ -104,6 +104,7 @@ export interface SessionTransportSetup extends NativePath {
   readonly presence: (takes: readonly DeliveryCapability[]) => EnvoyPresence;
   readonly opened: (native: NativeSession) => void;
   readonly roleAnswered?: ((role: RoleName, isHeld: boolean) => void) | undefined;
+  readonly awaitsRole?: ((role: RoleName) => boolean) | undefined;
   readonly startRelay: (input: RelayStart) => Promise<TransportConnection>;
 }
 
@@ -328,6 +329,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       outage,
       claimRole: (role, previous) => open?.native.wantRole(role, previous),
       roleAnswered,
+      awaitsRole: setup.awaitsRole,
       earlierHere: earlier,
       note,
       clock,

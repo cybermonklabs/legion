@@ -316,6 +316,31 @@ describe("one owner of a session's transport", () => {
     }
   );
 
+  test("of a role that the plugin waits for, the agent reads only once that it may not have it", async () => {
+    const world = new World();
+    const words: boolean[] = [];
+    const desk = new Desk(world, {
+      awaitsRole: () => true,
+      roleAnswered: (_role, isHeld) => words.push(isHeld),
+    });
+    await desk.start();
+    const { host } = desk.library.options;
+    for (const notice of [
+      { kind: "lost", holder: HOLDER },
+      { kind: "pending" },
+      { kind: "lost" },
+      { kind: "not-allowed" },
+      { kind: "not-allowed" },
+      { kind: "held" },
+    ] as const) {
+      host.tell(ROLE, notice);
+    }
+    await world.settle();
+    expect(words).toEqual([false, false, false, false, true]);
+    expect(world.read).toEqual([roleWords(ROLE, { kind: "not-allowed" })]);
+    await desk.transport.close();
+  });
+
   test("an order of the live view comes with its way to answer, also after a new sign-in", async () => {
     const desk = new Desk(new World());
     const answers: string[] = [];
