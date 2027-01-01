@@ -3,7 +3,6 @@
 package issues_test
 
 import (
-	"bufio"
 	"cmp"
 	"context"
 	"encoding"
@@ -21,8 +20,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -35,34 +34,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const issueKeyCensusFile = "../../testdata/issue_key_census.txt"
-
 const issueKeyCensusInputsFile = "../../testdata/issue_key_census_inputs.txt"
 
 const issueKeyPathType = "path"
 
 const issueKeyMarkRoute = http.MethodPatch + " /api/v2/me/marks/{kind}/{id}"
 
-var issueKeyPathAnswers = map[string]struct {
+type issueKeyPathAnswer struct {
 	status int
 	code   string
-}{
-	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}":             {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
-	"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}":          {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
-	"PUT /api/v2/issues/{key}/runs/{run}/reports":                       {http.StatusNotFound, "ISSUE_NOT_FOUND"},
-	"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}":      {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
-	"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}": {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
-	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution":   {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
-	"POST /api/v2/issues/{key}/tasks/{task}/take":                       {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
-	"POST /api/v2/issues/{key}/tasks/{task}/release/close":              {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
-	"POST /api/v2/issues/{key}/tasks/{task}/release/open":               {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
-	"POST /api/v2/issues/{key}/workflow/prepared-pull-check":            {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
-	"POST /api/v2/issues/{key}/notice-comments":                         {http.StatusForbidden, "NOTICE_DAEMON_REQUIRED"},
-	"PUT /api/v2/issues/{key}/workflow/import":                          {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
-	"PUT /api/v2/issues/{key}/workflow/import/continuation":             {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
-	"PUT /api/v2/issues/{key}/workflow/waits/{id}":                      {http.StatusNotFound, "ISSUE_NOT_FOUND"},
-	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement":      {http.StatusNotFound, "ISSUE_NOT_FOUND"},
 }
+
+var issueKeyPathAnswers = map[string]issueKeyPathAnswer{}
 
 // The census parts below send each write that takes an issue key the next key of a project, which
 // no issue has yet, while another transaction holds that key's owner lock, from before the request
@@ -183,7 +166,11 @@ func TestTheIssueKeyCensusPartsHoldEveryRow(t *testing.T) {
 			}
 		}
 	}
-	wanted, read := issueKeyRows(t, tour.Served, readIssueKeyCensus(t))
+	census, err := readIssueKeyCensus(issueKeyCensusFolder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wanted, read := issueKeyRows(t, tour.Served, census)
 	checkIssueKeyCensusInputs(t, read)
 	for _, name := range slices.Sorted(maps.Keys(wanted)) {
 		if !held[name] {
@@ -421,7 +408,7 @@ func (u *unbornIssues) reachingCaller(t *testing.T, caller testserver.TourCaller
 	if caller.Token == "" || !told || len(answer.Projects) == 0 {
 		return caller
 	}
-	answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+	answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePerson, nil
 	twin := caller
 	twin.Token = caller.Token + "-person"
 	u.tour.BrokerSays(twin.Token, answer)
@@ -544,11 +531,19 @@ type issueKeyRow struct {
 	base     func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest)
 	mutate   func(body map[string]any, unborn string)
 	writes   []string
+	sender   string
+	// variant tells this row from another of the same route, field, code and sender, as the state
+	// a body sets.
+	variant string
+}
+
+func (row issueKeyRow) caseName() string {
+	return row.Name() + " " + row.code + " " + row.sender + " " + row.variant
 }
 
 func (row issueKeyRow) Name() string { return row.route + " " + row.field }
 
-func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map[string]issueKeyEntry) (map[string]bool, map[string]bool) {
+func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map[string]issueKeyCensusRow) (map[string]bool, map[string]bool) {
 	t.Helper()
 	wanted, read := map[string]bool{}, map[string]bool{}
 	seen := map[string]map[string]bool{}
@@ -575,7 +570,7 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 			case opaque == "" && entry.read != "":
 				walkable = append(walkable, line)
 			}
-			if entry.class == "issue" {
+			if entry.takes == "issue" {
 				wanted[name+" "+field] = true
 			}
 		}
@@ -603,9 +598,9 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 	}
 	t.Logf("the issue key census read %d write routes and %d distinct request-type/path pairs", writes, pairs)
 	for typeName, paths := range census {
-		for path := range paths {
+		for path, row := range paths {
 			if !seen[typeName][path] {
-				t.Errorf("%s records %s %s, which no write route's request type holds", issueKeyCensusFile, typeName, path)
+				t.Errorf("%s records %s %s, which no write route's request type holds", row.at, typeName, path)
 			}
 		}
 	}
@@ -613,13 +608,13 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 		lines []string
 		fault string
 	}{
-		{unclassified, "records this field neither as taking an issue key nor as taking none"},
+		{unclassified, "records this field neither as taking an issue key nor as taking none: write its row in <subject>.txt there, for the subject that owns the route"},
 		{unread, "does not say how the server reads this field's contents, which the census cannot walk"},
 		{walkable, "says how the server reads this field, which the census walks"},
 	} {
 		slices.Sort(found.lines)
 		for _, line := range slices.Compact(found.lines) {
-			t.Errorf("%s: %s %s", line, issueKeyCensusFile, found.fault)
+			t.Errorf("%s: %s %s", line, issueKeyCensusFolder, found.fault)
 		}
 	}
 	return wanted, read
@@ -716,44 +711,6 @@ func takesStructuredJSON(typ reflect.Type) bool {
 	return false
 }
 
-type issueKeyEntry struct{ class, read string }
-
-func readIssueKeyCensus(t *testing.T) map[string]map[string]issueKeyEntry {
-	t.Helper()
-	file, err := os.Open(issueKeyCensusFile)
-	if err != nil {
-		t.Fatalf("open the census: %v", err)
-	}
-	defer func() {
-		if err := file.Close(); err != nil {
-			t.Errorf("close the census: %v", err)
-		}
-	}()
-	census := map[string]map[string]issueKeyEntry{}
-	lines := bufio.NewScanner(file)
-	for number := 1; lines.Scan(); number++ {
-		line := strings.TrimSpace(lines.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 3 || fields[2] != "issue" && fields[2] != "none" {
-			t.Fatalf("%s:%d: %q is not <request type> <JSON path> issue|none [how the server reads it]", issueKeyCensusFile, number, line)
-		}
-		if census[fields[0]] == nil {
-			census[fields[0]] = map[string]issueKeyEntry{}
-		}
-		if _, twice := census[fields[0]][fields[1]]; twice {
-			t.Fatalf("%s:%d: %s %s is recorded twice", issueKeyCensusFile, number, fields[0], fields[1])
-		}
-		census[fields[0]][fields[1]] = issueKeyEntry{class: fields[2], read: strings.Join(fields[3:], " ")}
-	}
-	if err := lines.Err(); err != nil {
-		t.Fatalf("read the census: %v", err)
-	}
-	return census
-}
-
 func checkIssueKeyCensusInputs(t *testing.T, read map[string]bool) {
 	t.Helper()
 	const apiDirectory = "packages/envoy/internal/dispatch/api"
@@ -821,6 +778,62 @@ func tourBodyMap(t *testing.T, body any) map[string]any {
 	}
 	return object
 }
+
+func issueKeyOnly(fields map[string]any) func(map[string]any, string) {
+	return func(body map[string]any, unborn string) {
+		clear(body)
+		setting(fields)(body, unborn)
+	}
+}
+
+func issueKeyRefused(route, field string, status int, code string, base func(*testing.T, *testserver.RouteTour, core.ApiRouteForTest) (string, testserver.TourRequest), mutate func(map[string]any, string)) issueKeyRow {
+	return issueKeyRow{route: route, field: field, status: status, code: code, namesKey: true, base: base, mutate: mutate}
+}
+
+func issueKeyAnswered(route, field string, status int, code string, base func(*testing.T, *testserver.RouteTour, core.ApiRouteForTest) (string, testserver.TourRequest), mutate func(map[string]any, string)) issueKeyRow {
+	return issueKeyRow{route: route, field: field, status: status, code: code, base: base, mutate: mutate}
+}
+
+func issueKeyValid(row issueKeyRow) issueKeyRow {
+	row.valid = true
+	return row
+}
+
+func issueKeyPlanTask(at string, fields map[string]any) func(map[string]any, string) {
+	return setting(map[string]any{at: []any{apitest.WithFields(map[string]any{"id": "check", "role": "tester", "merges": false}, fields)}})
+}
+
+var issueKeyBodyRowsByModule apitest.ModuleRows[[]issueKeyRow]
+
+func issueKeyRequest(as testserver.TourCaller, path func(unborn string) map[string]string, body func(unborn string) any) func(*testing.T, *testserver.RouteTour, string) testserver.TourRequest {
+	return func(_ *testing.T, _ *testserver.RouteTour, unborn string) testserver.TourRequest {
+		return testserver.TourRequest{Path: path(unborn), Body: body(unborn), As: as}
+	}
+}
+
+func issueKeyPath(unborn string) map[string]string { return map[string]string{"key": unborn} }
+
+func issueKeyPathAnd(name, value string) func(string) map[string]string {
+	return func(unborn string) map[string]string { return map[string]string{"key": unborn, name: value} }
+}
+
+func issueKeyFixedBody(body any) func(string) any { return func(string) any { return body } }
+
+func issueKeyDaemon(unborn string) map[string]any {
+	return apitest.DaemonSessionOf(unborn[:strings.LastIndex(unborn, "-")])
+}
+
+func issueKeyPathRow(route string, status int, code string, setup func(*testing.T, *testserver.RouteTour, string) testserver.TourRequest) issueKeyRow {
+	return issueKeyRow{route: route, field: "{key}", status: status, code: code, setup: setup}
+}
+
+func issueKeyNodeRow(route string, body map[string]any) issueKeyRow {
+	return issueKeyRow{route: route, field: "{id}", status: http.StatusNotFound, code: "NOT_FOUND", setup: func(t *testing.T, tour *testserver.RouteTour, unborn string) testserver.TourRequest {
+		return testserver.TourRequest{Path: map[string]string{"key": tour.Issue(t).Key, "id": "dispatch://" + unborn}, Body: body, As: testserver.TourPerson("alice")}
+	}}
+}
+
+var issueKeyPathRowsByModule apitest.ModuleRows[[]issueKeyRow]
 
 func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 	t.Parallel()
@@ -919,6 +932,9 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 func openKeyWindow(t *testing.T, key string, writes []string, served *api.ServerForTest, calls ...*api.ServerForTest) *keyWindow {
 	t.Helper()
 	window := &keyWindow{database: api.ServerDepsForTest(served).Store, servers: append([]*api.ServerForTest{served}, calls...), key: newKeyNaming(key), writes: writes}
+	for _, server := range window.servers {
+		testserver.AwaitBackgroundWrites(t, server)
+	}
 	window.hold = apitest.HoldKeyOwner(t, window.database, key)
 	if queued := window.drain(t); queued != "" {
 		t.Fatalf("before the window opened, %s", queued)

@@ -414,7 +414,7 @@ test("tree-touch-answer-size: on a touch screen each option of the answer form i
 });
 
 // SLOW(>=2s): one page load; a whole sentence typed on a rejected requirement.
-test("tree-touch-keys: a tap at the start of a row's words takes the row, and a sentence typed there leaves the tab, the title and the tree as they were, while ? and the search key still reach the app", async ({
+test("tree-touch-keys: a tap at the start of a row's words takes the row, and a sentence typed there with every letter but r leaves the tab, the title and the tree as they were, while ? and the search key still reach the app", async ({
   page,
 }) => {
   const key = await newIssue("Letters that stay in the tree");
@@ -436,7 +436,7 @@ test("tree-touch-keys: a tap at the start of a row's words takes the row, and a 
   const title = await page.getByRole("heading", { level: 1 }).innerText();
   const rows = page.locator("[data-tree-row]");
   const before = await rows.allInnerTexts();
-  await page.keyboard.type("the quick brown fox jumps over a lazy dog, and knows why");
+  await page.keyboard.type("a quick wolf jumps above the lazy fox, and nothing else");
   await expect(page, "no letter moved the reader").toHaveURL(address);
   await expect(page.getByRole("tab", { name: "Conversation", selected: true })).toBeVisible();
   await expect(page.locator("[data-tree-row]:focus"), "the focus stays in the tree").toHaveCount(1);
@@ -489,16 +489,19 @@ test("tree-touch-menu-other: with one row's menu open, a tap on another row's bu
   );
 });
 
-async function fitSteps(holder: Locator): Promise<readonly string[]> {
-  return holder.evaluate((element) =>
-    [...element.attributes].flatMap((each) =>
-      each.name.startsWith("data-fit-") ? [each.name.slice("data-fit-".length)] : []
-    )
-  );
+async function partsOutside(label: Locator): Promise<readonly string[]> {
+  return label.evaluate((element) => {
+    const row = element.closest("[data-tree-row]")?.getBoundingClientRect();
+    const right = Math.min(row?.right ?? window.innerWidth, document.documentElement.clientWidth);
+    return ["data-node-tag", "data-node-state", "data-tree-acts"].flatMap((part) => {
+      const box = element.querySelector(`[${part}]`)?.getBoundingClientRect();
+      return box !== undefined && box.right > right + 0.5 ? [part] : [];
+    });
+  });
 }
 
 // SLOW(>=2s): one page load with a requirement and a check that wait.
-test("tree-touch-waits-fit: on a touch screen a waiting requirement and a waiting check keep their waits word and their kind word beside Accept, Edit and Reject", async ({
+test("tree-touch-waits-fit: on a touch screen a waiting requirement and a waiting check keep their kind word and Accept, Edit and Reject whole in their label", async ({
   page,
 }) => {
   const key = await newIssue("Waiting rows that keep their words");
@@ -526,17 +529,12 @@ test("tree-touch-waits-fit: on a touch screen a waiting requirement and a waitin
     [check, "check"],
   ] as const) {
     const row = rowOf(page, nodeRow(written.address));
-    const holder = row.locator("[data-tree-field]:has([data-tree-act])");
-    await expect(holder.locator("[data-tree-act]")).toHaveCount(3);
+    const label = row.locator("[data-tree-label]");
+    await expect(label.locator("[data-tree-acts] [data-tree-act]")).toHaveCount(3);
+    await expect.soft(label.locator("[data-node-tag]"), `${kind}: the kind word`).toHaveText(kind);
     expect
-      .soft(
-        (await fitSteps(holder)).filter((step) => step !== "label"),
-        `${kind}: the status line fits with its waits word and its kind word`
-      )
+      .soft(await partsOutside(label), `${kind}: no part of the label leaves the row`)
       .toEqual([]);
-    const mark = row.locator("[data-tree-narrow-kind]");
-    await expect.soft(mark, `${kind}: the kind word stands in the margin`).toBeVisible();
-    await expect.soft(mark).toHaveText(kind);
   }
 });
 

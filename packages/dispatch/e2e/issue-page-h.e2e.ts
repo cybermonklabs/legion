@@ -948,13 +948,13 @@ for (const width of [390, 1366]) {
         if (row === undefined || !sign) throw new Error("the heading lost its row or its sign");
         return [
           row.right - button.getBoundingClientRect().right,
-          row.right - sign.getBoundingClientRect().right,
+          sign.getBoundingClientRect().left - row.left,
         ];
       });
-      expect(gap, "the heading and its sign do not end where their row ends").toEqual([
-        expect.closeTo(0, 0),
-        expect.closeTo(0, 0),
-      ]);
+      expect(
+        gap,
+        "the heading does not end, or its sign does not start, where the row does"
+      ).toEqual([expect.closeTo(0, 0), expect.closeTo(0, 0)]);
       for (const across of [0.1, 0.98]) {
         for (const away of [-21, 21]) {
           await tap(heading, across, away);
@@ -2333,7 +2333,9 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
     const socketRoundTrip = await routeSocketRoundTrips(page);
     const legionReads: string[] = [];
     page.on("request", (request) => {
-      if (new URL(request.url()).pathname === `/api/v1/issues/${one}/legion`) {
+      const { pathname, searchParams } = new URL(request.url());
+      const included = searchParams.getAll("include").flatMap((names) => names.split(","));
+      if (pathname === `/api/v2/issues/${one}` && included.includes("legion")) {
         legionReads.push(request.url());
       }
     });
