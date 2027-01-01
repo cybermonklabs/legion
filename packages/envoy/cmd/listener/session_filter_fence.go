@@ -265,17 +265,8 @@ func (m *sessionDelivery) filterUnconfirmed(sessionID string) {
 
 func rowMovedUnder(newest, wrote uint64) bool { return newest > wrote }
 
-type topicsReader func(ctx context.Context, registry *store.Registry, sessionID string) ([]string, uint64, error)
-
 func storedTopics(ctx context.Context, registry *store.Registry, sessionID string) ([]string, uint64, error) {
-	return rowTopics(registry.RefreshAt(ctx, sessionID))
-}
-
-func leaderTopics(ctx context.Context, registry *store.Registry, sessionID string) ([]string, uint64, error) {
-	return rowTopics(registry.RefreshAtLeader(ctx, sessionID))
-}
-
-func rowTopics(row store.Interest, revision uint64, err error) ([]string, uint64, error) {
+	row, revision, err := registry.RefreshAt(ctx, sessionID)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
 		return nil, revision, errInterestRowAbsent

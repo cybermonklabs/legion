@@ -332,6 +332,7 @@ type sessionRelays struct {
 	afterProbeLost       func(sessionID string, why relayCancelReason)
 	probeIncarnationRead func(ctx context.Context, run *relayRun, frame *relayFrame) (*jetstream.ConsumerInfo, *nats.RawStreamMsg, probeIncarnation)
 	wantedRead           func(sessionID string) (bool, relayCancelReason, uint64)
+	beforeExpiryNotice   func(sessionID string)
 }
 
 type relayRefusal struct {
@@ -2876,7 +2877,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	if notice != nil {
 		gone = &notice.key
 	}
-	judged := m.judgeExpiryStart(ctx, sessionID, start, gone)
+	judged := m.judgeExpiryStart(ctx, run, start, gone)
 	m.pruneRefusals(run, start)
 	m.pruneProofs(run, start)
 	standing := m.consumerStands(ctx, run, start)
