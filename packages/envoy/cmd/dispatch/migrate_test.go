@@ -291,6 +291,7 @@ type releasePassFixture struct{ name, change, table, verb, when, missing string 
 var releasePassFixtures = []releasePassFixture{
 	{"moved-post-writers-copy", `delete from release_pass_receipts where pass = 'moved-post-writers-copy'`, "release_pass_receipts", "insert", "new.pass = 'moved-post-writers-copy'", "pass moved-post-writers-copy"},
 	{"workflow-step-order-fill", `update workflow_step_fill set done = false`, "workflow_step_fill", "update", "new.done", "pass workflow-step-order-fill"},
+	{"person-nodes-fill", `delete from release_pass_receipts where pass = 'person-nodes-fill'`, "release_pass_receipts", "insert", "new.pass = 'person-nodes-fill'", "pass person-nodes-fill"},
 	{"parent-status-repair", `delete from release_pass_receipts where pass = 'parent-status-repair'`, "release_pass_receipts", "insert", "new.pass = 'parent-status-repair'", "pass parent-status-repair"},
 	{"project-owners", migrateOwnerless, "projects", "update", "", "pass project-owners"},
 	{"dashboard-assets", `delete from dashboard_builds`, "dashboard_builds", "insert", "", "assets"},
@@ -519,6 +520,7 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 			for sql, want := range map[string]bool{
 				`select count(*) = 1 from release_pass_receipts where pass = 'moved-post-writers-copy'`: true,
 				`select done from workflow_step_fill where singleton`:                                   true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'person-nodes-fill'`:       true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'parent-status-repair'`:    seeded,
 				`select not exists(select 1 from projects where owner is null)`:                         true,
 			} {
