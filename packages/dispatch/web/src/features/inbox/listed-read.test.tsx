@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, mock, spyOn, test } from "bun:test";
+import type { Ask, AskRead, IssueDetails, MyReplyThreadRow } from "@legion/contracts";
 import {
   onlineManager,
   QueryClient,
@@ -10,7 +11,6 @@ import { act, fireEvent, render, renderHook, waitFor, within } from "@testing-li
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
@@ -19,7 +19,6 @@ import { askRefusals, keepAskRefusals } from "../../api/ask-refusals";
 import { ApiError, api, NetworkError, type WriteRequest } from "../../api/client";
 import { askThreadQuery } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
-import type { Ask, AskRead, IssueDetails, MyReplyThreadRow } from "../../api/types";
 import { THREAD_UNREAD_REFUSAL } from "../conversation/composer-words";
 import { ConversationPin } from "../issue-threads/ThreadActions";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

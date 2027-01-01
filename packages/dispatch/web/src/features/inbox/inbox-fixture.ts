@@ -1,10 +1,4 @@
 import { afterEach, beforeEach, type Mock, spyOn } from "bun:test";
-import { http } from "msw";
-
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { graphNode } from "../../__tests__/graph-fixture";
-import { answerRequests } from "../../__tests__/network";
-import { ApiError, api } from "../../api/client";
 import type {
   Comment,
   CommentRead,
@@ -12,7 +6,12 @@ import type {
   InboxRow,
   MyRepliesResponse,
   MyReplyRow,
-} from "../../api/types";
+} from "@legion/contracts";
+import { http } from "msw";
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { graphNode } from "../../__tests__/graph-fixture";
+import { answerRequests } from "../../__tests__/network";
+import { ApiError, api } from "../../api/client";
 
 export interface InboxApiMocks {
   whoAmI: Mock<typeof api.whoAmI>;
