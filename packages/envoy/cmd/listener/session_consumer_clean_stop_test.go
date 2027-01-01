@@ -266,7 +266,7 @@ func handOverLineNaming(t *testing.T, logs, sessionID string) map[string]any {
 	return found[0]
 }
 
-const handOverRecordGoneLine = "session relay stopped; the session has no record, so nothing relays it; the messages it held stand on the session's consumer, which delivers them when the session registers again, and nobody is delivered them where a stop or a reap deleted that consumer with the record"
+const handOverRecordGoneLine = "session relay stopped; the session has no record, so nothing relays it and it gave the server back nothing: the messages it held stand on the session's consumer, the relay that takes the session at its next registration restarts that consumer at the ack floor and sends each once more, and nobody is delivered them where a stop or a reap deleted that consumer with the record"
 
 func relayHoldingOneMessage(t *testing.T, prefix string) (*relayRig, string, *sessionStandIn, contracts.Envelope) {
 	t.Helper()
@@ -291,8 +291,8 @@ func requireHandOverOfAGoneSession(t *testing.T, rig *relayRig, sessionID, went 
 	if report["reason"] != "session_gone" {
 		t.Fatalf("the hand-over line of the %s session %s names reason %#v, want session_gone: the cache holds no record of it", went, sessionID, report["reason"])
 	}
-	if returned, ok := report["returned"].(float64); !ok || returned != 1 {
-		t.Fatalf("the hand-over line of the %s session %s counts returned %#v, want the number 1: the relay held one message:\n%v", went, sessionID, report["returned"], report)
+	if returned, ok := report["returned"].(float64); !ok || returned != 0 {
+		t.Fatalf("the hand-over line of the %s session %s counts returned %#v, want the number 0: the relay gives a session with no record back nothing of the message it held:\n%v", went, sessionID, report["returned"], report)
 	}
 	return logs
 }
