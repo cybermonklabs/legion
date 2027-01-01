@@ -185,10 +185,6 @@ func init() {
 		read(both.pattern, both.target, both.sql)
 		ReadRowDrives["GET /api/v1"+both.pattern] = apitest.RowDrive{Target: "/api/v1" + both.target, Statement: apitest.StatementOf(both.sql)}
 	}
-	ReadRowDrives["GET /api/v2/source-maps/{file}"] = apitest.RowDrive{
-		Target:     "/api/v2/source-maps/" + apitest.DriveSourceMap,
-		FromMemory: "the drive's store of the dashboard builds' files is a fake that holds its one map in memory",
-	}
 
 	pods := apitest.GetWriteDrives["GET /api/v1/agents/pods"]
 	pods.Target = strings.Replace(pods.Target, "/api/v1", "/api/v2", 1)
