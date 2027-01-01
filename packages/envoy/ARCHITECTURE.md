@@ -2381,7 +2381,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each record has a number, one higher at each write, and every reader asks one function, `roles.JoinGroup`, which of the two counts: with two answers to that question the listener and the service could both serve a role.
   `rolestore.GroupReader` reads them for a program that writes no record, such as a listener, and no program uses it yet.
   The loss of one bucket stops nothing, and the next minute pass writes the record there again.
-  Where the two contradict each other and no number says which one is later, nobody serves the group, and only a person writes the record again after a loss of both.
+  Where nobody can know which of the two is later, nobody serves the group, and only a person writes the record again after a loss of both.
 
 - The role service serves no role on a connection that the hub never ends, or ends later than `natsgrant.MailLoginLife` and the 10 seconds that two clocks may differ.
   When a project turns private, an answer that was judged before can still wait in a replica that stands still, so everybody else waits until the last older login of each service that hands out mail has ended.

@@ -20,8 +20,8 @@ import (
 var (
 	// ErrNoRoleService says that neither store exists, or that whoever installs the first one has not written the
 	// records yet (topology.RoleGroupKeysMetadataKey) and the second one is missing or has none. It never comes once
-	// this process has read a record of the group, since the stores are lost then. A process that starts after that
-	// loss cannot know it.
+	// this process has read a record of either group, since the stores are lost then. A process that starts after
+	// that loss cannot know it.
 	ErrNoRoleService = errors.New("the hub has no records of the groups of roles, as without a role service")
 	// ErrGroupsDenied says that the hub refuses the right to read a store, and that the other one is refused too, is
 	// missing or is not written yet. The text names the subject that was refused.
@@ -63,14 +63,14 @@ type GroupReader struct {
 	mu     sync.Mutex
 	on     *nats.Conn
 	groups groups
-	read   map[string]bool
+	read   bool
 }
 
 // NewGroupReader reads on the connection that conn gives at each read. The login needs the rights to ask STREAM.INFO
 // and STREAM.MSG.GET of the streams of bus.RoleGroupsBucket and bus.RoleGroupsCopyBucket. Only on the connection of
 // a bus.Client does a read learn that the hub refuses one of them. On any other it waits its whole time for an answer.
 func NewGroupReader(conn func() *nats.Conn) *GroupReader {
-	return &GroupReader{conn: conn, seen: NewSeen(time.Now), read: map[string]bool{}}
+	return &GroupReader{conn: conn, seen: NewSeen(time.Now)}
 }
 
 // ReadGroup asks the leaders of both stores for the record under bus.RoleGroupSmall or bus.RoleGroupRest. It waits
@@ -87,7 +87,7 @@ func (r *GroupReader) ReadGroup(ctx context.Context, key string) (GroupRead, err
 	read, joined := r.groupsOn(conn).both(ctx, []string{key})
 	first, second := read[0].records[key], read[1].records[key]
 	answer.Stores, answer.Whole = [2]GroupStoreRead{first.told(), second.told()}, joined[key].Whole
-	hasRead := r.hasRead(key, first, second)
+	hasRead := r.hasRead(first, second)
 	if joined[key].Unread {
 		err := fmt.Errorf("read %s: %w", key, errors.Join(first.why, second.why))
 		switch {
@@ -106,15 +106,15 @@ func (r *GroupReader) ReadGroup(ctx context.Context, key string) (GroupRead, err
 	return answer, nil
 }
 
-func (r *GroupReader) hasRead(key string, stores ...storedGroup) bool {
+func (r *GroupReader) hasRead(stores ...storedGroup) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, stored := range stores {
 		if stored.Said != roles.GroupAbsent && stored.Said != roles.GroupUnread {
-			r.read[key] = true
+			r.read = true
 		}
 	}
-	return r.read[key]
+	return r.read
 }
 
 func (s storedGroup) told() GroupStoreRead {

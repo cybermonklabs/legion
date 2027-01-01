@@ -44,8 +44,11 @@ type JoinedGroup struct {
 // Of two good records the one with the higher number counts, with the later loss and the later restore of both.
 // A writer writes the first store first. So the first store's record counts where both have one number and one
 // side, and no move is under way. Nobody serves the group where nobody can know which record is the later one:
-// two with one number that differ otherwise, and a first one without a number beside another one with a number
-// that says something else.
+// two with one number that differ otherwise.
+//
+// A record without a number is older than each one with a number, so the second store's counts where it alone has
+// one. Nobody serves the group if that one says GroupListener and the first store has another side or a start: the
+// group can have left the listener since.
 //
 // A store without a good record takes nothing from the other one, except by a record of a later release: that
 // one can say that the group has moved.
@@ -80,7 +83,7 @@ func joinRecords(first, second Group) JoinedGroup {
 	lower.Number = counts.Number
 	switch alike := lower.Equal(counts); {
 	case alike:
-	case first.Number == 0 && second.Number > 0:
+	case first.Number == 0 && second.Number > 0 && second.Side == GroupListener && (first.Side != GroupListener || !first.StartedAt.IsZero()):
 		return JoinedGroup{}
 	case oneNumber && (first.Side != second.Side || !first.StartedAt.IsZero() || !second.StartedAt.IsZero()):
 		return JoinedGroup{}
