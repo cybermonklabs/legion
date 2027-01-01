@@ -785,7 +785,7 @@ session_list_start() {
   # shellcheck disable=SC2016 # $f is the runner's sh variable
   script=$(printf '%s\n/work/loadgen roster-sessions -pg-file "$f" -mix %s -copy %s -mix-hour %s -session-multiple %s%s -out %s/roster-sessions.json%s\n' \
     "$COPY_DSN_ENV_PREFIX" "$mix" "$COPY_DIR/copy.json" "$hour" "$multiple" "$given" "$dir" "$changes")
-  copy_detached "roster-sessions-$name" 660 "loadgen roster-sessions" "$script"
+  copy_detached "roster-sessions-$name" "$BACKGROUND_SECONDS" "loadgen roster-sessions" "$script"
   rec=$(runner_exec cat "$dir/roster-sessions.json" | jq -c 'del(.ids, .registered_ids)') ||
     die "replay-mix $name: could not read roster-sessions.json: no shared session population was installed"
   old=$(state '.session_list_job // empty')
