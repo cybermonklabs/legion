@@ -254,6 +254,12 @@ type writersPost struct {
 
 func newWritersRig(t *testing.T, options writersRigOptions) *writersRig {
 	t.Helper()
+	phaseStart := time.Now()
+	mark := func(phase string) {
+		now := time.Now()
+		t.Logf("session-answer-phase %s ns=%d", phase, now.Sub(phaseStart).Nanoseconds())
+		phaseStart = now
+	}
 	rig := &writersRig{
 		clock: cmp.Or[clock.Clock](options.clock, clock.Real()), session: cmp.Or(options.session, apitest.AnswersSession),
 		readers: options.readers, read: map[answersReader]answersRead{}, client: map[answersReader]answersRead{},
@@ -267,15 +273,19 @@ func newWritersRig(t *testing.T, options writersRigOptions) *writersRig {
 		rig.listener = newWritersListener(t, rig.session, apitest.AnswersOther)
 		envoyURL = rig.listener.url
 	}
+	mark("listener")
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: envoyURL, EnvoyTimeout: apitest.PastTheRun, Clock: options.clock, AgentStream: options.agentStream,
 		RecipientsAtCommit: !options.atSend,
 	})
+	mark("server")
 	const title = "Session answers"
 	issue := apitest.CreateInteractionIssue(t, handler, "ANS", title, "The issue's spec.")
+	mark("issue")
 	rig.AnswersFixture = &testserver.AnswersFixture{Handler: handler, Database: database, Deps: deps, Served: served, Issue: issue.Key, Title: title}
 	rig.document = issue.PrimaryArtifactID
 	rig.rebase(t)
+	mark("initial-reads")
 	return rig
 }
 
@@ -396,6 +406,10 @@ const (
 
 func (rig *writersRig) checkWith(t *testing.T, step string, repeats repeatRule) {
 	t.Helper()
+	started := time.Now()
+	defer func() {
+		t.Logf("session-answer-phase checks ns=%d", time.Since(started).Nanoseconds())
+	}()
 	settled := rig.nothingInFlight(t)
 	for _, reader := range rig.readers {
 		rig.last[reader] = rig.applyAfterRead(t, step, reader)
@@ -679,6 +693,10 @@ func (rig *writersRig) publishEveryEvent(t *testing.T, what string) {
 
 func (rig *writersRig) runOutboxThrough(t *testing.T, what string, publisher outbox.Publisher, quiet bool, done func() (string, bool)) {
 	t.Helper()
+	started := time.Now()
+	defer func() {
+		t.Logf("session-answer-phase outbox ns=%d", time.Since(started).Nanoseconds())
+	}()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
@@ -2196,7 +2214,16 @@ func eachWriterKeepsAfterReadsWhole(t *testing.T, rows []answersWriterRow) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			started := time.Now()
+			var cleanupStarted time.Time
+			t.Cleanup(func() {
+				if !cleanupStarted.IsZero() {
+					t.Logf("session-answer-phase cleanup ns=%d", time.Since(cleanupStarted).Nanoseconds())
+				}
+			})
 			row.run(t)
+			cleanupStarted = time.Now()
+			t.Logf("session-answer-phase row ns=%d", cleanupStarted.Sub(started).Nanoseconds())
 		})
 	}
 }
