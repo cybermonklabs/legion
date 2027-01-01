@@ -172,13 +172,17 @@ async function openRefusedDecline(page: Page, path: string): Promise<OpenDialog>
   };
 }
 
-async function openRequestChanges(page: Page, path: string): Promise<OpenDialog> {
+async function openRequestChanges(
+  page: Page,
+  path: string,
+  reason = "Name the owner of the mirror.\n".repeat(8)
+): Promise<OpenDialog> {
   await page.goto(path);
   await expect(pendingWrites(page)).toBeVisible();
   await page.getByRole("button", { exact: true, name: "Request changes" }).click();
   const dialog = page.getByRole("dialog", { name: "Request changes" });
   const field = dialog.getByLabel("Reason");
-  await field.fill("Name the owner of the mirror.\n".repeat(8));
+  await field.fill(reason);
   return {
     buttons: [
       dialog.getByRole("button", { name: "Cancel" }),
@@ -235,6 +239,7 @@ const OVER_PENDING: readonly {
   readonly name: string;
   readonly open: (page: Page, path: string) => Promise<OpenDialog>;
   readonly seed: (refusedMoves: number) => DialogSeed;
+  readonly touch?: true;
 }[] = [
   { from: PHONE, name: "decline", open: openRefusedDecline, seed: declineDialogSeed },
   {
@@ -243,17 +248,28 @@ const OVER_PENDING: readonly {
     open: openRequestChanges,
     seed: requestChangesDialogSeed,
   },
+  {
+    from: DESKTOP,
+    name: "Request changes",
+    open: (page, path) => openRequestChanges(page, path, "Name the owner of the mirror."),
+    seed: requestChangesDialogSeed,
+    touch: true,
+  },
   { from: DESKTOP, name: "Reviews", open: openReviews, seed: reviewsDialogSeed },
 ];
 
-for (const { from, name, open, seed } of OVER_PENDING) {
+for (const { from, name, open, seed, touch } of OVER_PENDING) {
   for (const refusedMoves of [1, 3]) {
-    test(`Pending changes with ${refusedMoves} refused writes, alone and under the update banner, leaves the open ${name} dialog in reach on a phone held sideways @foot`, async ({
+    test(`Pending changes with ${refusedMoves} refused writes, alone and under the update banner, leaves the open ${name} dialog in reach on a phone held sideways${touch ? ", by touch with one line typed" : ""} @foot`, async ({
       blockState,
       browser,
     }) => {
       const { moves, path } = await blockState(seed(refusedMoves));
-      const context = await asUser(browser, "alice");
+      const context = await asUser(
+        browser,
+        "alice",
+        touch ? { hasTouch: true, isMobile: true } : {}
+      );
       try {
         const page = await context.newPage();
         await openWithRefusedMoves(page, moves, path);
