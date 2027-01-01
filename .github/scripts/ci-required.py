@@ -413,8 +413,18 @@ def workspace_manifest(paths):
     return 'go.mod' if root_module(paths) else 'go.work'
 
 
+def reads_dispatch_graph(changed, old_tree, dispatch_inputs):
+    """Whether a required selection reads the comparison base's graph of the small tests of packages/dispatch: the
+    change has an input of the graph and does not already select each package whose tests the graph serves."""
+    graphed = {DISPATCH_WEB, *(label[2:].partition(':')[0] for label in GRAPH_TESTS)}
+    return DISPATCH_WEB in old_tree and bool(dispatch_inputs) and not graphed <= changed
+
+
 def owners(base, head):
-    return changed_inputs(base, head)[:5]
+    """The changed packages, the changed vetted modules, the head's paths, and whether a required selection reads the
+    graph of the small tests of packages/dispatch."""
+    before, packages, modules, _, paths, old_tree, *_, dispatch_inputs, _ = changed_inputs(base, head)
+    return packages, modules, paths, reads_dispatch_graph(before | packages, old_tree, dispatch_inputs)
 
 
 def within(package, tree):
@@ -670,8 +680,9 @@ def blob_texts(objects):
 
 def graph_inputs(commit):
     """The mode and object of each path of commit's tree, the key of commit's inputs of the graph, and the files that
-    Bazel reads outside the packages of the graph: the module and Bazel files and each file that the module files or a
-    module extension name, also by a label relative to the extension's package."""
+    Bazel reads outside the packages of the graph: the module and Bazel files and each file that the module files, a
+    module extension or a repository rule name, also by a label relative to the .bzl file's package. Bazel records no
+    read of a file that a repository rule only runs or takes as an attribute."""
     entries = {}
     for row in git('ls-tree', '-rz', '--full-tree', commit).split('\0')[:-1]:
         metadata, _, path = row.partition('\t')
@@ -683,7 +694,7 @@ def graph_inputs(commit):
     named = set()
     for path in modules + starlark:
         text = texts[entries[path][1]]
-        if path in modules or 'module_extension(' in text:
+        if path in modules or 'module_extension(' in text or 'repository_rule(' in text:
             named.update(f'{package}/{name}'.lstrip('/')
                          for package, name in re.findall(r'"(?:@@|@)?//([^":\s]*):([^"\s]+)"', text))
             named.update(f'{path.rpartition("/")[0]}/{name}'.lstrip('/') for name in re.findall(r'":([^":\s]+)"', text))
@@ -1068,8 +1079,7 @@ def select(base, head, mode='required'):
         if census and CENSUS not in new_tree:
             sys.exit(f'No BUILD file for test package {CENSUS!r}')
         related = related_targets(changed, new_tree, script_tests, census) | labels_in(readers, new_tree)
-        graphed = {DISPATCH_WEB, *(label[2:].partition(':')[0] for label in GRAPH_TESTS)}
-        if DISPATCH_WEB in old_tree and dispatch_inputs and not graphed <= changed:
+        if reads_dispatch_graph(changed, old_tree, dispatch_inputs):
             graph, reads = dispatch_graph(base)
             if broken := broken_dispatch_rows(graph, reads):
                 print(f'::error::{broken} So this selects every small test of //{DISPATCH_WEB} and '

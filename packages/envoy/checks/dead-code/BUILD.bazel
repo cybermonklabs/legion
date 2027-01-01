@@ -59,10 +59,7 @@ _PENDING = [
     "cmd/dispatch",
     "internal/dispatch/routes",
     # keep: api
-    "internal/dispatch/api/core",
     # keep: apirefusal
-    "internal/dispatch/api/apicode",
-    "internal/dispatch/apirefusal",
 ]
 
 _PROGRAMS = [
