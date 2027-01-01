@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type OwnDirectPost struct {
@@ -368,5 +369,5 @@ func AttemptsAsCommitted(deliveries []model.CommentDelivery) []model.CommentDeli
 }
 
 func AnswersSideQuestion(route ApiRoute) bool {
-	return route.Caller.Refusal == apicode.ReplyForbidden
+	return route.Caller.Answers == routing.AnswersWithWords
 }

@@ -203,7 +203,7 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 				return "/comment"
 			}
 			return reply(index - 1)
-		}, opts.trees)
+		}, conversationkit.LeaveOutFlatAttempts, opts.trees)
 		if opts.includeBlocks {
 			if blockRead, err = s.queueItemBlocks(ctx, &second, asPostOwner(blockReader, comments[0].DirectSessionID), refs.ItemComment, id); err != nil {
 				return err

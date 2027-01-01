@@ -12,7 +12,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/comments/{id}/replies", Caller: routing.Caller{Kind: routing.CallerBearer, Refusal: apicode.ReplyForbidden}, Versions: routing.OnlyV2,
+		Method: http.MethodPost, Pattern: "/comments/{id}/replies", Caller: routing.Caller{Kind: routing.CallerBearer, Refusal: apicode.ReplyForbidden, Answers: routing.AnswersWithWords}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "The mentioned session's answer to one delivery attempt of a comment, " +
 			"under a bearer credential: the session names itself in actor, and the " +
