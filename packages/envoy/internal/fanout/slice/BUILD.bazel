@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 # gazelle:exclude behind_live_test.go
 # gazelle:exclude damaged_copy_live_test.go
 # gazelle:exclude damaged_rig_live_test.go
+# gazelle:exclude early_list_live_test.go
 # gazelle:exclude end_live_test.go
 # gazelle:exclude ended_live_test.go
 # gazelle:exclude followers_live_test.go
@@ -823,6 +824,43 @@ go_test(
         "rig_live_test.go",
         "rights_rig_live_test.go",
         "rights_unreadable_live_test.go",
+    ],
+    deadline = 60,
+    embed = [":slice"],
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/copywrite",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/oldlog",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/visible",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_test(
+    name = "early_list_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "early_list_live_test.go",
+        "lists_rig_live_test.go",
+        "rig_live_test.go",
+        "rights_rig_live_test.go",
     ],
     deadline = 60,
     embed = [":slice"],
