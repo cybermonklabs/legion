@@ -1,28 +1,17 @@
 package upkeep
 
-import (
-	"time"
-
-	"github.com/jackc/pgx/v5/pgtype"
-)
+import "time"
 
 type IssueQueueStart struct {
-	Queue      QueueEnd
+	QueuedHash *string
 	StoredHash *string
 	VectorHash *string
 }
 
 type IssueTextMark struct {
-	ID            int64
-	XID           pgtype.Uint64
-	WrittenAt     time.Time
-	Hash          *string
-	MarkdownBytes int64
-}
-
-type QueueEnd struct {
-	Hash *string
-	Dead bool
+	ID        int64
+	WrittenAt time.Time
+	Hash      *string
 }
 
 type QueueAction struct {
@@ -32,15 +21,14 @@ type QueueAction struct {
 	Satisfied bool
 }
 
-func PlanIssueQueue(start IssueQueueStart, marks []IssueTextMark, current *string) (actions []QueueAction, end QueueEnd) {
-	end = start.Queue
+func PlanIssueQueue(start IssueQueueStart, marks []IssueTextMark, current *string) (actions []QueueAction) {
 	if len(marks) == 0 {
-		return actions, end
+		return nil
 	}
 
 	previous := ""
-	if start.Queue.Hash != nil {
-		previous = *start.Queue.Hash
+	if start.QueuedHash != nil {
+		previous = *start.QueuedHash
 	} else if start.StoredHash != nil {
 		previous = *start.StoredHash
 	}
@@ -54,17 +42,12 @@ func PlanIssueQueue(start IssueQueueStart, marks []IssueTextMark, current *strin
 			}
 		}
 		actions = append(actions, QueueAction{Outcome: outcome, Mark: mark, Hash: hash, Satisfied: satisfied})
-		end = QueueEnd{}
-		if !satisfied {
-			end.Hash = hash
-		}
 	}
 	for i := range marks {
 		mark := &marks[i]
 		switch {
 		case mark.Hash == nil:
 			actions = append(actions, QueueAction{Outcome: "clear", Mark: mark})
-			end = QueueEnd{}
 			previous = ""
 		case *mark.Hash != previous:
 			enqueue(mark.Hash, mark)
@@ -73,9 +56,8 @@ func PlanIssueQueue(start IssueQueueStart, marks []IssueTextMark, current *strin
 	}
 	if current == nil {
 		actions = append(actions, QueueAction{Outcome: "clear"})
-		end = QueueEnd{}
 	} else if *current != previous {
 		enqueue(current, nil)
 	}
-	return actions, end
+	return actions
 }

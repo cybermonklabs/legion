@@ -23,8 +23,6 @@ func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
 		{"project", `insert into projects (key,name,default_assignee) values ('ICOST','ICOST','alice')`},
 		{"issues", `insert into issues (key,project_key,number,title,created_by,rank) values ('ICOST-1','ICOST',1,'Target','{"kind":"user","id":"alice"}','U'), ('ICOST-2','ICOST',2,'Source','{"kind":"user","id":"alice"}','U')`},
 		{"comment", `insert into comments (issue_key,author,body) values ('ICOST-2','{"kind":"user","id":"alice"}','Source')`},
-		{"blocks", `insert into comment_blocks (comment_id,block_id,node_id,position,type,text_sha256,excerpt,changed_revision,changed_at)
-    select c.id,'b'||n,c.id::text||'#b'||n,n,'paragraph','sha','excerpt',1,now() from comments c cross join generate_series(1,3000) n where c.issue_key='ICOST-2'`},
 		{"private source nodes", `insert into graph_nodes (kind,id,supertag,visibility,state,made_at,made_by,source_event)
 			select 'comment_block',c.id::text||'#b'||n,'paragraph','author','live',now(),'{"kind":"user","id":"alice"}',0
 			from comments c cross join generate_series(1,30) n where c.issue_key='ICOST-2'`},
@@ -41,7 +39,7 @@ func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, insertLinks, 1, controlLinks); err != nil {
 		t.Fatal(err)
 	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comment_blocks,comment_block_refs,graph_nodes`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comment_block_refs,graph_nodes`); err != nil {
 		t.Fatal(err)
 	}
 	who := model.Actor{Kind: "user", ID: "alice"}

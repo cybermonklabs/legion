@@ -288,6 +288,7 @@ go_test(
         "display_json_test.go",
         "display_links_test.go",
         "display_places_test.go",
+        "display_schema_install_test.go",
         "display_test.go",
         "display_tree_builds_hooks_test.go",
         "display_tree_decode_test.go",
@@ -925,6 +926,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
         "//packages/envoy/internal/dispatch/itemblocks:__pkg__",
+        "//packages/envoy/internal/dispatch/text:__pkg__",
     ],
 )
 
