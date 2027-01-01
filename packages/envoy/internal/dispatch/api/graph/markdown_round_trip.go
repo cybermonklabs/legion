@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"strings"
 )
 
 func (s *Server) postMarkdownRoundTrip(w http.ResponseWriter, r *http.Request) {
@@ -35,25 +33,6 @@ func (s *Server) decodeRoundTrip(w http.ResponseWriter, r *http.Request, limit i
 	}
 	core.LogUndeclaredMembers(r, input, body)
 	return true
-}
-
-func markdownRoundTrip[T string | []byte](content T, file, newDocument bool) (string, error) {
-	if refusal := documentkit.DocumentTextRefusal(content, file); refusal != nil {
-		return "", refusal
-	}
-	text := string(content)
-	rendering := docs.ReplacementRendering
-	if newDocument {
-		rendering = docs.SeedRendering
-	}
-	stored, err := rendering(text)
-	if err != nil {
-		return "", err
-	}
-	if strings.TrimSpace(text) == "" {
-		return "", nil
-	}
-	return stored, nil
 }
 
 const MarkdownRoundTripLimit = 6*core.MaxDocumentMarkdownBytes + 1<<10
@@ -86,12 +65,12 @@ func (s *Server) AnswerMarkdownRoundTrip(w http.ResponseWriter, r *http.Request,
 		s.WriteTextRefusal(w, r, refusal)
 		return
 	}
-	stored, err := markdownRoundTrip(input.Markdown, false, input.NewDocument)
+	stored, err := documentkit.MarkdownRoundTrip(input.Markdown, false, input.NewDocument)
 	s.WriteRoundTrip(w, r, stored, err)
 }
 
 func (s *Server) AnswerFileRoundTrip(w http.ResponseWriter, r *http.Request, input FileRoundTripInput) {
-	stored, err := markdownRoundTrip(input.File, true, input.NewDocument)
+	stored, err := documentkit.MarkdownRoundTrip(input.File, true, input.NewDocument)
 	s.WriteRoundTrip(w, r, stored, err)
 }
 
@@ -103,7 +82,7 @@ func (s *Server) WriteRoundTrip(w http.ResponseWriter, r *http.Request, stored s
 	core.WriteJSON(w, http.StatusOK, MarkdownRoundTripResponse{Markdown: stored})
 }
 
-const TextRefusalMark = "text"
+const TextRefusalMark = documentkit.TextRefusalMark
 
 func (s *Server) WriteTextRefusal(w http.ResponseWriter, r *http.Request, refusal error) {
 	w.Header().Set(contracts.TextRefusalHeader, TextRefusalMark)
