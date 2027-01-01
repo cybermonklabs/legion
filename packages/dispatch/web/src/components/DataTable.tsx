@@ -1,3 +1,4 @@
+import { SortButton } from "@legion/design/ui";
 import {
   type Cell,
   type Column,
@@ -24,38 +25,29 @@ import {
   type Row as TableRow,
   useReactTable,
 } from "@tanstack/react-table";
-import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
-import { Fragment, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { putTheBoxAt } from "../features/doc/readers-place";
 import { ViewportAnchor } from "../features/shell/ViewportAnchor";
 import { tableResizeActive, tableResizeHover, textMutedOnCanvas } from "../theme/classes";
-import {
-  borderDefault,
-  surfaceBg,
-  surfaceMutedBg,
-  textMutedOnSurfaceMuted,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../theme/shell-classes";
+import { borderDefault, surfaceBg, textSecondaryOnCanvas } from "../theme/shell-classes";
 import { ColumnFilter } from "./ColumnFilter";
 import { CONTROL, type ControlSize } from "./control-names";
 import { ARM_ON_PRESS, focusableIn, inSightNow, landNearest, useFocusPlace } from "./focus-place";
+import {
+  type FrameWindow,
+  HAND_OFF_CONTAINER_ATTRIBUTE,
+  ListFrame,
+  useFrameWindow,
+  WINDOW_OVERSCAN,
+  WindowRows,
+} from "./list/ListFrame";
 import { Pager, type PagerOptions } from "./Pager";
-import { TruncatedText } from "./TruncatedText";
 import { type FocusRow, type RowKeymap, useRowKeymap } from "./table-keys";
 import { reorder, type TableLayoutModel } from "./table-layout";
-
-export { flexRender };
-
-export const WINDOW_OVERSCAN = 12;
 
 const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_SELECTION: RowSelectionState = {};
 const NONE_UNLOADED: readonly string[] = [];
-
-export const HAND_OFF_CONTAINER_ATTRIBUTE = "data-hand-off-container";
-
-export const HAND_OFF_CONTAINER = { [HAND_OFF_CONTAINER_ATTRIBUTE]: "" } as const;
 
 export interface GroupOrder<Row> {
   readonly compare: (columnId: string, a: string, b: string) => number;
@@ -110,7 +102,7 @@ export interface DataTableModel<Row> {
   readonly table: Table<Row>;
   readonly layout: TableLayoutModel;
   readonly displayRows: readonly DisplayRow<Row>[];
-  readonly virtualizer: Virtualizer<HTMLDivElement, Element>;
+  readonly virtualizer: FrameWindow;
   readonly anchorEnabled: () => boolean;
   readonly focusRow: FocusRow;
   readonly names: DataTableNames;
@@ -228,14 +220,13 @@ export function useDataTable<Row>({
   useLayoutEffect(() => {
     setPageRows(pageRowIds === "" ? [] : pageRowIds.split("\n"));
   }, [pageRowIds, setPageRows]);
-  const virtualizer = useVirtualizer({
+  const virtualizer = useFrameWindow({
     count: displayRows.length,
-    getScrollElement: () => layout.scrollRef.current,
     estimateSize: (index) => (displayRows[index]?.row.getIsGrouped() ? 48 : rowHeight),
     getItemKey: (index) =>
       `${displayRows[index]?.continued ? "continued-" : ""}${displayRows[index]?.row.id}`,
-    initialRect: { width: 1000, height: 600 },
     overscan: WINDOW_OVERSCAN,
+    scroller: layout.scrollRef,
   });
 
   const focusRow = useRowKeymap({
@@ -281,6 +272,12 @@ export interface LineProps {
   readonly measure: (element: Element | null) => void;
 }
 
+export type TableLine<Row> = LineProps &
+  (
+    | { readonly group: DisplayRow<Row>; readonly row?: undefined }
+    | { readonly group?: undefined; readonly row: TableRow<Row> }
+  );
+
 export function drawsPinnedDivider<Row>(column: Column<Row, unknown>, trailing: boolean): boolean {
   return (
     column.getIsPinned() === "left" &&
@@ -307,17 +304,16 @@ export interface RowNoun extends Noun {
 }
 
 export interface DataTableProps<Row> {
+  readonly children: (line: TableLine<Row>) => ReactNode;
   readonly model: DataTableModel<Row>;
   readonly label: string;
   readonly scrollTestId: string;
-  readonly empty: ReactNode;
+  readonly empty: string;
   readonly openFilter: string | undefined;
   readonly onOpenFilterChange: (id: string | undefined) => void;
   readonly filterCounts: ReadonlyMap<string, number>;
   readonly filterCounted?: boolean | ((column: string, value: string) => boolean);
   readonly filterUnloaded?: ReadonlyMap<string, readonly string[]>;
-  readonly renderRow: (props: LineProps & { readonly row: TableRow<Row> }) => ReactNode;
-  readonly renderGroup: (props: LineProps & { readonly entry: DisplayRow<Row> }) => ReactNode;
   readonly noun: RowNoun;
   readonly pager?: PagerOptions;
   readonly size?: ControlSize;
@@ -328,7 +324,12 @@ export interface DataTableProps<Row> {
   readonly fitRows?: boolean;
   readonly trailingWidth?: number;
   readonly leaving?: (id: string) => boolean;
+  readonly unread?: string;
   readonly waits?: string;
+}
+
+function touchPadding<TData>(column: Column<TData, unknown>): string {
+  return column.columnDef.meta?.fillsByTouch === true ? "any-pointer-coarse:p-0" : "";
 }
 
 function TableHeaderCell<TData>({
@@ -365,17 +366,14 @@ function TableHeaderCell<TData>({
   const column = header.column;
   const pinned = column.getIsPinned() === "left";
   const { numeric = false, wrap = numeric } = (compact ? undefined : column.columnDef.meta) ?? {};
-  const sorted = column.getIsSorted();
-  const mark =
-    wrap && sorted === false ? null : (
-      <span className={`shrink-0 ${textMutedOnCanvas}`}>
-        {{ asc: "▲", desc: "▼" }[sorted as string] ?? ""}
-      </span>
-    );
+  const direction = column.getIsSorted();
+  const sorted = direction === false ? undefined : direction === "asc" ? "ascending" : "descending";
+  const filters = column.getCanFilter() && !sortOnly;
   return (
     <th
-      aria-sort={sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : undefined}
-      className={`sticky top-0 border-b px-1 py-2 pr-2 text-left align-middle text-xs font-semibold md:px-2 ${borderDefault} ${surfaceBg} ${textSecondaryOnCanvas} ${pinned ? "z-30" : "z-20"} ${divider ? "border-r" : ""}`}
+      aria-sort={sorted}
+      // biome-ignore lint/plugin/literal-style: these layers are the table's own, below every design layer: the head lies over the rows, and its pinned headings over the rest of it
+      className={`sticky top-0 border-b px-1 py-2 pr-2 text-left align-middle text-xs font-semibold md:px-2 ${borderDefault} ${surfaceBg} ${textSecondaryOnCanvas} ${pinned ? "z-30" : "z-20"} ${divider ? "border-r" : ""} ${filters && column.getCanResize() ? "xl:any-pointer-coarse:pr-4" : ""} ${touchPadding(column)}`}
       data-column={column.id}
       onDragOver={(event) => {
         if (dragColumn !== undefined && !pinned) event.preventDefault();
@@ -391,32 +389,25 @@ function TableHeaderCell<TData>({
       }}
     >
       <span
-        className={`flex ${numeric ? "justify-end" : "justify-between"} ${stacked ? "flex-col items-center" : "items-center gap-0 md:gap-1"}`}
+        className={`flex ${numeric ? "justify-end" : "justify-between"} ${stacked ? "flex-col items-center any-pointer-coarse:gap-1 md:any-pointer-coarse:gap-2" : "items-center gap-0 md:gap-1 xl:any-pointer-coarse:gap-2"}`}
       >
         {column.getCanSort() ? (
-          <button
-            className={`flex min-w-0 items-center gap-1 ${numeric ? "text-right" : wrap ? "text-left" : "whitespace-nowrap"}`}
+          <SortButton
+            align={numeric ? "end" : "start"}
             draggable={!pinned}
             onClick={column.getToggleSortingHandler()}
             onDragEnd={() => setDragColumn(undefined)}
             onDragStart={() => setDragColumn(column.id)}
+            sorted={sorted}
             title={`Sort${typeof column.columnDef.header === "string" ? ` by ${column.columnDef.header}` : ""}${waits === undefined ? "" : ` ${waits}`} (shift-click to add a second sort)${pinned ? "" : "; drag to move the column"}`}
-            type="button"
+            wrap={numeric || wrap}
           >
-            {numeric ? mark : null}
-            {numeric || wrap ? (
-              flexRender(column.columnDef.header, header.getContext())
-            ) : (
-              <TruncatedText className="min-w-0">
-                {flexRender(column.columnDef.header, header.getContext())}
-              </TruncatedText>
-            )}
-            {numeric ? null : mark}
-          </button>
+            {flexRender(column.columnDef.header, header.getContext())}
+          </SortButton>
         ) : (
           flexRender(column.columnDef.header, header.getContext())
         )}
-        {column.getCanFilter() && !sortOnly
+        {filters
           ? renderFilter({
               column,
               onOpenChange: (open) => setOpenFilter(open ? column.id : undefined),
@@ -462,6 +453,7 @@ function headingAtPlace(
 }
 
 export function DataTable<Row>({
+  children,
   empty,
   fillColumn,
   filterCounted,
@@ -476,13 +468,12 @@ export function DataTable<Row>({
   openFilter,
   pager,
   renderFilter,
-  renderGroup,
-  renderRow,
   scrollTestId,
   size = "comfortable",
   sortOnlyOnPhone,
   stackColumn,
   trailingWidth = 0,
+  unread,
   waits,
 }: DataTableProps<Row>): ReactNode {
   const { displayRows, layout, names, table, virtualizer } = model;
@@ -505,9 +496,6 @@ export function DataTable<Row>({
   const filled = table
     .getVisibleLeafColumns()
     .some((column) => column.id === fillColumn && !column.getIsPinned());
-  const virtualRows = virtualizer.getVirtualItems();
-  const first = virtualRows[0];
-  const last = virtualRows.at(-1);
   const headerGroups = table.getHeaderGroups();
   useLayoutEffect(() => {
     for (const line of body.current?.children ?? []) {
@@ -539,26 +527,30 @@ export function DataTable<Row>({
 
   return (
     <>
-      <div
-        className={`min-w-0 overflow-auto rounded-xl border ${borderDefault}`}
-        ref={layout.attachBox}
-        data-control={CONTROL.dataTable}
-        data-testid={scrollTestId}
-        style={{
-          overflowAnchor: "none",
-          height: fitRows ? undefined : layout.boxHeight,
-          maxHeight: fitRows ? layout.boxHeight : undefined,
-          scrollPaddingTop: 64,
+      <ListFrame
+        box={{
+          className: `min-w-0 overflow-auto rounded-lg border ${borderDefault}`,
+          "data-control": CONTROL.dataTable,
+          "data-testid": scrollTestId,
+          element: "div",
+          ref: layout.attachBox,
+          style: {
+            overflowAnchor: "none",
+            height: fitRows ? undefined : layout.boxHeight,
+            maxHeight: fitRows ? layout.boxHeight : undefined,
+            // biome-ignore lint/plugin/literal-style: a measured height, not a gap: a row that the browser or the row keys scroll into view stops below a sticky head of one line, which at the usual text size is 49 px high, or 61 px in a window under 768 px
+            scrollPaddingTop: 64,
+          },
+          tabIndex: -1,
         }}
-        tabIndex={-1}
       >
         <ViewportAnchor
-          item={names.rowAttribute}
           className="w-max min-w-full"
+          enabled={model.anchorEnabled}
           group={names.groupAttribute}
+          item={names.rowAttribute}
           leaving={leaving}
           scroller={layout.scrollRef}
-          enabled={model.anchorEnabled}
         >
           <table
             aria-label={label}
@@ -593,6 +585,7 @@ export function DataTable<Row>({
                   ))}
                   {trailingWidth === 0 ? null : (
                     <th
+                      // biome-ignore lint/plugin/literal-style: this layer orders the table's own parts: the head lies over the rows
                       className={`sticky top-0 z-20 border-b ${borderDefault} ${surfaceBg}`}
                       style={{ width: trailingWidth }}
                     />
@@ -601,29 +594,22 @@ export function DataTable<Row>({
               ))}
             </thead>
             <tbody {...ARM_ON_PRESS} onFocus={noteFocus} ref={body}>
-              {first ? <tr aria-hidden style={{ height: first.start }} /> : null}
-              {virtualRows.map((virtual) => {
-                const entry = displayRows[virtual.index];
-                if (entry === undefined) return null;
-                const line = { index: virtual.index, measure: virtualizer.measureElement };
-                return (
-                  <Fragment key={virtual.key}>
-                    {entry.row.getIsGrouped()
-                      ? renderGroup({ ...line, entry })
-                      : renderRow({ ...line, row: entry.row })}
-                  </Fragment>
-                );
-              })}
-              {last ? (
-                <tr aria-hidden style={{ height: virtualizer.getTotalSize() - last.end }} />
-              ) : null}
+              <WindowRows spacer="tr" window={virtualizer}>
+                {(index, measure) => {
+                  const entry = displayRows[index];
+                  if (entry === undefined) return null;
+                  return entry.row.getIsGrouped()
+                    ? children({ group: entry, index, measure })
+                    : children({ index, measure, row: entry.row });
+                }}
+              </WindowRows>
             </tbody>
           </table>
         </ViewportAnchor>
         {table.getFilteredRowModel().rows.length === 0 ? (
           <p className={`p-6 text-center text-sm ${textMutedOnCanvas}`}>{empty}</p>
         ) : null}
-      </div>
+      </ListFrame>
 
       {pager === undefined ? null : (
         <Pager
@@ -633,6 +619,7 @@ export function DataTable<Row>({
           pagerRef={layout.pagerRef}
           size={size}
           table={table}
+          unread={unread}
         />
       )}
     </>
@@ -642,15 +629,15 @@ export function DataTable<Row>({
 export interface DataTableCellsProps<Row> {
   readonly row: TableRow<Row>;
   readonly cellClass?: (cell: Cell<Row, unknown>) => string;
+  readonly children?: ReactNode;
   readonly highlight?: string;
-  readonly trailing?: ReactNode;
 }
 
 export function DataTableCells<Row>({
   cellClass,
+  children,
   highlight,
   row,
-  trailing,
 }: DataTableCellsProps<Row>): ReactNode {
   return (
     <>
@@ -658,7 +645,8 @@ export function DataTableCells<Row>({
         const pinned = cell.column.getIsPinned() === "left";
         return (
           <td
-            className={`overflow-hidden border-b px-2 py-2 ${borderDefault} ${pinned ? `sticky z-10 ${highlight ?? surfaceBg}` : ""} ${drawsPinnedDivider(cell.column, trailing !== undefined) ? "border-r" : ""} ${cellClass?.(cell) ?? ""}`}
+            // biome-ignore lint/plugin/literal-style: this layer orders the table's own parts: a pinned cell lies over the cells that scroll under it
+            className={`overflow-hidden border-b px-2 py-2 ${borderDefault} ${pinned ? `sticky z-10 ${highlight ?? surfaceBg}` : ""} ${drawsPinnedDivider(cell.column, children !== undefined) ? "border-r" : ""} ${cellClass?.(cell) ?? ""} ${touchPadding(cell.column)}`}
             key={cell.id}
             style={{
               width: cell.column.getSize(),
@@ -669,56 +657,13 @@ export function DataTableCells<Row>({
           </td>
         );
       })}
-      {trailing === undefined ? null : (
-        <td className={`border-b px-2 py-2 text-right ${borderDefault}`}>{trailing}</td>
+      {children === undefined ? null : (
+        <td
+          className={`border-b px-2 py-2 text-right any-pointer-coarse:has-[button]:h-11 ${borderDefault}`}
+        >
+          {children}
+        </td>
       )}
     </>
-  );
-}
-
-export interface DataTableGroupRowProps {
-  readonly columns: number;
-  readonly expanded: boolean;
-  readonly heading: ReactNode;
-  readonly index: number;
-  readonly label: string;
-  readonly measure: (element: Element | null) => void;
-  readonly onToggle: () => void;
-  readonly slot?: ReactNode;
-  readonly width: number;
-}
-
-export function DataTableGroupRow({
-  columns,
-  expanded,
-  heading,
-  index,
-  label,
-  measure,
-  onToggle,
-  slot,
-  width,
-}: DataTableGroupRowProps): ReactNode {
-  return (
-    <tr {...HAND_OFF_CONTAINER} className={surfaceMutedBg} data-index={index} ref={measure}>
-      <td className="px-2 py-2" colSpan={columns}>
-        <div
-          className="sticky left-0 flex flex-wrap items-center gap-x-4 gap-y-1"
-          style={{ width }}
-        >
-          <button
-            aria-expanded={expanded}
-            aria-label={label}
-            className={`flex min-w-0 items-center gap-2 text-left font-semibold ${textPrimaryOnCanvas}`}
-            onClick={onToggle}
-            type="button"
-          >
-            <span className={`w-4 ${textMutedOnSurfaceMuted}`}>{expanded ? "▾" : "▸"}</span>
-            {heading}
-          </button>
-          {slot}
-        </div>
-      </td>
-    </tr>
   );
 }

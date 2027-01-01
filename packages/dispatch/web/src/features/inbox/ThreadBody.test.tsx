@@ -2,18 +2,31 @@ import { afterEach, beforeAll, expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { onFakeClock } from "../../__tests__/fake-clock";
 import { holdFrames, nextFrame } from "../../__tests__/frames";
-import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRequests } from "../../__tests__/network";
 import { statesOf } from "../../__tests__/registry-states";
+import { answerThreadReads } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
-import { ApiError, api } from "../../api/client";
-import { agentMessagesQuery, inboxThreadsQuery, issueQuery } from "../../api/queries";
+import { ApiError, api, type MyInboxRead } from "../../api/client";
+import {
+  agentMessagesQuery,
+  askThreadQuery,
+  inboxQuery,
+  inboxThreadsQuery,
+  issueQuery,
+} from "../../api/queries";
 import type {
   Agent,
+  Ask,
   Comment,
+  CommentRead,
+  InboxRow,
   IssueDetails,
   Message,
   MessageRead,
@@ -31,19 +44,23 @@ import {
   PageReadTogether,
   usePageReadsPending,
 } from "../refs/reference-reads-together";
-import { commentQuery, useReferenceQuery } from "../refs/reference-target";
+import { commentQuery, messageQuery, useReferenceQuery } from "../refs/reference-target";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { useSelectionBarKeys } from "../threads/quote-reply";
-import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
+import { agentRow, plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
-import { AskCard } from "./AskCard";
-import { answeredAsk, thread as askRead } from "./ask-card-fixture";
+import { ASK_CARD_FRAME, AskCard } from "./AskCard";
+import { AskAssignWritesProvider } from "./AssignToMe";
+import { answeredAsk, thread as askRead, firstAnswer, openAsk } from "./ask-card-fixture";
+import { AnsweredCard } from "./DonePane";
+import { answerEntry, dismissedAskThread, answeredAsk as doneAnswered } from "./done-fixture";
 import { renderInbox, rowIds, shortRow } from "./inbox-page-fixture";
 import { ThreadBody } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
+import { AskSnoozeWritesProvider } from "./useAskSnooze";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -163,7 +180,11 @@ function renderCard(thread: MyReplyRow): QueryClient {
   const tree: ReactNode = (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <ThreadRowCard thread={thread} />
+        <AskSnoozeWritesProvider>
+          <AskAssignWritesProvider>
+            <ThreadRowCard thread={thread} />
+          </AskAssignWritesProvider>
+        </AskSnoozeWritesProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -284,12 +305,22 @@ test("an Agent row's card draws the message, the session's reply and the compose
   ]);
   expect(turns[0]?.hasAttribute("data-inbox-thread-unread")).toBe(false);
   expect(turns[1]?.hasAttribute("data-inbox-thread-unread")).toBe(true);
-  expect(within(turns[1] as HTMLElement).getByText("New")).toBeTruthy();
+  expect(within(turns[1] as HTMLElement).getByRole("img", { name: "Unread" })).toBeTruthy();
   await waitFor(() => expect(body.querySelector("[data-inbox-agent-composer]")).not.toBeNull());
 });
 
-function readReplyAcceptedAsTurn(withdrawnAt?: string): void {
+function readReplyAcceptedAsTurn(
+  withdrawnAt?: string,
+  answer?: "the attempt's stored reply" | "a session reply to it",
+  refused?: string,
+  envelopeId: string | null = "envelope-1"
+): void {
   listed([session]);
+  const answered = message("reply-2", "The build is green.", {
+    author: { id: "planner", kind: "session" },
+    created_at: "2026-10-12T01:02:00Z",
+    in_reply_to: answer === "a session reply to it" ? "reply-1" : "message-1",
+  });
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),
@@ -304,17 +335,18 @@ function readReplyAcceptedAsTurn(withdrawnAt?: string): void {
               attempt: 1,
               created_at: "2026-10-12T01:00:01Z",
               delivery: "steer",
-              envelope_id: "envelope-1",
-              error: null,
+              envelope_id: envelopeId,
+              error: refused ?? null,
               message_id: "reply-1",
-              reply_id: null,
+              reply_id: answer === "the attempt's stored reply" ? answered.id : null,
               session_id: "planner",
-              state: "sent",
+              state: refused === undefined ? "sent" : "failed",
               ...(withdrawnAt === undefined ? {} : { withdrawn_at: withdrawnAt }),
             },
           ],
           in_reply_to: "message-1",
         }),
+        ...(answer === undefined ? [] : [answered]),
       ],
     } satisfies MessageRead,
   ]);
@@ -325,10 +357,26 @@ test("a reply the session took as a user turn says so and links the live view", 
   readReplyAcceptedAsTurn();
 
   const note = await screen.findByTestId("agent-reply-accepted");
-  expect(note.textContent).toBe("Taken as a turn of the live conversation.");
+  expect(note.textContent).toBe(
+    "Accepted as a turn of the live conversation, not yet confirmed in it."
+  );
   const live = screen.getByRole("link", { name: "Live view" });
   expect(live.getAttribute("href")).toBe("/agents/planner/live");
 });
+
+test.each(["the attempt's stored reply", "a session reply to it"] as const)(
+  "a reply the session took as a user turn and answered with %s says it was accepted, not that it is unconfirmed, and links the live view",
+  async (answer) => {
+    readReplyAcceptedAsTurn(undefined, answer);
+
+    const note = await screen.findByTestId("agent-reply-accepted");
+    expect(note.textContent).toBe("Accepted as a turn of the live conversation.");
+    expect(screen.getByRole("link", { name: "Live view" })).toHaveAttribute(
+      "href",
+      "/agents/planner/live"
+    );
+  }
+);
 
 test("a reply a stop withdrew says so in place of the taken-as-a-turn line", async () => {
   readReplyAcceptedAsTurn("2026-10-12T01:00:06Z");
@@ -340,6 +388,28 @@ test("a reply a stop withdrew says so in place of the taken-as-a-turn line", asy
     "href",
     "/agents/planner/live"
   );
+});
+
+test("a reply the session accepted as a user turn and then answered with an error shows that answer in place of the accept", async () => {
+  readReplyAcceptedAsTurn(undefined, undefined, "The session refused the turn");
+
+  expect(await screen.findByTestId("agent-reply-refused")).toHaveTextContent(
+    "The session answered: The session refused the turn"
+  );
+  expect(screen.queryByTestId("agent-reply-accepted")).not.toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Live view" })).toHaveAttribute(
+    "href",
+    "/agents/planner/live"
+  );
+});
+
+test("a reply whose accepted attempt failed before Dispatch stored its receipt shows the stored error", async () => {
+  readReplyAcceptedAsTurn(undefined, undefined, "The session refused the turn", null);
+
+  expect(await screen.findByTestId("agent-reply-refused")).toHaveTextContent(
+    "Accepted as a turn of the live conversation. The attempt failed: The session refused the turn"
+  );
+  expect(screen.queryByTestId("agent-reply-accepted")).not.toBeInTheDocument();
 });
 
 test("a session the live list no longer holds says so and offers no composer", async () => {
@@ -657,8 +727,6 @@ test("a near Inbox reply reads its snippet without replacing a focused link", as
     snippet: {
       commit: "0123456789abcdef0123456789abcdef01234567",
       lines: ["const afterFocus = true;"],
-      // The answer's path picks the colouring: a file the highlighter draws plain, so no
-      // worker's colours replace the code the row reads.
       path: "guide.txt",
     },
   });
@@ -727,7 +795,11 @@ for (const paused of [false, true]) {
     const batched = answerEarlierReads(() => undefined);
     spy("getIssue", { closed_at: null });
     const data = cachedThread("comment-1", "Earlier says #rollout.");
-    serveCommentThread([data.comment, ...data.replies]);
+    const document = "00000000-0000-4000-8000-000000000001";
+    serveCommentThread([
+      data.comment,
+      ...data.replies.map((reply) => ({ ...reply, question_document: document })),
+    ]);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
     const draw = (margin: boolean) => (
@@ -774,12 +846,11 @@ for (const paused of [false, true]) {
       view.rerender(draw(true));
       viewport.show(card);
     });
-    const reply = "/api/v1/references/questions?id=comment-1-earlier&kind=comment";
-    await waitFor(() =>
-      expect(batched.mock.calls.map(([reads]) => [...reads].sort())).toEqual([
-        ["/api/v1/comments/margin", reply],
-      ])
-    );
+    const reply = `/api/v1/references/questions?id=${document}&kind=artifact`;
+    await waitFor(() => {
+      const paths = batched.mock.calls.map(([reads]) => [...reads].sort());
+      expect(paths).toEqual([["/api/v1/comments/margin", reply]]);
+    });
   });
 }
 
@@ -927,9 +998,65 @@ test("earlier replies coming into view together ask for their question maps in o
   ]);
 });
 
+test("a thread card in the list draws its reply count and thread order, as the pane's card does", async () => {
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  serveCommentThread([
+    comment("comment-1", "The retry budget is too small."),
+    comment("comment-2", "Agreed.", {
+      author: { id: "bob", kind: "user" },
+      created_at: "2026-10-12T01:00:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("comment-3", "Raise it to five.", {
+      author: { id: "carol", kind: "user" },
+      created_at: "2026-10-12T02:00:00Z",
+      reply_to: "comment-1",
+    }),
+  ]);
+  renderCard(commentRow());
+
+  const body = await screen.findByTestId("inbox-thread-comment");
+  const head = await waitFor(() => {
+    const drawn = body.querySelector<HTMLElement>("[data-thread-head]");
+    if (drawn === null) throw new Error("the card drew no replies head");
+    return drawn;
+  });
+  expect(head.textContent).toContain("2 replies");
+  expect(within(head).getByRole("button", { name: "Thread order: Oldest first" })).toBeTruthy();
+});
+
+test("a thread card in the list draws its row's subject in the first message's place while the thread is read, over the error and Retry when it cannot be, and adds no heading", async () => {
+  await warmMarkdownRenderer();
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  const subject = "Which server should be restarted?";
+  const refused = Promise.withResolvers<never>();
+  const read = spyOn(api, "getComment").mockReturnValueOnce(refused.promise);
+  restores.push(read);
+  renderCard(commentRow({ subject }));
+
+  const body = await screen.findByTestId("inbox-thread-comment");
+  const words = await within(body).findByText(subject);
+  expect(words.closest("[data-inbox-thread-turn]")).not.toBeNull();
+  expect(within(body).getByRole("status", { name: "Opening the thread" })).toBeVisible();
+  await act(async () => refused.reject(new ApiError(503, {})));
+  const failure = await within(body).findByRole("alert");
+  expect(failure).toHaveTextContent("Could not load this thread.");
+  expect(within(body).getAllByText(subject)).toEqual([words]);
+
+  read.mockResolvedValue({
+    comment: comment("comment-1", subject),
+    replies: [comment("comment-2", "Agreed.", { reply_to: "comment-1" })],
+  });
+  await userEvent.setup().click(within(failure).getByRole("button", { name: "Retry" }));
+  expect(await within(body).findByText("Agreed.")).toBeVisible();
+  expect(within(body).queryByRole("alert")).toBeNull();
+  expect(within(body).getAllByText(subject)).toEqual([words]);
+  expect(within(body).queryAllByRole("heading")).toHaveLength(0);
+});
+
 function turnHeads(body: HTMLElement): string[] {
   return [...body.querySelectorAll("[data-inbox-thread-turn]")].map(
-    (turn) => turn.querySelector("p > span")?.textContent ?? ""
+    (turn) => turn.querySelector("[data-reply-byline]")?.textContent ?? ""
   );
 }
 
@@ -1038,10 +1165,10 @@ function askWithReply() {
   return { ask, read: { ...askRead(ask), replies: [reply] } };
 }
 
-async function replyHead(container: HTMLElement): Promise<HTMLElement> {
+async function replyHead(container: HTMLElement, selector: string): Promise<HTMLElement> {
   return await waitFor(() => {
-    const head = container.querySelector<HTMLElement>("[data-reply] > p:last-child");
-    if (head === null) throw new Error("the thread drew no reply");
+    const head = container.querySelector<HTMLElement>(selector);
+    if (head === null) throw new Error(`the thread drew no ${selector}`);
     return head;
   });
 }
@@ -1049,10 +1176,14 @@ async function replyHead(container: HTMLElement): Promise<HTMLElement> {
 test("an ask's reply in an Inbox thread heads its line with the author, on, the issue's key and the time", async () => {
   const { ask, read } = askWithReply();
   spy("getAsk", read);
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   spy("getIssueSubscribers", []);
   renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
 
-  const head = await replyHead(await screen.findByTestId("inbox-thread-ask"));
+  const head = await replyHead(
+    await screen.findByTestId("inbox-thread-ask"),
+    "[data-reply] [data-reply-byline]"
+  );
   expect(head.textContent).toMatch(/^bob on CORE-1 · \S/);
   const key = within(head).getByRole("link", { name: "CORE-1 Fix the thing" });
   expect([key.textContent, key.getAttribute("href"), key.getAttribute("title")]).toEqual([
@@ -1075,32 +1206,421 @@ test("the same ask card drawn without what its thread is on names no issue in it
     </MemoryRouter>
   );
 
-  const head = await replyHead(view.container);
+  const head = await replyHead(view.container, "[data-reply] > p:last-child");
   expect(head.textContent).toMatch(/^bob · \S/);
   expect(within(head).queryAllByRole("link", { name: "CORE-1 Fix the thing" })).toHaveLength(0);
 });
 
+for (const state of ["open", "answered"] as const) {
+  test(`an ${state} ask's thread card draws one head band and one card frame`, async () => {
+    const ask =
+      state === "open" ? openAsk({ issue_key: "CORE-1" }) : answeredAsk({ issue_key: "CORE-1" });
+    spy("getAsk", { ...askRead(ask), replies: [] });
+    spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+    spy("getIssueSubscribers", []);
+    renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
+
+    const card = await waitFor(() => {
+      const drawn = document.querySelector<HTMLElement>("[data-inbox-thread-card]");
+      if (drawn?.querySelector(`[data-ask-card="${ask.id}"]`) == null) {
+        throw new Error("the card drew no ask");
+      }
+      return drawn;
+    });
+    const frameClasses = ASK_CARD_FRAME.split(" ");
+    const frames = [card, ...card.querySelectorAll<HTMLElement>("*")].filter((element) =>
+      frameClasses.every((name) => element.classList.contains(name))
+    );
+    expect(card.querySelectorAll("[data-ask-card-head]")).toHaveLength(1);
+    expect(frames).toEqual([card]);
+  });
+}
+
+for (const state of ["open", "answered"] as const) {
+  test(`an ${state} ask's thread card keeps the ask's ${state === "open" ? "urgency" : "state"} and its session in its one head`, async () => {
+    const author = { id: "planner", kind: "session" } as const;
+    const ask =
+      state === "open"
+        ? openAsk({ author, issue_key: "CORE-1", urgency: "high" })
+        : answeredAsk({ author, issue_key: "CORE-1" });
+    spy("getAsk", { ...askRead(ask), replies: [] });
+    spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+    spy("getIssueSubscribers", []);
+    renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
+
+    const head = await waitFor(() => {
+      const card = document.querySelector<HTMLElement>("[data-inbox-thread-card]");
+      if (card?.querySelector(`[data-ask-card="${ask.id}"]`) == null) {
+        throw new Error("the card drew no ask");
+      }
+      const heads = card.querySelectorAll<HTMLElement>("[data-ask-card-head]");
+      if (heads.length !== 1) throw new Error(`the card drew ${heads.length} heads`);
+      return heads[0] as HTMLElement;
+    });
+    expect(
+      state === "open"
+        ? head.querySelector("[data-ask-head-urgency]")?.textContent
+        : head.querySelector("[data-ask-state]")?.textContent
+    ).toBe(state === "open" ? "High" : "Answered");
+    expect(head.querySelector('[aria-label="Copy session ID planner"]')).not.toBeNull();
+  });
+}
+
+for (const [state, chevron] of [
+  ["open", true],
+  ["answered", false],
+  ["resolved", false],
+] as const) {
+  test(`an ${state} ask's thread card draws its priority ${chevron ? "with" : "without"} a chevron, as the ask's own head does, and keeps it a named button`, async () => {
+    const ask = state === "open" ? openAsk({ issue_key: "CORE-1" }) : settledAsk(state, "high");
+    spy("getAsk", { ...askRead(ask), replies: [] });
+    spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+    spy("getIssueSubscribers", []);
+    renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
+
+    const priority = await waitFor(() => {
+      const card = document.querySelector<HTMLElement>("[data-inbox-thread-card]");
+      if (card?.querySelector(`[data-ask-card="${ask.id}"]`) == null) {
+        throw new Error("the card drew no ask");
+      }
+      const head = card.querySelector<HTMLElement>("[data-ask-card-head]");
+      if (state !== "open" && head?.querySelector("[data-ask-state]") == null) {
+        throw new Error("the head drew no settled state yet");
+      }
+      const control = head?.querySelector<HTMLElement>("[data-ask-head-priority]");
+      if (control == null) throw new Error("the head drew no priority");
+      return control;
+    });
+    const button = within(priority).getByRole("button", { name: /^Priority of CORE-1/u });
+    expect(button.querySelectorAll("svg")).toHaveLength(chevron ? 2 : 1);
+    act(() => button.focus());
+    expect(button).toHaveFocus();
+  });
+}
+
+test("a comment thread's card, which holds no ask, draws its priority with a chevron", async () => {
+  serveCommentThread([comment("comment-1", "The retry budget"), comment("comment-2", "Agreed.")]);
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  renderCard(commentRow());
+
+  const priority = await waitFor(() => {
+    const control = document.querySelector<HTMLElement>(
+      "[data-inbox-thread-card] [data-ask-card-head] [data-ask-head-priority]"
+    );
+    if (control === null) throw new Error("the head drew no priority");
+    return control;
+  });
+  const button = within(priority).getByRole("button", { name: /^Priority of CORE-1/u });
+  expect(button.querySelectorAll("svg")).toHaveLength(2);
+});
+
+test("an ask's thread card names its head's More for the ask's question, as the ask's own head does", async () => {
+  const ask = answeredAsk({ issue_key: "CORE-1" });
+  spy("getAsk", { ...askRead(ask), replies: [] });
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("getIssueSubscribers", []);
+  renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
+
+  const head = await waitFor(() => {
+    const card = document.querySelector<HTMLElement>("[data-inbox-thread-card]");
+    if (card?.querySelector(`[data-ask-card="${ask.id}"]`) == null) {
+      throw new Error("the card drew no ask");
+    }
+    const heads = card.querySelectorAll<HTMLElement>("[data-ask-card-head]");
+    if (heads.length !== 1) throw new Error(`the card drew ${heads.length} heads`);
+    return heads[0] as HTMLElement;
+  });
+  expect(
+    await within(head).findByRole("button", { name: "More for CORE-1: Which release path?" })
+  ).toBeDefined();
+});
+
+function threadCardHead(askId?: string): HTMLElement {
+  const card = document.querySelector<HTMLElement>("[data-inbox-thread-card]");
+  if (askId !== undefined && card?.querySelector(`[data-ask-card="${askId}"]`) == null) {
+    throw new Error("the card drew no ask");
+  }
+  const heads = card?.querySelectorAll<HTMLElement>("[data-ask-card-head]") ?? [];
+  if (heads.length !== 1) throw new Error(`the card drew ${heads.length} heads`);
+  return heads[0] as HTMLElement;
+}
+
+for (const { assigns, listed, person, snoozes, state } of [
+  { assigns: false, listed: true, person: "alice", snoozes: true, state: "open" },
+  { assigns: true, listed: false, person: "", snoozes: false, state: "open" },
+  { assigns: false, listed: false, person: "bob", snoozes: false, state: "open" },
+  { assigns: false, listed: false, person: "", snoozes: false, state: "answered" },
+] as const) {
+  test(`the thread card of an ${state} ask ${person === "" ? "nobody has" : `${person} has`}, ${listed ? "which the reader's Inbox list holds" : "which the read Inbox list lacks"}, offers ${snoozes ? "Snooze" : "no Snooze"} and ${assigns ? "Assign to me" : "no Assign to me"} in its head`, async () => {
+    const facts = { issue_key: "CORE-1", waiting_on: "human", waiting_on_person: person } as const;
+    const ask = state === "open" ? openAsk(facts) : answeredAsk(facts);
+    spy("getAsk", { ...askRead(ask), replies: [] });
+    spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+    spy("getIssueSubscribers", []);
+    const client = renderCard(
+      commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id })
+    );
+    act(() => client.setQueryData(inboxQuery().queryKey, listed ? [ask as InboxRow] : []));
+
+    const head = within(await waitFor(() => threadCardHead(ask.id)));
+    await head.findByRole("button", { name: /^More for CORE-1/u });
+    expect(head.queryAllByLabelText(/^Snooze CORE-1: /u)).toHaveLength(snoozes ? 1 : 0);
+    expect(head.queryAllByRole("button", { name: "Assign CORE-1 to me" })).toHaveLength(
+      assigns ? 1 : 0
+    );
+  });
+}
+
+for (const outcome of ["holds the ask", "fails"] as const) {
+  test(`the thread card of an open ask that waits on the reader offers no Snooze, held or ready, while its read of the Inbox list is pending, and ${outcome === "fails" ? "none once that read fails" : "Snooze once that read holds the ask"}`, async () => {
+    const ask = openAsk({ issue_key: "CORE-1", waiting_on: "human", waiting_on_person: "alice" });
+    spy("getAsk", { ...askRead(ask), replies: [] });
+    spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+    spy("getIssueSubscribers", []);
+    const list = Promise.withResolvers<MyInboxRead>();
+    const getMyInbox = spyOn(api, "getMyInbox").mockReturnValue(list.promise);
+    restores.push(getMyInbox);
+    const client = renderCard(
+      commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id })
+    );
+
+    try {
+      const head = within(await waitFor(() => threadCardHead(ask.id)));
+      await head.findByRole("button", { name: /^More for CORE-1/u });
+      expect(getMyInbox).toHaveBeenCalledTimes(1);
+      expect(
+        head
+          .queryAllByRole("button", { name: /Snooze/u })
+          .map((button) => button.getAttribute("aria-label") ?? button.textContent),
+        "the Snooze controls the head draws"
+      ).toEqual([]);
+      await act(async () => {
+        if (outcome === "fails") {
+          list.reject(new ApiError(503, { code: "OVERLOADED", error: "unavailable" }));
+        } else {
+          list.resolve({
+            answer: {
+              counts: { asks_waiting: 1, by_type: {}, needs_you: 1, threads_unread: 0 },
+              items: [{ ask, at: ask.created_at, kind: "ask", type: "question" }],
+              total: 1,
+            },
+            asOf: ask.created_at,
+          } as unknown as MyInboxRead);
+        }
+        await list.promise.catch(() => undefined);
+      });
+      await waitFor(() =>
+        expect(client.getQueryState(inboxQuery().queryKey)?.status).toBe(
+          outcome === "fails" ? "error" : "success"
+        )
+      );
+      if (outcome === "fails") {
+        expect(
+          head
+            .queryAllByRole("button", { name: /Snooze/u })
+            .map((button) => button.getAttribute("aria-label") ?? button.textContent),
+          "the Snooze controls the head draws"
+        ).toEqual([]);
+      } else {
+        expect(await head.findAllByLabelText(/^Snooze CORE-1: /u)).toHaveLength(1);
+      }
+    } finally {
+      list.reject(new Error("the test ended with the read still out"));
+    }
+  });
+}
+
+test("the thread card of an open approval request offers its Reviews, as the reading column's head does", async () => {
+  const ask = openAsk({
+    approval: {
+      artifact_id: "spec-1",
+      documents: [],
+      name: "spec.md",
+      requested_version: 1,
+      version: 1,
+    },
+    issue_key: "CORE-1",
+    kind: "approval",
+  });
+  spy("getAsk", { ...askRead(ask), replies: [] });
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("getIssueSubscribers", []);
+  renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
+
+  const head = await waitFor(() => threadCardHead(ask.id));
+  expect(head.querySelectorAll("[data-ask-reviews]")).toHaveLength(1);
+});
+
+test("a comment thread's card and an agent message's card offer no Snooze and no Assign to me", async () => {
+  serveCommentThread([comment("comment-1", "The retry budget"), comment("comment-2", "Agreed.")]);
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  renderCard(commentRow());
+  await waitFor(() => threadCardHead());
+  await screen.findByText("Agreed.");
+  expect(
+    threadCardHead().querySelectorAll("[data-inbox-snooze], [data-inbox-assign]")
+  ).toHaveLength(0);
+  cleanup();
+
+  listed([session]);
+  spy("listAgentMessages", []);
+  renderCard(plannerAgentRow());
+  await waitFor(() => threadCardHead());
+  expect(
+    threadCardHead().querySelectorAll("[data-inbox-snooze], [data-inbox-assign]")
+  ).toHaveLength(0);
+});
+
+test("an answered ask's Done card, which draws its thread as the ask card, draws one head band", async () => {
+  const ask = answeredAsk({ issue_key: "CORE-1" });
+  spy("getAsk", { ...askRead(ask), replies: [] });
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("getIssueSubscribers", []);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <AnsweredCard
+          answered={doneAnswered(
+            [answerEntry({ ask_id: ask.id })],
+            dismissedAskThread(ask.id, "2026-10-09T00:00:00Z")
+          )}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  const card = await waitFor(() => {
+    const drawn = document.querySelector<HTMLElement>("[data-done-card]");
+    if (drawn?.querySelector(`[data-ask-card="${ask.id}"]`) == null) {
+      throw new Error("the Done card drew no ask");
+    }
+    return drawn;
+  });
+  expect(card.querySelectorAll("[data-ask-card-head]")).toHaveLength(1);
+});
+
+test("a Done card whose later read fails keeps the ask it drew", async () => {
+  const ask = answeredAsk({ issue_key: "CORE-1" });
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue({ ...askRead(ask), replies: [] });
+  restores.push(getAsk);
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("getIssueSubscribers", []);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <AnsweredCard
+          answered={doneAnswered(
+            [answerEntry({ ask_id: ask.id })],
+            dismissedAskThread(ask.id, "2026-10-09T00:00:00Z")
+          )}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const drawn = () => document.querySelector(`[data-done-card] [data-ask-card="${ask.id}"]`);
+  await waitFor(() => expect(drawn()).not.toBeNull());
+  getAsk.mockRejectedValue(new Error("the ask is unread"));
+  await act(() => client.refetchQueries({ exact: true, queryKey: ["ask-thread", ask.id] }));
+  expect(client.getQueryState(["ask-thread", ask.id])?.status).toBe("error");
+  expect(drawn()).not.toBeNull();
+});
+
+const SETTLED = ["answered", "declined", "retracted", "withdrawn", "resolved"] as const;
+
+function settledAsk(state: (typeof SETTLED)[number], urgency: "blocking" | "high"): Ask {
+  return state === "answered"
+    ? answeredAsk({ issue_key: "CORE-1", urgency })
+    : answeredAsk({
+        answer: null,
+        issue_key: "CORE-1",
+        resolution: {
+          actor: { id: "session-1", kind: "session" },
+          at: "2026-10-08T03:00:00Z",
+          kind: state,
+          reason: "Settled elsewhere.",
+        },
+        state: "resolved",
+        urgency,
+      });
+}
+
+for (const state of SETTLED) {
+  for (const [urgency, word] of [
+    ["high", "High"],
+    ["blocking", "Blocking"],
+  ] as const) {
+    for (const surface of ["thread card", "Done card"] as const) {
+      test(`a ${urgency} ${state} ask's ${surface} names no urgency in its one head, keeps it in the card's name, and draws no notch`, async () => {
+        const ask = settledAsk(state, urgency);
+        spy("getAsk", { ...askRead(ask), replies: [] });
+        spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+        spy("getIssueSubscribers", []);
+        if (surface === "thread card") {
+          renderCard(
+            commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id })
+          );
+        } else {
+          const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+          client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+          render(
+            <MemoryRouter>
+              <QueryClientProvider client={client}>
+                <AnsweredCard
+                  answered={doneAnswered(
+                    [answerEntry({ ask_id: ask.id })],
+                    dismissedAskThread(ask.id, "2026-10-09T00:00:00Z")
+                  )}
+                />
+              </QueryClientProvider>
+            </MemoryRouter>
+          );
+        }
+        const frame = surface === "thread card" ? "[data-inbox-thread-card]" : "[data-done-card]";
+        const card = await waitFor(() => {
+          const drawn = document.querySelector<HTMLElement>(frame);
+          if (drawn?.querySelector(`[data-ask-record="${ask.id}"]`) == null) {
+            throw new Error(`the ${surface} drew no record`);
+          }
+          if (drawn.querySelector("[data-ask-card-head] [data-ask-state]") === null) {
+            throw new Error(`the ${surface} drew no state in its head`);
+          }
+          return drawn;
+        });
+        const heads = card.querySelectorAll<HTMLElement>("[data-ask-card-head]");
+        expect(heads).toHaveLength(1);
+        expect(heads[0]?.querySelector("[data-ask-head-urgency]")).toBeNull();
+        expect(card.querySelector(`[data-ask-card="${ask.id}"]`)?.getAttribute("aria-label")).toBe(
+          `Urgency: ${word}`
+        );
+        expect(card.querySelectorAll("[data-ask-urgency-notch]")).toHaveLength(0);
+      });
+    }
+  }
+}
+
 test("an inbox thread marks an edited message and reads a deleted one as deleted", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   const onIssue = { issue_key: "CORE-1", target: null };
-  spy("listIssueMessages", [
-    {
-      message: message("message-1", "Have a look at the build", {
+  spy("getMessage", {
+    message: message("message-1", "Have a look at the build", {
+      ...onIssue,
+      edited_at: "2026-10-12T00:30:00Z",
+    }),
+    replies: [
+      message("reply-1", "", {
         ...onIssue,
-        edited_at: "2026-10-12T00:30:00Z",
+        author: { id: "bob", kind: "user" },
+        created_at: "2026-10-12T01:00:00Z",
+        deleted_at: "2026-10-12T01:05:00Z",
+        deleted_by: { id: "bob", kind: "user" },
+        in_reply_to: "message-1",
       }),
-      replies: [
-        message("reply-1", "", {
-          ...onIssue,
-          author: { id: "bob", kind: "user" },
-          created_at: "2026-10-12T01:00:00Z",
-          deleted_at: "2026-10-12T01:05:00Z",
-          deleted_by: { id: "bob", kind: "user" },
-          in_reply_to: "message-1",
-        }),
-      ],
-    } satisfies MessageRead,
-  ]);
+    ],
+  } satisfies MessageRead);
   renderCard(
     commentRow({ kind: "message", ref: "/issues/CORE-1?message=message-1", thread_id: "message-1" })
   );
@@ -1331,7 +1851,8 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
     expect(screen.queryByText("This item left your Inbox.")).not.toBeInTheDocument();
     expect(rowIds()).toEqual(["agent:message-1", "agent:message-2"]);
     expect(shortRow("agent:message-1").querySelector('[aria-label="Unread"]')).toBeNull();
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryState(inboxQuery().queryKey)?.dataUpdateCount).toBe(1);
+    expect(getInbox).toHaveBeenCalledTimes(inboxThreadReads());
     expect(
       invalidate.mock.calls.filter(
         ([filters]) =>
@@ -1467,6 +1988,135 @@ test("an Inbox comment item reads its own thread, not the issue's comments", asy
   expect(thread.mock.calls[0]?.[0]).toBe(root.id);
 });
 
+test("an Inbox message item reads its own conversation, not the issue's messages", async () => {
+  const onIssue = { issue_key: "CORE-1", target: null };
+  const root = message("message-1", "Only this conversation.", onIssue);
+  const reply = message("message-2", "A reply in this conversation.", {
+    ...onIssue,
+    created_at: "2026-10-12T01:00:00Z",
+    in_reply_to: root.id,
+  });
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  const wide = spyOn(api, "listIssueMessages").mockResolvedValue([
+    { message: root, replies: [reply] },
+  ]);
+  const conversation = spyOn(api, "getMessage").mockResolvedValue({
+    message: root,
+    replies: [reply],
+  });
+  restores.push(wide, conversation);
+  renderCard(
+    commentRow({ kind: "message", ref: "/issues/CORE-1?message=message-1", thread_id: root.id })
+  );
+  expect(await screen.findByText(reply.body)).toBeTruthy();
+  expect(wide).not.toHaveBeenCalled();
+  expect(conversation.mock.calls[0]?.slice(0, 2)).toEqual(["CORE-1", root.id]);
+});
+
+const LATE_REPLY = {
+  body: "A reply nobody has seen.",
+  created_at: "2026-10-12T01:00:00Z",
+} as const;
+
+const LATE_WRITE_READS = {
+  answer: (late: boolean) => ({
+    ...askRead(
+      late
+        ? answeredAsk({
+            answer: { ...firstAnswer, at: LATE_REPLY.created_at, text: LATE_REPLY.body },
+          })
+        : openAsk()
+    ),
+    replies: [comment("early", "An earlier reply.", { created_at: "2026-10-12T00:05:00Z" })],
+  }),
+  ask: (late: boolean) => ({
+    ...askRead(answeredAsk()),
+    replies: late ? [comment("late", LATE_REPLY.body, LATE_REPLY)] : [],
+  }),
+  comment: (late: boolean) => ({
+    comment: comment("comment-1", "The root."),
+    replies: late ? [comment("late", LATE_REPLY.body, LATE_REPLY)] : [],
+  }),
+  message: (late: boolean) => ({
+    message: message("message-1", "The root.", { issue_key: "CORE-1", target: null }),
+    replies: late ? [message("late", LATE_REPLY.body, { ...LATE_REPLY, issue_key: "CORE-1" })] : [],
+  }),
+} as const;
+
+test.each([
+  {
+    id: "comment-1",
+    kind: "comment",
+    queryKey: commentQuery("comment-1").queryKey,
+    read: "getComment",
+    write: "comment",
+  },
+  {
+    id: "message-1",
+    kind: "message",
+    queryKey: messageQuery("CORE-1", "message-1").queryKey,
+    read: "getMessage",
+    write: "message",
+  },
+  {
+    id: "ask-1",
+    kind: "ask",
+    queryKey: askThreadQuery("ask-1").queryKey,
+    read: "getAsk",
+    write: "ask",
+  },
+  {
+    id: "ask-1",
+    kind: "ask",
+    queryKey: askThreadQuery("ask-1").queryKey,
+    read: "getAsk",
+    write: "answer",
+  },
+] as const)(
+  "an Inbox $kind thread whose row has a write that the page does not is marked read only once a read has brought the write ($write)",
+  async ({ id, kind, queryKey, read, write }) => {
+    spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+    spy("getIssueSubscribers", []);
+    const reads = spyOn(api, read as "getComment");
+    const answer = (late: boolean) =>
+      reads.mockResolvedValue(LATE_WRITE_READS[write](late) as unknown as CommentRead);
+    const mark = answerThreadReads().mockResolvedValue(undefined);
+    restores.push(reads, mark);
+    const sight = installIntersectionObserver();
+    const newest = () => {
+      const turn = [...document.querySelectorAll("[data-inbox-thread-turn]")].at(-1);
+      const drawn = turn?.parentElement ?? document.querySelector(`[data-inbox-thread="${id}"]`);
+      if (drawn === null) throw new Error("the thread is not on the page");
+      return drawn;
+    };
+    answer(false);
+    const rows = [replyRow(id)];
+    answerRequests(
+      http.get("/api/v1/me/replies", () =>
+        Response.json({ as_of: LATE_REPLY.created_at, limit: 200, offset: 0, rows, total: 1 })
+      )
+    );
+    const client = renderCard(commentRow({ kind, thread_id: id }));
+    try {
+      await waitFor(() => expect(newest()).toBeVisible());
+      await onFakeClock(() => dwellOn(sight, newest()));
+      expect(mark).not.toHaveBeenCalled();
+
+      answer(true);
+      await act(async () => client.invalidateQueries({ queryKey }));
+      await screen.findByText(LATE_REPLY.body);
+      await onFakeClock(() => dwellOn(sight, newest()));
+      await waitFor(() => expect(mark).toHaveBeenCalledTimes(1));
+      expect(mark.mock.calls[0]?.slice(0, 2)).toEqual([
+        id,
+        { read_through: LATE_REPLY.created_at },
+      ]);
+    } finally {
+      sight.restore();
+    }
+  }
+);
+
 test("opening earlier Inbox replies updates the button before drawing the replies", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   serveCommentThread([
@@ -1591,6 +2241,61 @@ test("ThreadBody keeps its place for an order given after it opened", async () =
     column.remove();
   }
 });
+
+for (const kind of ["comment", "message", "agent"] as const) {
+  test(`a change of order keeps the ${kind} thread's reply box, its words and its undo`, async () => {
+    const user = userEvent.setup();
+    const onIssue = { issue_key: "CORE-1", target: null };
+    const root = message("message-1", "Which checks have you read?", onIssue);
+    const answer = message("message-2", "Both hold.", {
+      ...onIssue,
+      author: { id: "planner", kind: "session" },
+      created_at: "2026-10-12T01:00:00Z",
+      in_reply_to: root.id,
+    });
+    spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+    if (kind === "agent") {
+      listed([session]);
+      spy("listAgentMessages", [{ message: root, replies: [answer] } satisfies MessageRead]);
+    } else if (kind === "message") {
+      spy("getMessage", { message: root, replies: [answer] });
+    } else {
+      serveCommentThread([
+        comment("comment-1", "The retry budget is too small."),
+        comment("comment-2", "Agreed.", {
+          created_at: "2026-10-12T01:00:00Z",
+          reply_to: "comment-1",
+        }),
+      ]);
+    }
+    const row =
+      kind === "agent"
+        ? plannerAgentRow()
+        : kind === "message"
+          ? commentRow({ kind, ref: "/issues/CORE-1?message=message-1", thread_id: root.id })
+          : commentRow();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <OrderPicker />
+          <ThreadRowCard thread={row} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const box = await screen.findByRole<HTMLTextAreaElement>("textbox");
+    await user.click(box);
+    await user.keyboard("Hold the lease");
+    await user.click(screen.getByRole("button", { name: "Newest first" }));
+    const after = screen.getByRole<HTMLTextAreaElement>("textbox");
+    expect(after).toHaveValue("Hold the lease");
+    expect(after).toBe(box);
+    await user.click(after);
+    await user.keyboard("{Control>}z{/Control}");
+    expect(after).toHaveValue("");
+  });
+}
 
 test("the agent-turn Markdown keeps the ellipsis rule on a retained edit", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

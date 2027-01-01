@@ -75,6 +75,35 @@ const sourceMapOutput: Rollup.OutputOptions = {
     relative(repoRoot, resolve(dirname(sourcemapPath), source)),
 };
 
+const sourceFile = (path: string) => fileURLToPath(new URL(`./src/${path}`, import.meta.url));
+
+const FIRST_SCRIPT = sourceFile("main.tsx");
+const KEPT_IN_FIRST_SCRIPT = [
+  "../../../contracts/src/dispatch-snippet.ts",
+  "components/PeoplePicker.tsx",
+  "components/PinButton.tsx",
+  "components/list/ControlRow.tsx",
+  "components/list/holder.tsx",
+  "components/useNestedPanels.ts",
+  "features/conversation/delivery.ts",
+  "features/going/answer-status.ts",
+  "features/refs/kind-icons.tsx",
+  "features/refs/ref-picker.ts",
+  "features/search/search-model.ts",
+  "features/search/useTieredSearch.ts",
+].map(sourceFile);
+
+const keptInFirstScript: Plugin = {
+  name: "kept-in-first-script",
+  apply: "build",
+  transform(source, id) {
+    if (KEPT_IN_FIRST_SCRIPT.includes(id)) return { moduleSideEffects: "no-treeshake" };
+    if (id !== FIRST_SCRIPT) return undefined;
+    const imports = KEPT_IN_FIRST_SCRIPT.map((path) => `import ${JSON.stringify(path)};`);
+    return { code: [source, ...imports].join("\n"), map: null };
+  },
+};
+
 const hiddenSourceMaps: Plugin = {
   name: "hidden-source-maps",
   apply: "build",
@@ -129,30 +158,99 @@ const precompressedAssets: Plugin = {
   },
 };
 
-const rumSDKLoader = fileURLToPath(new URL("./src/lib/rum-sdk-loader.ts", import.meta.url));
-const rumSDK: Plugin = {
-  name: "dispatch-rum-sdk-loader",
-  apply: "build",
-  enforce: "pre",
-  transform(_source, id) {
-    if (id !== rumSDKLoader) return;
-    const entry = this.emitFile({
-      type: "chunk",
-      id: fileURLToPath(new URL("./src/lib/dispatch-rum-sdk.ts", import.meta.url)),
-      name: "dispatch-rum-sdk",
-      preserveSignature: "strict",
-    });
-    return {
-      code: `const url = import.meta.ROLLUP_FILE_URL_${entry};
-export const importRumSDK = () => import(/* @vite-ignore */ url);`,
-      map: { mappings: "" },
-    };
-  },
-};
+function nativeImport(loader: string, module: string, name: string, load: string): Plugin {
+  const loaderPath = fileURLToPath(new URL(loader, import.meta.url));
+  const modulePath = fileURLToPath(new URL(module, import.meta.url));
+  let chunkReference: string | undefined;
+  return {
+    name: `dispatch-native-import:${name}`,
+    apply: "build",
+    enforce: "pre",
+    transform(_source, id) {
+      if (id !== loaderPath) return;
+      const entry = this.emitFile({
+        type: "chunk",
+        id: modulePath,
+        name,
+        preserveSignature: "strict",
+        implicitlyLoadedAfterOneOf: [loaderPath],
+      });
+      chunkReference = entry;
+      return {
+        code: `const url = import.meta.ROLLUP_FILE_URL_${entry};
+export const ${load} = () => import(/* @vite-ignore */ url);`,
+        map: { mappings: "" },
+      };
+    },
+    generateBundle(_options, bundle) {
+      if (chunkReference === undefined) {
+        this.error(`Native import loader ${loader} was not transformed`);
+      }
+      const fileName = this.getFileName(chunkReference);
+      const emitted = bundle[fileName];
+      const referencedByLoader = Object.values(bundle).some(
+        (chunk) =>
+          chunk.type === "chunk" &&
+          Object.hasOwn(chunk.modules, loaderPath) &&
+          chunk.referencedFiles.includes(fileName)
+      );
+      if (
+        emitted?.type !== "chunk" ||
+        emitted.facadeModuleId !== modulePath ||
+        !referencedByLoader
+      ) {
+        this.error(`Native import loader ${loader} did not emit a reference to ${module}`);
+      }
+    },
+  };
+}
 
 export default defineConfig({
   root: "web",
-  plugins: [react(), tailwindcss(), notices.page, hiddenSourceMaps, precompressedAssets, rumSDK],
+  plugins: [
+    react(),
+    tailwindcss(),
+    notices.page,
+    hiddenSourceMaps,
+    keptInFirstScript,
+    precompressedAssets,
+    nativeImport(
+      "./src/lib/rum-sdk-loader.ts",
+      "./src/lib/dispatch-rum-sdk.ts",
+      "dispatch-rum-sdk",
+      "importRumSDK"
+    ),
+    nativeImport(
+      "../../design/src/ui/tooltip-popup-loader.ts",
+      "../../design/src/ui/TooltipPopup.tsx",
+      "TooltipPopup",
+      "importTooltipPopup"
+    ),
+    nativeImport(
+      "./src/features/sidebar/account-actions-loader.ts",
+      "./src/features/sidebar/AccountActions.tsx",
+      "AccountActions",
+      "importAccountActions"
+    ),
+    nativeImport(
+      "./src/components/panel-parts-loader.ts",
+      "./src/components/panel-parts.ts",
+      "panel-parts",
+      "importPanelParts"
+    ),
+    nativeImport(
+      "./src/features/refs/date-mention-picker-loader.ts",
+      "./src/features/refs/DateMentionPicker.tsx",
+      "DateMentionPicker",
+      "importDateMentionPicker"
+    ),
+    nativeImport(
+      "./src/features/shell/dialog-parts-loader.ts",
+      "./src/features/shell/dialog-parts.ts",
+      "dialog-parts",
+      "importDialogParts"
+    ),
+  ],
   worker: {
     format: "es",
     plugins: () => [notices.worker()],

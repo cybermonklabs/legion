@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,79 +9,73 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 )
 
 const defaultKeepInterval = 30 * time.Second
 
-// WithKeepInterval sets the keeper's period in place of defaultKeepInterval, so a test sees a
-// period pass without waiting one. The period is armed on the keeper's clock (WithKeepClock). It is
-// exported for the tests of the programs that connect through this package, as
-// WithReconnectErrClock is: no deployment sets it, and no caller outside a test may.
 func WithKeepInterval(interval time.Duration) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.keepInterval = interval })
+	return clientOption(func(o *connectOpts) { o.keepInterval = cmp.Or(interval, defaultKeepInterval) })
 }
 
-// WithKeepClock replaces the clock the keeper arms each period on, the process's (clock.Real),
-// with c: each period, defaultKeepInterval or WithKeepInterval's, is one tick of a clock.Ticker on
-// c (keep). A test of a program that connects through this package hands it a clocktest.Fake,
-// which reports the period the keeper arms (AwaitArmedAt), so the test moves the keeper's time
-// past that period and waits for what the pass keeps, without waiting out a period or shortening
-// it. Only the period is on c: the hang guard of a pass's steps runs on the client's own clock
-// (WithClock), and the limit of each read of a pass on the wall clock (keepPass). It is exported for
-// those tests, as WithKeepInterval is: no deployment sets it, and no caller outside a test may.
 func WithKeepClock(c clock.Clock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keepClock = c })
 }
 
-// WithPullClock replaces the clock each session consumer pull of a SessionConsumers over this
-// client marks the server heard on, times its stall by (SessionPull.take) and measures how long
-// ago it last heard the server on (SessionPull.HeardServer), the process's (clock.Real), with c.
-// A pull that hears nothing from the server for twice its heartbeat on c ends with
-// ErrSessionPullStalled, so a test of a program that connects through this package hands it a
-// clocktest.Fake that nothing moves where the server stays live: no pull then calls itself stalled
-// because a loaded machine delayed the server's heartbeats past the stall on the machine's clock.
-// FetchCI arms its whole wait for a CI pull, the pull's expiry plus ciPullMargin, on c too, so on
-// such a fake a CI pull returns only once the server ended it, its batch came, or its caller's
-// context ended. It is exported for those tests, as WithKeepClock is: no deployment sets it, and no
-// caller outside a test may.
 func WithPullClock(c clock.Clock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.pullClock = c })
+}
+
+func WithPullExpires(d time.Duration) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.pullExpires = d })
 }
 
 func withKeeperStepGuard(guard time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keeperStepGuard = guard })
 }
 
-// WithStartHangGuard sets the start's hang guard of the client in place of startHangGuard: the
-// bound of each step of a start that waits on the cluster, which each open of a bucket on the
-// client's connection (EnsureKeyValue), each update of such a bucket's age (SetKeyValueMaxAge) and
-// the client's own ensure of the stream (ensureStreamWithConfig) arm, and which each step of its
-// keeper's passes arms too, unless withKeeperStepGuard set that one. A d of zero or less keeps
-// startHangGuard. It serves two kinds of caller: a test build of a program that connects through
-// this package, whose process no clock or option of a test reaches (cmd/listener's main sets it
-// only from its test-build variable, storeRequestWaitBuild, which is empty in every deployed
-// build), and a client in a test's own process whose start the row needs answered, which sets the
-// time left to the shared give-up. No deployment sets it, and production keeps startHangGuard's
-// 36 s.
 func WithStartHangGuard(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.startGuard = d })
 }
 
-func (c *Client) startKeeper(cfg nats.StreamConfig, buckets []string, interval time.Duration) {
+func (c *Client) startKeeper(cfg nats.StreamConfig, interval time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.stopped() {
+	if c.stopped() || c.operatorMade {
 		return
 	}
 	c.keeperDone = make(chan struct{})
-	go c.keep(c.keeperDone, cfg, buckets, interval)
+	go c.keep(c.keeperDone, cfg, interval)
 }
 
-func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []string, interval time.Duration) {
+// KeepBucket adds bucket to the ones this client's keeper raises back to the deployment's replica
+// count every period (WithKeptBuckets), from the next pass on: a program that opens a bucket only
+// once something else succeeded - the listener opens the listener state bucket only when its NATS
+// user may (openListenerState) - names it here rather than at its connect, where a pod without
+// the grant would have the keeper refused on it every period. A bucket the client already keeps
+// is not added twice. A client that runs no keeper (it does not own the stream) keeps the name
+// and raises nothing.
+func (c *Client) KeepBucket(bucket string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if slices.Contains(c.keptBuckets, bucket) {
+		return
+	}
+	c.keptBuckets = append(slices.Clone(c.keptBuckets), bucket)
+}
+
+func (c *Client) buckets() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.keptBuckets
+}
+
+func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, interval time.Duration) {
 	defer close(done)
 	ticks := clock.NewTicker(c.keepClock, interval, false)
 	defer ticks.Stop()
@@ -95,7 +90,7 @@ func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []strin
 			return
 		}
 		if c.Connected() {
-			c.keepPass(&cfg, buckets)
+			c.keepPass(&cfg, c.buckets())
 			c.keepPasses.Add(1)
 		}
 		ticks.Next()
@@ -106,7 +101,7 @@ func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 	ctx, cancel := c.untilStopped()
 	defer cancel()
 	defaultsAnUnsetCap, err := c.connectedDefaultsAnUnsetCap(ctx, c.Connection())
-	js := c.JS()
+	js := c.servedJS()
 	var restored []string
 	if err == nil {
 		if err := c.keeperStep(ctx, func(ctx context.Context) error {
@@ -144,10 +139,10 @@ func (c *Client) keeperStep(ctx context.Context, run func(ctx context.Context) e
 	}
 	ctx, cancel := hangGuard(withWaitClock(ctx, c.ownClock()), guard)
 	defer cancel()
-	return run(ctx)
+	return run(withReadLimit(context.WithValue(ctx, durableWaitKey{}, RequestTimeout)))
 }
 
-func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buckets []string, replicas int) {
+func (c *Client) keepBuckets(ctx context.Context, js servedJetStream, buckets []string, replicas int) {
 	if replicas <= 1 {
 		return
 	}
@@ -163,11 +158,14 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 		}
 		var info *nats.StreamInfo
 		var from int
-		var readBefore time.Time
+		var readBefore atomic.Pointer[time.Time]
 		err := c.keeperStep(ctx, func(ctx context.Context) (err error) {
-			info, err = probeCopiedBucket(ctx, c, read, func() (*nats.StreamInfo, error) {
-				readBefore = c.bucketRefusalDeadline(read)
-				return readBucketStream(ctx, c.log(), js, bucket)
+			info, err = readBucketStream(ctx, c.log(), js, bucket, func(send func() (*nats.StreamInfo, error)) (*nats.StreamInfo, error) {
+				return probeCopiedBucket(ctx, c, read, func() (*nats.StreamInfo, error) {
+					before := c.bucketRefusalDeadline(read)
+					readBefore.Store(&before)
+					return send()
+				})
 			})
 			if err != nil {
 				return err
@@ -198,7 +196,10 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 			c.log().Info("envoy nats keeper's grant now covers a bucket the server refused it", slog.String("name", c.name), slog.String("bucket", bucket))
 		}
 		if refused {
-			before := readBefore
+			var before time.Time
+			if sent := readBefore.Load(); sent != nil {
+				before = *sent
+			}
 			if deniedKey.kind == bucketStreamUpdate {
 				before = updateBefore
 			}
@@ -249,8 +250,9 @@ func (c *Client) awaitKeeper() {
 	}
 }
 
-func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, cfg *nats.StreamConfig, defaultsAnUnsetCap bool) ([]string, error) {
+func keepStream(ctx context.Context, logger *slog.Logger, js servedJetStream, cfg *nats.StreamConfig, defaultsAnUnsetCap bool) ([]string, error) {
 	info, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
+	eventline.APIError("keepStream", "STREAM.INFO", err)
 	if err != nil {
 		return nil, err
 	}

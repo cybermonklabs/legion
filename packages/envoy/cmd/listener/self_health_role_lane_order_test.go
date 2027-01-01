@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -18,9 +18,9 @@ func TestTheSelfHealthProbeReportsALostDurableBeforeARefusedRoleLaneAndStillSend
 	rig := newRoleLaneHealthRig(t, "role-lane-health-order")
 	rig.stop()
 	rig.revoke(t)
-	waitFor(t, "the role lane to read the revocation", func() bool { return !rig.lane.CoreSubOK() })
+	waitFor(t, "the role lane to read the revocation", func() bool { return !rig.lane.CoreSubOK("notifications.role.>") })
 	from := rig.traceFrom()
-	err := checkSelfHealth(rig.caches, rig.lane, func() error { return natsgo.ErrConsumerNotFound })
+	err := checkSelfHealth(rig.caches, rig.lane, func() error { return natsgo.ErrConsumerNotFound }, nil)
 	if !errors.Is(err, natsgo.ErrConsumerNotFound) || errors.Is(err, errRoleLaneInactive) {
 		t.Fatalf("with the durable gone and the role lane refused, the probe returned %v; want the durable's error", err)
 	}

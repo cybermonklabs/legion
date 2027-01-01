@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -11,8 +13,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -34,7 +37,10 @@ func TestAVersionAnOlderBuildWritesUncountedIsCountedOnItsNotify(t *testing.T) {
 	key := seedUncountedIssue(t, database, 1, oneOfTwo)
 	_, logger := testLogger(slog.LevelInfo)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	hub := hubtest.New(t, database)
 	owed, membership := taskProgressWakes(hub)
 	hub.Start()
@@ -145,8 +151,9 @@ func TestAVersionThisBuildCountsOwesNothing(t *testing.T) {
 }
 
 // A count a stamp of another rule vouches for is owed at the loop's boot: no trigger follows a
-// stamp, so nothing owes it before, and the boot round counts it again by this build's rule. The
-// control, an issue counted and stamped by this build, is not written.
+// stamp, so nothing owes it before, and the first round that leaves no drift has counted it again
+// by this build's rule. That is the boot round unless a limit ended its owe step on a slow machine.
+// The control, an issue counted and stamped by this build, is not written.
 func TestAStampOfAnotherRuleIsOwedAtBoot(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -163,13 +170,13 @@ func TestAStampOfAnotherRuleIsOwedAtBoot(t *testing.T) {
 
 	service, _ := hookedTaskProgressService(t, database, Deps{})
 	loop := runTaskProgressLoop(t, service)
-	loop.awaitRounds(t, 1, "the loop to end its boot round")
+	loop.awaitNoDriftLeft(t, "the loop to end a round with no drift left")
 	requireCounted(t, database, stale, 1, 2, 1)
 	requireCounted(t, database, control, 1, 2, 1)
 	if after := rowXmin(t, database, "issue_task_progress_rules", "issue_key", control); after != controlStamp {
 		t.Errorf("the control's stamp was written again (xmin %s, was %s)", after, controlStamp)
 	}
-	requireTaskOwed(t, database, "after the boot round,")
+	requireTaskOwed(t, database, "after the round with no drift left,")
 }
 
 // A count a stamp of another rule vouches for, written after the loop's boot, is owed once a
@@ -196,13 +203,10 @@ func TestAStampOfAnotherRuleIsOwedWhenAProcessLeaves(t *testing.T) {
 		values (gen_random_uuid(), '{fingerprint}', $1) returning instance::text`, store.OwnerLockProtocol).Scan(&instance); err != nil {
 		t.Fatalf("register a process: %v", err)
 	}
-	_, logger := testLogger(slog.LevelInfo)
-	fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	service, fake := newTaskProgressServiceOn(t, database)
 	var owed atomic.Int64
 	waits := make(chan loopWait, 1024)
-	service.taskProgressTest = &taskProgressTest{rulesOwed: func() { owed.Add(1) }, waiting: recordWaits(service, waits)}
+	service.taskProgressTest = &taskProgressTest{taskProgressSeams: taskProgressSeams{rulesOwed: func() { owed.Add(1) }, waiting: recordWaits(service, waits)}}
 	hub := hubtest.New(t, database)
 	listen := hub.HoldDial()
 	owedWake, membershipWake := taskProgressWakes(hub)
@@ -276,8 +280,7 @@ func TestTheStampsOfAnotherRuleAreOwedInBatchesUntilNoneIsLeft(t *testing.T) {
 	var mu sync.Mutex
 	var owedAfter []int
 	var failures []error
-	service.taskProgressTest = &taskProgressTest{
-		oweBatch: batch,
+	service.taskProgressTest = &taskProgressTest{oweBatch: batch, taskProgressSeams: taskProgressSeams{
 		afterTransaction: func(record taskProgressTransaction) {
 			if record.phase != "owe" {
 				return
@@ -292,7 +295,7 @@ func TestTheStampsOfAnotherRuleAreOwedInBatchesUntilNoneIsLeft(t *testing.T) {
 			}
 			owedAfter = append(owedAfter, owed)
 		},
-	}
+	}}
 	loop := runTaskProgressLoop(t, service)
 	loop.awaitRounds(t, 1, "the boot round to end")
 	mu.Lock()
@@ -340,9 +343,12 @@ func TestAMissedNotifyIsCaughtByTheHubsReconnectWake(t *testing.T) {
 		Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true,
 		Clock: clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)), NoCompactionQueue: true,
 	})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	waits := make(chan loopWait, 64)
-	service.taskProgressTest = &taskProgressTest{waiting: recordWaits(service, waits)}
+	service.taskProgressTest = &taskProgressTest{taskProgressSeams: taskProgressSeams{waiting: recordWaits(service, waits)}}
 	runServedTaskProgress(t, service, owed, membership)
 	if rested := awaitRest(t, waits, "the loop to rest after its boot round"); rested.rounds != 1 {
 		t.Fatalf("the loop first rested after %d rounds, want its boot round alone", rested.rounds)
@@ -477,16 +483,22 @@ func TestAPublishThatFailsKeepsItsOwedRow(t *testing.T) {
 	keys := seedUncountedIssues(t, database, oneOfTwo, twoOfThree)
 	rig := newLifetimeRig(t, database)
 	beforeWrite, afterWrite := newParkOnce(t), newParkOnce(t)
-	rig.test.inPublish = func(_ context.Context, tx pgx.Tx) { beforeWrite.park(tx.Conn().PgConn().PID()) }
-	rig.test.publishWritten = func(_ context.Context, pid uint32) { afterWrite.park(pid) }
+	parkBefore, parkAfter := rig.parkUntilIdleEnds(t, beforeWrite), rig.parkUntilIdleEnds(t, afterWrite)
+	var publishing *pgconn.PgConn
+	rig.test.inPublish = func(_ context.Context, tx pgx.Tx) {
+		publishing = store.ConnForTest(tx).PgConn()
+		parkBefore(publishing)
+	}
+	rig.test.publishWritten = func(context.Context, uint32) { parkAfter(publishing) }
 	returned := reconcileInTheBackground(t, rig.service)
-	for _, point := range []struct {
+	points := []struct {
 		where string
 		park  *parkOnce
 	}{
 		{"between its owner locks and its write", beforeWrite},
 		{"after its write, before its commit", afterWrite},
-	} {
+	}
+	for _, point := range points {
 		pid := testwait.Receive(t, "the publish to park "+point.where, point.park.parked)
 		requireTaskOwed(t, database, "while the publish is parked "+point.where+",", keys...)
 		awaitSessionEnded(t, database, pid, "the idle-in-transaction bound to end the session of the publish parked "+point.where)
@@ -502,5 +514,6 @@ func TestAPublishThatFailsKeepsItsOwedRow(t *testing.T) {
 	requireCounted(t, database, keys[0], 1, 2, 1)
 	requireCounted(t, database, keys[1], 2, 3, 1)
 	requireTaskOwed(t, database, "once the retry counted the issues,")
-	rig.requireEndedInTime(t, "publishes parked past the idle bound")
+	records := rig.requireEndedInTime(t, "publishes parked past the idle bound")
+	rig.requireEndedByTheIdleBound(t, records, len(points))
 }

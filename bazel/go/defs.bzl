@@ -14,21 +14,23 @@ of its own below it, and what those packages' Go targets read besides (`go_tree_
 The checksum check uses `go_import_tree`: Go sources including tests, and every `go.mod`.
 Unlike `go_tree`, it includes nested modules so their `go.mod` files still mark module boundaries.
 
-The sleep list test reads `//:go_sleeps_tree`, the `go_sleeps.txt` files beside BUILD files.
-
-Every package calls all_files(), through these rules or in its BUILD file. A consumer
-that reads a directory tree declares workspace_sources() at that tree's root; it
+Every package calls all_files() (bazel/go/all_files.bzl), through these rules or in its BUILD
+file. A consumer that reads a directory tree declares workspace_sources() at that tree's root; it
 joins the package filegroups directly without a target on each intermediate package.
 
 Each also declares its package's sleep_rule test, once, where it holds a TypeScript test file the
 sleep rule of the TypeScript tests reads (packages/test-fixtures/sleep-rule/sleep_rule.bzl), so a
 package that gains its first such file gets the test with no edit.
 
+A go_library's or go_test's `cdeps` apply only where rules_go compiles Go with cgo. On a platform
+with @rules_go//go/toolchain:cgo_off, such as the darwin_arm64 vet's (bazel/go/vet.bzl), rules_go
+compiles without cgo and never reads them, while analyzing them would still need a C/C++ toolchain
+for that platform, and the repository registers none. So these rules give `cdeps` as a select that
+is empty there, and vet_targets refuses a vetted Go target whose cdeps apply on every platform.
+
 Go tests compile their `srcs`; only `data` makes a source file available to read at runtime.
-Set `package_test_files = False` when `data` names the test's runtime files. Otherwise the
-test also receives `test_files` (the package's Go files and `testdata/`), declared on demand.
+List the files the test reads at runtime in `data`.
 The tagged test runner reads local `*_test.go` files to find and validate build constraints.
-It still receives those files when the test does not take `test_files`.
 
 go_test with `services` starts its servers with rules_itest. `<name>_inner` builds the Go
 executable; `<name>_run` runs it after service health checks. The public label is a
@@ -46,60 +48,44 @@ resolved, and fails when the largest process of the inner's tree passes the cap,
 test passed (race_memory_attributes). With services, the servers are svcinit's children, outside
 that tree. The cap is per target, as tools are: a part takes none from its base.
 
-go_analysis_test runs the tests of one analyzer package.
-
-A wrapped go_test: a test with services, tools, a memory cap, a deadline, a check or a tag, and
-go_tagged_test.
-Only its public label runs `<name>_inner`, an executable, not a test target.
+Each public go_test runs its `<name>_inner` through wrapper.sh. The inner is an
+executable, not a Bazel test target.
 Bazel applies a test's args, env, env_inherit, size, timeout,
 shard_count, flaky, local and tags only to the test it runs itself, the public one, so each goes
 there and passes on to the inner; data and target_compatible_with go on both. The inner keeps its
 args too, inert as only its public test runs it, so a reader of a go_test's args
-(.github/scripts/go_name_lists.py) still finds each part's list of tests; with shared_inner it
+(bazel/go/go_name_lists.py) still finds each part's list of tests; with shared_inner it
 keeps none, and a go_test_part with shared runs the same inner, compiled and linked once, with args
-of its own (the wrapper names the inner in its args, or in LEGION_WRAPPED_TEST when it runs tools,
-and that reader reads either).
+of its own (each wrapper names the inner in its args).
 - deadline: the hard outer deadline, in whole seconds (//bazel/sh:defs.bzl, deadline_test): the
   public test runs the inner, setup and cleanup included, under //bazel/sh:deadline.sh, is tagged
-  deadline:<seconds>, and takes the shortest timeout category that covers it. The inner gets no
-  -test.timeout from the wrapper: rules_go sets the inner's Go timeout from TEST_TIMEOUT, which
-  deadline.sh sets to its budget, the deadline less 5 s (wrapper.sh, which runs a tagged or checked
-  inner, to the whole seconds left of that budget less one), so t.Deadline(), and each wait a test
-  budgets from it, has what is left of the budget. Go's alarm starts inside (*M).Run, so later by
-  what a TestMain does before it; every TestMain runs its tests through testwait.Run
-  (packages/envoy/testwait/run.go), which first shortens the alarm to the budget's end
-  (LEGION_DEADLINE_END), and a check holds every TestMain of the repository to that. So the alarm,
-  which prints every goroutine's stack, comes about 5 s before deadline.sh's TERM, and a wait of
-  testwait gives up 30 s before the alarm. The TERM reaches every process of the run: the inner
-  ignores it (rules_go does when TEST_TIMEOUT is set) while the processes the test started stop,
-  and a service runner kills its inner on it. KILL ends the run 30 s after the TERM.
-- tagged (go_test) or go_tagged_test's tag: the inner is compiled with gotags = [tag], and the
-  public test runs only the tag's tests: //tools/bazelci/cmd/tagged-tests names them from the
-  package's test files when the test runs, so nothing writes them into a BUILD file.
+  deadline:<seconds>, and takes the shortest timeout category that covers it.
+- tagged (go_test) or go_tagged_test's tag: the inner compiles with the given build tag and the
+  package's envoy_test_tags. The public test runs only the tag's tests: //tools/tagged-tests
+  names them from the package's test files when the test runs.
 - check: an executable the public test runs once the inner has passed, over the inner's output.
-wrapper.sh runs the inner for a tagged or checked test, and says how.
+wrapper.sh runs every public Go test's cases and checks its target-local caps.
+
+The inner gets no -test.timeout from the wrapper: rules_go sets the inner's Go timeout from
+TEST_TIMEOUT, which wrapper.sh sets to what is left of a deadline's budget.
 """
 
-load("@bazel_skylib//lib:shell.bzl", "shell")
+load("@rules_go//go:def.bzl", _go_test_binary = "go_test_binary")
+load("//bazel/go:all_files.bzl", _all_files = "all_files")
 load(
-    "@rules_go//go:def.bzl",
-    _go_binary = "go_binary",
-    _go_library = "go_library",
-    _go_test = "go_test",
-    _go_test_binary = "go_test_binary",
+    "//bazel/go:library.bzl",
+    _cgo_cdeps = "cgo_cdeps",
+    _control_selects = "control_selects",
+    _label = "package_label",
+    _library_go_binary = "go_binary",
+    _library_go_library = "go_library",
 )
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:gofmt.bzl", "daemon_source_checks")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "external_job_env_inherit", "service_data")
-load("//bazel/go:srcs.bzl", "go_srcs")
-load("//bazel/go:test_pipeline.bzl", "public_tests")
-load("//bazel/go:vet.bzl", "vet_module", "vet_tag_files", "vet_targets", "vet_twin")
-load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "docker_images_check", "step_test", "test_tags", "without_docker")
-load("//bazel/tools:defs.bzl", "merge_data", "with_tools_test")
-load("//packages/envoy:source_checks.bzl", "envoy_source_checks")
-load("//packages/envoy/internal/lint/testsleep:defs.bzl", "go_sleep_test", SLEEP_LIST = "LIST")
-load("//packages/test-fixtures/sleep-rule:sleep_rule.bzl", "sleep_rule_test")
-load("//tools:source_checks.bzl", "tools_source_checks")
+load("//bazel/go:test_pipeline.bzl", "public_tests", _go_case_cap = "go_case_cap")
+load("//bazel/go:vet.bzl", "vet_twin")
+load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "docker_images_check", "test_tags", "without_docker")
+load("//bazel/tools:defs.bzl", "merge_data")
+load("//packages/envoy:test_tags.bzl", "envoy_test_tags")
 
 _SERVICES = SERVICES
 
@@ -161,9 +147,6 @@ def part_services(services, tags, of_services):
         return []
     return of_services
 
-def _label(name):
-    return "//%s:%s" % (native.package_name(), name)
-
 def _services_of(test):
     """The names _SERVICES gives the services of the service_test `test`, an existing_rule."""
     names = {str(Label(service.label)): name for name, service in _SERVICES.items()}
@@ -175,141 +158,23 @@ def _services_of(test):
         services.append(names[key])
     return services
 
-def all_files(include_sleep_rule = True):
-    """Declare a package's local filegroups and source checks."""
-    if not native.existing_rule("all_files"):
-        native.filegroup(
-            name = "all_files",
-            srcs = native.glob(["**"]),
-            visibility = ["//visibility:public"],
-        )
-    if not native.existing_rule("gazelle_files"):
-        native.filegroup(
-            name = "gazelle_files",
-            srcs = native.glob(
-                [
-                    "**/*.MODULE.bazel",
-                    "**/*.S",
-                    "**/*.c",
-                    "**/*.cc",
-                    "**/*.cpp",
-                    "**/*.cxx",
-                    "**/*.go",
-                    "**/*.h",
-                    "**/*.hh",
-                    "**/*.hpp",
-                    "**/*.hxx",
-                    "**/*.m",
-                    "**/*.mm",
-                    "**/*.proto",
-                    "**/*.s",
-                    "**/BUILD",
-                    "**/BUILD.bazel",
-                    "**/default.pgo",
-                    "**/go.mod",
-                ],
-                exclude = ["**/testdata/**/*.go"],
-                allow_empty = True,
-            ),
-            visibility = ["//:__pkg__"],
-        )
-    if not native.existing_rule("go_sleep_test"):
-        go_sleep_test()
-    if not native.existing_rule("go_files"):
-        native.filegroup(
-            name = "go_files",
-            srcs = native.glob(["**/*.go"], exclude = ["**/*_test.go"], allow_empty = True),
-            visibility = ["//visibility:public"],
-        )
-    if not native.existing_rule("go_import_files"):
-        native.filegroup(
-            name = "go_import_files",
-            srcs = native.glob(["**/*.go", "**/go.mod"], allow_empty = True),
-            visibility = ["//visibility:public"],
-        )
-        _go_tree_srcs(
-            name = "go_tree_srcs",
-            visibility = ["//visibility:public"],
-        )
-        _vet_package_inputs()
-    if not native.existing_rule("go_sleeps"):
-        native.filegroup(
-            name = "go_sleeps",
-            srcs = native.glob([SLEEP_LIST], allow_empty = True),
-            visibility = ["//visibility:public"],
-        )
-    if include_sleep_rule and not native.existing_rule("sleep_rule"):
-        sleep_rule_test()
-    daemon_source_checks()
-    envoy_source_checks()
-    if (native.package_name() == "tools" or native.package_name().startswith("tools/")) and not native.existing_rule("tools_gofmt_subtree"):
-        tools_source_checks()
+all_files = _all_files
 
-def _vet_package_inputs():
-    package = native.package_name()
-    module = vet_module(package)
-    if not module:
-        return
-    vet_tag_files()
-    nested = [path[:-len("go.mod")] for path in native.glob(["**/go.mod"], allow_empty = True) if path != "go.mod"]
-    vet_targets(
-        name = "vet_inputs",
-        children = [
-            "//" + package + "/" + sub + ":vet_inputs_tree"
-            for sub in native.subpackages(include = ["**"], allow_empty = True)
-            if vet_module(package + "/" + sub) == module and not any([sub.startswith(other) for other in nested])
-        ],
-        visibility = ["//" + module + ":__subpackages__"],
-    )
+go_library = _library_go_library
 
-def _go_tree_srcs_impl(name, visibility):
-    rules = native.existing_rules().values()
-    binaries = sorted([rule["name"] for rule in rules if rule["kind"] == "go_binary" and not rule.get("testonly")])
-    libraries = sorted([rule["name"] for rule in rules if rule["kind"] == "go_library" and not rule.get("testonly")])
-    targets = binaries or libraries
-    if not targets:
-        native.filegroup(name = name, visibility = visibility)
-        return
-    go_srcs(
-        name = name,
-        deps = [":" + target for target in targets],
-        visibility = visibility,
-    )
-
-_go_tree_srcs = macro(
-    implementation = _go_tree_srcs_impl,
-    finalizer = True,
-    doc = "The go_srcs over the package's go_binary targets, or its go_library targets without one.",
-)
-
-def go_library(**kwargs):
-    all_files()
-    _go_library(**kwargs)
-
-def go_binary(**kwargs):
-    all_files()
-    _go_binary(**kwargs)
-
-def _with_package_test_files(data):
-    if not native.existing_rule("test_files"):
-        native.filegroup(
-            name = "test_files",
-            srcs = native.glob(["*.go", "testdata/**"], allow_empty = True),
-            visibility = ["//visibility:public"],
-        )
-    return merge_data(data, [":test_files"])
+go_binary = _library_go_binary
 
 _PANIC_ON_EXIT0 = ["-test.paniconexit0"]
 
-def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], images = [], shared_inner = False, shards = None, race_memory_limit_kb = None, package_test_files = True, **kwargs):
-    """A Go test. Set package_test_files = False when data lists its runtime fixtures.
+def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], images = [], shared_inner = False, shards = None, race_memory_limit_kb = None, case_caps = None, control_sources = False, **kwargs):
+    """A Go test with explicitly declared runtime files.
 
-    A deadline, a check, a tag, tools, images or shards gives it one public shell test and one
-    ci-inner Go test. tools, images and cacheable belong to this target. The public test runs the
-    inner with args, env and env_inherit, and carries the class and execution tags. Every Go test
-    binary takes -test.paniconexit0 first, as go test passes it. shared_inner leaves the args off the
-    inner, on the public test alone, so a go_test_part with shared runs the same binary with its own
-    args (bazel/test-inventory.sh holds an inner's args to every test that runs it). images, with
+    The public shell test runs one ci-inner Go test. case_caps is a target-local fragment label;
+    every shard of a test with shards reads the same fragment, keyed by `name`.
+    The public test passes the test args and environment to the inner and owns the execution
+    tags. Every Go test binary takes -test.paniconexit0 first, as go test passes it. shared_inner
+    leaves the args on the public test alone, so a go_test_part with shared runs the same binary
+    with its own args (bazel/test-inventory.sh holds an inner's args to every test that runs it). images, with
     the tag requires-docker, are the oci_load targets (bazel/images) of the containers the test
     starts, loaded into its Docker before it runs (bazel/sh/defs.bzl says what the tag gives a
     test). race_memory_limit_kb, a memory cap in kB, wraps it too (the module docstring).
@@ -320,14 +185,32 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     TEST_TOTAL_SHARDS), so the binary runs the tests whose place in its list falls to that shard.
     Each shard is a test target of its own with every attribute of the test, so CI places each in a
     leg as it places any test, where Bazel's shard_count would run every shard of one target in one
-    leg. A test added, renamed or removed lands in a shard with no edit here. `<name>_shards_test`
-    holds the binary to the deal: each test it lists in exactly one shard (shard-partition-check.sh)."""
+    leg. A test added, renamed or removed lands in a shard with no edit here.
+
+    control_sources = True lets a go_control_run_test (bazel/controls.bzl) whose library is this
+    test patch its srcs and embedsrcs, as one whose library is a go_library patches the library's;
+    its parts and tagged tests, which compile those sources, take the same patch. A test without it
+    keeps its sources as given.
+
+    glob_test_srcs = True compiles every `*_test.go` file of the package's folder, so a new test
+    file there edits no BUILD file, and rules_go still compiles one that needs a tag set only where
+    its tag is set. The test's srcs, kept with `# keep` so that Gazelle adds no
+    line to them, may still name the folder's test files and add none: each name must be a
+    `*_test.go` file name of the folder, and a name whose file is gone is read no more."""
+    if kwargs.pop("glob_test_srcs", False):
+        odd = [src for src in kwargs.get("srcs", []) if "/" in src or ":" in src or not src.endswith("_test.go")]
+        if odd:
+            fail("%s: glob_test_srcs takes the folder's *_test.go files, and srcs names %s" % (name, ", ".join(odd)))
+        kwargs["srcs"] = native.glob(["*_test.go"])
     all_files()
+    kwargs = _cgo_cdeps(name, kwargs)
     vet_twin(name, kwargs)
     kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
+    if control_sources:
+        kwargs.update(_control_selects(name, kwargs.get("srcs", []), kwargs.get("embedsrcs", [])))
     _go_test_or_wrapper(
         name = name,
-        data = _with_package_test_files(data) if package_test_files else data,
+        data = data,
         tags = tags,
         deadline = deadline,
         check = check,
@@ -338,15 +221,10 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
         images = images,
         race_memory_limit_kb = race_memory_limit_kb,
         attrs = kwargs,
+        case_caps = case_caps,
         keep_inner_args = not shared_inner,
         shards = shards,
     )
-
-def go_analysis_test(name, tools = [], **kwargs):
-    """Use the declared Go SDK for analyzer tests with fixture packages."""
-    if native.glob(["testdata/**"], allow_empty = True) and "go" not in tools:
-        tools = tools + ["go"]
-    go_test(name = name, tools = tools, **kwargs)
 
 _PUBLIC_ATTRS = ["env", "env_inherit", "size", "timeout", "shard_count", "flaky", "local", "visibility"]
 _SHARED_ATTRS = ["env", "visibility"]
@@ -362,11 +240,46 @@ def _test_service_env(name, tags, services, images, cacheable, env, env_inherit,
         env, env_inherit = given.env, given.env_inherit
     elif not services and external:
         env_inherit = external_job_env_inherit(env_inherit, env)
-    if external and "PATH" not in env and "PATH" not in env_inherit:
-        env_inherit = list(env_inherit) + ["PATH"]
     return env, env_inherit
 
-def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], images = [], inherited = [], keep_inner_args = True, shards = None, race_memory_limit_kb = None):
+CONFIGURED_TAGS = ["basebuild", "e2e", "memory", "multiprocess", "natslive", "serverchange", "smoke", "twobuild"]
+
+def _module_gotags(gotags):
+    """The gotags of a Go test declared in this package: gotags, with the package's envoy_test_tags
+    added. rules_go builds a target that sets gotags with those tags in place of the configured ones,
+    so a test with no tags of its own takes the added tags beside the tag of the configuration it is
+    built in (--config=e2e and the others of .bazelrc), through a select() on //bazel/go:tags_<tag>;
+    a target that sets its own tags keeps only those and the added ones. A select() comes back as it
+    is: a part inherits its go_test's, which holds the added tags, and one written by hand takes none."""
+    if type(gotags) == "select":
+        return gotags
+    added = [tag for tag in envoy_test_tags(native.package_name()) if tag not in gotags]
+    if not added:
+        return gotags
+    if gotags:
+        return gotags + added
+    configured = {"//bazel/go:tags_" + tag: [tag] + added for tag in CONFIGURED_TAGS}
+    configured["//conditions:default"] = added
+    return select(configured)
+
+_GO_WRAPPER = "//bazel/go:wrapper.sh"
+
+go_case_cap = _go_case_cap
+
+def model_go_case_cap(name, case_caps):
+    """Declare caps for the Go replay stage of a model action."""
+    adapter = "@rules_go//go/tools/bzltestutil/caprunner"
+    return go_case_cap(
+        name,
+        {
+            "LEGION_MODELS_GO_EXEC": "$(rlocationpath %s)" % _GO_WRAPPER,
+            "LEGION_GO_CASE_ADAPTER": "$(rlocationpath %s)" % adapter,
+        },
+        [_GO_WRAPPER, adapter],
+        case_caps,
+    )
+
+def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], images = [], inherited = [], keep_inner_args = True, shards = None, race_memory_limit_kb = None, case_caps = None):
     """Declare one public test, or with shards one a shard; its inner Go test is never independently selected."""
     if shards != None and (type(shards) != "int" or shards < 2):
         fail("%s: shards is the count of the test's shards, a whole number of 2 or more, not %r" % (name, shards))
@@ -385,11 +298,12 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
     )
     attrs["env"] = env
     attrs["env_inherit"] = env_inherit
-    if deadline == None and check == None and tagged == None and not tools and not services and not images and not shards and race_memory_limit_kb == None:
-        if not keep_inner_args:
-            fail("%s: shared_inner keeps the args off a wrapper's inner, and this go_test has no wrapper: give it a deadline" % name)
-        _go_test(name = name, data = data, tags = test_tags(tags, cacheable = cacheable), **attrs)
-        return
+    gotags = attrs.get("gotags", [])
+    if tagged:
+        gotags = [tagged] + [tag for tag in gotags if tag != tagged]
+    gotags = _module_gotags(gotags)
+    if type(gotags) == "select" or gotags:
+        attrs["gotags"] = gotags
     if services:
         data = service_data(services, data)
     public = {}
@@ -400,33 +314,13 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
                 attrs.pop(attr)
     public["env"] = dict(public.get("env") or {}, GO_TEST_RUN_FROM_BAZEL = "1")
     if tagged:
-        attrs["gotags"] = [tagged] + [tag for tag in attrs.get("gotags", []) if tag != tagged]
-        package_files = native.package_relative_label(":test_files")
-        if not any([native.package_relative_label(label) == package_files for label in data]):
-            data = merge_data(data, native.glob(["*_test.go"], exclude = [".*_test.go"], allow_empty = True))
+        data = merge_data(data, native.glob(["*_test.go"], exclude = [".*_test.go"], allow_empty = True))
     inner = name + "_inner"
 
     keep_inner_args = keep_inner_args and not shards
     _go_test_binary(name = inner, data = data, tags = ["ci-inner"], testonly = True, **(attrs if keep_inner_args else {key: value for key, value in attrs.items() if key != "args"}))
 
-    public_tests(name, inner, list(attrs.get("args", [])), data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, attrs.get("target_compatible_with"), race_memory_limit_kb)
-    if shards:
-        # Listing runs TestMain, so it needs the same command-line tools as the shards.
-        checker = "//bazel/go:shard-partition-check.sh"
-        partition = dict(
-            name = name + "_shards_test",
-            size = "small",
-            args = ["$(rootpath :%s)" % inner, str(shards)],
-            data = merge_data([":" + inner], data),
-            env = attrs.get("env") or {},
-            # List the same architecture's race binary that the shards run.
-            tags = [tag for tag in tags if tag == "x86_64"],
-            target_compatible_with = attrs.get("target_compatible_with"),
-        )
-        if tools:
-            with_tools_test(test = checker, tools = tools, **partition)
-        else:
-            sh_test(srcs = [checker], **partition)
+    public_tests(name, inner, list(attrs.get("args", [])), data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, attrs.get("target_compatible_with"), race_memory_limit_kb, case_caps)
 
 def anchored(names):
     """The `-test.run` or `-test.skip` pattern that takes exactly the top-level tests names, as
@@ -472,48 +366,45 @@ def _inherit(attrs, public, build, cacheable):
                 value = [tag for tag in value if not tag.startswith(IMAGE_TAG) and not (service and tag == "block-network") and not (cacheable and tag == "external" and not service)]
             attrs[attr] = value
 
-def go_test_part(name, of, args, data = None, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shared = False, shared_inner = False, race_memory_limit_kb = None, package_test_files = True, **kwargs):
+def go_test_part(name, of, args, data = None, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shared = False, shared_inner = False, race_memory_limit_kb = None, case_caps = None, shards = None, **kwargs):
     """A part of of's Go test: its sources, dependencies and embedded library with its own args.
 
     Read build attributes, data and the user's env from the inner of a wrapper, and run
-    attributes from its public test. A deadline is inherited unless this part gives its own;
-    deadline = 0 gives it none, for a part that is no test run of its own (a rig's executable,
-    which its runner calls with test flags, so it must be the Go test binary, not a wrapper).
-    Tools, check and race_memory_limit_kb are per target. A part starts `of`'s images, or those
-    `images` names, and `images = []` with no requires-docker tag of its own starts none; a part
-    with deadline = 0, the Go test binary itself, loads none, so it is refused images, its base's
-    included. cacheable drops an inherited external tag, never an explicitly supplied one, nor one
+    attributes from its public test. A deadline is inherited unless this part gives its own.
+    Tools, check and race_memory_limit_kb are per target. A part starts
+    `of`'s images, or those `images` names, and `images = []` with no requires-docker tag
+    of its own starts none.
+    cacheable drops an inherited external tag, never an explicitly supplied one, nor one
     a service owner's public test gives, which keeps no sandbox exit to show what the external
-    stands for (service_test_tags). Explicit data replaces of's data and adds package test_files
-    unless package_test_files = False. Only a non-shared part can replace the inner's data.
+    stands for (service_test_tags). Only a non-shared part can replace the inner's data.
 
     shared runs of's inner Go test itself, compiled and linked once for of and every shared part,
     under a public test of the part's own with the part's args, check, tools and images
-    (_shared_part). A shared part or a part with deadline = 0 runs no memory cap.
+    (_shared_part). A shared part runs no memory cap.
     shared_inner, as go_test's, leaves the args off this part's own inner, on its public test
-    alone, so that parts shared with this part run its binary with their own args."""
-    if not package_test_files and (shared or data == None):
-        fail("%s: package_test_files = False requires explicit data on a non-shared part" % name)
+    alone, so that parts shared with this part run its binary with their own args.
+    A part with its own test binary can set shards, as in go_test."""
+    if shards != None and shared:
+        fail("%s: shared parts cannot declare shards" % name)
     public, build = _of(name, of)
-    if race_memory_limit_kb != None and (shared or deadline == 0):
-        fail("%s: %s runs the Go test binary with no wrapper of the memory cap's: give it a part of its own with a deadline, or no race_memory_limit_kb" % (name, "shared" if shared else "deadline = 0"))
+    if race_memory_limit_kb != None and shared:
+        fail("%s: a shared part uses its base's binary; give it a part of its own for race_memory_limit_kb" % name)
     if shared:
         if shared_inner:
             fail("%s: shared runs %s's binary, so it has no inner of its own for shared_inner to keep its args off" % (name, of))
-        _shared_part(name, of, public, build, args, data, deadline, check, tools, cacheable, services, images, kwargs)
+        _shared_part(name, of, public, build, args, data, deadline, check, tools, cacheable, services, images, case_caps, kwargs)
         return
     of_services = _service_inheritance(public)
     inherited = [attr for attr in ["env", "env_inherit"] if attr not in kwargs]
     _inherit(kwargs, public, build, cacheable)
     if of_services and "importpath" not in kwargs and build.get("importpath"):
         kwargs["importpath"] = build["importpath"]
-    if build["name"] != public["name"] and "gotags" not in kwargs and build.get("gotags"):
-        kwargs["gotags"] = build["gotags"]
-    no_deadline = deadline == 0
+    if build["name"] != public["name"] and "gotags" not in kwargs:
+        for attr in ["gotags", "local_test_tags"]:
+            if attr not in kwargs and build.get(attr):
+                kwargs[attr] = build[attr]
     if deadline == None:
         deadline = deadline_of(public)
-    elif no_deadline:
-        deadline = None
     common = dict(
         srcs = build["srcs"],
         embed = build.get("embed", []),
@@ -522,13 +413,9 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
         args = _PANIC_ON_EXIT0 + args,
         **kwargs
     )
-    part_data = build["data"] if data == None else (_with_package_test_files(data) if package_test_files else data)
+    part_data = build["data"] if data == None else data
     part_tags = common.pop("tags", [])
-    if no_deadline:
-        part_tags = [tag for tag in part_tags if not tag.startswith("deadline:") and tag != "manual"] + ["manual"]
     given_images = _image_inheritance(public) if images == None else images
-    if no_deadline and given_images:
-        fail("%s: deadline = 0 makes a part the Go test binary itself, which loads no images: give it images = [] (its base %s loads %s), or a deadline" % (name, of, ", ".join(given_images)))
     if not given_images:
         part_tags = without_docker(part_tags)
     given_services = part_services(services, part_tags, of_services)
@@ -544,9 +431,11 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
         services = given_services,
         images = given_images,
         inherited = inherited,
+        shards = shards,
         attrs = common,
         keep_inner_args = not shared_inner,
         race_memory_limit_kb = race_memory_limit_kb,
+        case_caps = case_caps,
     )
 
 _SHARED_PART_ATTRS = ["env", "env_inherit", "size", "timeout", "tags", "flaky", "visibility"]
@@ -564,7 +453,7 @@ def shared_deadline_refusal(of, public, deadline):
         return "shared runs under %s's deadline where it names none, and %s has none: give it a deadline" % (of, of)
     return ""
 
-def _shared_part(name, of, public, build, args, data, deadline, check, tools, cacheable, services, images, attrs):
+def _shared_part(name, of, public, build, args, data, deadline, check, tools, cacheable, services, images, case_caps, attrs):
     """go_test_part's shared: a public test, as _go_test_or_wrapper writes of's (public_tests),
     that runs of's inner Go test with this part's args, check and tools, so of and its shared parts
     take one compile and link of the package. of is a go_test with a deadline and shared_inner (or
@@ -619,15 +508,15 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
         cacheable = cacheable,
         public = dict(attrs, env = env, env_inherit = env_inherit),
         target_compatible_with = target_compatible_with,
+        case_caps = case_caps,
     )
 
-def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shards = None, package_test_files = True, **attrs):
-    """The tests of the build tag `tag` of the package of the go_test `of`, written before it in
-    this package: a wrapper whose inner is `of` compiled with gotags = [tag], and whose public test
-    runs only the tests in the package's files constrained by `//go:build <tag>` alone, which
-    //tools/bazelci/cmd/tagged-tests names when the test runs (it refuses a constraint that names
-    the tag in another shape, and a package with no such test). For a package each of whose test
-    files carries the tag, give go_test `tagged` instead, which keeps the plain label.
+def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shards = None, case_caps = None, shared_inner = False, local_tag = False, **attrs):
+    """Compile `of` with the build tag `tag` and run the tests in files constrained by that tag.
+
+    //tools/tagged-tests names the cases at runtime and refuses unsupported constraints or a
+    package with no such test. For a package whose test files all carry the tag, give go_test
+    `tagged` to keep the plain label.
 
     It takes, unless it gives its own, `of`'s sources, dependencies, embedded library, data and
     the attributes a go_test_part inherits (env, env_inherit, x_defs, gc_goopts, size, timeout,
@@ -641,12 +530,12 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
       check: the label of an executable run over the inner's output once it passes.
       images: the images it loads, `of`'s unless it names its own ([] for none; go_test_part).
       shards: the count of its shards, as go_test's shards.
-      package_test_files: Add the package's test_files to explicit data. Set False to use only
-        explicit data and the Go test sources inspected by the tag selector.
+      shared_inner: Keep the arguments on the public test so shared parts can run the tagged
+        binary with their own selectors.
+      local_tag: Limit the wrapper's tag to this test package and its external tests. A tag
+        supplied in gotags or in the incoming configuration stays global.
       **attrs: the test's own attributes, which win over `of`'s.
     """
-    if not package_test_files and "data" not in attrs:
-        fail("%s: package_test_files = False requires explicit data on a tagged test" % name)
     public, build = _of(name, of)
     of_services = _service_inheritance(public)
     inherited = [attr for attr in ["env", "env_inherit"] if attr not in attrs]
@@ -656,19 +545,16 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
     for attr in ["srcs", "deps", "embed", "embedsrcs"]:
         if attr not in attrs and build.get(attr):
             attrs[attr] = build[attr]
-    if "data" in attrs:
-        data = attrs.pop("data")
-        if package_test_files:
-            data = _with_package_test_files(data)
-    else:
-        data = build["data"]
+    if local_tag and tag not in attrs.get("gotags", []):
+        attrs["local_test_tags"] = [tag]
+    data = attrs.pop("data", build["data"])
     tags = attrs.pop("tags", [])
     attrs["args"] = _PANIC_ON_EXIT0 + attrs.get("args", [])
     given_services = part_services(services, tags, of_services)
     given_images = _image_inheritance(public) if images == None else images
     if not given_images:
         tags = without_docker(tags)
-    _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, inherited = inherited, attrs = attrs, shards = shards)
+    _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, inherited = inherited, attrs = attrs, keep_inner_args = not shared_inner, shards = shards, case_caps = case_caps)
 
 def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, standalone = False):
     """Compile `of`'s test sources and dependencies with the selected build tag.
@@ -680,8 +566,7 @@ def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, 
       name: the inner go_test's name.
       of: the go_test whose package's tests it compiles.
       tag: the build tag.
-      data: None inherits `of`'s data. A nonempty list adds the package's all_files.
-        Use [] when the wrapper supplies the runtime inputs.
+      data: None inherits `of`'s data. Use [] when the wrapper supplies the runtime inputs.
       visibility: the packages allowed to use the inner directly.
       x_defs: linker variable overrides for this driver.
       standalone: the caller runs this binary directly, not through a Bazel test wrapper.
@@ -689,9 +574,6 @@ def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, 
     _, build = _of(name, of)
     if data == None:
         data = build["data"]
-    elif data:
-        all_files()
-        data = merge_data(data, [":all_files"])
     _go_test_binary(
         name = name,
         srcs = build["srcs"],
@@ -701,135 +583,9 @@ def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, 
         data = data,
         x_defs = dict(build.get("x_defs", {}), **x_defs),
         gc_goopts = build.get("gc_goopts", []),
-        gotags = [tag],
+        gotags = _module_gotags([tag]),
         target_compatible_with = build.get("target_compatible_with", []),
         tags = [] if standalone else ["ci-inner"],
         testonly = True,
         visibility = visibility,
-    )
-
-def _vet_each_tag_set(goos, goarch, tool):
-    """The lines that end a vet's bash script, run in the module whose root is this package: a go
-    vet of the module, with the vet tool at `tool` run through go-vet-tool.sh, for each tag set
-    go_build_tags.py prints for goos and goarch, each set printed before its vet. goos, goarch and
-    tool are shell text, tool inside double quotes. Every set is vetted before the script fails, so
-    one run's log holds the findings of each."""
-    root = "../" * (native.package_name().count("/") + 1)
-    return [
-        "sets=$$(python3 %s.github/scripts/go_build_tags.py . %s %s)" % (root, goos, goarch),
-        "status=0",
-        "while IFS= read -r flag; do",
-        "  echo \"Vetting for %s/%s with $$flag\"" % (goos, goarch),
-        "  GOOS=%s GOARCH=%s GO_VET_TOOL=\"%s\" go vet -vettool=%s.github/scripts/go-vet-tool.sh \"$$flag\" ./... || status=1" % (goos, goarch, tool, root),
-        "done <<< \"$$sets\"",
-        "exit \"$$status\"",
-    ]
-
-def go_vet_darwin(name, data = [], tags = [], deadline = None):
-    """The darwin vet of the Go module whose root is this package.
-
-    One GOOS=darwin GOARCH=arm64 go vet for each tag set .github/scripts/go_build_tags.py reads
-    off the module's own build constraints, run in the checkout by the host go (step_test), so its
-    data are what that go reads: the module's tree, go_build_tags.py, go-vet-tool.sh, //:go_work
-    (the root go.work and the module files it binds, which choose the toolchain and each module's
-    version) and the trees of the other modules this one imports through go.work. Each vet runs
-    cmd/vet through .github/scripts/go-vet-tool.sh, which keeps the tag set out of the key go vet
-    caches each package's vet under, so a package that two sets build alike is vetted once (that
-    script says why). The loop is _vet_each_tag_set's.
-
-    Its build cache is the directory LEGION_DARWIN_VET_GOCACHE names, which it inherits, where that
-    is set, and else the GOCACHE the unit passes (.bazelrc's test:ci --test_env=GOCACHE). A step of
-    ci.yaml's test-x86_64 sets it in a leg whose part holds //packages/envoy:go_vet_darwin, after
-    restoring there ci-caches.yaml's go-envoy-darwin-vet entry, so that vet reads the darwin objects
-    its fill compiled, and no other test's leg downloads them. The other modules' vets run in
-    test-arm64 legs, which set no such directory: the infra module's reads its darwin objects from
-    go-envoy-infra, in the leg's GOCACHE.
-
-    Args:
-      name: the target's name.
-      data: the trees of the other modules the module imports.
-      tags: tags beside no-sandbox and requires-network (exclusive-if-local, where a unit runs it alone).
-      deadline: the hard outer deadline of the vet, in seconds (step_test).
-    """
-    directory = native.package_name()
-    step_test(
-        name = name,
-        timeout = "long",
-        deadline = deadline,
-        command = [
-            "bash",
-            "-eo",
-            "pipefail",
-            "-c",
-            "\n".join([
-                "if [ -n \"$${LEGION_DARWIN_VET_GOCACHE:-}\" ]; then export GOCACHE=\"$$LEGION_DARWIN_VET_GOCACHE\"; fi",
-            ] + _vet_each_tag_set("darwin", "arm64", "$$(go env GOTOOLDIR)/vet")),
-        ],
-        data = [
-            ":tree",
-            "//.github/scripts:go-vet-tool.sh",
-            "//.github/scripts:go_build_tags.py",
-            "//:go_work",
-        ] + data,
-        directory = directory,
-        env_inherit = ["LEGION_DARWIN_VET_GOCACHE"],
-        tags = tags + [
-            "no-sandbox",
-            "requires-network",
-        ],
-    )
-
-def go_code_rules_vet(name, command, tags = []):
-    """The code-rule vet of the Go module whose root is this package.
-
-    The test builds the module's cmd/code-rules, the multichecker of every analyzer of
-    internal/lint, prints its analyzers (`code-rules help`), and runs GOOS=linux
-    go vet -vettool=<it> <flag> ./... in the module for each flag .github/scripts/go_build_tags.py
-    prints for linux and the machine's GOARCH, in _vet_each_tag_set's loop. A finding is a line
-    `<file>:<line>:<column>: <analyzer>: <detail>` and fails go vet, so the test.
-
-    It runs `command`, bazel/sh/checkout.sh in the tree of its declared files (source_tree), with
-    the declared go and module proxy (bazel/tools/defs.bzl), in the sandbox, as go_vet_linux runs,
-    so Bazel reuses a result until a file of the module, go_build_tags.py or go-vet-tool.sh
-    changes. The go tool gives go a GOCACHE under the test's own TEST_TMPDIR, so the vet starts
-    from an empty build cache, as it must: a vet result's cache key holds only the files the build
-    compiles, and some analyzers also read the files it leaves out (pass.IgnoredFiles; each says so
-    in its doc), so a cache an earlier tree warmed would reuse a package's result after a change to
-    one of those. The sets share that one cache, and code-rules runs through
-    .github/scripts/go-vet-tool.sh, which keeps the multichecker's -tags flag out of each package's
-    vet key (that script says why), so a package two sets build alike is compiled and vetted once.
-    The vet's cgo compiles (pg_query_go, which cmd/code-rules and the module link) use the runner's
-    C compiler, as go_vet_linux's do.
-
-    Args:
-      name: the test's name.
-      command: an sh_binary of bazel/sh/checkout.sh whose data are the module's tree, //:go_work
-        and //:bazel_pins.
-      tags: the test's tags.
-    """
-    directory = native.package_name()
-    with_tools_test(
-        name = name,
-        timeout = "long",
-        args = ["--in", directory, "--"] + [shell.quote(word) for word in [
-            "bash",
-            "-c",
-            "\n".join([
-                "set -euo pipefail",
-                "tool=$$TEST_TMPDIR/code-rules",
-                "go build -o \"$$tool\" ./cmd/code-rules",
-                "\"$$tool\" help",
-                "arch=$$(go env GOARCH)",
-            ] + _vet_each_tag_set("linux", "$$arch", "$$tool")),
-        ]],
-        data = [
-            "//.github/scripts:go-vet-tool.sh",
-            "//.github/scripts:go_build_tags.py",
-        ],
-        tags = tags,
-        test = command,
-        tools = [
-            "go",
-            "source_tree",
-        ],
     )

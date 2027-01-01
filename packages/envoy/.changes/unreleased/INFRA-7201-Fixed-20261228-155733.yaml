@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  `envoy-listener`'s `GET /readyz` still answers `503 {"status":"starting","error":"ci cache
+  refilling"}` until its CI cache has had its first fill, and now also answers `503
+  {"status":"starting","error":"session list refilling"}` until its interest and session copies
+  can both serve `GET /v1/sessions`, so a pod whose cache warm-up timed out no longer turns ready
+  while its session list answers `503 refilling`. Both checks hold only until `/readyz` first
+  answers `200`: after that, a CI cache or a session list that refills no longer makes it answer
+  `503`. The listener runs as one pod, so a `503` on a serving pod removes the only endpoint from
+  its Services. Sends and publishes do not need the CI cache, and the GitHub webhook route already
+  answers `503` to a delivery whose write needs the cache while it refills.
+time: 2026-12-28T15:57:33Z
+custom:
+    Issue: INFRA-7201

@@ -11,11 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 const testVault = "vault0000000000000000000aa"
@@ -134,6 +135,125 @@ func TestTwoActiveItemsOfOneTitleAreMarked(t *testing.T) {
 	if !slices.Equal(described.Duplicates, want) {
 		t.Errorf("Describe(%s): Duplicates %v, want %v", title, described.Duplicates, want)
 	}
+}
+
+const (
+	sharedAccount = "robot-1@example-project.iam.gserviceaccount.com"
+	readerAccount = "robot-2@example-project.iam.gserviceaccount.com"
+)
+
+func titleOf(name string) string {
+	return testPrefix + strings.ToLower(strings.ReplaceAll(name, "_", "-"))
+}
+
+// googleItem is an item of the policy name name for a google-service-account secret of account,
+// with the one-live-token tag where tagged.
+func googleItem(name, account string, tagged bool) onepassword.Item {
+	secret := policytest.TypeSecret(name, "ada@example.com", policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+account+`"}`)
+	if tagged {
+		secret.Tags[policy.TagOneLiveToken] = "true"
+	}
+	return onepassword.Item{Title: titleOf(name), Credential: secret.Value, Cipher: secret.Tags}
+}
+
+// sharedAccountConfiguration binds GCP_FIRST and GCP_OTHER to one Google account, and has
+// GCP_READER mint its token of another account as that one.
+func sharedAccountConfiguration() policy.Configuration {
+	return policy.Configuration{
+		StoreProvider: onepassword.Name, Prefix: testPrefix, KeySelection: testVault,
+		ServiceAccounts:   map[string]string{"GCP_FIRST": sharedAccount, "GCP_OTHER": sharedAccount, "GCP_READER": readerAccount},
+		GoogleMintSources: map[string]string{"GCP_READER": sharedAccount},
+	}
+}
+
+// refusals is the reason set refuses each of names for, "" for one it serves.
+func refusals(set *policy.Set, names ...string) map[string]string {
+	reasons := make(map[string]string, len(names))
+	for _, name := range names {
+		if _, served := set.Secrets[name]; served {
+			reasons[name] = ""
+			continue
+		}
+		refusal, refused := set.Refused[titleOf(name)]
+		reasons[name] = refusal.Reason
+		if !refused {
+			reasons[name] = "neither served nor refused"
+		}
+	}
+	return reasons
+}
+
+// TestATagOnAnyItemOfADuplicatedTitleProtectsTheAccount: an account is protected when any active
+// item of a title bound to it carries one-live-token, whichever has the lowest id, which is the one
+// the listing is made from. GCP_OTHER, an untagged name of the account, and GCP_READER, which mints
+// as it, are then refused. Where no item of the title is tagged, both stay served.
+func TestATagOnAnyItemOfADuplicatedTitleProtectsTheAccount(t *testing.T) {
+	protected := map[string]string{"GCP_FIRST": policy.ReasonNameDuplicated, "GCP_OTHER": policy.ReasonOneLiveTokenAccount, "GCP_READER": policy.ReasonOneLiveTokenMintSource}
+	for _, c := range []struct {
+		name  string
+		items []bool // GCP_FIRST's items, lowest id first: whether each is tagged
+		want  map[string]string
+	}{
+		{"one tagged item", []bool{true}, map[string]string{"GCP_FIRST": "", "GCP_OTHER": policy.ReasonOneLiveTokenAccount, "GCP_READER": policy.ReasonOneLiveTokenMintSource}},
+		{"the second of two is tagged", []bool{false, true}, protected},
+		{"the first of two is tagged", []bool{true, false}, protected},
+		{"neither of two is tagged", []bool{false, false}, map[string]string{"GCP_FIRST": policy.ReasonNameDuplicated, "GCP_OTHER": "", "GCP_READER": ""}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fake := &onepasswordtest.Fake{}
+			for _, tagged := range c.items {
+				fake.Hold(googleItem("GCP_FIRST", sharedAccount, tagged))
+			}
+			fake.Hold(googleItem("GCP_OTHER", sharedAccount, false))
+			fake.Hold(googleItem("GCP_READER", readerAccount, false))
+			loader := policy.Loader{Store: onepassword.New(fake, testVault, onepassword.Unlimited, nil), Configuration: sharedAccountConfiguration()}
+			set, err := loader.Load(t.Context())
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got := refusals(set, "GCP_FIRST", "GCP_OTHER", "GCP_READER"); !maps.Equal(got, c.want) {
+				t.Errorf("the load's refusals are %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// TestTaggingTheSecondItemOfADuplicatedTitleReachesTheCommittedPolicy: the committed policy keeps
+// each duplicate's tags, so a tag put on the item the listing is not made from commits one
+// revision that protects the account, and a reload that finds the vault as it was commits none.
+func TestTaggingTheSecondItemOfADuplicatedTitleReachesTheCommittedPolicy(t *testing.T) {
+	r := newBudgetRig(t, 900)
+	r.fake.Hold(googleItem("GCP_FIRST", sharedAccount, false))
+	second := r.fake.Hold(googleItem("GCP_FIRST", sharedAccount, false))
+	r.fake.Hold(googleItem("GCP_OTHER", sharedAccount, false))
+	r.fake.Hold(googleItem("GCP_READER", readerAccount, false))
+	loader := r.loader(r.replica())
+	loader.Configuration = sharedAccountConfiguration()
+	current, err := policy.NewCurrentOn(t.Context(), loader, time.Hour, r.clock)
+	if err != nil {
+		t.Fatalf("the first load: %v", err)
+	}
+	reload := func(what string, commits int, want map[string]string) {
+		t.Helper()
+		before, _ := r.revisionCounts(t)
+		r.clock.Advance(5 * time.Minute)
+		if err := current.Refresh(t.Context()); err != nil {
+			t.Fatalf("the reload %s: %v", what, err)
+		}
+		if after, _ := r.revisionCounts(t); after-before != commits {
+			t.Errorf("the reload %s committed %d revisions, want %d", what, after-before, commits)
+		}
+		if got := refusals(current.Get(), "GCP_FIRST", "GCP_OTHER", "GCP_READER"); !maps.Equal(got, want) {
+			t.Errorf("the reload %s left the refusals %v, want %v", what, got, want)
+		}
+	}
+	reload("with neither item tagged", 0, map[string]string{"GCP_FIRST": policy.ReasonNameDuplicated, "GCP_OTHER": "", "GCP_READER": ""})
+	if _, err := r.fake.PutTags(t.Context(), second, map[string]string{policy.TagOneLiveToken: "true"}, nil); err != nil {
+		t.Fatalf("tag the second item: %v", err)
+	}
+	protected := map[string]string{"GCP_FIRST": policy.ReasonNameDuplicated, "GCP_OTHER": policy.ReasonOneLiveTokenAccount, "GCP_READER": policy.ReasonOneLiveTokenMintSource}
+	reload("after the second item is tagged", 1, protected)
+	reload("of the same vault", 0, protected)
 }
 
 // If this test fails because it is brittle, delete it.

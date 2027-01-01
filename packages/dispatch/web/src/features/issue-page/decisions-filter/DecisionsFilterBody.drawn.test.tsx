@@ -534,6 +534,12 @@ test("the four parts are drawn under their headings, in order, and no sentence e
   expect(foot.getAttribute("aria-expanded")).toBe("false");
   expect(foot.hasAttribute("tabindex")).toBe(false);
   expect(tree.hasAttribute("aria-owns")).toBe(false);
+  const enter = (init: KeyboardEventInit) =>
+    foot.dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", ...init })
+    );
+  expect(enter({}), "the first Enter on the foot's control").toBe(true);
+  expect(enter({ repeat: true }), "an Enter that repeats while the key is down").toBe(false);
   await user.click(foot);
   expect(rowsOfPart(view, "agents")).toEqual([D("minor"), D("replaced")]);
   expect(foot.getAttribute("aria-expanded")).toBe("true");
@@ -1443,7 +1449,7 @@ test("a decision's row waits on the page's read for a reference the page asks fo
   const rowWords = () =>
     rowOf(view, D("first")).querySelector("[data-node-words]")?.textContent ?? "";
   try {
-    await waitFor(() => expect(rowWords()).toContain(written));
+    await waitFor(() => expect(rowWords()).toContain(`See ${NODE_TYPE_NAMES.document} first.`));
     expect(getReferences, "a row read the reference the page asks for").not.toHaveBeenCalled();
     view.again({ published: publishedNames(new Map([[address, name]])) });
     await waitFor(() => expect(rowWords()).toContain(`See ${name} first.`));

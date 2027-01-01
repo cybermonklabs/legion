@@ -1,5 +1,7 @@
 import type {
   BlockMark,
+  CursorPlace,
+  CursorReturn,
   DocumentJSON,
   EditorInsertHost,
   EditorReferencePicker,
@@ -43,6 +45,8 @@ export interface FakeEditor {
   insertHost: EditorInsertHost | null | undefined;
   insertedPictures: [RetryPlace, PendingPicture][];
   insertPictureResult: boolean;
+  cursorReturns: CursorReturn;
+  returnedCursors: { readonly place: CursorPlace; readonly reveal: boolean }[];
   removedPictures: string[];
   removePictureResult: RetryPlace | undefined;
   resolvedPictures: [string, string][];
@@ -64,6 +68,7 @@ interface FakeConnection extends DocumentConnection {
   destroyed: boolean;
   outcome: SaveOutcome;
   readmitted: number;
+  reconnected: number;
   savedAsked: number;
 }
 
@@ -96,7 +101,9 @@ export function markedText(tree: DocumentJSON | undefined, type: string): string
   return (tree.content ?? []).flatMap((child) => markedText(child, type));
 }
 
-export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentRuntime {
+export function fakeDocumentRuntime(
+  seed: { cursorReturns?: CursorReturn; editableText?: boolean; text?: string } = {}
+): FakeDocumentRuntime {
   const callbacks: ConnectionCallbacks[] = [];
   const connections: FakeConnection[] = [];
   const editors: FakeEditor[] = [];
@@ -120,8 +127,12 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       readmit() {
         connection.readmitted += 1;
       },
+      reconnect() {
+        connection.reconnected += 1;
+      },
       outcome: { unsaved: [] },
       readmitted: 0,
+      reconnected: 0,
       async saved() {
         connection.savedAsked += 1;
         return connection.outcome;
@@ -149,8 +160,10 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       focuses: [],
       insertHost: undefined,
       insertedPictures: [],
+      cursorReturns: seed.cursorReturns ?? "back",
       insertPictureResult: false,
       insertions: [],
+      returnedCursors: [],
       markdown: undefined,
       options,
       remoteMarks: [],
@@ -167,6 +180,15 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       selectedBlock: null,
       viewProps: { nodeViews: {} },
     };
+    const takeText = () => {
+      if (seed.editableText !== true) return;
+      root.classList.add("ProseMirror");
+      root.tabIndex = 0;
+      const takes = !editor.destroyed && editor.access === "edit";
+      root.contentEditable = String(takes);
+      if (!takes) root.blur();
+    };
+    takeText();
     root.textContent = options.ydoc.getXmlFragment("prosemirror").toString();
     if (options.firstTextTiming !== undefined) {
       root.setAttribute("elementtiming", options.firstTextTiming);
@@ -185,6 +207,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       },
       destroy() {
         editor.destroyed = true;
+        takeText();
         root.style.removeProperty("display");
       },
       focusBlock(blockId: string, options?: { reveal?: boolean }) {
@@ -258,8 +281,19 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       },
       setAccess(access: FakeEditor["access"]) {
         editor.access = access;
+        takeText();
       },
+      returnCursor(place: CursorPlace, { reveal }: { reveal: boolean }) {
+        if (editor.destroyed || editor.access !== "edit") return "later";
+        editor.returnedCursors.push({ place, reveal });
+        if (editor.cursorReturns === "back") root.focus();
+        return editor.cursorReturns;
+      },
+      focusComment: () => root.focus({ preventScroll: true }),
+      linkAtCaret: () => null,
+      openLinkAtCaret: () => false,
       view: {
+        coordsAtPos: () => root.getBoundingClientRect(),
         dispatch() {},
         dom: root,
         get editable() {
@@ -291,6 +325,10 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
     );
     editors.push(editor);
     const construction: EditorConstruction = {
+      cursorPlace: () => {
+        const at = editors.length;
+        return { anchor: at, anchorBlock: null, head: at, headBlock: null, type: "text" };
+      },
       destroy: async () => {
         await handle.destroy();
       },
@@ -299,6 +337,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
         if (heldSaves !== undefined) await heldSaves;
         await saved();
       },
+      returnCursor: handle.returnCursor,
       setAccess: (access) => handle.setAccess(access),
       view: handle.view,
     };

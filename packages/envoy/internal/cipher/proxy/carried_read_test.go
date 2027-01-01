@@ -36,11 +36,11 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -93,11 +93,20 @@ func (g *watchedGrants) readsOf(placeholder string) []time.Time {
 	return slices.Clone(g.reads[placeholder])
 }
 
-// newCarriedRig is newRuledRig under rules, on a fake clock, over a watchedGrants whose fake is
-// the rig's own (rig.grants), with the proxy's carried gauges and its value entries on a registry
-// of the row's own.
-func newCarriedRig(t *testing.T, rules proxyrules.Rules) (*rig, *watchedGrants, *metrics.Registry) {
+// newCarriedRig is newServedRig under rules, answering as each host of also, on a fake clock, over a
+// watchedGrants whose fake is the rig's own (rig.grants), with the proxy's carried gauges and its
+// value entries on a registry of the row's own.
+func newCarriedRig(t *testing.T, rules proxyrules.Rules, also ...string) (*rig, *watchedGrants, *metrics.Registry) {
 	t.Helper()
+	watched, options, registry := carriedOptions()
+	watched.setRules(rules)
+	r := newServedRig(t, also, rules, options)
+	r.grants = watched.fakeGrants
+	return r, watched, registry
+}
+
+// carriedOptions is the options of newCarriedRig, with the grants and the registry they hold.
+func carriedOptions() (*watchedGrants, Options, *metrics.Registry) {
 	fake := fakeClock()
 	registry := metrics.New()
 	watched := &watchedGrants{
@@ -105,13 +114,10 @@ func newCarriedRig(t *testing.T, rules proxyrules.Rules) (*rig, *watchedGrants, 
 		clock:       fake,
 		reads:       map[string][]time.Time{},
 	}
-	watched.setRules(rules)
-	r := newRuledRig(t, rules, Options{
+	return watched, Options{
 		Clock: fake, Grants: watched, ValueEntries: NewValueEntries(registry),
 		CarriedCalls: NewCarriedCalls(registry), CarriedGrants: NewCarriedGrants(registry),
-	})
-	r.grants = watched.fakeGrants
-	return r, watched, registry
+	}, registry
 }
 
 // holdCalls has the stand-in service hold every request under heldPrefix until the request ends,
@@ -137,10 +143,15 @@ type heldCall struct {
 // name/value pairs, on a goroutine of its own, under a context of its own inside the rig's test's
 // (testwait.Context), so it runs on across the row's subtests until the row cancels it.
 func startHeld(r *rig, client *http.Client, path string, headers ...string) *heldCall {
+	return startHeldAt(r, client, boundHost, path, headers...)
+}
+
+// startHeldAt is startHeld on host, one of the stand-in service's.
+func startHeldAt(r *rig, client *http.Client, host, path string, headers ...string) *heldCall {
 	ctx, cancel := context.WithCancel(testwait.Context(r.t))
 	done := make(chan called, 1)
 	go func() {
-		request, err := newRequest(ctx, http.MethodGet, "https://"+boundHost+path, "", headers...)
+		request, err := newRequest(ctx, http.MethodGet, "https://"+host+path, "", headers...)
 		if err != nil {
 			done <- called{err: err}
 			return
@@ -305,9 +316,9 @@ func readCounts(watched *watchedGrants, placeholders ...string) map[string]int {
 // call and writes one ERROR line, not one for each call. A grant the read finds ended ends all of
 // its calls and takes its values out of the pod. Ending one call leaves the others and the watch;
 // ending the last takes the watch out, its timer and its count with it, and the next interval
-// reads nothing. Beside the shared rig, two rows of their own: intervals that pass while a read is
-// held queue no read, and a read begun before its grant's values were made again takes nothing of
-// the new generation.
+// reads nothing. Beside the shared rig, two rows of their own: the intervals that pass while a read
+// is held queue one read, and a read begun before its grant's values were made again takes nothing
+// of the new generation.
 //
 // The control: proxy-carried-read-per-call, one watch for each call; the hundred calls cost a
 // hundred reads at one interval, and the rows of the watch's count fail with it.
@@ -481,7 +492,7 @@ func TestOneGrantsCarriedCallsShareOneRead(t *testing.T) {
 		}
 	})
 
-	t.Run("intervals that pass while a read is held queue no read", func(t *testing.T) {
+	t.Run("the intervals that pass while a read is held queue one read", func(t *testing.T) {
 		r, watched, registry := newCarriedRig(t, testRules())
 		holdCalls(r)
 		fake := r.fake(t)
@@ -496,13 +507,13 @@ func TestOneGrantsCarriedCallsShareOneRead(t *testing.T) {
 		fake.Advance(3 * watchInterval)
 		gate.open()
 		r.watchTick(t)
-		reads := testwait.Until(t, "the watch's read after the held one", func() ([]time.Time, bool) {
+		reads := testwait.Until(t, "the watch's second read after the held one", func() ([]time.Time, bool) {
 			reads := watched.readsOf(workerPlaceholder)[from:]
-			return reads, len(reads) >= 2
+			return reads, len(reads) >= 3
 		})
-		want := []time.Time{start.Add(watchInterval), start.Add(5 * watchInterval)}
-		if !slices.EqualFunc(reads[:2], want, time.Time.Equal) {
-			t.Fatalf("the watch read the grant at %v; want %v: the held read, and the read at the grid's next moment after it", reads, want)
+		want := []time.Time{start.Add(watchInterval), start.Add(4 * watchInterval), start.Add(5 * watchInterval)}
+		if !slices.EqualFunc(reads, want, time.Time.Equal) {
+			t.Fatalf("the watch read the grant at %v; want %v: the held read, one read as it ends, and the read at the grid's next moment", reads, want)
 		}
 		stillOpen(t, "while the grant carries it", []*heldCall{call})
 	})

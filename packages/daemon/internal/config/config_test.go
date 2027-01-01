@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
@@ -230,7 +229,6 @@ func defaultsFor(port int) Config {
 		WorkerWakesPerMinute:                    0,
 		FactScope:                               FactScopeTree,
 		WorkerWakeBurst:                         1,
-		GitHubGraphQLShare:                      0.5,
 		EnvoyURL:                                "http://127.0.0.1:9020",
 		NatsURLs:                                []string{"nats://127.0.0.1:4222"},
 		DispatchURL:                             "http://127.0.0.1:8080",
@@ -244,15 +242,11 @@ func defaultsFor(port int) Config {
 		Linger:                  72 * time.Hour,
 		ProductionCheckBound:    336 * time.Hour,
 		PodUpdateGrace:          30 * time.Minute,
+		GoalCheckInterval:       time.Hour,
 		StalledTreeNotice:       6 * time.Hour,
-		WorkerSilence:           30 * time.Minute,
-		WorkerBackground:        4 * time.Hour,
 		ControllerLaunch:        ControllerLaunchOperator,
-		ConsumerNames:           consumernames.ModeFixed,
-		ControllerTurnBound:     90 * time.Minute,
 		ControllerSessionMaxAge: 72 * time.Hour,
 		Hooks:                   DefaultHooks(),
-		StallLimits:             StallLimits{CallGrace: StallCallGrace, Step: StallStep},
 	}
 }
 
@@ -400,8 +394,6 @@ github_apps:
     app_id: "22"
     private_key: review-key
 linger_hours: 96
-production_check_hours: 48
-worker_silence_minutes: 45
 hooks:
   - name: back-to-implementing
     on: work_back
@@ -437,11 +429,8 @@ hooks:
 	if cfg.GitHubApps.Review.AppID != "22" || cfg.GitHubApps.Review.PrivateKey != "review-key" {
 		t.Errorf("review app = %#v", cfg.GitHubApps.Review)
 	}
-	if cfg.Linger != 96*time.Hour || cfg.ProductionCheckBound != 48*time.Hour {
-		t.Errorf("Linger=%s ProductionCheckBound=%s, want 96h and 48h", cfg.Linger, cfg.ProductionCheckBound)
-	}
-	if cfg.WorkerSilence != 45*time.Minute {
-		t.Errorf("WorkerSilence = %s, want the file's 45m", cfg.WorkerSilence)
+	if cfg.Linger != 96*time.Hour {
+		t.Errorf("Linger=%s, want 96h", cfg.Linger)
 	}
 	if want := []Hook{{
 		Name: "back-to-implementing", On: HookEventWorkBack, Every: 2,
@@ -520,6 +509,18 @@ func TestATmuxDaemonTakesTheBrokerBesideTheClaudeCodePanesBearer(t *testing.T) {
 				t.Fatalf("Load error = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestBrokeredTmuxWithCodexNeedsASharedDispatchFileOnlyForClaude(t *testing.T) {
+	const codex = "runtime: {tmux: {pane_env: {LEGION_CODEX_BASE_URL: 'https://models.example/v1', LEGION_CODEX_MODEL: codex-example, LEGION_CODEX_TOKEN_FILE: /var/run/operator/token}}}\n"
+	base := strings.Replace(minimalFile, "dispatch_token_file: /var/run/legion/DISPATCH_TOKEN\n", "", 1) + brokerOn + codex
+	cfg, err := LoadForValidation(writeConfigFile(t, base+"worker_backends: {implementer: codex}\n"), noEnv)
+	if err != nil || !cfg.DispatchTokenBroker || cfg.DispatchTokenFile != "" {
+		t.Fatalf("broker-only tmux requires no shared Dispatch file, got %v", err)
+	}
+	if _, err := LoadForValidation(writeConfigFile(t, base+"worker_backends: {implementer: codex, reviewer: claude}\n"), noEnv); err == nil || !strings.Contains(err.Error(), "needs dispatch_token_file") {
+		t.Fatalf("combined Claude and Codex tmux without the Claude bearer's path: %v", err)
 	}
 }
 
@@ -606,107 +607,13 @@ func TestTheZeroValueOfGatesGatesTheSpec(t *testing.T) {
 	}
 }
 
-func TestLoadReadsProjectSlackChannels(t *testing.T) {
-	cfg, err := LoadForValidation(writeConfigFile(t, slackChannelsFile("[C00000000, G00000001]", true, true)), noEnv)
-	if err != nil {
-		t.Fatalf("Load project slack channels: %v", err)
-	}
-	if got, want := cfg.Projects["LEGSMOKE"].SlackChannels, []string{"C00000000", "G00000001"}; !reflect.DeepEqual(got, want) {
-		t.Errorf("SlackChannels = %q, want %q", got, want)
-	}
-}
-
-func slackChannelsFile(channels string, daemon, enrolled bool) string {
-	body := kubernetesWith("  LEGSMOKE: {}\n",
-		"  LEGSMOKE: { slack_channels: "+channels+" }\n")
-	if daemon {
-		body = "controller: daemon\n" + body
-	}
-	if enrolled {
-		body += "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile
-	}
-	return body
-}
-
-func TestSlackChannelsNeedTheDaemonsControllerEnrolledWithTheBroker(t *testing.T) {
-	const why = "needs controller: daemon and runtime.kubernetes.agent_secrets: Slack replies need the daemon-launched controller enrolled with the secrets broker, which grants it the Slack bot token (LEGION_SLACK_BOT_TOKEN)"
-	for _, tc := range []struct {
-		name, body, want string
-	}{
-		{"under tmux", strings.Replace(minimalFile, "DEMO: {}", "DEMO: { slack_channels: [C00000000] }", 1), "projects.DEMO.slack_channels " + why},
-		{"the operator's controller", slackChannelsFile("[C00000000]", false, true), "projects.LEGSMOKE.slack_channels " + why},
-		{"no broker", slackChannelsFile("[C00000000]", true, false), "projects.LEGSMOKE.slack_channels " + why},
-		{"neither", slackChannelsFile("[C00000000]", false, false), "projects.LEGSMOKE.slack_channels " + why},
-		{"an empty list", slackChannelsFile("[]", false, false), ""},
-		{"both", slackChannelsFile("[C00000000]", true, true), ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := LoadForValidation(writeConfigFile(t, tc.body), noEnv)
-			switch {
-			case tc.want == "" && err != nil:
-				t.Fatalf("LoadForValidation: %v, want it to load", err)
-			case tc.want != "" && (err == nil || err.Error() != tc.want):
-				t.Fatalf("LoadForValidation = %v, want %q", err, tc.want)
-			}
-		})
-	}
-}
-
-func TestLoadRefusesProjectSlackChannels(t *testing.T) {
-	for _, tc := range []struct{ name, projects, want string }{
-		{
-			name:     "not a list",
-			projects: "projects:\n  DEMO: { slack_channels: C00000000 }\n",
-			want:     "projects.DEMO.slack_channels must be an array of non-empty strings",
-		},
-		{
-			name:     "not a channel id",
-			projects: "projects:\n  DEMO: { slack_channels: [general] }\n",
-			want:     `projects.DEMO.slack_channels entry "general" is not a Slack channel id (C or G, then capital letters and digits, such as C0123ABCD)`,
-		},
-		{
-			name:     "a direct message",
-			projects: "projects:\n  DEMO: { slack_channels: [C00000000, D00000000] }\n",
-			want:     `projects.DEMO.slack_channels entry 2 is not a Slack channel id (C or G, then capital letters and digits, such as C0123ABCD)`,
-		},
-		{
-			name:     "a subject wildcard",
-			projects: "projects:\n  DEMO: { slack_channels: ['C*'] }\n",
-			want:     `projects.DEMO.slack_channels entry 1 is not a Slack channel id (C or G, then capital letters and digits, such as C0123ABCD)`,
-		},
-		{
-			name:     "twice in one project",
-			projects: "projects:\n  DEMO: { slack_channels: [C0ABCXYZ, C0ABCXYZ] }\n",
-			want:     `projects.DEMO.slack_channels names "C0ABCXYZ" twice`,
-		},
-		{
-			name: "in two projects",
-			projects: "projects:\n  DEMO: { slack_channels: [C0ABCXYZ] }\n" +
-				"  OTHER: { slack_channels: [C00000001, C0ABCXYZ] }\n",
-			want: `projects.OTHER.slack_channels names "C0ABCXYZ", which projects.DEMO.slack_channels already names: a channel's mentions reach one project's controller`,
-		},
-		{
-			name:     "twice in one project, holding a token's run",
-			projects: "projects:\n  DEMO: { slack_channels: [C00000001, C00000000, C00000000] }\n",
-			want:     `projects.DEMO.slack_channels entry 3 names the channel entry 2 names: a channel is named once`,
-		},
-		{
-			name: "in two projects, holding a token's run",
-			projects: "projects:\n  DEMO: { slack_channels: [C00000000] }\n" +
-				"  OTHER: { slack_channels: [C00000001, C00000000] }\n",
-			want: `projects.OTHER.slack_channels entry 2 names the channel projects.DEMO.slack_channels entry 1 names: a channel's mentions reach one project's controller`,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", tc.projects, 1)
-			if body == minimalFile {
-				t.Fatal("the fixture's projects block was not replaced")
-			}
-			_, err := Load(writeConfigFile(t, body), noEnv)
-			if err == nil || err.Error() != tc.want {
-				t.Fatalf("Load error = %v, want %q", err, tc.want)
-			}
-		})
+func TestLoadRefusesAProjectsSlackChannelsAndWatchedWorkflowsAsUnknownKeys(t *testing.T) {
+	for _, key := range []string{"slack_channels", "watched_workflows"} {
+		body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n  DEMO:\n    "+key+": []\n", 1)
+		_, err := Load(writeConfigFile(t, body), noEnv)
+		if want := `Unknown key "projects.DEMO.` + key + `"`; err == nil || err.Error() != want {
+			t.Errorf("Load of a project naming %s: error = %v, want %q", key, err, want)
+		}
 	}
 }
 
@@ -747,6 +654,48 @@ func TestLoadReadsNothingFromProjectDeploys(t *testing.T) {
 			}
 			if len(cfg.Warnings) != 1 {
 				t.Errorf("Warnings = %#v, want the one line DEMO's key raises", cfg.Warnings)
+			}
+		})
+	}
+}
+
+func TestLoadRefusesEachProjectThatStillSetsWatchedWorkflows(t *testing.T) {
+	for _, tc := range []struct{ name, projects, refused string }{
+		{"a project with a list and another with an empty list",
+			"  DEMO:\n    watched_workflows:\n" +
+				"      - acme/widgets/x.yaml@schedule,push\n" +
+				"  OTHER:\n    watched_workflows: []\n" +
+				"  QUIET: {}\n", "projects.DEMO.watched_workflows"},
+		{"a project with an empty list after a quiet project",
+			"  QUIET: {}\n" +
+				"  OTHER:\n    watched_workflows: []\n", "projects.OTHER.watched_workflows"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n"+tc.projects, 1)
+			cfg, err := Load(writeConfigFile(t, body), noEnv)
+			if want := `Unknown key "` + tc.refused + `"`; err == nil || err.Error() != want {
+				t.Fatalf("Load a file that still sets watched_workflows = %#v, %v; want the error %q", cfg, err, want)
+			}
+		})
+	}
+	if cfg, err := Load(writeConfigFile(t, minimalFile), noEnv); err != nil || cfg.Warnings != nil {
+		t.Errorf("Load the file that sets no watched_workflows = %#v, %v; want no error and no warning", cfg.Warnings, err)
+	}
+}
+
+func TestLoadReadsNothingFromProjectWatchedWorkflows(t *testing.T) {
+	for _, tc := range []struct{ name, workflows string }{
+		{"a string where the reader wanted a list", "acme/widgets/x.yaml"},
+		{"an entry of no workflow's form", "[acme/widgets]"},
+		{"an event GitHub has no trigger for", "[acme/widgets/x.yaml@nosuchevent]"},
+		{"one workflow twice", "[acme/widgets/x.yaml, Acme/Widgets/x.yaml@push]"},
+		{"the key with nothing under it", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n  DEMO:\n    watched_workflows: "+tc.workflows+"\n", 1)
+			cfg, err := Load(writeConfigFile(t, body), noEnv)
+			if want := `Unknown key "projects.DEMO.watched_workflows"`; err == nil || err.Error() != want {
+				t.Errorf("Load = %#v, %v; want the error %q whatever the key holds: the daemon reads nothing from it", cfg, err, want)
 			}
 		})
 	}
@@ -834,185 +783,6 @@ func TestLoadRefusesProjectCommitIssueTrailerRepos(t *testing.T) {
 	}
 }
 
-func watchedWorkflowsFile(t *testing.T, entries ...string) string {
-	t.Helper()
-	var list strings.Builder
-	for _, entry := range entries {
-		list.WriteString("      - " + entry + "\n")
-	}
-	body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n  DEMO:\n    watched_workflows:\n"+list.String(), 1)
-	if body == minimalFile {
-		t.Fatal("the fixture's projects block was not replaced")
-	}
-	return body
-}
-
-func TestLoadReadsProjectWatchedWorkflows(t *testing.T) {
-	body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n"+
-		"  DEMO:\n    watched_workflows:\n"+
-		"      - acme/widgets/x.yaml@schedule,push\n"+
-		"      - acme/widgets/y.yml\n"+
-		"      - Acme/Gadgets/nightly-e2e.yaml@workflow_dispatch,schedule\n"+
-		"  OTHER: {}\n"+
-		"  EMPTY: { watched_workflows: [] }\n", 1)
-	cfg, err := Load(writeConfigFile(t, body), noEnv)
-	if err != nil {
-		t.Fatalf("Load project watched_workflows: %v", err)
-	}
-	want := []WatchedWorkflow{
-		{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule", "push"}},
-		{Repository: ghrepo.MustParse("acme/widgets"), File: "y.yml", Events: []string{"schedule"}},
-		{Repository: ghrepo.MustParse("Acme/Gadgets"), File: "nightly-e2e.yaml", Events: []string{"workflow_dispatch", "schedule"}},
-	}
-	if got := cfg.Projects["DEMO"].WatchedWorkflows; !reflect.DeepEqual(got, want) {
-		t.Errorf("DEMO watched_workflows = %#v, want %#v", got, want)
-	}
-	for _, key := range []string{"OTHER", "EMPTY"} {
-		if got := cfg.Projects[key].WatchedWorkflows; got != nil {
-			t.Errorf("%s watched_workflows = %#v, want nil", key, got)
-		}
-	}
-}
-
-func TestLoadRefusesProjectWatchedWorkflows(t *testing.T) {
-	const form = `"<owner>/<repo>/<file>", optionally followed by "@" and the trigger events that count, comma-separated`
-	const fileRule = `the workflow file is not a file name of .github/workflows: letters, digits, ".", "_" and "-", ending in ".yml" or ".yaml"`
-	const emptyEvent = `"@" must be followed by trigger events, comma-separated, none of them empty; an entry with no "@" watches schedule runs alone`
-	const triggerEvents = `one of GitHub's trigger events, which a workflow's "on:" names in lower case (https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)`
-	const notAnEvent = `is not ` + triggerEvents
-	const repositoryRule = `the repository must be "owner/name": an owner of at most 39 ASCII letters, digits, "-" and "_", beginning with a letter or digit, ` +
-		`and a name of at most 100 ASCII letters, digits, "-", "_" and ".", other than "." and "..", not ending in ".git"`
-	long := strings.Repeat("a", 40)
-	for _, tc := range []struct {
-		name    string
-		entries []string
-		want    string
-	}{
-		{"an owner past 39 characters", []string{long + "/widgets/x.yaml"},
-			`projects.DEMO.watched_workflows[0]: ` + repositoryRule},
-		{"an owner with a dot", []string{"acme/widgets/x.yaml", "ac.me/widgets/x.yaml"},
-			`projects.DEMO.watched_workflows[1]: ` + repositoryRule},
-		{"a repository with a slash", []string{"acme/wid/gets/x.yaml"},
-			`projects.DEMO.watched_workflows[0] is not ` + form},
-		{"a repository ending in .git", []string{"acme/widgets.git/x.yaml"},
-			`projects.DEMO.watched_workflows[0] "acme/widgets.git/x.yaml": the repository "acme/widgets.git" ends in ".git", which GitHub strips from a repository's name: name it "acme/widgets"`},
-		{"a repository ending in .git, in an entry of no entry's shape", []string{"acme/widgets.git/x.yaml@Push"},
-			`projects.DEMO.watched_workflows[0]: the repository "acme/widgets.git" ends in ".git", which GitHub strips from a repository's name: name it "acme/widgets"`},
-		{"a file with a space", []string{"acme/widgets/x y.yaml"},
-			`projects.DEMO.watched_workflows[0]: ` + fileRule},
-		{"a file with a dollar sign", []string{"acme/widgets/x$.yaml"},
-			`projects.DEMO.watched_workflows[0]: ` + fileRule},
-		{"a JSON file", []string{"acme/widgets/x.json"},
-			`projects.DEMO.watched_workflows[0]: ` + fileRule},
-		{"a file that does not end in its .yaml", []string{"acme/widgets/x.yaml.txt"},
-			`projects.DEMO.watched_workflows[0]: ` + fileRule},
-		{"a file with a slash", []string{"acme/widgets/.github/workflows/x.yaml"},
-			`projects.DEMO.watched_workflows[0] is not ` + form},
-		{"a repository and no file", []string{"acme/widgets"},
-			`projects.DEMO.watched_workflows[0] is not ` + form},
-		{"a file under a directory", []string{"acme/widgets/sub/x.yaml"},
-			`projects.DEMO.watched_workflows[0] is not ` + form},
-		{"an empty string", []string{`""`},
-			`projects.DEMO.watched_workflows[0] is not ` + form},
-		{"a number", []string{"acme/widgets/x.yaml", "42"},
-			`projects.DEMO.watched_workflows[1] is a number, not a string: an entry is ` + form},
-		{"a mapping", []string{"{repo: acme/widgets, file: x.yaml}"},
-			`projects.DEMO.watched_workflows[0] is a mapping, not a string: an entry is ` + form},
-		{"an @ with no event", []string{"acme/widgets/x.yaml@"},
-			`projects.DEMO.watched_workflows[0] "acme/widgets/x.yaml@": ` + emptyEvent},
-		{"an empty event after a comma", []string{"acme/widgets/x.yaml@schedule,"},
-			`projects.DEMO.watched_workflows[0] "acme/widgets/x.yaml@schedule,": ` + emptyEvent},
-		{"no such event", []string{"acme/widgets/x.yaml@nosuchevent"},
-			`projects.DEMO.watched_workflows[0] "acme/widgets/x.yaml@nosuchevent": "nosuchevent" ` + notAnEvent},
-		{"dynamic, an event a run can name that no workflow triggers on", []string{"acme/widgets/x.yaml@schedule,dynamic"},
-			`projects.DEMO.watched_workflows[0] "acme/widgets/x.yaml@schedule,dynamic": "dynamic" ` + notAnEvent},
-		{"an event in another case", []string{"acme/widgets/x.yaml@Schedule"},
-			`projects.DEMO.watched_workflows[0] event 1 has no key's shape (` + keyShapeWords + `): it must be ` + triggerEvents},
-		{"an event of a key's shape beside one of none", []string{"acme/widgets/x.yaml@pussh,Push"},
-			`projects.DEMO.watched_workflows[0]: "pussh" ` + notAnEvent},
-		{"one event twice", []string{"acme/widgets/x.yaml@push,push"},
-			`projects.DEMO.watched_workflows[0] "acme/widgets/x.yaml@push,push" names the event "push" twice`},
-		{"one workflow twice, the owner and the repository in another case", []string{"acme/widgets/x.yaml", "Acme/Widgets/x.yaml@push"},
-			`projects.DEMO.watched_workflows[0] "acme/widgets/x.yaml" and projects.DEMO.watched_workflows[1] "Acme/Widgets/x.yaml@push" name one workflow: ` +
-				`GitHub compares an owner and a repository without case, and a file with it; name the workflow once, with every event it watches`},
-		{"two files that differ in case alone", []string{"acme/widgets/x.yaml", "acme/widgets/X.yaml"}, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := Load(writeConfigFile(t, watchedWorkflowsFile(t, tc.entries...)), noEnv)
-			if tc.want == "" {
-				if err != nil {
-					t.Fatalf("Load: %v, want both workflows taken", err)
-				}
-				if got := cfg.Projects["DEMO"].WatchedWorkflows; len(got) != len(tc.entries) {
-					t.Fatalf("DEMO watched_workflows = %#v, want one workflow for each of %q", got, tc.entries)
-				}
-				return
-			}
-			if err == nil || err.Error() != tc.want {
-				t.Fatalf("Load error = %v, want %q", err, tc.want)
-			}
-		})
-	}
-}
-
-func TestLoadRefusesProjectWatchedWorkflowsThatAreNoList(t *testing.T) {
-	const each = `, not a list of entries, each "<owner>/<repo>/<file>", optionally followed by "@" and the trigger events that count, comma-separated`
-	for value, want := range map[string]string{
-		"acme/widgets/x.yaml": `projects.DEMO.watched_workflows is "acme/widgets/x.yaml"` + each,
-		"acme/widgets":        `projects.DEMO.watched_workflows is a string` + each,
-		"{x: y}":              `projects.DEMO.watched_workflows is a mapping` + each,
-	} {
-		body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n  DEMO:\n    watched_workflows: "+value+"\n", 1)
-		if _, err := Load(writeConfigFile(t, body), noEnv); err == nil || err.Error() != want {
-			t.Errorf("Load of watched_workflows: %s, error = %v, want %q", value, err, want)
-		}
-	}
-}
-
-func TestWatchedWorkflowsAcceptEveryGitHubTriggerEvent(t *testing.T) {
-	for _, event := range []string{
-		"branch_protection_rule", "check_run", "check_suite", "create", "delete", "deployment",
-		"deployment_status", "discussion", "discussion_comment", "fork", "gollum", "image_version",
-		"issue_comment", "issues", "label", "merge_group", "milestone", "page_build", "public",
-		"pull_request", "pull_request_review", "pull_request_review_comment", "pull_request_target",
-		"push", "registry_package", "release", "repository_dispatch", "schedule", "status", "watch",
-		"workflow_call", "workflow_dispatch", "workflow_run",
-	} {
-		t.Run(event, func(t *testing.T) {
-			cfg, err := Load(writeConfigFile(t, watchedWorkflowsFile(t, "acme/widgets/x.yaml@"+event)), noEnv)
-			if err != nil {
-				t.Fatalf("Load acme/widgets/x.yaml@%s: %v", event, err)
-			}
-			want := []WatchedWorkflow{{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{event}}}
-			if got := cfg.Projects["DEMO"].WatchedWorkflows; !reflect.DeepEqual(got, want) {
-				t.Errorf("DEMO watched_workflows = %#v, want %#v", got, want)
-			}
-		})
-	}
-}
-
-func TestWatchedWorkflowsNeedNoControllerSetting(t *testing.T) {
-	const list = "    watched_workflows:\n      - acme/widgets/x.yaml@schedule,push\n"
-	tmux := strings.Replace(minimalFile, "  DEMO: {}\n", "  DEMO:\n"+list, 1)
-	for _, tc := range []struct{ name, body, project string }{
-		{"controller: operator under the kubernetes runtime, with no secrets broker",
-			"controller: operator\n" + kubernetesWith("  LEGSMOKE: {}\n", "  LEGSMOKE:\n"+list), "LEGSMOKE"},
-		{"the tmux runtime, with no controller key", tmux, "DEMO"},
-		{"controller: daemon under the tmux runtime", "controller: daemon\n" + tmux, "DEMO"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := LoadForValidation(writeConfigFile(t, tc.body), noEnv)
-			if err != nil {
-				t.Fatalf("LoadForValidation: %v, want it to load", err)
-			}
-			want := []WatchedWorkflow{{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule", "push"}}}
-			if got := cfg.Projects[tc.project].WatchedWorkflows; !reflect.DeepEqual(got, want) {
-				t.Errorf("%s watched_workflows = %#v, want %#v", tc.project, got, want)
-			}
-		})
-	}
-}
-
 func TestLoadReadsPrivateKeyCommand(t *testing.T) {
 	body := strings.Replace(minimalFile, "private_key: implement-test-key", "private_key_command: printf command-key", 1)
 
@@ -1037,6 +807,7 @@ func TestLoadConfiguresAppOperationsOnlyForATokenCommand(t *testing.T) {
 		{"missing token file", "token_command: exit 1\n    " + endpoint, "app_operations_token_file"},
 		{"missing URL", "token_command: exit 1\n    " + tokenFile, "app_operations_url"},
 		{"non-TLS endpoint", "token_command: exit 1\n    app_operations_url: http://cipher.example.com\n    " + tokenFile, "must use https"},
+		{"an endpoint HTTP_PROXY takes", "token_command: exit 1\n    app_operations_url: http://LOCALHOST:8080\n    " + tokenFile, "must use https"},
 		{"key mode", "private_key: implement-test-key\n    " + endpoint + "\n    " + tokenFile, "requires token_command"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2344,27 +2115,47 @@ func TestLoadRefuses(t *testing.T) {
 	}
 }
 
-func TestLoadRefusesTheRolesSettingNamingWhatReplacesIt(t *testing.T) {
+func TestLoadIgnoresTheRolesSettingWithOneWarningAndDefinesNoRoleFromIt(t *testing.T) {
 	t.Parallel()
+	path := filepath.Join(t.TempDir(), "legion.yaml")
+	load := func(body string) (Config, error) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(path, noEnv)
+	}
+	without, err := load(minimalFile)
+	if err != nil || without.Warnings != nil {
+		t.Fatalf("Load without roles = warnings %q, %v; want the file to load with no warning", without.Warnings, err)
+	}
 	for _, value := range []string{
 		"{checker: {type: testing, prompt_file: checker.md}}",
 		"{}",
 		"null",
 		"checker",
 	} {
-		_, err := Load(writeConfigFile(t, minimalFile+"roles: "+value+"\n"), noEnv)
-		if err == nil {
-			t.Errorf("Load with roles: %s succeeded, want a refusal", value)
+		cfg, err := load(minimalFile + "roles: " + value + "\n")
+		if err != nil {
+			t.Errorf("Load with roles: %s = %v, want the file to load", value, err)
+			continue
+		}
+		if len(cfg.Warnings) != 1 {
+			t.Errorf("Load with roles: %s warned %q, want one warning", value, cfg.Warnings)
 			continue
 		}
 		for _, named := range []string{"roles ", "plan_role", ".legion/roles/<role>.md"} {
-			if !strings.Contains(err.Error(), named) {
-				t.Errorf("Load with roles: %s refused with %q, which does not name %q", value, err, named)
+			if !strings.Contains(cfg.Warnings[0], named) {
+				t.Errorf("Load with roles: %s warned %q, which does not name %q", value, cfg.Warnings[0], named)
 			}
 		}
+		cfg.Warnings = nil
+		if !reflect.DeepEqual(cfg, without) {
+			t.Errorf("Load with roles: %s settles\n%+v\nwant what the file without the key settles\n%+v", value, cfg, without)
+		}
 	}
-	if _, err := Load(writeConfigFile(t, minimalFile+"role_types: [security]\n"), noEnv); err != nil {
-		t.Errorf("Load without roles: %v, want the file to load", err)
+	if _, err := load(minimalFile + "role_types: [security]\n"); err != nil {
+		t.Errorf("Load with role_types and no roles: %v, want the file to load", err)
 	}
 }
 
@@ -2544,7 +2335,6 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "state_token_file", line: "state_token_file: /var/run/legion/STATE_TOKEN", class: modelled},
 		{key: "worker_wakes_per_minute", line: "worker_wakes_per_minute: 8", class: modelled},
 		{key: "worker_wake_burst", line: "worker_wake_burst: 1", class: modelled},
-		{key: "controller_turn_bound_minutes", line: "controller_turn_bound_minutes: 90", class: modelled},
 		{key: "controller_session_max_age_hours", line: "controller_session_max_age_hours: 72", class: modelled},
 
 		{key: "dispatch_url", line: "dispatch_url: https://dispatch.example", class: modelled},
@@ -2555,12 +2345,14 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "gates", line: "gates: {design: off}", class: modelled},
 		{key: "github_apps", line: "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"2\", private_key: key}}", class: modelled},
 		{key: "linger_hours", line: "linger_hours: 72", class: modelled},
-		{key: "production_check_hours", line: "production_check_hours: 336", class: modelled},
+		{key: "production_check_hours", line: "production_check_hours: 336", class: warned},
 		{key: "pod_update_grace_minutes", line: "pod_update_grace_minutes: 30", class: modelled},
-		{key: "worker_silence_minutes", line: "worker_silence_minutes: 45", class: modelled},
-		{key: "worker_background_hours", line: "worker_background_hours: 6", class: modelled},
+		{key: "goal_check_interval_minutes", line: "goal_check_interval_minutes: 0.05", class: modelled},
+		{key: "stalled_tree_notice_hours", line: "stalled_tree_notice_hours: 5.5", class: modelled},
 		{key: "max_fix_attempts", line: "max_fix_attempts: 3", class: warned},
 		{key: "review_round_cap", line: "review_round_cap: 3", class: warned},
+		{key: "github_graphql_share", line: "github_graphql_share: 0.5", class: warned},
+		{key: "blocker_merge_ends_wait", line: "blocker_merge_ends_wait: true", class: warned},
 		{
 			key: "pod_update_retask_hours", line: "pod_update_retask_hours: 1", class: warned,
 			want: "setting pod_update_retask_hours changes nothing: no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
@@ -2582,7 +2374,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 
 		{
 			key: "worker_idle_retire_seconds", line: "worker_idle_retire_seconds: 600", class: tossed,
-			want: "unknown key worker_idle_retire_seconds: an idle window retires no worker: it releases the worker's issue pod, and the key for it is runtime.kubernetes.idle_release (idle_minutes, backstop_minutes), which suspends every claim of the released pod with the source released and brings them back on the next wake (INFRA-945)",
+			want: "unknown key worker_idle_retire_seconds: an idle window retires no worker and releases no pod: an admitted issue keeps its pod and its workers until a person or the controller changes the issue's status",
 		},
 		{
 			key: "max_recursion_depth", line: "max_recursion_depth: 8", class: tossed,
@@ -2789,7 +2581,6 @@ func TestAnUnknownKeyOfNoKeyShapeIsNamedByItsLine(t *testing.T) {
 			"the controller configuration": {controller, requiredControllerKeys + token + ": 1\n", ", whose name"},
 			"worker_backends":              {load, minimalFile + "worker_backends: {" + token + ": claude}\n", " under worker_backends, whose name"},
 			"role_config_files":            {load, minimalFile + "role_config_files: {" + token + ": [/etc/a.yml]}\n", " under role_config_files, whose name"},
-			"worker_stall_backstop_hours":  {load, minimalFile + "worker_stall_backstop_hours: {" + token + ": 6}\n", " under worker_stall_backstop_hours, whose name"},
 			"runtime.kubernetes.resources": {validate, kubernetesFile + "    resources: {" + token + ": {cpu: 1}}\n", " under runtime.kubernetes.resources, whose name"},
 			"an experiment":                {load, strings.Replace(minimalFile, "DEMO: {}", "DEMO: { experiments: {"+token+": {variants: [{name: only}]}} }", 1), " under projects.DEMO.experiments, whose name"},
 			"a project's key":              {load, strings.Replace(minimalFile, "DEMO: {}", token+": {}", 1), " under projects, whose name"},
@@ -2837,5 +2628,33 @@ func TestAFileYAMLCannotDecodeIsRefusedQuotingNothingOfIt(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDaemonTLSConfiguration(t *testing.T) {
+	t.Parallel()
+	const files = "tls_cert_file: tls/server.pem\ntls_key_file: tls/server.key\n"
+	const https = "daemon_url: https://daemon.example.test:13370\n"
+	for _, tc := range []struct{ name, settings, missing string }{
+		{"key missing", https + "tls_cert_file: tls/server.pem\n", "tls_key_file"},
+		{"certificate missing", https + "tls_key_file: tls/server.key\n", "tls_cert_file"},
+		{"explicit HTTP", files + "daemon_url: http://daemon.example.test:13370\n", "https"},
+		{"default HTTP", files, "daemon_url"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadForLookup(writeConfigFile(t, minimalFile+tc.settings), noEnv)
+			if err == nil || !strings.Contains(err.Error(), tc.missing) {
+				t.Fatalf("got %v, want a refusal naming %s", err, tc.missing)
+			}
+		})
+	}
+	file := writeConfigFile(t, minimalFile+files+https)
+	cfg, err := LoadForLookup(file, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(file)
+	if cfg.TLSCertFile != filepath.Join(dir, "tls/server.pem") || cfg.TLSKeyFile != filepath.Join(dir, "tls/server.key") {
+		t.Fatalf("TLS files not resolved against legion.yaml: %q, %q", cfg.TLSCertFile, cfg.TLSKeyFile)
 	}
 }

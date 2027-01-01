@@ -11,8 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -25,6 +24,8 @@ const (
 	membershipAge  = time.Hour
 	lastRequestAge = 30 * 24 * time.Hour
 	requestTimeout = 3 * time.Second
+	recordTimeout  = 3 * time.Second
+	claimLapse     = 2 * (requestTimeout + recordTimeout)
 )
 
 var holdOptions = duty.HoldOptions{TTL: 6 * time.Second, Renew: time.Second, Margin: 2 * time.Second}
@@ -34,9 +35,9 @@ var (
 	ErrMembershipUnavailable = errors.New("push recipient's membership could not be confirmed")
 )
 
-func ReserveLeases(callers *store.LeaseCallers) (*pgxpool.Pool, error) {
-	return callers.ForAll(holdName, holdName+" renewal")
-}
+func LeaseCallers() []string { return []string{holdName, holdName + " renewal"} }
+
+func Duties() []string { return []string{holdName} }
 
 type WaitingPair struct {
 	AskID, Login, ProjectKey   string
@@ -139,7 +140,7 @@ func (s *Sender) runHeld(ctx context.Context, hold *duty.Hold) {
 			}
 			lastCompare, compareAt = now, now.Add(comparePeriod)
 			var err error
-			pairs, err = s.reconcile(ctx, now)
+			pairs, err = s.reconcile(ctx)
 			if err != nil && ctx.Err() == nil {
 				s.cfg.Logger.Warn("dispatch: could not compare the push sender's waits", "error", err)
 				compareAt = now.Add(compareGap)

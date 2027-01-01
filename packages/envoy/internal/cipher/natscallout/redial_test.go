@@ -12,7 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -101,8 +101,8 @@ func TestAReplicaTheHubRefusesRedialsOnABackoffAndStaysLive(t *testing.T) {
 			}
 			service := startRefused(t, url, keys, Deps{Clock: fake}, options...)
 			requireRefused := func() {
-				require.False(t, service.conn.IsClosed(), "the replica gave up on the hub")
-				require.False(t, service.conn.IsConnected(), "the hub admitted the replica, so nothing here was refused")
+				require.False(t, hubConn(t, service).IsClosed(), "the replica gave up on the hub")
+				require.False(t, hubConn(t, service).IsConnected(), "the hub admitted the replica, so nothing here was refused")
 			}
 			if row.live {
 				waits := [...]struct{ low, top time.Duration }{
@@ -164,18 +164,18 @@ func TestAReplicaRedialsAtOnceWhenItsAdmittedConnectionDrops(t *testing.T) {
 	require.Equal(t, 6, deep.pass, "the replica never reached pass 6 before admission")
 	require.True(t, deep.wait >= time.Second && deep.wait < 2*time.Second,
 		"redial pass 6 drew %s before admission, want [1s, 2s)", deep.wait)
-	require.False(t, service.conn.IsConnected(), "the hub admitted the replica, so nothing here was refused")
+	require.False(t, hubConn(t, service).IsConnected(), "the hub admitted the replica, so nothing here was refused")
 	server.Restart(t, testnats.CalloutConfig(keys))
 	require.NoError(t, service.Ready(testwait.Context(t)), "the hub that lists the replica never admitted it")
 
 	mark := recorder.mark()
 	link.Cut()
 	testwait.Until(t, "the replica's connection dropping", func() (nats.Status, bool) {
-		status := service.conn.Status()
+		status := hubConn(t, service).Status()
 		return status, status != nats.CONNECTED
 	})
 	link.Restore()
-	awaitStatus(t, "the replica reconnecting after its link was restored", nats.CONNECTED, service.conn)
+	awaitStatus(t, "the replica reconnecting after its link was restored", nats.CONNECTED, hubConn(t, service))
 	passes := recorder.since(mark)
 	require.NotEmpty(t, passes, "no backoff wait was recorded for the new outage")
 	first := passes[0]

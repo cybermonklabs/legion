@@ -1,46 +1,4 @@
 #!/usr/bin/env bash
-# squawk-migrations lints each migration a change adds under a migrations directory of
-# packages/envoy. The repository root's .squawk.toml holds its configuration.
-# It skips migrations the base already holds. The edited-migrations check separately checks
-# their identities and requires -- replaces: lines for edits (internal/pgmigrate's Reconcile).
-#
-# The base is a change-base repository (bazel/change_base.bzl), whose state file the argument names
-# and whose named listing beside it holds the path of every `*.up.sql` file the base holds, read with
-# --name '*.up.sql' (MODULE.bazel's envoy_migrations_base). The files it lints are the tree's
-# `<version>_<name>.up.sql` files in a directory named migrations, at any depth under
-# packages/envoy, whose path the listing lacks: the files git would list as added from the base
-# to the tree, a migration moved to a new path among them. It lints no `.down.sql`, a rollback
-# script an operator runs by hand and no runner applies (internal/pgmigrate/set.go), and nothing
-# under a `testdata` directory, which holds fixtures the go tool ignores and no runner applies. It
-# reads both listings NUL-delimited, so a name with a newline is one name. It prints each name it
-# lints shell-quoted (printf %q) on the line that announces the call; Squawk's own report prints
-# each name raw, and a log line that starts with `::` is a GitHub workflow command, so when an
-# added migration's name holds a control character, which no migration name needs, it calls Squawk
-# on no file of the change and prints that name shell-quoted on a line that refuses it.
-#
-# It lints the repository that contains packages/envoy/scripts, whatever directory it is
-# called from: //packages/envoy:squawk_migrations runs it in the tree of its declared files
-# (the source_tree tool), which holds .squawk.toml and every `*.up.sql` file of packages/envoy.
-#
-# The runner reads `-- pgmigrate:non-transactional` on the first line, with LF or CRLF endings.
-# Such a file runs outside a transaction (pgmigrate.ExecNonTransactional) and is linted with
-# --no-assume-in-transaction. Every other file runs inside one transaction the runner opens
-# (pgmigrate.Exec) and is linted with --assume-in-transaction.
-# A first line of `-- pgmigrate:baseline` marks a schema dump. Print each added baseline's path
-# and leave it out of the lint, because the migrations it covers were linted when added.
-#
-# Usage: packages/envoy/scripts/squawk-migrations.sh <state>
-#   <state>  the change-base repository's state file: base, or the no-base fact none, or unset.
-#   SQUAWK   the Squawk command, split on spaces (default `squawk`). //packages/envoy:squawk_migrations
-#            runs the default: the squawk tool on its PATH, the release .github/ci-tools.yaml's
-#            squawk rows pin.
-# Exit 0: no added migration, or no finding. Exit 1: the change is at fault: a finding, with
-# Squawk's own report, which names each rule, or an added migration whose name holds a control
-# character. Exit 2: the script could not run: no state file, a run with no base (none: the
-# no-base fact CI_COMPARISON_KIND=none, so no change is known; unset: no LEGION_BASE_SHA), a base
-# whose names lack *.up.sql or that holds no named listing, or a tree with no packages/envoy.
-#
-# squawk-migrations.test.sh is its test.
 set -uo pipefail
 
 if (($# != 1)) || [[ -z $1 ]]; then
@@ -59,7 +17,7 @@ case $state in
     exit 2
     ;;
   unset)
-    echo "::error::squawk-migrations: no change base: LEGION_BASE_SHA is unset in Bazel's environment, which the change-base repository reads. CI's test legs export it (.github/scripts/ci-leg.sh); outside CI, run LEGION_BASE_SHA=<commit> bazel test //packages/envoy:squawk_migrations" >&2
+    echo "::error::squawk-migrations: no change base: LEGION_BASE_SHA is unset in Bazel's environment, which the change-base repository reads. Run bazel test --repo_env=LEGION_BASE_SHA=<commit> //packages/envoy:squawk_migrations" >&2
     exit 2
     ;;
   *)
@@ -88,8 +46,9 @@ if ! cd "$(dirname "${BASH_SOURCE[0]}")/../../.." || [[ ! -d packages/envoy ]]; 
 fi
 read -r -a squawk <<<"${SQUAWK:-squawk}"
 
-tree=$(mktemp) || exit 2
-trap 'rm -f "$tree"' EXIT
+work=$(mktemp -d) || exit 2
+tree=$work/migrations
+trap 'rm -f -- "$tree" "$work/historical.sql"; rmdir -- "$work"' EXIT
 if ! find packages/envoy -name '*.up.sql' ! -type d -print0 | LC_ALL=C sort -z >"$tree"; then
   echo "::error::squawk-migrations: could not list the tree's migrations under packages/envoy" >&2
   exit 2
@@ -131,10 +90,59 @@ if ((${#transactional[@]} + ${#non_transactional[@]} == 0)); then
   exit 0
 fi
 
+lint_historical_migration() {
+  local file=$1 expected=$2 checksum line rule reason
+  shift 2
+  cp -- "$file" "$work/historical.sql" || return 1
+  checksum=$(sha256sum <"$work/historical.sql") || return 1
+  if [[ ${checksum%% *} != "$expected" ]]; then
+    "${squawk[@]}" --config .squawk.toml --assume-in-transaction "$file"
+    return
+  fi
+
+  local -a edits=()
+  while (($# > 0)); do
+    line=$1
+    rule=$2
+    reason=$3
+    shift 3
+    edits+=(-e "${line}s/\$/ -- squawk-ignore ${rule}/")
+    printf 'squawk-migrations: %s:%s: accepting %s: %s\n' "$file" "$line" "$rule" "$reason"
+  done
+  sed "${edits[@]}" "$work/historical.sql" |
+    "${squawk[@]}" --config .squawk.toml --assume-in-transaction --stdin-filepath "$file"
+}
+
 status=0
 if ((${#transactional[@]} > 0)); then
   echo "squawk-migrations: linting ${#transactional[@]} transactional migration(s):$(printf ' %q' "${transactional[@]}")"
-  "${squawk[@]}" --config .squawk.toml --assume-in-transaction "${transactional[@]}" || status=1
+  dispatch_migrations=packages/envoy/internal/dispatch/store/migrations
+  ordinary=()
+  for file in "${transactional[@]}"; do
+    case $file in
+      "$dispatch_migrations"/20261225133430_workflow_task_carry_base.up.sql)
+        lint_historical_migration "$file" ebd522c5a2e0271294895e6de439d32a086efadb7232bd5c60b01e87bf41ee2f \
+          1 ban-drop-constraint 'The same release creates this table. The drop commits with the replacement key that includes base_sha.' \
+          2 adding-serial-primary-key-field 'The index build takes ACCESS EXCLUSIVE on a table created in this release, before a build that uses the table starts.' || status=1
+        ;;
+      "$dispatch_migrations"/20261225215433_search_omit_plan_bindings.up.sql)
+        lint_historical_migration "$file" 9f883bad60915d86bc281102fd6ba5761eb5a482e88de0c8c3d4419665472d80 \
+          123 ban-drop-view 'The migration drops its own session-local pg_temp view after the rebuild.' || status=1
+        ;;
+      "$dispatch_migrations"/20261227025657_delivery_rank_delivery_inputs.up.sql)
+        lint_historical_migration "$file" c31e81bebb840d88736db1e22e69b07f82cede187866e9bcd4f1146cae78e04c \
+          9 renaming-object 'The original function becomes a helper and the migration recreates its original name and signature in the same transaction.' || status=1
+        ;;
+      "$dispatch_migrations"/20261228022900_workflow_run_report_refusals.up.sql)
+        lint_historical_migration "$file" d5406b426377eaa375b6ce2f662a3cb2d86dbee3dbc20090bbe15a43ae13cba3 \
+          12 prefer-bigint-over-int 'The column stores HTTP refusal statuses constrained to 400 through 499.' || status=1
+        ;;
+      *) ordinary+=("$file") ;;
+    esac
+  done
+  if ((${#ordinary[@]} > 0)); then
+    "${squawk[@]}" --config .squawk.toml --assume-in-transaction "${ordinary[@]}" || status=1
+  fi
 fi
 if ((${#non_transactional[@]} > 0)); then
   echo "squawk-migrations: linting ${#non_transactional[@]} non-transactional migration(s):$(printf ' %q' "${non_transactional[@]}")"

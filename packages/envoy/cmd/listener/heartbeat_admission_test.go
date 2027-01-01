@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -13,8 +15,8 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -132,14 +134,19 @@ func (k *knownLeaderReads) wrap(kv bus.KeyValue) bus.KeyValue {
 
 func (k *knownLeaderReads) open(t *testing.T, url string) *natsgo.Conn {
 	t.Helper()
+	return k.openBucket(t, url, bus.KnownSessionBucket)
+}
+
+func (k *knownLeaderReads) openBucket(t *testing.T, url, bucket string) *natsgo.Conn {
+	t.Helper()
 	conn := testnats.Connect(t, url)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
-	leader, err := bus.OpenKeyValue(testwait.Context(t), conn, js, bus.KnownSessionBucket)
+	leader, err := bus.OpenKeyValue(testwait.Context(t), conn, js, bucket)
 	if err != nil {
-		t.Fatalf("open the known-session bucket's leader handle: %v", err)
+		t.Fatalf("open the leader handle of %s: %v", bucket, err)
 	}
 	k.mu.Lock()
 	k.leader = leader

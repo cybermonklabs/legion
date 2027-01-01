@@ -13,12 +13,11 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -58,8 +57,7 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 	if _, _, err := sessions.PutWithin(ctx, ordinary, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/ordinary", Title: ordinary}, nil); err != nil {
 		t.Fatalf("register %s: %v", ordinary, err)
 	}
-	if _, err := registry.UpsertWithin(ctx, store.Interest{SessionID: ordinary, MachineID: "test-machine", Dir: "/test/ordinary"},
-		[]string{contracts.LegacyAgentSubject(ordinary), topic}, nil); err != nil {
+	if _, err := registry.UpsertWithin(ctx, store.Interest{SessionID: ordinary, MachineID: "test-machine", Dir: "/test/ordinary"}, []string{contracts.LegacyAgentSubject(ordinary), topic}, nil); err != nil {
 		t.Fatalf("write %s's interest record: %v", ordinary, err)
 	}
 	if _, _, err := registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{SessionID: ordinary, MachineID: "test-machine", Role: "reviewer"}); err != nil {
@@ -107,7 +105,7 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 	}
 
 	before := len(logs.String())
-	recorder := get(sessionsHandler(registry, sessions, nil, nil), "/v1/sessions")
+	recorder := get(sessionsHandler(clock.Real(), registry, sessions, nil, nil), "/v1/sessions")
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("GET /v1/sessions: status %d, body %.300s; want 200 listing every session", recorder.Code, recorder.Body.String())
 	}
@@ -163,23 +161,6 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 			}
 			if warned != 1 {
 				t.Fatalf("GET /v1/registry/<the %d-byte id %.16s> logged %d WARN lines naming it, want 1", len(id), id, warned)
-			}
-		})
-	}
-
-	mux := http.NewServeMux()
-	registerV1Routes(mux, state, "test-machine", logging.New("test"))
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	dispatch := envoy.New(server.URL, envoy.WithCallDeadline(clock.DeadlineAt(testwait.GiveUpAt(t))))
-	for _, id := range []string{unreadableLegacy, invalidKey} {
-		t.Run("dispatch/"+id[:min(len(id), 8)], func(t *testing.T) {
-			found, err := dispatch.Session(testwait.Context(t), id)
-			if err != nil {
-				t.Fatalf("Dispatch's envoy client asked for the live %d-byte session %.16s: %v; want it found", len(id), id, err)
-			}
-			if found.SessionID != id || found.Title != "refused" || len(found.Roles) != 0 {
-				t.Fatalf("Dispatch's envoy client found %+v for the %d-byte session %.16s, want it by title with no roles", found, len(id), id)
 			}
 		})
 	}

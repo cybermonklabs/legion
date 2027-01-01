@@ -12,6 +12,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { commentThreadPage } from "../__tests__/comment-fixture";
 import {
   type CorrectionFeed,
   correction,
@@ -25,7 +26,7 @@ import { messageCorrectionFields } from "../__tests__/message-fixture";
 import { sentRequest } from "../__tests__/stop-late-write";
 import { heldSends } from "../features/conversation/held-sends";
 import { saveCommentEdit } from "../features/conversation/send-request";
-import { useMarginItems } from "../features/margin/useMarginItems";
+import { issueMarginCommentsKey, useMarginItems } from "../features/margin/useMarginItems";
 import { replyRow } from "../features/threads/replies-fixture";
 import { ApiError, ambiguousItems, api } from "./client";
 import { markCorrectedPost } from "./corrected-post";
@@ -52,6 +53,7 @@ const WORDS_TREE = { content: [{ text: OLD_WORDS, type: "text" }], type: "doc" }
 function commentOf(id = POST, more: Partial<CommentWithTrees> = {}): CommentWithTrees {
   return {
     anchor: null,
+    ask_id: null,
     author: { id: "alice", kind: "user" },
     body: OLD_WORDS,
     created_at: "2026-11-19T00:00:00Z",
@@ -205,7 +207,10 @@ const postEvent = (kind: "comment" | "message") => ({
           suggestion: { accepted: null, replace_with: OLD_WORDS },
         }
       : { ...messageOf(), body_truncated: false },
-  trees: { "payload.body": WORDS_TREE },
+  trees: {
+    "payload.body": WORDS_TREE,
+    ...(kind === "comment" ? { "payload.suggestion.replace_with": WORDS_TREE } : {}),
+  },
   type: `${kind}.created`,
 });
 
@@ -226,6 +231,7 @@ const ACCEPTED_DELETE = correction("comment", POST, false, {
 const referenceRow = (issue: string, node: ReferenceLink["node"], name = OLD_WORDS) => ({
   kinds: ["mentions"],
   name,
+  ...(name === OLD_WORDS ? { name_tree: WORDS_TREE } : {}),
   node,
   via: { id: issue, kind: "issue" },
 });
@@ -520,8 +526,7 @@ const ROWS: readonly WriteRow[] = [
         {
           limit: 50,
           offset: 0,
-          person: "alice",
-          rows: [
+          items: [
             {
               created_at: "2026-11-19T00:00:00Z",
               href: `/issues/CORE-1/comments/${POST}`,
@@ -544,7 +549,7 @@ const ROWS: readonly WriteRow[] = [
         },
       ],
     },
-    copies: (answer) => [marksAt(answer, "pages", 0, "rows", 0)],
+    copies: (answer) => [marksAt(answer, "pages", 0, "items", 0)],
     family: "people",
     key: ["people", "alice", "nodes"],
     kind: "comment",
@@ -552,7 +557,13 @@ const ROWS: readonly WriteRow[] = [
   {
     answer: {
       targets: [
-        { gone: false, kind: "comment", name: OLD_WORDS, ref: `dispatch://CORE-1/comment/${POST}` },
+        {
+          gone: false,
+          kind: "comment",
+          name: OLD_WORDS,
+          name_tree: WORDS_TREE,
+          ref: `dispatch://CORE-1/comment/${POST}`,
+        },
         {
           gone: false,
           kind: "block",
@@ -642,7 +653,7 @@ const ROWS: readonly WriteRow[] = [
   },
   {
     answer: {
-      results: [
+      items: [
         {
           href: `/issues/CORE-1/comments/${POST}`,
           id: POST,
@@ -653,7 +664,7 @@ const ROWS: readonly WriteRow[] = [
         },
       ],
     },
-    copies: (answer) => [marksAt(answer, "results", 0)],
+    copies: (answer) => [marksAt(answer, "items", 0)],
     family: "search",
     key: ["search", "deploy", {}],
     kind: "comment",
@@ -1011,16 +1022,18 @@ test("a margin action refused after its comment's delete puts back no word of th
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
     },
   });
-  const comments = ["comments", "CORE-1"];
+  const comments = issueMarginCommentsKey("CORE-1", SPEC.id);
   const suggestion = { accepted: null, replace_with: "Hold the deploy until Monday." };
   client.setQueryData(["issue", "CORE-1"], { artifacts: [SPEC], primary_artifact_id: SPEC.id });
   client.setQueryData(["asks", "CORE-1"], []);
-  client.setQueryData(comments, [commentOf(POST, { suggestion })]);
+  client.setQueryData(comments, [commentOf(POST, { anchor: INSERT_ANCHOR, suggestion })]);
   client.setQueryData(["inbox"], []);
   client.setQueryData(["user-state"], {});
   const save = Promise.withResolvers<never>();
   const acceptComment = spyOn(api, "acceptComment").mockReturnValue(save.promise);
-  const listComments = spyOn(api, "listComments").mockRejectedValue(new Error("the read failed"));
+  const listComments = spyOn(api, "listCommentThreads").mockRejectedValue(
+    new Error("the read failed")
+  );
   const places = new Map();
   const hook = renderHook(
     () =>
@@ -1088,11 +1101,15 @@ test("the margin's read after its own save of an edit is neither given up nor as
   });
   client.setQueryData(["issue", "CORE-1"], { artifacts: [SPEC], primary_artifact_id: SPEC.id });
   client.setQueryData(["asks", "CORE-1"], []);
-  client.setQueryData(["comments", "CORE-1"], [commentOf()]);
+  client.setQueryData(issueMarginCommentsKey("CORE-1", SPEC.id), [
+    commentOf(POST, { anchor: INSERT_ANCHOR }),
+  ]);
   client.setQueryData(["inbox"], []);
   client.setQueryData(["user-state"], {});
   const read = Promise.withResolvers<CommentWithTrees[]>();
-  const listComments = spyOn(api, "listComments").mockReturnValue(read.promise);
+  const listComments = spyOn(api, "listCommentThreads").mockImplementation(async () =>
+    commentThreadPage(await read.promise)
+  );
   const places = new Map();
   const hook = renderHook(
     () =>
@@ -1116,7 +1133,9 @@ test("the margin's read after its own save of an edit is neither given up nor as
       edited_at: EDITED_AT,
       reads: 1,
     });
-    await act(async () => read.resolve([commentOf(POST, { body: NEW_WORDS })]));
+    await act(async () =>
+      read.resolve([commentOf(POST, { anchor: INSERT_ANCHOR, body: NEW_WORDS })])
+    );
     await waitFor(() => expect(shown()?.body).toBe(NEW_WORDS));
     expect(shown()?.edited_at).toBe(EDITED_AT);
   } finally {

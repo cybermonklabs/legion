@@ -1,4 +1,13 @@
-import { afterAll, afterEach, beforeEach, expect, jest, mock, setSystemTime } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  jest,
+  mock,
+  setSystemTime,
+} from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { Socket, type TcpSocketConnectOpts } from "node:net";
@@ -12,10 +21,11 @@ import type {
 import type { ExecFn } from "@legion/envoy-client/dispatch-cwd";
 import type { TmuxPlaceReading } from "@legion/envoy-client/tmux-place";
 import { resetEnvoyPluginInterfaceForTests } from "@legion/pi-shared/interface";
-import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/host-registry";
+import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { realTimeDeadline } from "@legion/test-fixtures/deadline";
 import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { holdRefusedPort, type RefusedPort } from "@legion/test-fixtures/refused-port";
 import { settled, until } from "@legion/test-fixtures/wait";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
@@ -23,6 +33,7 @@ import { logger, procmgr } from "@oh-my-pi/pi-utils";
 import type { z } from "zod";
 import type * as EnvoyEntry from "../extensions/envoy";
 import { resetEnvoySessionsForTests } from "../src/envoy-session";
+import { RecordLoopSlice } from "../src/host-records";
 import { contextTimeout } from "./context-timer";
 import {
   advanceRowGeneration,
@@ -46,12 +57,11 @@ const clipboardState = {
   error: undefined as Error | undefined,
 };
 
-mock.module("@oh-my-pi/pi-coding-agent", () => ({
+mock.module("@oh-my-pi/pi-coding-agent/utils/clipboard", () => ({
   copyToClipboard: async (text: string) => {
     if (clipboardState.error !== undefined) throw clipboardState.error;
     clipboardState.copiedSessionIDs.push(text);
   },
-  ...hostAgentRegistryMock,
 }));
 export const hostBuiltins: UserInputBuiltinCommand[] = [];
 mock.module("@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler", () => ({
@@ -152,8 +162,10 @@ export let configDirectory = "";
 const restoreEntryLoad = captureEnvironment(["PATH", "DISPATCH_HOST", "ENVOY_CONFIG_FILE"]);
 const natsStandInEntry = "../extensions/envoy.ts?nats-stand-in";
 const {
+  resetListenerRetryDelayForTests,
   resetNatsConnectForTests,
   resetSessionRoleLoggedForTests,
+  setListenerRetryDelayForTests,
   setNatsConnectForTests: setNatsConnect,
 } = (await import(natsStandInEntry)) as typeof EnvoyEntry;
 restoreEntryLoad();
@@ -163,10 +175,16 @@ export function setNatsConnectForTests(...dialing: Parameters<typeof setNatsConn
   setNatsConnect(...dialing);
 }
 
+export function useListenerRetryDelay(delayMs: number): void {
+  beforeAll(() => setListenerRetryDelayForTests(delayMs));
+  afterAll(() => resetListenerRetryDelayForTests());
+}
+
 function setUpRow(): void {
   advanceRowGeneration();
   jest.useRealTimers();
   contextTimers.length = 0;
+  listedEntries.clear();
   resetFileState();
   resetEnvoyPluginInterfaceForTests();
   resetEnvoySessionsForTests();
@@ -320,8 +338,14 @@ export function useExtensionHarness(): void {
     "BUN_RUNTIME_TRANSPILER_CACHE_PATH",
   ]);
   afterAll(() => resetNatsConnectForTests());
+  beforeEach(() => {
+    Object.defineProperty(RecordLoopSlice.prototype, "spent", { configurable: true, get: () => false });
+  });
   beforeEach(setUpRow);
   afterEach(tearDownRow);
+  afterEach(() => {
+    Reflect.deleteProperty(RecordLoopSlice.prototype, "spent");
+  });
 }
 
 export type PiFixture = ReturnType<typeof createPi>;
@@ -330,10 +354,43 @@ export function createPi(
   options: { readonly clipboardError?: Error; readonly zod?: typeof z } = {}
 ) {
   clipboardState.error = options.clipboardError;
-  return {
-    ...createStandInHost({ zod: options.zod }),
-    copiedSessionIDs: clipboardState.copiedSessionIDs,
+  const host = createStandInHost({ zod: options.zod });
+  let manager: SessionContext["sessionManager"] | undefined;
+  const lines: object[] = [];
+  const write = (entry: object): void => {
+    lines.push(listEntry(manager?.getSessionId() ?? "", entry));
   };
+  const pi: typeof host.pi = {
+    ...host.pi,
+    on: (event, handler) =>
+      host.pi.on(event, async (data, context) => {
+        manager = context?.sessionManager ?? manager;
+        if ((event as string) === "message_end") write(writtenLine(data));
+        return await handler(data, context);
+      }),
+    appendEntry: (customType, data) => {
+      host.pi.appendEntry(customType, data);
+      write({ type: "custom", customType, data });
+    },
+  };
+  return { ...host, lines, pi, copiedSessionIDs: clipboardState.copiedSessionIDs };
+}
+
+const listedEntries = new Map<string, object[]>();
+
+function listEntry(session: string, entry: object): object {
+  const entries = listedEntries.get(session) ?? [];
+  listedEntries.set(session, entries);
+  const timestamp = new Date().toISOString();
+  const line = { id: `line-${session}-${entries.length}`, timestamp, ...entry };
+  entries.push(line);
+  return line;
+}
+
+function writtenLine(event: unknown): object {
+  const { message } = event as { readonly message: Readonly<Record<string, unknown>> };
+  const { role, ...card } = message;
+  return role === "custom" ? { ...card, type: "custom_message" } : { type: "message", message };
 }
 
 export const contextTimers: Promise<void>[] = [];
@@ -343,7 +400,9 @@ export const TIMER_HORIZON_MS = 1_000;
 export const topLevelSession = {
   getSessionFile: (): string | undefined => undefined,
   ensureOnDisk: async (): Promise<void> => undefined,
-  getEntries: (): readonly unknown[] => [],
+  getEntries(this: { readonly getSessionId?: () => string }): readonly unknown[] {
+    return listedEntries.get(this.getSessionId?.() ?? "") ?? [];
+  },
 };
 
 export function sessionContext(
@@ -389,7 +448,11 @@ export function forwardedRoleEnvelope(role: string, summary: string, label: stri
 export function targetedDispatchEnvelope(
   mode: "aside" | "btw" | "steer",
   dedupeKey: string,
-  frame: { readonly bodyTruncated?: boolean } = {}
+  frame: {
+    readonly attempt?: number;
+    readonly bodyTruncated?: boolean;
+    readonly messageID?: string;
+  } = {}
 ): string {
   return JSON.stringify({
     dedupe_key: dedupeKey,
@@ -405,14 +468,14 @@ export function targetedDispatchEnvelope(
           ...(frame.bodyTruncated === true ? { body_truncated: true } : {}),
           created_at: "2026-09-12T00:00:00Z",
           deliveries: [],
-          id: "11111111-1111-4111-8111-111111111111",
+          id: frame.messageID ?? "11111111-1111-4111-8111-111111111111",
           in_reply_to: null,
           issue_key: "CORE-1",
           target: "session:ses_delivery",
         },
         type: "message.created",
       },
-      delivery: { attempt: 1, mode },
+      delivery: { attempt: frame.attempt ?? 1, mode },
     }),
     payload_summary: `Delivery ${mode} ${dedupeKey}`,
     source: "dispatch",
@@ -607,6 +670,7 @@ export interface PassClock {
   readonly wait: (what: string, done: () => boolean) => Promise<void>;
   readonly waitOn: <T>(what: string, pending: Promise<T> | T) => Promise<T>;
   readonly armed: readonly number[];
+  readonly realWork: <T>(pending: Promise<T>) => Promise<T>;
   readonly advance: (ms: number) => Promise<void>;
   readonly steps: (ms: number, stepMs?: number) => Promise<void>;
   readonly stepping: <T>(
@@ -615,6 +679,12 @@ export interface PassClock {
     withinMs: number,
     stepMs?: number
   ) => Promise<T>;
+  readonly steppingUntil: (
+    what: string,
+    done: () => boolean,
+    withinMs: number,
+    stepMs?: number
+  ) => Promise<void>;
   readonly now: () => number;
 }
 
@@ -634,10 +704,24 @@ export async function onPassClock<T>(body: (clock: PassClock) => Promise<T>): Pr
     armed.push(ms);
     return timeout.call(AbortSignal, ms);
   };
+  const working = new Set<Promise<unknown>>();
+  const realWorkEnded = async (what: string): Promise<void> => {
+    while (working.size > 0) {
+      await heldUntil(
+        "onPassClock's step",
+        "the end of the row's real work",
+        () => working.size === 0,
+        () => settleFor(what)
+      );
+      await settleFor(what);
+    }
+  };
   const advanceFor = async (what: string, ms: number): Promise<void> => {
     stillOn(ownRow, what);
+    await realWorkEnded(what);
     jest.advanceTimersByTime(ms);
     await settleFor(what);
+    await realWorkEnded(what);
   };
   const clock: PassClock = {
     hold: async (what, done) => {
@@ -683,6 +767,14 @@ export async function onPassClock<T>(body: (clock: PassClock) => Promise<T>): Pr
       return await watched;
     },
     armed,
+    realWork: async (pending) => {
+      working.add(pending);
+      try {
+        return await pending;
+      } finally {
+        working.delete(pending);
+      }
+    },
     advance: (ms) => advanceFor(`moving the test's clock ${ms} ms`, ms),
     steps: async (ms, stepMs = 10) => {
       const what = `stepping the test's clock ${ms} ms`;
@@ -701,6 +793,20 @@ export async function onPassClock<T>(body: (clock: PassClock) => Promise<T>): Pr
         throw new Error(`${what} did not settle within ${withinMs} ms of the test's clock`);
       }
       return await watch.promise;
+    },
+    steppingUntil: async (what, done, withinMs, stepMs = 10) => {
+      const at = `stepping the test's clock for ${what}`;
+      stillOn(ownRow, at);
+      await settleFor(at);
+      let moved = 0;
+      while (!done() && moved < withinMs) {
+        await advanceFor(at, stepMs);
+        moved += stepMs;
+      }
+      await turnsUntil(what, done, {
+        state: () => `the test's clock stepped ${moved} ms, then stood still`,
+        each: () => stillOn(ownRow, at),
+      });
     },
     now: () => Date.now(),
   };
@@ -757,6 +863,21 @@ export function capAttemptTimeout(ms: number): void {
 }
 
 export const UNRACED_PASS_DEADLINE_MS = 3_600_000;
+
+export function holdPassDeadline(): () => void {
+  stillOn(rowCheck(), "holding the deadline of passes and role moves");
+  process.env.ENVOY_PASS_DEADLINE_MS = String(UNRACED_PASS_DEADLINE_MS);
+  const arm = globalThis.setTimeout;
+  let newest: (() => void) | undefined;
+  globalThis.setTimeout = ((run: () => void, ms?: number, ...rest: []) => {
+    if (ms === UNRACED_PASS_DEADLINE_MS) newest = run;
+    return arm(run, ms, ...rest);
+  }) as unknown as typeof setTimeout;
+  return () => {
+    if (newest === undefined) throw new Error("no pass or role move has begun");
+    newest();
+  };
+}
 
 export function sessionRoleLines(): { readonly lines: string[]; readonly stop: () => void } {
   const lines: string[] = [];

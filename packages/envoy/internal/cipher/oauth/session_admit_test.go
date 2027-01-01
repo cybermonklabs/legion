@@ -8,12 +8,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
@@ -108,6 +111,30 @@ func TestASessionThatTradedAsItsMachineKeepsItsNameOnceItsPersonSignsIn(t *testi
 	}
 	if holder := holderOf(t, f, session); holder != google.Principal(signInMachine) {
 		t.Errorf("after every trade %s is held by %q, want the machine still, %q", session, holder, google.Principal(signInMachine))
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // logtest.SetDefault
+func TestAPersonHandoverTakesTheNameFromTheMachineThePersonTradesThrough(t *testing.T) {
+	f := newTwoMachineFixture(t)
+	const session = "handed-over-session"
+	status, body := machineTrade(t, f, signInMachine, session)
+	accessTokenOf(t, status, body)
+	machine, to := google.Principal(signInMachine), exchange.PersonPrincipal(person)
+	f.store.SetSessionHandovers([]oauthstore.SessionHandover{{Session: session, From: machine, To: to}})
+	logged := capturedLog(t)
+
+	status, body = personTrade(t, f, person, signInMachine, session)
+	accessTokenOf(t, status, body)
+	if holder := holderOf(t, f, session); holder != to {
+		t.Fatalf("after the person's trade through %s, %s is held by %q, want the person the entry hands it to, %q", signInMachine, session, holder, to)
+	}
+	lines := logged.lines(`"msg":"broker: the token exchange handed a session name over as BROKER_SESSION_HANDOVERS declares"`,
+		`"session":"`+session+`"`, `"from":"`+machine+`"`, `"to":"`+to+`"`)
+	if len(lines) != 1 {
+		t.Fatalf("%d lines name the declared handover of %s from %s to %s; want 1", len(lines), session, machine, to)
 	}
 }
 
@@ -271,6 +298,28 @@ func TestAnAdmittedTokensDeadlineIsFixedAtTheGateAndNotCountedAgain(t *testing.T
 	if err != nil || !answer.Active || answer.ExpiresAt > served.Unix() {
 		t.Errorf("the admitted token introspects %+v, %v, want live and expiring by %s, the deadline its machine's person is served until", answer, err, served.UTC())
 	}
+}
+
+func TestASelectedAccessClockKeepsTheMachinesAdmissionDeadline(t *testing.T) {
+	t.Parallel()
+	selected := clocktest.New(time.Now().UTC().Truncate(time.Second).Add(2 * time.Hour))
+	d := newHoldDispatch(t, map[string]projectaccesstest.Row{
+		project: {Visibility: "private", Listed: []string{otherPerson}},
+	}, person, otherPerson)
+	d.gate = hold.New(hold.Config{Access: d.access, Now: selected.Now})
+	until := selected.Now().Add(120 * time.Second)
+	d.standIn.SetNotHeldUntil(otherPerson, until)
+	f := newSignInFixtureWith(t, func(c *oauth.Config) {
+		d.configure(c)
+		c.AccessLifetime = time.Hour
+		c.AccessTokenNow, c.IntrospectionNow = selected.Now, selected.Now
+		c.Exchange.Clock = clocktest.WithNow(clock.Real(), selected.Now)
+	}, listing(nil, nil, google.GoogleEntry{Account: signInMachine, Service: signInFleet, Person: otherPerson, Project: project}))
+	status, body := machineTrade(t, f, signInMachine, "selected-admission")
+	accessTokenOf(t, status, body)
+	status, body = personTrade(t, f, person, signInMachine, "selected-admission")
+	token := accessTokenOf(t, status, body)
+	f.requireAccessExpiry(t, token, body, until, 120)
 }
 
 func TestAnAdmittedApproveGrantEndsByItsMachinesDeadline(t *testing.T) {

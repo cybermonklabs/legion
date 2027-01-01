@@ -14,11 +14,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 type proofSigner interface {
@@ -41,16 +42,26 @@ type Signer interface {
 // enrolled above all: that enrollment is the launcher's to make again, and registering one here
 // would leave the launcher's own key dir naming a session the launcher never made.
 //
-// person is the person whose sign-in this signer is, and "" for every other: a sign-in's signer
-// is the one whose enrollment the command keeps renewed while it is in use (keepSignIn).
+// renewal carries the selected direct login and its broker when this signer keeps an enrollment alive.
 type fileSigner struct {
 	key          *ecdsa.PrivateKey
 	enrollmentID string
 	register     func(ctx context.Context, stale string) (*ecdsa.PrivateKey, string, error)
-	person       string
+	renewal      *keptSignIn
+	verify       func() error
+}
+
+func (f *fileSigner) checkSelection() error {
+	if f.verify == nil {
+		return nil
+	}
+	return f.verify()
 }
 
 func (f *fileSigner) Sign(method, url string) (string, error) {
+	if err := f.checkSelection(); err != nil {
+		return "", err
+	}
 	return proof.Sign(f.key, f.enrollmentID, method, url, time.Now())
 }
 
@@ -116,8 +127,9 @@ func dispatchSessionTitle(id string) string {
 }
 
 type helperSigner struct {
-	sock string
-	ctx  context.Context
+	sock    string
+	ctx     context.Context
+	binding string
 }
 
 var errNoCredential = errors.New("this machine's agent-secrets-helper holds no credential at the secrets broker")
@@ -146,6 +158,19 @@ type helperAnswer struct {
 }
 
 func (a helperAnswer) answered() bool { return a.there && a.err == nil }
+
+var errHelperSelectionChanged = errors.New("the selected helper session changed")
+
+func (a helperAnswer) revision() (string, error) {
+	if a.resp.SignerBinding == "" {
+		return "", nil
+	}
+	socket, err := filepath.Abs(a.sock)
+	if err != nil {
+		return "", fmt.Errorf("locate the selected helper socket: %w", redact.File(err))
+	}
+	return identityDigest(socket + "\x00" + a.resp.SignerBinding), nil
+}
 
 func probeHelper(clk clock.Clock) helperAnswer {
 	sock, _ := helperSocket()
@@ -188,12 +213,25 @@ func helperFailure(socket string, err error, refused bool) error {
 }
 
 func (h *helperSigner) call(r helper.Request) (helper.Response, error) {
-	if h.ctx == nil {
-		return helper.Call(h.sock, r, 5*time.Second)
+	ctx := h.ctx
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	bounded, cancel := context.WithTimeout(h.ctx, 5*time.Second)
+	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	return helper.CallContext(bounded, h.sock, r)
+	resp, err := helper.CallContext(bounded, h.sock, r)
+	if err == nil && h.binding != "" && (resp.OK || resp.Code == helper.CodeNotEnrolled) && resp.SignerBinding != h.binding {
+		return helper.Response{}, errHelperSelectionChanged
+	}
+	return resp, err
+}
+
+func (h *helperSigner) checkSelection() error {
+	if h.binding == "" {
+		return nil
+	}
+	_, err := h.Sign(http.MethodGet, identityProbeURL)
+	return err
 }
 
 func (h *helperSigner) Sign(method, url string) (string, error) {

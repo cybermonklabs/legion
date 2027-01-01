@@ -2,7 +2,7 @@
 
 - `live-rig-smoke.sh`
 
-  the rig the daemon's live proofs run on ([`packages/daemon/internal/daemon/RIG.md`](../../../packages/daemon/internal/daemon/RIG.md)) boots, and its parts work together, one step each, driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names, with the Envoy listener release production pins, built from its own commit and run with production's configured session age, a `nats-server` of the run's own with the grants production renders, two real `legion worker-shim` processes around real Oh My Pi sessions with this checkout's two plugins, an implementer and the project's controller, and a scratch Dispatch that publishes its events on the rig's NATS:
+  the rig the daemon's live proofs run on (`startRig`, [`packages/daemon/internal/daemon/rig_live_test.go`](../../../packages/daemon/internal/daemon/rig_live_test.go)) boots, and its parts work together, one step each, driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names, with the Envoy listener release production pins, built from its own commit and run with production's configured session age, a `nats-server` of the run's own with the grants production renders, two real `legion worker-shim` processes around real Oh My Pi sessions with this checkout's two plugins, an implementer and the project's controller, and a scratch Dispatch that publishes its events on the rig's NATS:
   the listener is the pinned build, and the implementer's session registers with it and holds its role;
   each process reaches NATS as its own user, and a client that presents no credential is refused a publish to a role's subject;
   the daemon reads the claim ready through the real shim, its task answered by the model the run took;
@@ -12,7 +12,7 @@
   the front refuses a session's registration and then lets it through;
   the controller runs in its own window and holds its role, and a tick reaches its transcript once;
   and the run's teardown read names the rig's processes, of which a killed process group leaves none.
-  Needs an Oh My Pi (`LEGION_OMP_PATH`), `git`, `jj` 0.38 or later and `bun`; no cluster, no container and no tmux, so a Legion pod runs it, on the model gateway or on the stand-in, and `e2e.yaml`'s hosted runner runs it on the stand-in
+  Needs Oh My Pi (`LEGION_OMP_PATH`), `git`, `jj` 0.38 or later and Bun; no cluster, container or tmux.
 
 ```sh
 LEGION_OMP_PATH=/opt/omp/bin/omp \
@@ -20,8 +20,8 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
   [LEGION_E2E_MODEL_KEY_FILE=<file>] [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/live-rig-smoke.sh     # → "live rig smoke e2e: PASS in <n>s (evidence: <dir>)", exit 0
 ```
 
-The live proof of the rig the daemon's live proofs run on ([`RIG.md`](../../../packages/daemon/internal/daemon/RIG.md)): that each part the rig says it runs is the part that runs, and that the parts work together, one step each, before any proof reads anything through them.
-It runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk`, `tar`, `python3` and `bun` (after `bun install --frozen-lockfile` at the checkout's root) — no Docker, no cluster, no kube context and no tmux, so a Legion pod and `e2e.yaml`'s hosted runner both run it.
+The live proof of the rig the daemon's live proofs run on (`startRig`, [`rig_live_test.go`](../../../packages/daemon/internal/daemon/rig_live_test.go)): that each part named above is the part that runs, and that the parts work together, one step each, before any proof reads anything through them.
+It runs on Linux with `go`, `git`, `jj` 0.38 or later, `awk`, `tar`, `python3` and Bun with the checkout's dependencies.
 In an issue pod it runs from a clone of the head under `$TMPDIR`, never from the shared workspace, whose files the issue's other roles change, and against the pod's own test PostgreSQL, never the database the file `OMP_SESSION_SQL_DSN_FILE` names:
 
 ```sh
@@ -32,14 +32,6 @@ LEGION_TEST_PG_DSN="$LEGION_TEST_PG_DSN" LEGION_OMP_PATH="$LEGION_OMP_PATH" \
 ```
 
 With `LEGION_E2E_MODEL_KEY_FILE` the panes call the model gateway at the pod's own `ANTHROPIC_BASE_URL`, and without it the same command runs every pane on the driver's stand-in.
-The hosted runner runs it on the stand-in, and this starts one run of its row at a branch's head:
-
-```sh
-gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=live-rig-smoke
-```
-
-The nightly run makes it on `main` too, since its row sets no `dispatch_only`.
-Its first hosted run passed in 414 s, in a job of 8 minutes, with both pinned commits fetched from the public repository; in an issue pod, on the stand-in, the driver took 217 s.
 
 Its inputs:
 
@@ -72,7 +64,7 @@ The five checks below are [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh)'s
 | `proof` | the eleven steps below, each printing what it read between its own `== <step>` and `ok <step> (<s>s)`; a step that fails prints `FAIL <step> at <assertion> (<s>s)`, naming the assertion `fails` gave, or `FAIL <step> at none of its named assertions (a wait or a read of its own) (<s>s)` where a read of the rig's, the runtime's, the daemon's or the nats-server's failed it (`step` in `rig_live_test.go` prints that text), and the next step still runs |
 | `teardown` | after the driver exits, whatever its status, no process carries the run's mark |
 
-The driver boots the whole daemon through `run`, the function `legion start` calls, on the rig [`RIG.md`](../../../packages/daemon/internal/daemon/RIG.md) describes.
+The driver boots the whole daemon through `run`, the function `legion start` calls, on the rig `startRig` ([`rig_live_test.go`](../../../packages/daemon/internal/daemon/rig_live_test.go)) starts.
 It seeds one implementer claim of an issue in `implementing`, mid-launch, with the task `Reply with the one word READY and nothing else. Call no tool.` pending on it, which a model answers in one turn.
 It sets `controller: daemon` with a wake every 30 seconds, so the daemon launches the project's controller through the rig's runtime itself and sends it a `tick`.
 It starts the scratch Dispatch, and takes either model (`rigModelEither`).

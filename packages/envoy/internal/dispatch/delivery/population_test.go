@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -85,8 +86,8 @@ func TestIsPopulationPR(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := IsPopulationPR(tt.pr, settings)
 			if tt.wantErr {
-				if err == nil {
-					t.Fatalf("expected an error, got none")
+				if !errors.Is(err, errUnclassifiedPullRequest) {
+					t.Fatalf("error = %v, want errUnclassifiedPullRequest", err)
 				}
 				return
 			}
@@ -118,25 +119,6 @@ func TestIsRework(t *testing.T) {
 		t.Run(tt.title, func(t *testing.T) {
 			if got := IsRework(tt.title); got != tt.want {
 				t.Errorf("IsRework(%q) = %v, want %v", tt.title, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestRevertKind(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		title string
-		want  string
-	}{
-		{"Revert #42", "revert"},
-		{"Fix #42", "fix"},
-		{"Hotfix #42", "fix"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.title, func(t *testing.T) {
-			if got := RevertKind(tt.title); got != tt.want {
-				t.Errorf("RevertKind(%q) = %q, want %q", tt.title, got, tt.want)
 			}
 		})
 	}

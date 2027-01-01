@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -5,13 +7,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -23,32 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
-
-func writeLoadPlan(t *testing.T, steps []any) string {
-	t.Helper()
-	var plan bytes.Buffer
-	encoder := json.NewEncoder(&plan)
-	for _, step := range steps {
-		if err := encoder.Encode(step); err != nil {
-			t.Fatalf("encode a plan step: %v", err)
-		}
-	}
-	path := filepath.Join(t.TempDir(), "load-plan.jsonl")
-	if err := os.WriteFile(path, plan.Bytes(), 0o600); err != nil {
-		t.Fatalf("write the plan: %v", err)
-	}
-	return path
-}
-
-func loadPlanDocument(project, id string) []any {
-	return []any{
-		map[string]string{"sql": `insert into projects (key, name, default_assignee) values ('` + project + `', 'Card', 'card-questions@example.test')`},
-		map[string]string{"sql": `insert into issues (key, project_key, number, title, created_by, rank)
-			values ('` + project + `-1', '` + project + `', 1, 'The pager', '{"kind":"user","id":"alice"}', 'U')`},
-		map[string]string{"sql": `insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
-			values ('` + id + `', '` + project + `-1', '` + project + `', 'spec-md', 'spec.md', 'doc', false, '{"kind":"user","id":"alice"}')`},
-	}
-}
 
 //nolint:paralleltest // the command installs pmdoc's process-wide block schema from the store.
 func TestLoadCardCorpusWritesEachVersionThroughTheAccessorInOneTransaction(t *testing.T) {
@@ -154,6 +127,12 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 			"created_at": "2026-12-19T10:00:00Z"}}
 	}
 	const lost = `insert into projects (key, name, default_assignee) values ('LSTB', 'Lost', 'a@example.test')`
+	move := func(project, document string) []any {
+		return []any{
+			sql(`insert into projects (key, name, default_assignee) values ('` + project + `B', 'Second', 'a@example.test')`),
+			sql(`update artifacts set issue_key = null, project_key = '` + project + `B' where id = '` + document + `'`),
+		}
+	}
 	for _, row := range []struct {
 		name, project, document string
 		steps                   func(project, document string) []any
@@ -182,7 +161,7 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 			steps: func(p, d string) []any {
 				return plan(p, d, version(d, 1), sql(`insert into projects (key, name, default_assignee) values ('ICMB', 'Two', 'a@example.test'); commit`))
 			},
-			code: 1, says: []string{"step 5, a statement: its explain failed, so it did not run: ERROR: cannot insert multiple commands into a prepared statement"},
+			code: 1, says: []string{"step 5, a statement: its explain failed, so it did not run: store: \"commit\" is refused as text: "},
 		},
 		{
 			name: "a commit step", project: "CMT", document: "2b4f6d8e-1c3a-4e7b-9d2f-4a6b8c0e2f31",
@@ -256,6 +235,36 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 					where version_id in (select id from artifact_versions where artifact_id = '`+d+`')`))
 			},
 			code: 1, says: []string{"artifact_version_forms was written outside Insert: the transaction's counts there are 1 inserted, 1 updated and 0 deleted, where 1 versions written through Insert make 1 inserts and nothing else"},
+		},
+		{
+			name: "a statement that repeats the key trigger's update between two versions", project: "RST", document: "9d1f3b5c-7e8a-4b2d-9c4f-1a3b5c7d9e0f",
+			steps: func(p, d string) []any {
+				return plan(p, d, version(d, 1), sql(`update artifact_version_forms set project_key = project_key
+					where version_id in (select id from artifact_versions where artifact_id = '`+d+`')`), version(d, 2))
+			},
+			code: 1, says: []string{"artifact_version_forms was written outside Insert: the transaction's counts there are 2 inserted, 1 updated and 0 deleted, where 2 versions written through Insert make 2 inserts and nothing else"},
+		},
+		{
+			name: "a statement that updates a version", project: "TXT", document: "a3c5e7f9-1b2d-4c6e-8f0a-2b4d6c8e0a1f",
+			steps: func(p, d string) []any {
+				return plan(p, d, version(d, 1), sql(`update artifact_versions set named = true where artifact_id = '`+d+`'`))
+			},
+			code: 1, says: []string{"artifact_versions was written outside Insert: the transaction's counts there are 1 inserted, 1 updated and 0 deleted, where 1 versions written through Insert make 1 inserts and nothing else"},
+		},
+		{
+			name: "a document moved to another project after its version", project: "MVA", document: "b4d6f8a0-2c3e-4d7f-9a1b-3c5d7e9f1b20",
+			steps: func(p, d string) []any {
+				return append(plan(p, d, version(d, 1)), move(p, d)...)
+			},
+			code: 1, says: []string{" was written outside Insert: ", "nothing of the plan is written"},
+		},
+		{
+			name: "a document moved to another project before its first version", project: "MVF", document: "c5e7a9b1-3d4f-4e8a-8b2c-4d6e8f0a2c31",
+			steps: func(p, d string) []any {
+				return append(plan(p, d, move(p, d)...), version(d, 1))
+			},
+			code: 0, says: []string{"load-card-corpus: statements=5 versions=1, in one transaction"},
+			kept: [3]int{1, 1, 1},
 		},
 		{
 			name: "a load whose session counts no writes", project: "TRC", document: "7e9a1c3d-6f8b-4d0e-8c2a-5e7a9c1d3f6b",

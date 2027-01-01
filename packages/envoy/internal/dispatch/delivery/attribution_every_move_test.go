@@ -412,12 +412,12 @@ func TestARuleRejudgeAppendsItsMoveOnce(t *testing.T) {
 		}
 		serveFirstSourcePull(t, m.fake, tc.number, &pull)
 		read := time.Now().Add(-time.Hour)
-		head := PullRequestHead{
+		head := withTestHeadIDs(PullRequestHead{
 			Repo: "acme/gadgets", Number: tc.number, HeadSHA: firstSourceHead(tc.number), HeadRef: pull.branch, BaseRef: "main",
 			State: "merged", IssueKey: &m.issues.bystander, AttributionSource: string(sourceTitleBody), AttributionComplete: true,
 			AttributionReason: m.issues.bystander + " mentioned in the body", URL: firstSourceURL(tc.number),
-			EventAt: &firstSourceMerged, CheckedAt: &read,
-		}
+			EventAt: &firstSourceMerged, CheckedAt: &read, MergeCommitSHA: firstSourceMerge(tc.number),
+		})
 		if err := UpsertPullRequestHead(m.ctx, m.pool, nil, head); err != nil {
 			t.Fatalf("%s: store the head the older rule judged: %v", tc.name, err)
 		}
@@ -454,9 +454,17 @@ func TestTheDeliveryRowFollowsAHeadWritesMove(t *testing.T) {
 		map[string]int{m.issues.bystander: 2, m.issues.own: 1})
 }
 
+func (m *everyMove) defaultRepository(repo *string) {
+	m.t.Helper()
+	if _, err := m.pool.Exec(m.ctx, `update projects set default_repo = $1 where key = 'GDGT'`, repo); err != nil {
+		m.t.Fatalf("set GDGT's default repository to %q: %v", creditedTo(repo), err)
+	}
+}
+
 func (m *everyMove) reparentOwn(parent *string) {
 	m.t.Helper()
 	elsewhere := seedGadgetsIssue(m.t, m.ctx, m.pool, 649)
+	seedProjectRepositoryID(m.t, m.ctx, m.pool, "GDGT", "acme/elsewhere", testRepositoryID("acme/elsewhere"))
 	if _, err := m.pool.Exec(m.ctx, `update issues set repo = 'acme/elsewhere' where key = $1`, elsewhere); err != nil {
 		m.t.Fatalf("give %s a repository: %v", elsewhere, err)
 	}
@@ -480,26 +488,53 @@ func TestAMoveOfAPullRequestWithNoHeadRowIsRecordedFromItsDeliveryRow(t *testing
 		}
 	}
 
+	var heads, recorded int
+	if err := m.pool.QueryRow(m.ctx, `select (select count(*) from pull_request_heads where lower(repo) = 'acme/gadgets' and number = $1),
+		(select count(*) from project_repository_ids where project = 'GDGT' and repo = 'acme/gadgets' and repository_id > 0)`,
+		number).Scan(&heads, &recorded); err != nil || heads != 0 || recorded != 1 {
+		t.Fatalf("#%d has %d head rows and GDGT %d recorded ids of acme/gadgets, %v; want no head row, so no GitHub id, and one recorded id", number, heads, recorded, err)
+	}
+	unmoved := m.moves()
+	stays := func(step string) {
+		t.Helper()
+		m.stored()
+		delivery(step, m.issues.own)
+		if got := m.moves(); !sameCounts(got, unmoved) {
+			t.Fatalf("after %s the issues carry %v attribution events, want %v", step, got, unmoved)
+		}
+	}
 	elsewhere := "GDGT-649"
 	m.reparentOwn(&elsewhere)
+	stays("the reparent, with no head row to hold the pull request's GitHub id")
+	m.reparentOwn(nil)
+	stays("the reparent back")
+
+	m.defaultRepository(nil)
 	m.stored()
-	delivery("the reparent", "")
-	m.moved("the reparent", number, m.issues.own, "", sourceNone, map[string]int{m.issues.own: 1})
+	delivery("the project's loss of its repository", "")
+	m.moved("the project's loss of its repository", number, m.issues.own, "", sourceNone, map[string]int{m.issues.own: 1})
 
 	m.stored()
 	m.moved("a pass that changes nothing", number, m.issues.own, "", sourceNone, map[string]int{m.issues.own: 1})
 
-	m.reparentOwn(nil)
+	gadgets := "acme/gadgets"
+	m.defaultRepository(&gadgets)
 	m.stored()
-	delivery("the reparent back", m.issues.own)
-	m.moved("the reparent back", number, "", m.issues.own, sourceBranch, map[string]int{m.issues.own: 2})
+	delivery("the repository back, with no GitHub id to credit the issue by", "")
+	m.moved("the repository back", number, m.issues.own, "", sourceNone, map[string]int{m.issues.own: 1})
 
 	pull.branch, pull.body = "topic", "Dispatch: "+m.issues.bystander
 	serveFirstSourcePull(t, m.fake, number, pull)
 	m.refresh(number)
 	m.credited(number, "the first head row", m.issues.bystander)
-	m.moved("the first head row", number, m.issues.own, m.issues.bystander, sourceTitleBody,
-		map[string]int{m.issues.own: 3, m.issues.bystander: 1})
+	var heldID, recordedID int64
+	if err := m.pool.QueryRow(m.ctx, `select coalesce((select pull_repository_id from pull_request_heads where repo = 'acme/gadgets' and number = $1), 0),
+		coalesce((select repository_id from project_repository_ids where project = 'GDGT' and repo = 'acme/gadgets'), 0)`,
+		number).Scan(&heldID, &recordedID); err != nil || heldID <= 0 || heldID != recordedID {
+		t.Fatalf("#%d's head row holds GitHub repository id %d, GDGT recorded %d, %v; want the recorded id on the credited row", number, heldID, recordedID, err)
+	}
+	m.moved("the first head row", number, "", m.issues.bystander, sourceTitleBody,
+		map[string]int{m.issues.own: 1, m.issues.bystander: 1})
 }
 
 func TestAForkPullRequestIsMovedByNeitherAPassNorARead(t *testing.T) {

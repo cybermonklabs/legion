@@ -8,14 +8,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
-// GitHubReadBound limits the age of a completed repository read's start time.
-// The reconciler stores that start time as read_at only after the read completes.
-// Partial reads do not renew it. A read_at older than this bound makes the repository unread
-// as a whole (Snapshot.Unread), and the window gives way (Snapshot.GiveWay, GivesWay).
+// GitHubReadBound limits the age of the repository's recorded GitHub observation.
+// A complete read records its start as read_at after reading any CODEOWNERS file it needs.
+// A bounded repair pass renews read_at with its start only after it settles the pending reads
+// and catches up with the events through that start.
+// An older observation makes the repository unread and the window gives way.
 // Before any complete read, GiveWayUnreadSince uses persistent merge_window_passes.watched_at.
 // The first evaluator pass sets it. Pre-existing rows use the migration's time.
-// Each head the window would hold gets a success saying it could not judge and why.
-// Holds can apply again after a fresh complete read.
+// Pull-request heads without a known queued pull request get action_required until a fresh read.
 // Within the bound, a repository never read completely is Not judged.
 // Startup then posts no success to withdraw at its first complete read.
 const GitHubReadBound = 15 * time.Minute
@@ -47,26 +47,29 @@ type SnapshotPullRequest struct {
 	LinkReadOwed bool
 }
 
-// SnapshotInput is every fact the snapshot's rules read: the start time of the repository's
-// last completed read (ReadAt, nil before the first), its default branch and that branch's head,
-// the checks its rules require and what else that read found of them (Snapshot.Rules), whether
-// that read found the repository private (Snapshot.Private), the deployment's approval check
+// SnapshotInput is every fact the snapshot's rules read: the start time of the last read that
+// renewed the repository's read_at (ReadAt, nil before the first; GitHubReadBound), its default branch and that branch's head,
+// the checks its rules require and what else the last finished read found of them (Snapshot.Rules),
+// whether that read found the repository private (Snapshot.Private), the deployment's approval check
 // (Snapshot.ApprovalCheck), the heads of its open merge groups, its merge queue as the last
 // recorded read of it found it, front first, and when that read began (QueueReadAt, nil before
-// the first), its pull requests, and the issues they name.
+// the first), the CI serving mode of the read (Snapshot.EventCIEvidence), its pull requests, and
+// the issues they name.
 type SnapshotInput struct {
-	Repo                   string
-	ReadAt                 *time.Time
-	DefaultBranch, BaseSHA string
-	RequiredChecks         []string
-	Rules                  BranchRules
-	Private                bool
-	ApprovalCheck          ApprovalCheck
-	MergeGroups            []string
-	Queue                  []QueueEntry
-	QueueReadAt            *time.Time
-	PullRequests           []SnapshotPullRequest
-	Issues                 map[string]IssueFacts
+	Repo                      string
+	ReadAt                    *time.Time
+	GitHubReadinessCompleteAt *time.Time
+	DefaultBranch, BaseSHA    string
+	RequiredChecks            []string
+	Rules                     BranchRules
+	Private                   bool
+	ApprovalCheck             ApprovalCheck
+	EventCIEvidence           bool
+	MergeGroups               []string
+	Queue                     []QueueEntry
+	QueueReadAt               *time.Time
+	PullRequests              []SnapshotPullRequest
+	Issues                    map[string]IssueFacts
 }
 
 // BuildSnapshot applies the snapshot's rules to in at now. A pull request's rank is known
@@ -87,9 +90,10 @@ type SnapshotInput struct {
 // positions disagree (queueDisorder), the check the tail removal makes too.
 func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	s := Snapshot{
-		Repo: in.Repo, DefaultBranch: in.DefaultBranch, BaseSHA: in.BaseSHA,
+		Repo: in.Repo, DefaultBranch: in.DefaultBranch, BaseSHA: in.BaseSHA, EventCIEvidence: in.EventCIEvidence,
 		RequiredChecks: in.RequiredChecks, Rules: in.Rules, Private: in.Private, ApprovalCheck: in.ApprovalCheck, MergeGroups: in.MergeGroups, Queue: in.Queue, readAt: in.ReadAt,
-		PullRequests: make([]PullRequest, len(in.PullRequests)),
+		GitHubReadinessCompleteAt: in.GitHubReadinessCompleteAt,
+		PullRequests:              make([]PullRequest, len(in.PullRequests)),
 	}
 	switch {
 	case in.ReadAt == nil:
@@ -111,7 +115,6 @@ func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	return s
 }
 
-// notReadYet is Snapshot.Unread for a repository with no complete read.
 const notReadYet = "GitHub not read yet"
 
 // GiveWayUnreadSince applies GitHubReadBound to a repository not read yet (Unread notReadYet): it
@@ -124,18 +127,10 @@ func GiveWayUnreadSince(s Snapshot, watched, now time.Time) Snapshot {
 	return s
 }
 
-// giveWay makes s unread as a whole since since, the time GitHubReadBound counts from, and gives
-// way (GiveWay). Both bounds, the last complete read's and watched_at's, give way through it.
 func giveWay(s *Snapshot, since time.Time) {
 	s.Unread, s.GiveWay = "GitHub not read since "+since.UTC().Format(time.RFC3339), true
 }
 
-// giveWayAt is the first moment s gives way unless a complete read comes first: the first moment
-// more than GitHubReadBound after the start of its last complete read, or, before any complete
-// read (Unread notReadYet), after watched (GiveWayUnreadSince). It is the zero time where s gives
-// way already, and where BuildSnapshot did not build s, which then never gives way. No event marks
-// the moment a repository gives way, so a pass is due then (Evaluator.Pass); a complete read before
-// it wakes the evaluator itself, and the snapshot that pass reads has a later bound.
 func giveWayAt(s Snapshot, watched time.Time) time.Time {
 	switch {
 	case s.GiveWay:
@@ -148,7 +143,6 @@ func giveWayAt(s Snapshot, watched time.Time) time.Time {
 	return time.Time{}
 }
 
-// rankOf is p's delivery rank from the issues Dispatch holds.
 func rankOf(p SnapshotPullRequest, issues map[string]IssueFacts) DeliveryRank {
 	unread := DeliveryRank{Unread: fmt.Sprintf("the Dispatch issue of #%d", p.Number)}
 	if p.LinkReadOwed {

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -11,8 +13,8 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
@@ -344,8 +346,13 @@ func rewritesRowAwaitAndClose(t *testing.T) {
 		_, outcomes := w.sent(taken)
 		return outcomes["answered"] > 0
 	}
-	testwait.Until(t, "the cause asked while await waits to land, or await to return", func() (string, bool) {
-		if landed() {
+	pending := func() bool {
+		r.rewrites.mu.Lock()
+		defer r.rewrites.mu.Unlock()
+		return r.rewrites.pending[taken] != nil
+	}
+	testwait.Until(t, "the cause asked while await waits to land and to be pending no more, or await to return", func() (string, bool) {
+		if landed() && !pending() {
 			return "landed", true
 		}
 		select {
@@ -353,7 +360,7 @@ func rewritesRowAwaitAndClose(t *testing.T) {
 			return "await returned", true
 		default:
 		}
-		return "neither", false
+		return fmt.Sprintf("landed %t, pending %t", landed(), pending()), false
 	})
 	r.rewrites.close()
 	r.entry(t, late)

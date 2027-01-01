@@ -13,21 +13,11 @@ import (
 )
 
 var (
-	_ runtime.IssuePodReader    = (*Runtime)(nil)
-	_ runtime.IssueVolumeReader = (*Runtime)(nil)
-	_ runtime.WorkerImageReader = (*Runtime)(nil)
+	_ runtime.IssuePodReader            = (*Runtime)(nil)
+	_ runtime.IssueVolumeReader         = (*Runtime)(nil)
+	_ runtime.IssueVolumeRecoveryReader = (*Runtime)(nil)
+	_ runtime.WorkerImageReader         = (*Runtime)(nil)
 )
-
-func (r *Runtime) IssuePodImage(issue string) runtime.PodImage {
-	pod := r.liveIssuePod(issue)
-	if pod == nil {
-		return runtime.PodImageUnread
-	}
-	if _, drifted := imageDrift(pod, r.image); drifted {
-		return runtime.PodImageOther
-	}
-	return runtime.PodImageConfigured
-}
 
 func (r *Runtime) WorkerImageReference(issue string) (string, bool) {
 	pod := r.liveIssuePod(issue)
@@ -93,6 +83,13 @@ func releasedKept(u *unstructured.Unstructured) bool {
 }
 
 func (r *Runtime) IssueKeepsVolume(issue string, since time.Time) bool {
+	return r.IssueVolumeRecovery(issue, since).Kept
+}
+
+// IssueDiskEndsWithPod reads the issue's Sandbox from the daemon's Sandbox store and answers
+// whether it owns no kept claim, so its disk ends with its pod. It answers false where it cannot
+// read the Sandbox or its claim templates.
+func (r *Runtime) IssueDiskEndsWithPod(issue string) bool {
 	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return false
@@ -101,24 +98,47 @@ func (r *Runtime) IssueKeepsVolume(issue string, since time.Time) bool {
 	if err != nil || u == nil {
 		return false
 	}
-	return r.keepsIssueVolume(u, since)
+	if _, readable := storedClaimTemplates(u); !readable {
+		return false
+	}
+	return !storedOwnsKeptVolume(u)
+}
+
+func (r *Runtime) IssueVolumeRecovery(issue string, since time.Time) runtime.IssueVolumeRecovery {
+	name, err := r.issueSandbox(issue)
+	if err != nil {
+		return runtime.IssueVolumeRecovery{}
+	}
+	u, err := r.storedObject(name)
+	if err != nil || u == nil {
+		return runtime.IssueVolumeRecovery{}
+	}
+	return r.issueVolumeRecovery(u, since)
 }
 
 func (r *Runtime) keepsIssueVolume(u *unstructured.Unstructured, since time.Time) bool {
+	recovery := r.issueVolumeRecovery(u, since)
+	return recovery.Kept && recovery.BlockedBy == ""
+}
+
+func (r *Runtime) issueVolumeRecovery(u *unstructured.Unstructured, since time.Time) runtime.IssueVolumeRecovery {
 	if !storedOwnsKeptVolume(u) || !u.GetCreationTimestamp().Time.Before(since.Truncate(time.Second)) {
-		return false
+		return runtime.IssueVolumeRecovery{}
 	}
-	if mark, _, _ := unstructured.NestedString(u.Object, "metadata", "annotations", volumeResetAnnotation); mark != "" {
-		return false
+	scoped := storedOwnsScopedVolume(u)
+	if mark, _, _ := unstructured.NestedString(u.Object, "metadata", "annotations", volumeResetAnnotation); mark != "" && !scoped {
+		return runtime.IssueVolumeRecovery{}
 	}
 	held, readable := storedClaimTemplates(u)
 	if !readable {
-		return false
+		return runtime.IssueVolumeRecovery{}
 	}
-	label, _, _ := unstructured.NestedString(u.Object, "metadata", "labels", labelIssue)
-	mode, _, _ := unstructured.NestedString(u.Object, "spec", "podTemplate", "metadata", "labels", labelWorkspace)
-	want := IssueDisks{Sandbox: r.sandboxConfig, StorageClass: r.storageClass, Volume: r.volumeSize}.templates(r.project, label, mode == workspaceVirtual)
-	return diskShapeChange(held, want) == ""
+	want := IssueDisks{Sandbox: r.sandboxConfig, StorageClass: r.storageClass, Volume: r.volumeSize}.templates(r.project, u)
+	change := diskShapeChange(held, want)
+	if change == "" || scoped {
+		return runtime.IssueVolumeRecovery{Kept: true, BlockedBy: string(change)}
+	}
+	return runtime.IssueVolumeRecovery{}
 }
 
 func storedClaimTemplates(u *unstructured.Unstructured) ([]volumeClaimTemplate, bool) {
@@ -140,22 +160,48 @@ func storedClaimTemplates(u *unstructured.Unstructured) ([]volumeClaimTemplate, 
 }
 
 func (r *Runtime) IssuePod(issue string) (string, bool) {
+	pod, read := r.ownedIssuePod(issue)
+	if pod == nil {
+		return "", read
+	}
+	return string(pod.UID), read
+}
+
+// IssuePodProcess reports whether the original Pod is absent, available, or still present but unavailable.
+func (r *Runtime) IssuePodProcess(issue, podUID string) runtime.IssuePodProcessState {
+	if podUID == "" {
+		return runtime.IssuePodProcessUnread
+	}
+	pod, read := r.ownedIssuePod(issue)
+	switch {
+	case !read:
+		return runtime.IssuePodProcessUnread
+	case pod == nil || string(pod.UID) != podUID:
+		return runtime.IssuePodProcessAbsent
+	case terminal(pod) || pod.DeletionTimestamp != nil:
+		return runtime.IssuePodProcessUnavailable
+	default:
+		return runtime.IssuePodProcessAvailable
+	}
+}
+
+func (r *Runtime) ownedIssuePod(issue string) (*corev1.Pod, bool) {
 	name, err := r.issueSandbox(issue)
 	if err != nil {
-		return "", false
+		return nil, false
 	}
 	u, err := r.storedObject(name)
 	if err != nil {
-		return "", false
+		return nil, false
 	}
 	if u == nil {
-		return "", true
+		return nil, true
 	}
 	pod := r.storedPod(name)
 	if !ownedBy(pod, u.GetUID()) {
-		return "", true
+		return nil, true
 	}
-	return string(pod.UID), true
+	return pod, true
 }
 
 func (r *Runtime) VirtualWorkspaceOf(loc runtime.Locator) (bool, error) {

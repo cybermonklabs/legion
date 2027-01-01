@@ -11,8 +11,6 @@ import { HANDOFF_BODIES_MAX_IDS, type LegionRole } from "@legion/contracts";
 
 import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
-import { ENTRY_CONTROLS } from "../web/src/features/issue-page/details-leaves";
-import { referencedByControlName } from "../web/src/features/issue-page/details-names";
 import { KEY_REPORTS } from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
@@ -25,6 +23,7 @@ import {
 } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
+import { ENTRY_CONTROLS } from "../web/src/features/shell/roving";
 import {
   agentRow,
   collaboratorRowNameSelector,
@@ -34,10 +33,12 @@ import {
   newReviewer,
   oldImplementer,
   oldReviewer,
+  plannerSession,
   seedCollaboratorsFixture,
   setInterests,
   setListsState,
   setLiveSessions,
+  setSessionSendStatus,
 } from "./agents";
 import {
   answerAsk,
@@ -61,6 +62,7 @@ import {
   getIssueCoverage,
   getIssueEvents,
   getMyState,
+  listComments,
   patchIssue,
   putArchitectureSource,
   putIssueRoleHolders,
@@ -76,6 +78,7 @@ import {
   uploadIssueFile,
   withOpenedAsk,
 } from "./api";
+import { coveredPresses, pressFaults, wordsUnder } from "./design-audits";
 import { runDispatch } from "./dispatch-cli";
 import { documentEditor, holdFirstRequest, indexedBlockAsk, needsYouCards } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
@@ -87,7 +90,8 @@ import {
   scrollOffsets,
   viewPlaces,
 } from "./frames";
-import { handTo as handCardTo } from "./hand-on";
+import { handTo as handCardTo, handOnPerson } from "./hand-on";
+import { holdRequests } from "./held-press";
 import {
   historyScrollRange,
   historyScrollTop,
@@ -97,7 +101,7 @@ import {
 } from "./history-scroll";
 import { backToList, inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { focusAfterStaleness } from "./inbox-pane-scroll";
-import { replyRowId } from "./inbox-threads";
+import { COMPACT_VIEWPORT_WIDTH, replyRowId } from "./inbox-threads";
 import { seedConversationState } from "./issue-layout-seed";
 import { asPlanner, PROJECT } from "./issue-layout-seed-support";
 import { requirementText } from "./issue-layout-seed-text";
@@ -187,13 +191,14 @@ import {
 import { withIssuePage } from "./issue-page-option";
 import { approvalChip, viewportAt } from "./issue-page-p";
 import { openedRecord, recordEntry, threadsView } from "./issue-page-threads";
+import { viewButton } from "./issue-views";
 import { answerTo } from "./keyed-writes";
 import { seedLegionState } from "./legion-state-seed";
 import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { expectIssueReference } from "./reference-surfaces";
 import { safariPress } from "./safari-press";
 import { setCreatedAt, setEventCreatedAt, sqlLiteral } from "./seed";
@@ -207,7 +212,7 @@ import {
   type Response,
   test,
 } from "./test";
-import { expectNothingLater, watchLoad } from "./traffic";
+import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -716,7 +721,7 @@ test("a history line pins its event, the pin outlives a reload, and the line unp
     await row.getByRole("button", { exact: true, name: CONTROL_LABELS.pin }).click();
     await expect(
       row.getByRole("button", { exact: true, name: CONTROL_LABELS.unpin })
-    ).toHaveAttribute("aria-pressed", "true");
+    ).toBeVisible();
     await expect(page.getByRole("region", { name: "Pending changes" })).toHaveCount(0);
 
     await page.reload();
@@ -724,11 +729,11 @@ test("a history line pins its event, the pin outlives a reload, and the line unp
     const again = historyEntries(page).filter({ hasText: "updated the issue" });
     await expect(
       again.getByRole("button", { exact: true, name: CONTROL_LABELS.unpin })
-    ).toHaveAttribute("aria-pressed", "true");
+    ).toBeVisible();
     await again.getByRole("button", { exact: true, name: CONTROL_LABELS.unpin }).click();
     await expect(
       again.getByRole("button", { exact: true, name: CONTROL_LABELS.pin })
-    ).toHaveAttribute("aria-pressed", "false");
+    ).toBeVisible();
   } finally {
     await alice.close();
   }
@@ -776,6 +781,102 @@ test("a mention that could not be delivered reads as not delivered in the focuse
     await alice.close();
   }
 });
+
+const suggestionReader = {
+  ...plannerSession,
+  capabilities: ["steer"],
+  session_id: "e2e-suggestion-reader",
+  title: "Suggestion reader",
+};
+
+async function drawFramesBeforeTimers(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const browserWindow: Window = window;
+    const schedule = browserWindow.setTimeout.bind(browserWindow);
+    const afterFrames = (frames: number, run: () => void): void => {
+      if (frames === 0) run();
+      else browserWindow.requestAnimationFrame(() => afterFrames(frames - 1, run));
+    };
+    browserWindow.setTimeout = (handler: TimerHandler, delay = 0, ...args: unknown[]) =>
+      typeof handler === "function" && delay === 0
+        ? schedule(() => afterFrames(3, () => handler(...args)))
+        : schedule(handler, delay, ...args);
+  });
+}
+
+for (const [name, write] of [
+  ["Accept", "accept"],
+  ["Reject", "reject"],
+  ["Retry", "deliveries"],
+] as const) {
+  test(`${name} pressed by keyboard in the focused row's facts leaves the focus in Details once the button is gone`, async ({
+    browser,
+  }) => {
+    await setLiveSessions([suggestionReader]);
+    await setSessionSendStatus(suggestionReader.session_id, 404);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({
+      project: "CORE",
+      spec: "The quick brown fox",
+      title: "A suggestion its author decides",
+    });
+    const comment = await createComment(
+      issue.key,
+      {
+        anchor: { artifact: "spec", quote: "brown" },
+        body: "Suggested replacement.",
+        delivery: "steer",
+        mentions: [{ target: `session:${suggestionReader.session_id}` }],
+        suggestion: { replace_with: "red" },
+      },
+      { login: "alice" }
+    );
+    await expect
+      .poll(async () =>
+        (await listComments(issue.key)).flatMap((one) =>
+          (one.deliveries ?? []).map((sent) => sent.state)
+        )
+      )
+      .toEqual(["failed"]);
+    await setSessionSendStatus(suggestionReader.session_id, 200);
+
+    const alice = await reader(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const traffic = watchApiRequests(page);
+      const facts = await rowFacts(page, issue.key, comment.id);
+      const pressed = facts.getByRole("button", { exact: true, name });
+      await expectQueriesSettled(page, traffic, () => expect(pressed).toHaveCount(1));
+      const answer = await holdRequests(
+        page,
+        "POST",
+        new RegExp(`/api/v1/comments/${comment.id}/${write}$`, "u")
+      );
+      await drawFramesBeforeTimers(page);
+      try {
+        await pressed.focus();
+        await page.keyboard.press("Enter");
+        await expect.poll(answer.count, `${name} sent no write`).toBe(1);
+        await expect(pressed, `${name} does not wait for its answer`).toHaveAttribute(
+          "aria-busy",
+          "true"
+        );
+        await expect(pressed, `${name} lost the focus while it waits`).toBeFocused();
+      } finally {
+        await answer.release();
+      }
+      await expect(pressed, `${name} stayed once it had worked`).toHaveCount(0);
+      await expect
+        .poll(
+          () => marginShell(page).evaluate((details) => details.contains(document.activeElement)),
+          `${name} took the focus out of Details with it`
+        )
+        .toBe(true);
+    } finally {
+      await alice.close();
+    }
+  });
+}
 
 test("the history draws an agent's comment longer than one event whole, linked to its address", async ({
   browser,
@@ -996,6 +1097,60 @@ test("the history has one line per recorded handoff version", async ({ browser }
     }
     await expect(page.locator("[data-handoff-line]")).toHaveCount(2);
     await expect(historyPanel(page).locator('[data-history-entry^="event:"]')).toHaveCount(1);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a sign-in on a touch screen, two handoffs and a comment written, and one load of
+// the issue page, which the press squares are read from
+test("on a touch screen the history's Reply and Hide fields are the shared button, and their press squares keep off the controls around them", async ({
+  browser,
+}) => {
+  const key = await seedHandoffs();
+  for (const body of [
+    "A note of the reviewer's, for an answer.",
+    "A second note, so that a turn stands right under the first.",
+  ]) {
+    await createComment(key, { body }, asReviewerAgent);
+  }
+
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  await withIssuePage(alice, "alice");
+  try {
+    const page = await alice.newPage();
+    await gotoIssue(page, `/issues/${key}/activity`);
+    await expect(historyPanel(page)).toBeVisible();
+    await handoffLinesDrawn(page, key);
+    const replies = historyPanel(page).locator("[data-history-reply]");
+    await expect(replies, "the two notes draw no Reply each").toHaveCount(2);
+    expect(
+      await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+      "UNKNOWN: the window has no coarse pointer, so no press square stands"
+    ).toBe(true);
+
+    const controls = [
+      ["Reply", replies.first()],
+      [
+        CONTROL_LABELS.hide_fields,
+        handoffLine(page, 2).getByRole("button", { name: CONTROL_LABELS.hide_fields }),
+      ],
+    ] as const;
+    for (const [name, control] of controls) {
+      await expect(control, `${name} is not one control`).toHaveCount(1);
+      await expect(control, `${name} is not the shared button`).toHaveAttribute(
+        "data-design-focus",
+        ""
+      );
+      await expect(control, `${name} does not draw in the page's palette`).toHaveAttribute(
+        "data-palette",
+        "page"
+      );
+      expect(await pressFaults(control, `${HISTORY} :is(a, button)`), name).toEqual([]);
+    }
   } finally {
     await alice.close();
   }
@@ -1490,68 +1645,101 @@ test("loading older keeps the reader's place on an upload run the older page ext
   }
 });
 
+async function expectShowMoreKeepsTheFocusInView(
+  page: Page,
+  { between, events, key, newestUpload }: Awaited<ReturnType<typeof seedRunAcrossPage>>
+): Promise<void> {
+  const created = events.find((event) => event.type === "issue.created");
+  if (created === undefined) throw new Error(`${key} recorded no issue.created`);
+  await newestHistoryEntry(page);
+  await readHistoryDown(
+    page,
+    key,
+    events.length,
+    (control) => control.dispatchEvent("click"),
+    "reads"
+  );
+  const run = historyPanel(page).locator("[data-history-uploads]");
+  await seededHistoryEntry(page, run, newestUpload.created_at);
+  await expect(run).toHaveCount(1);
+  const firstPage = Number(await run.getAttribute("data-history-uploads"));
+  expect(
+    firstPage > 0 && firstPage < 10,
+    `the log's first page holds ${firstPage} of the run's 10 uploads, so the run does not straddle the page and the row proves nothing`
+  ).toBe(true);
+  const betweenLine = historyPanel(page).locator(`[data-event-seq="${between.seq}"]`);
+  await seededHistoryEntry(page, betweenLine, between.created_at);
+  await expect(
+    betweenLine,
+    "the status move between the uploads is not drawn on the first page"
+  ).toHaveCount(1);
+  const lastBefore = await historyEntries(page).last().getAttribute("data-event-seq");
+  const showMore = historyNextPage(page);
+  await showMore.focus();
+  await nextFrames(page);
+  await page.keyboard.press("Enter");
+  await expect(run, "the older page did not extend the run").toHaveAttribute(
+    "data-history-uploads",
+    "10"
+  );
+  await seededHistoryEntry(
+    page,
+    historyPanel(page).locator(`[data-event-seq="${created.seq}"]`),
+    created.created_at
+  );
+  await expect(historyEntries(page).filter({ hasText: "created the issue" })).toHaveCount(1);
+  await nextFrames(page);
+  await expect(
+    historyPanel(page).locator(`[data-event-seq="${lastBefore}"] + [data-event-seq] :focus`),
+    "Show more did not hand the focus to the first entry it added"
+  ).toHaveCount(1);
+  const clip = await historyViewport(page);
+  const focused = await page.evaluate(() => {
+    const box = document.activeElement?.getBoundingClientRect();
+    return box === undefined ? null : { bottom: box.bottom, top: box.top };
+  });
+  expect(focused, "Show more left the focus nowhere").not.toBeNull();
+  expect(
+    (focused?.top ?? -1) >= clip.top - 1 && (focused?.bottom ?? 0) <= clip.bottom + 1,
+    `Show more handed the focus to a control out of Details' view (${Math.round(focused?.top ?? 0)} px, the view ${Math.round(clip.top)} to ${Math.round(clip.bottom)})`
+  ).toBe(true);
+}
+
 test("Show more by keyboard keeps the focus in view when the older page it reads extends a run above the entries under it", async ({
   browser,
 }) => {
   test.setTimeout(240_000);
-  const { between, events, key, newestUpload } = await seedRunAcrossPage(
-    "A run above a message",
-    20
-  );
-  const created = events.find((event) => event.type === "issue.created");
-  if (created === undefined) throw new Error(`${key} recorded no issue.created`);
-
+  const seeded = await seedRunAcrossPage("A run above a message", 20);
   const context = await reader(browser, "alice");
   try {
     const page = await context.newPage();
-    await gotoIssue(page, `/issues/${key}/activity`);
+    await gotoIssue(page, `/issues/${seeded.key}/activity`);
+    await expectShowMoreKeepsTheFocusInView(page, seeded);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): writes 200 events and reads the history down to its older page.
+test("Show more by keyboard keeps the focus in view on an issue the reader comes back to", async ({
+  browser,
+}) => {
+  test.setTimeout(240_000);
+  const seeded = await seedRunAcrossPage("A run read before", 20);
+  const context = await reader(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await gotoIssue(page, `/issues/${seeded.key}/activity`);
     await newestHistoryEntry(page);
-    await readHistoryDown(
-      page,
-      key,
-      events.length,
-      (control) => control.dispatchEvent("click"),
-      "reads"
-    );
-    const run = historyPanel(page).locator("[data-history-uploads]");
-    await seededHistoryEntry(page, run, newestUpload.created_at);
-    await expect(run).toHaveCount(1);
-    const firstPage = Number(await run.getAttribute("data-history-uploads"));
-    expect(
-      firstPage > 0 && firstPage < 10,
-      `the log's first page holds ${firstPage} of the run's 10 uploads, so the run does not straddle the page and the row proves nothing`
-    ).toBe(true);
-    const betweenLine = historyPanel(page).locator(`[data-event-seq="${between.seq}"]`);
-    await seededHistoryEntry(page, betweenLine, between.created_at);
-    await expect(
-      betweenLine,
-      "the status move between the uploads is not drawn on the first page"
-    ).toHaveCount(1);
-    const showMore = historyNextPage(page);
-    await showMore.focus();
-    await nextFrames(page);
-    await page.keyboard.press("Enter");
-    await expect(run, "the older page did not extend the run").toHaveAttribute(
-      "data-history-uploads",
-      "10"
-    );
-    await seededHistoryEntry(
-      page,
-      historyPanel(page).locator(`[data-event-seq="${created.seq}"]`),
-      created.created_at
-    );
-    await expect(historyEntries(page).filter({ hasText: "created the issue" })).toHaveCount(1);
-    await nextFrames(page);
-    const clip = await historyViewport(page);
-    const focused = await page.evaluate(() => {
-      const box = document.activeElement?.getBoundingClientRect();
-      return box === undefined ? null : { bottom: box.bottom, top: box.top };
-    });
-    expect(focused, "Show more left the focus nowhere").not.toBeNull();
-    expect(
-      (focused?.top ?? -1) >= clip.top - 1 && (focused?.bottom ?? 0) <= clip.bottom + 1,
-      `Show more handed the focus to a control out of Details' view (${Math.round(focused?.top ?? 0)} px, the view ${Math.round(clip.top)} to ${Math.round(clip.bottom)})`
-    ).toBe(true);
+    await closeDetails(page);
+    await iconRail(page)
+      .getByRole("link", { name: /^Inbox/u })
+      .click();
+    await expect(historyPanel(page)).toHaveCount(0);
+    await page.goBack();
+    await expect(historyEntries(page).first()).toBeAttached();
+    await openDetails(page);
+    await expectShowMoreKeepsTheFocusInView(page, seeded);
   } finally {
     await context.close();
   }
@@ -2121,7 +2309,7 @@ test("a pointer press of Show more, as Safari makes it, while its page is read k
     const reading = historyPanel(page).locator('button[aria-busy="true"]');
     await expect(reading, "Show more lost the focus while its page was read").toBeFocused();
 
-    await safariPress(reading);
+    await safariPress(reading, { force: true });
     await expect(
       historyPanel(page),
       "Safari's press of Show more left the focus off the history's box"
@@ -2160,7 +2348,7 @@ const FILED_LATER = "LATE-1";
 const CITED_BY_REQUEST = "Cited by the approval request";
 
 // SLOW(>=2s): three issues, an approval request and 20 notes written, a sign-in, one load of the
-test("a link Show more focused that leaves the page as a live update draws its words again leaves the focus on the body", async ({
+test("a link Show more focused that a live update draws again with its words keeps the focus on the link's new copy and scrolls nothing", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -2233,7 +2421,19 @@ test("a link Show more focused that leaves the page as a live update draws its w
       "data-event-seq",
       String(opened.seq)
     );
-    await expectStillOnBody(page, offsets, before, "the words were drawn again");
+    await expect(
+      link,
+      "the focus did not stay on the cited issue's link as the words were drawn again"
+    ).toBeFocused();
+    await nextFrames(page);
+    await expect(
+      link,
+      "the focus left the cited issue's link a frame after the words were drawn again"
+    ).toBeFocused();
+    expect(
+      await offsets(),
+      "the page or a box in it scrolled as the words were drawn again"
+    ).toEqual(before);
   } finally {
     await context.close();
   }
@@ -2666,10 +2866,10 @@ function cardHandOn(card: Locator): Locator {
 
 async function handTo(control: Locator, login: string): Promise<void> {
   await control.click();
-  const person = control
-    .page()
-    .getByRole("listbox", { name: "Hand this question to options" })
-    .getByRole("option", { name: new RegExp(`^${login}(?: \\(the issue's assignee\\))?$`) });
+  const person = handOnPerson(
+    control.page().getByRole("listbox", { name: "Hand this question to options" }),
+    login
+  );
   await expect(person).toHaveCount(1);
   await expect(person).toHaveAttribute("aria-selected", "false");
   await person.click();
@@ -2733,9 +2933,9 @@ test("a person hands an ask to another person and it moves between the two Inbox
     aliceNew = await reader(browser, "alice");
     bobNew = await reader(browser, "bob");
     const alicePage = await alice.newPage();
-    await alicePage.setViewportSize({ height: 900, width: 1100 });
+    await alicePage.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
     const bobPage = await bob.newPage();
-    await bobPage.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await bobPage.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
     const aliceIssue = await aliceNew.newPage();
     await aliceIssue.setViewportSize(DESKTOP);
     const aliceAgents = await alice.newPage();
@@ -2763,6 +2963,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
       agentRow(bobAgents, asker.actor.id).getByRole("link", { name: "Needs you 1" })
     ).toBeVisible();
 
+    await alicePage.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     await selectRow(alicePage, moved.id);
     const rowCard = inboxPane(alicePage).getByTestId(`ask-${moved.id}`);
     await expect(cardHandOn(rowCard)).toHaveCount(1);
@@ -2771,6 +2972,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await expect(alicePage.locator(`[data-inbox-reading-row="${stays.id}"]`)).toBeVisible();
     await backToList(alicePage);
     await handsOff(alicePage);
+    await alicePage.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
 
     await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(1);
@@ -3022,7 +3224,7 @@ test("open-asks names the person each ask waits on, before and after a hand-on",
 
 const SUBSCRIBER = "e2e-details-subscriber";
 
-test("the People section counts the subscribed agents and unsubscribes one after Confirm", async ({
+test("the People section counts the subscribed agents and requests the unsubscribe of one after Confirm", async ({
   browser,
 }) => {
   await phase(
@@ -3059,7 +3261,7 @@ test("the People section counts the subscribed agents and unsubscribes one after
       const dialog = page.getByRole("dialog", { name: "Unsubscribe" });
       await expect(dialog, "Unsubscribe asked for no Confirm").toBeVisible();
       await expect(dialog).toContainText(
-        `Unsubscribe Worker (e2e) from ${key}? They will be told.`
+        `Unsubscribe Worker (e2e) from ${key}? The agent's program ends the subscription when it gets your request, and tells the agent.`
       );
       expect(
         (await getUnsubscribeCalls()).some((call) => call.session_id === SUBSCRIBER),
@@ -3067,7 +3269,10 @@ test("the People section counts the subscribed agents and unsubscribes one after
       ).toBe(false);
       await dialog.getByRole("button", { name: "Confirm" }).click();
 
-      await expect(details.getByRole("region", { name: "Subscribed agents" })).toHaveCount(0);
+      await expect(listed.getByText("Unsubscribe requested", { exact: true })).toBeVisible();
+      await expect(listed.getByRole("button", { name: "Unsubscribe" })).toHaveCount(0);
+      await expect(listed).toContainText("the agent's program has not confirmed it yet");
+      await expect(subscribers).toBeVisible();
       await expect
         .poll(async () =>
           (await getUnsubscribeCalls()).some((call) => call.session_id === SUBSCRIBER)
@@ -3125,7 +3330,7 @@ test("an Unsubscribe whose write lands after a live update took away the control
         listed
           .getByRole("listitem")
           .filter({ hasText: title })
-          .getByRole("button", { name: "Unsubscribe" });
+          .getByRole("button", { name: /^(?:Unsubscribe|Requesting…)$/ });
       const leaving = unsubscribeOf(UNSUBSCRIBED.title);
       const staying = unsubscribeOf(STAYING.title);
       await expect(leaving).toBeVisible();
@@ -3133,7 +3338,7 @@ test("an Unsubscribe whose write lands after a live update took away the control
 
       const write = await holdFirstRequest(
         page,
-        new RegExp(`/api/v1/issues/${key}/subscribers/${UNSUBSCRIBED.session_id}(\\?|$)`),
+        new RegExp(`/api/v2/issues/${key}/subscribers/${UNSUBSCRIBED.session_id}(\\?|$)`),
         { method: "DELETE" }
       );
       await leaving.focus();
@@ -3209,6 +3414,8 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
         `/api/v1/issues/${seeded.key}/events`,
         `/api/v1/issues/${seeded.key}/collaborators`,
         "/api/v1/references",
+        "/api/v2/reference-rows",
+        "/api/v2/reference-row-count",
       ]) {
         expect(read, `the page read ${path} with Details shut`).not.toContain(path);
       }
@@ -3565,10 +3772,7 @@ test("a pin's link to an agents' turn lands the outline on its nearest drawn anc
       );
       await card.getByRole("button", { exact: true, name: "Pin" }).click();
       expect((await stored).ok(), "today's page did not store the pin").toBe(true);
-      await expect(card.getByRole("button", { exact: true, name: "Unpin" })).toHaveAttribute(
-        "aria-pressed",
-        "true"
-      );
+      await expect(card.getByRole("button", { exact: true, name: "Unpin" })).toBeVisible();
     } finally {
       await tabs.close();
     }
@@ -5127,6 +5331,7 @@ test("what references the focused row names a task whose block opens with long a
     async (page, seeded) => {
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expect(tree(page)).toBeVisible();
+      await expectOpeningLanded(page);
       const facts = await focusedRowFacts(page, seeded.statement);
       const references = facts.locator("[data-node-references]");
       await references
@@ -5364,6 +5569,14 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
           `the asker's handles hold no "${name}"`
         ).toBeVisible();
       }
+      const copyId = facts.getByRole("button", { exact: true, name: handles[0] });
+      await copyId.focus();
+      await page.keyboard.press("Enter");
+      await expect(
+        facts.getByRole("status").filter({ hasText: "Copied" }),
+        "a copy from the asker's handles says nothing"
+      ).toBeVisible();
+      await expect(copyId, "a copy from the asker's handles took the focus").toBeFocused();
 
       await expectNothingLater(page, opened, () => expect(askerName(true)).toBeVisible());
       const most = threadHeld ? 0 : 1;
@@ -5373,6 +5586,113 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       ).toBeLessThanOrEqual(most);
     }
   );
+});
+
+// SLOW(>=2s): a question written, and one load of the issue and six copies at each of four sizes.
+test("the note of a copy from a question's asker covers no words, with a mouse, on a phone, on a wide touch screen and with a 32 px font at 280 px", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "A question and its asker" });
+  const asker = {
+    ...factsAsker,
+    actor: {
+      ...factsAsker.actor,
+      origin: {
+        ...factsAsker.actor.origin,
+        tmux: "legion-workspace-for-the-nightly-release-pipeline:12.3",
+      },
+    },
+  };
+  const ask = await createAsk(issue.key, { question: "Which store holds the drafts?" }, asker);
+  for (const [hasTouch, width, font] of [
+    [false, DESKTOP.width, 16],
+    [true, 390, 16],
+    [true, DESKTOP.width, 16],
+    [true, 280, 32],
+  ] as const) {
+    const alice = await asUser(browser, "alice", { hasTouch });
+    try {
+      await withIssuePage(alice, "alice");
+      const page = await alice.newPage();
+      await page.addInitScript(() => {
+        navigator.clipboard.writeText = () =>
+          document.documentElement.hasAttribute("data-refuse-copies")
+            ? Promise.reject(new Error("refused"))
+            : Promise.resolve();
+        document.execCommand = () => false;
+      });
+      await page.setViewportSize({ height: DESKTOP.height, width });
+      await gotoIssue(page, `/issues/${issue.key}/conversation`);
+      await nodeRow(page, ask.id).first().focus();
+      await openDetails(page);
+      const facts = focusedNodeFacts(page);
+      await facts
+        .getByRole("button", { expanded: false, name: factsAsker.actor.origin.session_title })
+        .click();
+      await page.evaluate((size) => {
+        document.documentElement.style.fontSize = `${size}px`;
+      }, font);
+      for (const says of ["Copied", "Copy failed"]) {
+        await page.evaluate(
+          (refuse) => document.documentElement.toggleAttribute("data-refuse-copies", refuse),
+          says === "Copy failed"
+        );
+        for (const copy of ["Copy session ID ", "Copy session title ", "Copy tmux target "]) {
+          const button = facts.getByRole("button", { name: new RegExp(`^${copy}`) });
+          const part = button.locator("..");
+          await button.click();
+          const note = part.getByRole("status");
+          await expect(note).toHaveText(says);
+          const said = `at ${width} px ${hasTouch ? "by touch" : "with a mouse"} with a font of ${font} px, "${says}" of "${copy.trim()}"`;
+          expect.soft(await wordsUnder(note), said).toEqual([]);
+          if (says === "Copied") continue;
+          expect.soft(await wordsUnder(part.locator("code")), `${said}, its text`).toEqual([]);
+        }
+      }
+    } finally {
+      await alice.close();
+    }
+  }
+});
+
+// SLOW(>=2s): a question written, and one load of the issue on a wide touch screen.
+test("on a wide touch screen the press areas of a question's copy handles cover no other control", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "A question asked by touch" });
+  const asker = {
+    ...factsAsker,
+    actor: {
+      ...factsAsker.actor,
+      origin: { ...factsAsker.actor.origin, tmux: "nightly-release-pipeline-on-the-shared:2.1" },
+    },
+  };
+  const ask = await createAsk(issue.key, { question: "Which store holds the drafts?" }, asker);
+  const alice = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
+    await gotoIssue(page, `/issues/${issue.key}/conversation`);
+    await nodeRow(page, ask.id).first().focus();
+    await openDetails(page);
+    const facts = focusedNodeFacts(page);
+    await facts
+      .getByRole("button", { expanded: false, name: factsAsker.actor.origin.session_title })
+      .tap();
+    const tmux = facts.getByRole("button", { name: /^Copy tmux target / });
+    await expect(tmux).toBeInViewport({ ratio: 1 });
+    const [first, last] = await Promise.all([
+      facts.getByRole("button", { name: /^Copy session ID / }).boundingBox(),
+      tmux.boundingBox(),
+    ]);
+    expect(last?.y, "the tmux target is not on a line of its own").toBeGreaterThan(first?.y ?? 0);
+    expect(await coveredPresses(page, "dd:has([aria-label^='Copy session ID'])")).toEqual([]);
+  } finally {
+    await alice.close();
+  }
 });
 
 const LISTS_ARCHITECTURE = "acme/lists-architecture";
@@ -6958,7 +7278,6 @@ interface AddressSeed {
   readonly earlierAt: string;
   readonly key: string;
   readonly large: readonly string[];
-  readonly newestRun: string;
   readonly paged: { readonly key: string; readonly older: string };
   readonly today: string;
   readonly yesterdayAt: string;
@@ -6999,8 +7318,7 @@ async function seedAddresses(): Promise<AddressSeed> {
     task: "default",
     type: "planning",
   });
-  const newestRun = crypto.randomUUID();
-  await putStep(issue.key, newestRun, {
+  await putStep(issue.key, crypto.randomUUID(), {
     agent: agent("implementer"),
     generation: 1,
     kind: "step",
@@ -7034,7 +7352,6 @@ async function seedAddresses(): Promise<AddressSeed> {
     earlierAt,
     key: issue.key,
     large,
-    newestRun,
     paged: { key: paged.key, older },
     today,
     yesterdayAt,
@@ -7108,16 +7425,19 @@ test("a handoff page address opens its entry in the history @phone", async ({ br
     ).toHaveText(ANSWER_LINES.handoff_missing);
     await expect(historyPanel(page).locator('[aria-current="true"]')).toHaveCount(0);
 
-    await gotoIssue(page, `/issues/${seeded.key}/steps`);
-    await expect(marginShell(page), "/steps did not open Details").toBeVisible();
-    const newestHead = stepRun(page, seeded.newestRun).locator('[data-step-field="task"]');
-    await expect(newestHead, "/steps did not draw the newest run").toHaveCount(1);
-    await expect
-      .poll(() => whollyInHistoryView(newestHead), {
-        message: "/steps did not open Details at the newest run",
-      })
-      .toBe(true);
-    await expect(marginShell(page), "Details shut after /steps landed").toBeVisible();
+    const query = "?issue_page=new#runs";
+    await gotoIssue(page, `/issues/${seeded.key}/steps${query}`);
+    await expect(page).toHaveURL(`/issues/${seeded.key}/plan${query}`);
+    const history = issuePage(page)
+      .locator("[data-plan-body]")
+      .locator("details[open]", {
+        has: page.getByText("Other task runs", { exact: true }),
+      });
+    const newest = history
+      .getByRole("table", { name: "Steps of task default" })
+      .getByRole("row")
+      .filter({ has: page.getByRole("cell", { exact: true, name: "implementer" }) });
+    await expect(newest.getByRole("cell").first()).toBeInViewport({ ratio: 1 });
   } finally {
     await alice.close();
   }
@@ -7443,58 +7763,6 @@ test("at 390 px a press on the key of a link in Details' Referenced by to the is
   await pressLinkToItself(browser, 390, "key");
 });
 
-// SLOW(>=2s): two issues and a citing comment written, a sign-in, and two loads at each width.
-test("the new page's margin draws Referenced by as a button for a nonzero count and as text for zero @phone", async ({
-  browser,
-}) => {
-  await phase(
-    browser,
-    async () => ({ key: await seedCitedIssue() }),
-    async (page, seeded) => {
-      const read = (url: URL) => url.pathname === `/api/v1/issues/${seeded.key}`;
-      const desktopProject = test.info().project.name !== "iphone";
-      for (const width of desktopProject ? [1440, 390] : [390]) {
-        await page.setViewportSize(viewportAt(width));
-        const references = marginSection(page, "references");
-        const control = references.getByRole("button", {
-          name: new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u"),
-        });
-        const zero = references.getByText(referencedByControlName(0), { exact: true });
-
-        await gotoIssue(page, `/issues/${seeded.key}`);
-        await openDetails(page);
-        await expect(
-          control,
-          `at ${width} px a cited issue draws no Referenced by button`
-        ).toBeVisible();
-        await expect(zero, `at ${width} px a cited issue draws the zero count`).toHaveCount(0);
-
-        await page.route(read, async (route) => {
-          const response = await route.fetch();
-          await route.fulfill({
-            json: { ...(await response.json()), referenced_by_count: 0 },
-            response,
-          });
-        });
-        try {
-          await gotoIssue(page, `/issues/${seeded.key}`);
-          await openDetails(page);
-          await expect(
-            zero,
-            `at ${width} px a count of 0 draws no Referenced by (0)`
-          ).toBeVisible();
-          await expect(
-            control,
-            `at ${width} px a count of 0 draws a Referenced by button`
-          ).toHaveCount(0);
-        } finally {
-          await page.unroute(read);
-        }
-      }
-    }
-  );
-});
-
 test("a reference in an approval question is linked in the history and when pinned", async ({
   browser,
 }) => {
@@ -7627,8 +7895,8 @@ test("an issue address with ?issue_page=new opens the new page with the setting 
 
     await page.goto(`/issues/${issue.key}`);
     await expect(
-      page.getByRole("tab", { exact: true, name: "Spec" }),
-      "the address without the parameter drew no tab of today's page"
+      viewButton(page, "Spec"),
+      "the address without the parameter drew no view of today's page"
     ).toBeVisible();
     await expect(
       issuePage(page),
@@ -7719,12 +7987,14 @@ for (const address of ["collaborators", "activity"] as const) {
       async (page, issue) => {
         await page.setViewportSize(PHONE);
         const readPath = `/api/v1/issues/${issue.key}`;
-        const first = await holdFirstRequest(page, new RegExp(`${readPath}(?:\\?.*)?$`), {
-          method: "GET",
-        });
+        const { held: outlineIssueRead } = await holdFirstRequest(
+          page,
+          new RegExp(`${readPath}(?:\\?.*)?$`),
+          { method: "GET" }
+        );
         await page.goto(`/issues/${issue.key}/${address}`);
         await expect(issuePage(page)).toHaveCount(1);
-        const held = await first.held;
+        const held = await outlineIssueRead;
         expect(new URL(held.request().url()).pathname, "the held read names another issue").toBe(
           readPath
         );
@@ -7775,8 +8045,7 @@ for (const address of ["collaborators", "activity"] as const) {
           const offsets = await scrollOffsets(page);
           const before = await offsets();
           const answered = page.waitForResponse(
-            (response) =>
-              new URL(response.url()).pathname === readPath && response.request().method() === "GET"
+            (response) => response.request() === held.request()
           );
           await held.continue();
           const response = await answered;

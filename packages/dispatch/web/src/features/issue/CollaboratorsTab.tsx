@@ -11,6 +11,7 @@ import type {
   IssueCollaborators,
 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -20,7 +21,6 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
-import { Timestamp } from "../refs/Timestamp";
 
 export interface CollaboratorSections {
   readonly legion: readonly {
@@ -60,18 +60,29 @@ function SectionHeading({ children, first }: { children: ReactNode; first: boole
   );
 }
 
-function Row({ detail, name }: { detail: ReactNode; name: ReactNode }): ReactNode {
+function Row({ children }: { children: ReactNode }): ReactNode {
   return (
     <li className={`min-w-0 rounded-lg border p-3 break-words ${borderDefault} ${card}`}>
-      <div className={`min-w-0 font-medium ${textPrimaryOnSurface}`} data-collaborator="">
-        {name}
-      </div>
-      <div
-        className={`mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm ${textMutedOnSurface}`}
-      >
-        {detail}
-      </div>
+      {children}
     </li>
+  );
+}
+
+function RowName({ children }: { children: ReactNode }): ReactNode {
+  return (
+    <div className={`min-w-0 font-medium ${textPrimaryOnSurface}`} data-collaborator="">
+      {children}
+    </div>
+  );
+}
+
+function RowDetail({ children }: { children: ReactNode }): ReactNode {
+  return (
+    <div
+      className={`mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm ${textMutedOnSurface}`}
+    >
+      {children}
+    </div>
   );
 }
 
@@ -84,10 +95,10 @@ function Worked({
 }): ReactNode {
   const worked = reasons ?? [];
   return (
-    <>
+    <RowDetail>
       {worked.length === 0 ? null : <span>{worked.join(", ")}</span>}
       {lastAt === null ? null : <Timestamp at={lastAt} />}
-    </>
+    </RowDetail>
   );
 }
 
@@ -100,7 +111,7 @@ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode 
     return (
       <QueryError
         message="Couldn't load who worked this issue."
-        onRetry={() => void query.refetch()}
+        onRetry={() => query.refetch()}
         retrying={query.isFetching}
       />
     );
@@ -134,35 +145,32 @@ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode 
           <SectionHeading first>Legion agents</SectionHeading>
           {sections.legion.map(({ agents, role }) => (
             <section aria-label={role} className="space-y-2" key={role}>
-              <h3 className={`text-xs font-semibold uppercase ${textMutedOnCanvas}`}>{role}</h3>
+              <h3 className={`text-xs font-semibold ${textMutedOnCanvas}`}>{role}</h3>
               <ul className="space-y-2">
                 {agents.map((agent) => (
-                  <Row
-                    detail={
-                      <>
-                        <span>
-                          started <Timestamp at={agent.legion.started_at} />
-                        </span>
-                        {agent.legion.replaced_by === null ? null : (
-                          <span data-replaced-by={agent.legion.replaced_by}>
-                            replaced by{" "}
-                            <AgentName
-                              inline
-                              sessionId={agent.legion.replaced_by}
-                              storedTitle={titles.get(agent.legion.replaced_by)}
-                            />
-                          </span>
-                        )}
-                      </>
-                    }
-                    key={agent.session_id}
-                    name={
+                  <Row key={agent.session_id}>
+                    <RowName>
                       <AgentName
                         sessionId={agent.session_id}
                         storedTitle={agent.title ?? undefined}
                       />
-                    }
-                  />
+                    </RowName>
+                    <RowDetail>
+                      <span>
+                        started <Timestamp at={agent.legion.started_at} />
+                      </span>
+                      {agent.legion.replaced_by === null ? null : (
+                        <span data-replaced-by={agent.legion.replaced_by}>
+                          replaced by{" "}
+                          <AgentName
+                            inline
+                            sessionId={agent.legion.replaced_by}
+                            storedTitle={titles.get(agent.legion.replaced_by)}
+                          />
+                        </span>
+                      )}
+                    </RowDetail>
+                  </Row>
                 ))}
               </ul>
             </section>
@@ -174,13 +182,12 @@ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode 
           <SectionHeading first={sections.legion.length === 0}>Other agents</SectionHeading>
           <ul className="space-y-2">
             {sections.others.map((agent) => (
-              <Row
-                detail={<Worked lastAt={agent.last_at} reasons={agent.reasons} />}
-                key={agent.session_id}
-                name={
+              <Row key={agent.session_id}>
+                <RowName>
                   <AgentName sessionId={agent.session_id} storedTitle={agent.title ?? undefined} />
-                }
-              />
+                </RowName>
+                <Worked lastAt={agent.last_at} reasons={agent.reasons} />
+              </Row>
             ))}
           </ul>
         </section>
@@ -192,11 +199,10 @@ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode 
           </SectionHeading>
           <ul className="space-y-2">
             {sections.people.map((person) => (
-              <Row
-                detail={<Worked lastAt={person.last_at} reasons={person.reasons} />}
-                key={person.login}
-                name={person.login}
-              />
+              <Row key={person.login}>
+                <RowName>{person.login}</RowName>
+                <Worked lastAt={person.last_at} reasons={person.reasons} />
+              </Row>
             ))}
           </ul>
         </section>

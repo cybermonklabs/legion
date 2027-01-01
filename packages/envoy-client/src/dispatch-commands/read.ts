@@ -25,9 +25,11 @@ import {
   optionalNumber,
   optionalString,
   type ReadingContext,
+  type ResolvedArtifact,
   stringArg,
 } from "./context";
 import { resolveMessageArgument } from "./conversation";
+import { conversationViewRead } from "./conversation-view";
 import {
   approvalLine,
   documentListLines,
@@ -39,9 +41,19 @@ import {
   DocumentNotFoundError,
   dispatchAnswered,
   refuseMissingOfRef,
+  refuseMissingPost,
   throughPostCorrections,
 } from "./failures";
-import { messageIdOf, refOwnerName, refTarget, refuseItemOffRef, resolveIdPrefix } from "./refs";
+import { mentionsViewRead } from "./mentions-view";
+import { planViewRead } from "./plan-view";
+import {
+  messageIdOf,
+  normalizeUUID,
+  refOwnerName,
+  refTarget,
+  refuseItemOffRef,
+  resolveIdPrefix,
+} from "./refs";
 import {
   askPartNoun,
   blockLines,
@@ -54,14 +66,14 @@ import {
 } from "./render-graph";
 import {
   childrenSummary,
+  edgesSetOnPurposeIn,
   holdsSession,
   issueSummary,
   liveAgents,
   logSummary,
   olderServerWarnings,
-  referencedByReadsEveryEdgeIn,
+  readIssueReferences,
   routeHeldBySession,
-  STRUCTURAL_EDGES_IN,
 } from "./render-issue";
 import {
   askSummary,
@@ -71,6 +83,7 @@ import {
   optionText,
   postHistorySummary,
 } from "./render-item";
+import { ownerOfComment } from "./results";
 
 export async function readCommand(
   context: ReadingContext<CommandContext>
@@ -92,6 +105,9 @@ export async function readCommand(
   } = context;
   const message = optionalString(args, "message");
   const history = optionalBoolean(args, "history") === true;
+  const view = optionalString(args, "view");
+  if (view === "plan") return planViewRead(client, issue());
+  if (view === "conversation") return conversationViewRead(client, issue());
   const picturesOf = (texts: readonly DatedText[]) =>
     readPictures(client, picturesNewestFirst(texts), shown, cut);
   const showImages = (pictures: PicturesRead) => {
@@ -121,13 +137,45 @@ export async function readCommand(
       ...showImages(pictures),
     };
   }
-  let refDocumentId: Promise<string> | undefined;
-  const documentIdOf = (ref: ParsedDispatchRef) => {
-    refDocumentId ??= resolveDocument(ref.owner, ref.artifact).then(
-      (resolved) => resolved.artifact.id
-    );
-    return refDocumentId;
+  const comment = optionalString(args, "comment");
+  if (comment !== undefined) {
+    const id = normalizeUUID(comment) as string;
+    const thread = await client
+      .getComment(id, cut, undefined, sessionId || undefined)
+      .catch((error: unknown) => {
+        throw refuseMissingPost(error, { kind: "comment", id });
+      });
+    const owner = await ownerOfComment(client, thread.comment, cut);
+    const ownerRef =
+      owner.kind === "issue"
+        ? dispatchIssueRef(owner.issue)
+        : owner.kind === "document"
+          ? dispatchDocumentRef(owner.artifact.project, owner.artifact.slug)
+          : undefined;
+    const [pictures, graph] = await Promise.all([
+      picturesOf(datedBodies([thread.comment, ...(thread.replies ?? [])])),
+      ownerRef === undefined
+        ? []
+        : graphSections(client, dispatchChildRef(ownerRef, "comment", id), cut),
+    ]);
+    return {
+      text: commentSummary(thread, [...pictures.lines, ...graph], cut?.asOf),
+      details: {
+        comment: id,
+        ...(owner.kind === "issue" ? { issue: owner.issue } : {}),
+        ...(owner.kind === "document" ? { project: owner.artifact.project } : {}),
+      },
+      ...showImages(pictures),
+    };
+  }
+  let refDocument: Promise<ResolvedArtifact> | undefined;
+  const documentOf = (ref: ParsedDispatchRef) => {
+    refDocument ??= resolveDocument(ref.owner, ref.artifact);
+    return refDocument;
   };
+  const documentIdOf = async (ref: ParsedDispatchRef) => (await documentOf(ref)).artifact.id;
+  const refBySlug = async (ref: ParsedDispatchRef): Promise<ParsedDispatchRef> =>
+    ref.owner.kind === "issue" ? ref : { ...ref, artifact: (await documentOf(ref)).artifact.slug };
   const deletedPostClause = async (ref: ParsedDispatchRef): Promise<string> => {
     const item = ref.item;
     if (item === undefined || (item.kind !== "comment" && item.kind !== "message")) {
@@ -166,7 +214,7 @@ export async function readCommand(
     await refuseItemOffRef(input.tool, "ask", ref, stringArg(args, "ref"), askRead.ask, () =>
       documentIdOf(ref)
     );
-    const askRef = refTarget(ref, "ask", askRead.ask.id);
+    const askRef = refTarget(await refBySlug(ref), "ask", askRead.ask.id);
     const [pictures, incoming, outgoing] = await Promise.all([
       picturesOf(askTexts(askRead)),
       graphReferences(client, { to: askRef }, cut),
@@ -204,11 +252,12 @@ export async function readCommand(
       comment.comment,
       () => documentIdOf(ref)
     );
+    const commentRef = refTarget(await refBySlug(ref), "comment", id);
     if (history) {
       return {
         text: postHistorySummary(
           "Comment",
-          refTarget(ref, "comment", id),
+          commentRef,
           id,
           await throughPostCorrections(input.tool, configUrl, client.commentHistory(id, cut))
         ),
@@ -218,7 +267,6 @@ export async function readCommand(
             : { issue: comment.comment.issue_key, comment: id },
       };
     }
-    const commentRef = refTarget(ref, "comment", id);
     const [pictures, graph] = await Promise.all([
       picturesOf(datedBodies([comment.comment, ...(comment.replies ?? [])])),
       graphSections(client, commentRef, cut),
@@ -328,7 +376,10 @@ export async function readCommand(
   }
   const projectOwner = documentOwner();
   if (projectOwner.kind === "project" && optionalString(args, "artifact") === undefined) {
-    const documents = await client.listProjectArtifacts(projectOwner.project, true, cut);
+    const documents =
+      cut === undefined
+        ? await client.listProjectDocuments(projectOwner.project)
+        : await client.listProjectArtifacts(projectOwner.project, true, cut);
     return {
       text: [
         `Project: ${projectOwner.project}`,
@@ -356,7 +407,7 @@ export async function readCommand(
           ? []
           : [`Issue: ${resolved.issue.key} [${resolved.issue.status}] ${resolved.issue.title}`]),
         `Reference: ${documentRef}`,
-        `Versions: ${(artifact.versions ?? []).length}`,
+        `Versions: ${"version_count" in artifact ? artifact.version_count : (artifact.versions ?? []).length}`,
         ...(resolved.retired === true ? [retiredLine(resolved)] : []),
         ...(approval === undefined ? [] : [approval]),
         ...(await graphSections(client, documentRef, cut)),
@@ -370,6 +421,15 @@ export async function readCommand(
     };
   }
   const issueKey = issue();
+  const referencesDirection = optionalString(args, "references");
+  if (referencesDirection === "in" || referencesDirection === "out") {
+    return mentionsViewRead(
+      client,
+      issueKey,
+      referencesDirection,
+      optionalNumber(args, "offset") ?? 0
+    );
+  }
   const readEvents: IssueReadOptions = {
     events: optionalBoolean(args, "all_events") === true ? "all" : optionalNumber(args, "events"),
   };
@@ -405,9 +465,9 @@ export async function readCommand(
   const referencesPromise = issueReferencesOrUnavailable(client, issueKey, cut);
   const read = await readPromise;
   const issueRef = dispatchIssueRef(read.issue.key);
-  const [references, structuralIn, outgoing, agents, pictures, coverage] = await Promise.all([
+  const [references, setOnPurposeIn, outgoing, agents, pictures, coverage] = await Promise.all([
     referencesPromise,
-    graphReferences(client, { to: issueRef, kind: STRUCTURAL_EDGES_IN }, cut),
+    edgesSetOnPurposeIn(client, issueRef, cut),
     graphReferences(client, { from: issueRef }, cut),
     liveAgents(client, holdsSession(read.issue.claim) || routeHeldBySession(read.issue), cut),
     picturesOf([
@@ -419,16 +479,13 @@ export async function readCommand(
     ]),
     issueCoverageOrReason(client, read.issue.key, cut),
   ]);
-  const incoming = referencedByReadsEveryEdgeIn(references)
-    ? await graphReferences(client, { to: issueRef }, cut)
-    : structuralIn;
   return {
     text: issueSummary(
       read.issue,
       read.events,
-      references,
+      await readIssueReferences(client, read.issue.key, references, setOnPurposeIn, cut),
       pictures.lines,
-      { incoming, outgoing },
+      outgoing,
       linkBase,
       coverage,
       agents,

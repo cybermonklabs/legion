@@ -1,0 +1,111 @@
+package apirefusal
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+)
+
+// Scope is where a refusal is written from, which decides the set of codes a route's policy holds
+// it to.
+type Scope uint8
+
+const (
+	// ScopeLayer is a write by a layer outside the route's handler: a gate, the decoder, the keyed
+	// layer or the drain. It is the scope of a request that carries no handler mark.
+	ScopeLayer Scope = iota
+	// ScopeHandler is a write made inside the route's own handler call, by the handler or any
+	// helper it calls (WithHandlerScope).
+	ScopeHandler
+)
+
+// String is the scope's name, as a violation and the log line of one name it.
+func (s Scope) String() string {
+	if s == ScopeHandler {
+		return "handler"
+	}
+	return "layer"
+}
+
+// RoutePolicy is the set of codes a route's refusals may carry, by scope: HandlerCodes for a
+// write inside the route's handler, LayerCodes for a write by a layer. A route that mounts one
+// puts it on its requests' context (WithRoutePolicy), and the writer checks each code it writes
+// for such a request against the set of the scope the write is made in. A layer's write is
+// checked only where CheckLayer is true; a route whose layers answer codes no set names leaves
+// it false, and its layers' writes go unchecked. Membership is by the typed code, not its wire
+// name, since two codes may share a name.
+//
+// A write of a code outside its scope's set is a violation: the writer still answers it
+// unchanged, and logs one ERROR line that names the route, the scope and the code.
+type RoutePolicy struct {
+	Route        string
+	HandlerCodes apicode.Set
+	LayerCodes   apicode.Set
+	CheckLayer   bool
+	Hooks        PolicyHooks
+}
+
+type (
+	policyKey       struct{}
+	handlerScopeKey struct{}
+)
+
+// WithRoutePolicy is ctx with policy as the policy of the request it belongs to, in a layer's
+// scope whatever scope ctx was in: a route served from inside another route's handler is held to
+// its own layers' codes until its own handler is marked (WithHandlerScope). A nil policy holds a
+// request to none.
+func WithRoutePolicy(ctx context.Context, policy *RoutePolicy) context.Context {
+	return context.WithValue(context.WithValue(ctx, handlerScopeKey{}, false), policyKey{}, policy)
+}
+
+// WithHandlerScope is ctx marked as the context of the route's own handler: a refusal written for
+// a request that carries it is a handler write (ScopeHandler).
+func WithHandlerScope(ctx context.Context) context.Context {
+	return context.WithValue(ctx, handlerScopeKey{}, true)
+}
+
+// InHandlerScope reports whether ctx is the handler's (WithHandlerScope).
+func InHandlerScope(ctx context.Context) bool {
+	marked, _ := ctx.Value(handlerScopeKey{}).(bool)
+	return marked
+}
+
+func policyOfRequest(r *http.Request) *RoutePolicy {
+	if r == nil {
+		return nil
+	}
+	policy, _ := r.Context().Value(policyKey{}).(*RoutePolicy)
+	return policy
+}
+
+func scopeOfRequest(r *http.Request) Scope {
+	if r != nil && InHandlerScope(r.Context()) {
+		return ScopeHandler
+	}
+	return ScopeLayer
+}
+
+func checkDeclared(r *http.Request, code apicode.Code) {
+	policy := policyOfRequest(r)
+	if policy == nil {
+		return
+	}
+	scope := scopeOfRequest(r)
+	declared := policy.HandlerCodes
+	if scope == ScopeLayer {
+		if !policy.CheckLayer {
+			return
+		}
+		declared = policy.LayerCodes
+	}
+	if declared.Has(code) {
+		return
+	}
+	if policy.Hooks.beforeUndeclaredLog(r, policy.Route, scope, code) {
+		return
+	}
+	slog.Error("dispatch: refusal code not declared by its route",
+		"route", policy.Route, "scope", scope.String(), "code", code.String())
+}

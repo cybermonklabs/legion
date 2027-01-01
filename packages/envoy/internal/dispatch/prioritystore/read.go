@@ -39,10 +39,16 @@ func AdvancesMemberWalk(children string, depthCap int) string {
 const AdvancesLiveJoin = `priority_nodes live on live.kind = '` + KindPriority + `' and live.id = cu.to_id
 			and live.state = '` + StateLive + `'`
 
-func AdvancesChainOf(chain string) string {
+func AdvancesChainOf(chain string) string { return advancesChainWhere(chain, "") }
+
+func AdvancesChainSeenOf(chain string) string {
+	return advancesChainWhere(chain, "\n\t\twhere c.seen_open")
+}
+
+func advancesChainWhere(chain, where string) string {
 	return `advances_chain as not materialized (
 		select c.start collate "C" as start, c.key as issue_key, c.depth
-		from ` + chain + ` c
+		from ` + chain + ` c` + where + `
 	)`
 }
 
@@ -61,25 +67,6 @@ func AdvancesTermsJoining(chain, live string) string {
 		left join ` + live + `
 		group by c.start
 	)`
-}
-
-func History(ctx context.Context, q store.Queryer, fromKind, fromID, kind string) ([]Tuple, error) {
-	rows, err := q.Query(ctx, `
-		select `+tupleColumns+` from (
-			select `+tupleColumns+`
-			from priority_tuples
-			where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = '`+KindValue+`'
-			union all
-			select `+tupleColumns+`
-			from priority_tuples
-			where from_kind = $1 and from_id = $2 and kind = $3 and to_kind <> '`+KindValue+`'
-		) stated
-		order by seq
-	`, fromKind, fromID, kind)
-	if err != nil {
-		return nil, fmt.Errorf("read history of %s on %s/%s: %w", kind, fromKind, fromID, err)
-	}
-	return scanTuples(rows)
 }
 
 func Read(ctx context.Context, q store.Queryer, id string) (Node, bool, error) {

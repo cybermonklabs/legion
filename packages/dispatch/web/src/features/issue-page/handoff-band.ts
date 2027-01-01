@@ -21,7 +21,7 @@ class HandoffBand {
     return () => {
       this.#watched.delete(element);
       this.#observer?.unobserve(element);
-      if (this.#near.delete(element)) this.#tell();
+      if (this.#near.delete(element) || this.#watched.size === 0) this.#tell();
     };
   };
 
@@ -29,20 +29,7 @@ class HandoffBand {
     if (this.#observer !== undefined && root === this.#root) return;
     this.stop();
     this.#root = root;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (!this.#watched.has(entry.target)) continue;
-          if (entry.isIntersecting) this.#near.add(entry.target);
-          else this.#near.delete(entry.target);
-        }
-        this.#reported = true;
-        this.#tell();
-      },
-      { root, rootMargin: NEAR_BAND }
-    );
-    this.#observer = observer;
-    for (const element of this.#watched.keys()) observer.observe(element);
+    this.#observe();
     this.#scrolls = new AbortController();
     for (const type of ["keydown", "touchmove", "wheel"]) {
       (root ?? window).addEventListener(type, () => this.#loader?.scrolled(), {
@@ -53,25 +40,22 @@ class HandoffBand {
   }
 
   stop(): void {
-    this.#observer?.disconnect();
-    this.#observer = undefined;
+    const reported = this.#reported;
+    this.#forget();
     this.#scrolls?.abort();
     this.#scrolls = undefined;
-    this.#near.clear();
-    this.#tell();
-    this.#reported = false;
+    if (reported) this.#loader?.band([]);
   }
 
   use(loader: HandoffBodyLoader | undefined): void {
     this.#loader = loader;
     this.#tell();
-    if (this.#landing !== undefined) loader?.landed(this.#landing.first);
   }
 
   landed(first?: string): void {
     if (this.#landing !== undefined) return;
     this.#landing = { first };
-    this.#loader?.landed(first);
+    if (this.#observer !== undefined) this.#observe();
   }
 
   eligibleLeft(ids: readonly string[]): readonly string[] {
@@ -94,6 +78,33 @@ class HandoffBand {
     return [...eligible];
   }
 
+  #forget(): void {
+    this.#observer?.disconnect();
+    this.#observer = undefined;
+    this.#near.clear();
+    this.#reported = false;
+  }
+
+  #observe(): void {
+    this.#forget();
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (observer !== this.#observer) return;
+        for (const entry of entries) {
+          if (!this.#watched.has(entry.target)) continue;
+          if (entry.isIntersecting) this.#near.add(entry.target);
+          else this.#near.delete(entry.target);
+        }
+        this.#reported = true;
+        this.#tell();
+      },
+      { root: this.#root, rootMargin: NEAR_BAND }
+    );
+    this.#observer = observer;
+    for (const element of this.#watched.keys()) observer.observe(element);
+    this.#tell();
+  }
+
   #orderedBand(): string[] {
     const near = [...this.#near].sort((one, other) =>
       one.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
@@ -102,11 +113,14 @@ class HandoffBand {
   }
 
   #tell(): void {
-    if (!this.#reported || this.#telling) return;
+    if (this.#telling) return;
     this.#telling = true;
     queueMicrotask(() => {
       this.#telling = false;
+      if (this.#landing === undefined || this.#observer === undefined) return;
+      if (!this.#reported && this.#watched.size > 0) return;
       this.#loader?.band(this.#orderedBand());
+      this.#loader?.landed(this.#landing.first);
     });
   }
 }

@@ -1,27 +1,27 @@
+import { PaletteScope, TextButton } from "@legion/design/ui";
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { CountSignal, type CountSignalLine } from "../../components/CountSignal";
 import { DisplayMenu } from "../../components/DisplayMenu";
-import {
-  pageDecisionText,
-  pageFailedText,
-  pageHairBorder,
-  pageHeaderControl,
-  pageInkBorder,
-  pagePaperBg,
-} from "../../theme/classes";
+import { pageHairBorder, pageInkBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderTransparent,
   focusVisibleRing,
   pageInkText,
   pageMutedText,
-  pageQuietText,
 } from "../../theme/shell-classes";
 import { keepFocusOnPress } from "../conversation/MentionComposer";
 import { buildIssuePath } from "../refs/page-routes";
 import { useMediaQuery } from "../shell/useDialog";
-import { FILTER_ROW_ATTRIBUTE, HEADER_SCROLLS_QUERY } from "./identity-block";
+import { DetailsControl } from "./DetailsControl";
+import {
+  DETAILS_IN_VIEW_ROW_QUERY,
+  FILTER_ROW_ATTRIBUTE,
+  HEADER_SCROLLS_QUERY,
+} from "./identity-block";
 import { presetPath } from "./issue-address";
-import { authorText, pageChrome } from "./page-structure";
+import { PageButton } from "./PageButton";
+import { pageChrome } from "./page-structure";
 import {
   CONTROL_LABELS,
   FILTER_SIGNAL_WORDS,
@@ -34,15 +34,17 @@ import { useShortcutHelpOpener } from "./shortcut-help-opener";
 
 export function IssuePresets({
   active,
+  asMenu = false,
+  children,
   issueKey,
-  outline,
   signals,
   takePress,
   threads,
 }: {
   active: Preset;
+  asMenu?: boolean;
+  children?: ReactNode;
   issueKey: string;
-  outline?: ReactNode;
   signals?: Readonly<Record<Filter, PresetSignal>>;
   takePress?: (preset: Preset, to: string) => boolean;
   threads?: PresetSignal;
@@ -50,17 +52,22 @@ export function IssuePresets({
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const openKeys = useShortcutHelpOpener();
-  const row = !useMediaQuery(ONE_CONTROL_QUERY);
+  const menu = useMediaQuery(ONE_CONTROL_QUERY) || asMenu;
   const phone = useMediaQuery(HEADER_SCROLLS_QUERY);
+  const detailsHere = useMediaQuery(DETAILS_IN_VIEW_ROW_QUERY);
   const [open, setOpen] = useState(false);
   const toggles = useRef<Partial<Record<Preset, HTMLButtonElement | null>>>({});
   const ids = useId();
   const nameId = (preset: Preset) => `${ids}-name-${preset}`;
   const signalId = (preset: Preset) => `${ids}-signal-${preset}`;
   const toggleId = (preset: Preset) => `${ids}-toggle-${preset}`;
-  const drawnSignal = (preset: Preset): DrawnSignal | undefined => {
-    if (isFilter(preset)) return { preset, signal: signals?.[preset] };
-    return preset === "threads" && threads !== undefined ? { preset, signal: threads } : undefined;
+  const drawnSignal = (preset: Preset): CountSignalLine | undefined => {
+    if (isFilter(preset)) {
+      return { name: preset, room: SIGNAL_ROOM[preset], signal: signalWords(signals?.[preset]) };
+    }
+    return preset === "threads" && threads !== undefined
+      ? { name: preset, room: "", signal: signalWords(threads) }
+      : undefined;
   };
   const activeSignal = drawnSignal(active);
 
@@ -98,24 +105,22 @@ export function IssuePresets({
 
   const keys =
     openKeys === undefined ? null : (
-      <button className={pageHeaderControl} onClick={showKeys} type="button" {...pageChrome}>
-        {CONTROL_LABELS.keys}
-      </button>
+      <PageButton onClick={showKeys}>{CONTROL_LABELS.keys}</PageButton>
     );
   const atTheEnd = <div className="flex shrink-0 items-center gap-2">{keys}</div>;
   const filterRow = { [FILTER_ROW_ATTRIBUTE]: "" };
 
-  if (!row) {
+  if (menu) {
     const choose = (value: string) => {
       const preset = PRESET_ORDER.find((candidate) => candidate === value);
       if (preset !== undefined) press(preset);
     };
     return (
-      <div className="flex min-w-0 items-center gap-2 py-2" {...filterRow}>
+      <div className="flex min-w-0 items-center gap-2 py-2 max-[480px]:flex-wrap" {...filterRow}>
         {}
         {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only keeps a press on the control inside it from moving the focus, and the control is the keyboard's way in. */}
         <div
-          className="relative flex min-w-0 max-[761px]:flex-1 min-[761px]:shrink"
+          className="relative flex min-w-0 max-[761px]:flex-1 max-[480px]:flex-auto min-[761px]:shrink"
           data-testid="issue-presets"
           onMouseDown={keepFocusOnPress}
         >
@@ -125,7 +130,6 @@ export function IssuePresets({
             onOpenChange={setOpen}
             open={open}
             openOnArrow
-            optionClassName="min-h-11 py-[7px] md:min-h-0"
             sections={[
               {
                 id: "view",
@@ -133,38 +137,28 @@ export function IssuePresets({
                 onChosenPress: (value) => {
                   if (value === "conversation") press("conversation");
                 },
-                options: PRESET_ORDER.map((preset) => {
-                  const drawn = drawnSignal(preset);
-                  return {
-                    detail:
-                      drawn === undefined ? undefined : (
-                        <Signal preset={drawn.preset} signal={drawn.signal} />
-                      ),
-                    label: PRESET_NAMES[preset],
-                    value: preset,
-                  };
-                }),
+                options: PRESET_ORDER.map((preset) => ({
+                  detail: drawnSignal(preset),
+                  label: PRESET_NAMES[preset],
+                  value: preset,
+                })),
                 value: active,
               },
             ]}
-            trigger={
-              <>
-                <span className="flex min-w-0 items-baseline gap-1.5">
-                  <span data-preset-name="" {...pageChrome}>
-                    {PRESET_NAMES[active]}
-                  </span>
-                  {activeSignal === undefined ? null : (
-                    <Signal preset={activeSignal.preset} signal={activeSignal.signal} />
-                  )}
-                </span>
-                <MenuMark />
-              </>
-            }
-            triggerClassName={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-sm leading-5 font-semibold ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
-          />
+            triggerClassName={`ds-press flex h-9 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border px-3 text-sm font-semibold md:h-7 ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
+          >
+            <span className="flex min-w-0 items-baseline gap-1">
+              <span data-preset-name="" {...pageChrome}>
+                {PRESET_NAMES[active]}
+              </span>
+              {activeSignal === undefined ? null : <CountSignal {...activeSignal} />}
+            </span>
+            <MenuMark />
+          </DisplayMenu>
         </div>
         {}
-        {outline}
+        {children}
+        {detailsHere ? <DetailsControl variant="secondary" /> : null}
         {phone ? null : (
           <>
             <span className="flex-1" />
@@ -179,7 +173,7 @@ export function IssuePresets({
     <div className="flex min-w-0 items-end gap-x-2" {...filterRow}>
       <div
         aria-label={CONTROL_LABELS.presets}
-        className="flex min-w-0 items-end gap-0.5"
+        className="flex min-w-0 items-end gap-1"
         data-testid="issue-presets"
         role="toolbar"
       >
@@ -188,56 +182,55 @@ export function IssuePresets({
           const drawn = drawnSignal(preset);
           const signal = drawn?.signal;
           return (
-            <span
-              className={`-mb-px inline-flex shrink-0 items-baseline whitespace-nowrap border-b-2 text-sm leading-5 ${
+            // biome-ignore lint/a11y/useKeyWithClickEvents: the button in it is the keyboard's way in, and its click reaches this handler; the label itself takes no focus, so no key reaches it.
+            <label
+              className={`-mb-px inline-flex shrink-0 cursor-pointer items-baseline whitespace-nowrap border-b-2 py-1 pl-3 text-sm ${
+                drawn === undefined ? "pr-4" : "gap-1 pr-3"
+              } ${
                 on
                   ? `font-semibold ${pageInkText} ${pageInkBorder}`
                   : `${borderTransparent} font-medium ${pageMutedText}`
               }`}
+              htmlFor={toggleId(preset)}
               key={preset}
+              onClick={(event) => {
+                event.preventDefault();
+                press(preset);
+              }}
+              onMouseDown={(event) => event.preventDefault()}
             >
-              <button
-                aria-describedby={signal === undefined ? undefined : signalId(preset)}
-                aria-labelledby={nameId(preset)}
-                aria-pressed={on}
-                className="pt-[7px] pb-1.5 pl-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-page-ink"
-                id={toggleId(preset)}
-                onClick={() => press(preset)}
-                onFocus={() => setStop(preset)}
-                onKeyDown={(event) => walk(event, preset)}
-                onMouseDown={(event) => event.preventDefault()}
-                ref={(node) => {
-                  toggles.current[preset] = node;
-                }}
-                tabIndex={preset === stop ? 0 : -1}
-                type="button"
-              >
-                <span data-preset-name="" id={nameId(preset)} {...pageChrome}>
-                  {PRESET_NAMES[preset]}
-                </span>
-              </button>
-              {}
-              {/* biome-ignore lint/a11y/useKeyWithClickEvents: the button beside it is the
-                  keyboard's way in; the label takes no focus, so no key reaches it. */}
-              <label
-                className="cursor-pointer pt-[7px] pr-3 pb-1.5 pl-1.5"
-                htmlFor={toggleId(preset)}
-                onClick={(event) => {
-                  event.preventDefault();
-                  press(preset);
-                }}
-                onMouseDown={(event) => event.preventDefault()}
-              >
-                {drawn === undefined ? null : (
-                  <Signal id={signalId(preset)} preset={drawn.preset} signal={signal} />
-                )}
-              </label>
-            </span>
+              <PaletteScope name="page">
+                <TextButton
+                  aria-describedby={signal === undefined ? undefined : signalId(preset)}
+                  aria-labelledby={nameId(preset)}
+                  aria-pressed={on}
+                  id={toggleId(preset)}
+                  onFocus={() => setStop(preset)}
+                  onKeyDown={(event) => walk(event, preset)}
+                  ref={(node) => {
+                    toggles.current[preset] = node;
+                  }}
+                  tabIndex={preset === stop ? 0 : -1}
+                  tone="inherit"
+                  wrap
+                >
+                  <span
+                    className="flex min-h-6 items-center"
+                    data-preset-name=""
+                    id={nameId(preset)}
+                    {...pageChrome}
+                  >
+                    {PRESET_NAMES[preset]}
+                  </span>
+                </TextButton>
+              </PaletteScope>
+              {drawn === undefined ? null : <CountSignal {...drawn} id={signalId(preset)} />}
+            </label>
           );
         })}
       </div>
       <span className="flex-1" />
-      <div className="mb-[7px]">{atTheEnd}</div>
+      <div className="mb-1">{atTheEnd}</div>
     </div>
   );
 }
@@ -265,56 +258,23 @@ function step(key: string, at: number, count: number): number | undefined {
   return undefined;
 }
 
+function signalWords(signal: PresetSignal | undefined): CountSignalLine["signal"] {
+  if (signal === undefined) return undefined;
+  const { count, flag, unit } = signal;
+  return {
+    count,
+    flag: flag && {
+      count: flag.count,
+      tone: flag.word === "failing" ? "failed" : "decision",
+      words: FILTER_SIGNAL_WORDS[flag.word],
+    },
+    unit: unit && FILTER_SIGNAL_WORDS[unit],
+  };
+}
+
 const SIGNAL_ROOM: Readonly<Record<Filter, string>> = {
   decisions: "min-w-[14.5ch]",
   plan: "min-w-[8ch]",
   spec: "min-w-[3ch]",
   verification: "min-w-[12ch]",
 };
-
-interface DrawnSignal {
-  readonly preset: Filter | "threads";
-  readonly signal: PresetSignal | undefined;
-}
-
-function Signal({
-  id,
-  preset,
-  signal,
-}: {
-  id?: string;
-  preset: DrawnSignal["preset"];
-  signal: PresetSignal | undefined;
-}): ReactNode {
-  const room = preset === "threads" ? "" : ` ${SIGNAL_ROOM[preset]}`;
-  return (
-    <span
-      aria-hidden={signal === undefined ? true : undefined}
-      className={`inline-block${room} text-xs leading-4 font-medium ${pageQuietText}`}
-      data-preset-signal={preset}
-      id={id}
-    >
-      {signal === undefined ? null : (
-        <>
-          <span data-preset-count={preset} {...authorText}>
-            {signal.count}
-          </span>
-          {signal.unit === undefined ? null : (
-            <span {...pageChrome}> {FILTER_SIGNAL_WORDS[signal.unit]}</span>
-          )}
-          {signal.flag === undefined ? null : (
-            <span
-              className={signal.flag.word === "failing" ? pageFailedText : pageDecisionText}
-              data-preset-flag={signal.flag.word}
-              {...pageChrome}
-            >
-              {" · "}
-              <span {...authorText}>{signal.flag.count}</span>{" "}
-              {FILTER_SIGNAL_WORDS[signal.flag.word]}
-            </span>
-          )}
-        </>
-      )}
-    </span>
-  );
-}

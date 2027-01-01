@@ -15,9 +15,9 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -45,6 +45,7 @@ type crashRig struct {
 type crashRigSettings struct {
 	keptScanMax int
 	routeClock  clock.Clock
+	connect     []bus.ConnectOption
 }
 
 type crashRigOption func(*crashRigSettings)
@@ -55,6 +56,10 @@ func crashKeptScanMax(n int) crashRigOption {
 
 func crashRouteClock(c clock.Clock) crashRigOption {
 	return func(s *crashRigSettings) { s.routeClock = c }
+}
+
+func crashConnect(options ...bus.ConnectOption) crashRigOption {
+	return func(s *crashRigSettings) { s.connect = options }
 }
 
 func newCrashRig(t *testing.T, options ...crashRigOption) *crashRig {
@@ -73,7 +78,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	for _, option := range options {
 		option(&settings)
 	}
-	client, err := bus.ConnectOwningStream([]string{listenerURL}, heldClient(t, bus.WithReplicas(1))...)
+	client, err := bus.ConnectOwningStream([]string{listenerURL}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1)}, settings.connect...)...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -190,11 +195,20 @@ func (rig *crashRig) anotherListener() listenerDeliveryHandlerConfig {
 }
 
 func (rig *crashRig) send(mux *http.ServeMux, method, path, body string) *httptest.ResponseRecorder {
+	rig.t.Helper()
+	return answeredByTheGiveUp(rig.t, mux, crashRequest(method, path, body))
+}
+
+func (rig *crashRig) serve(mux *http.ServeMux, method, path, body string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
+	mux.ServeHTTP(recorder, crashRequest(method, path, body))
+	return recorder
+}
+
+func crashRequest(method, path, body string) *http.Request {
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
-	mux.ServeHTTP(recorder, request)
-	return recorder
+	return request
 }
 
 func (rig *crashRig) register(mux *http.ServeMux, sessionID, epoch string) {

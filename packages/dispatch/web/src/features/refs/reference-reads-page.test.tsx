@@ -1,7 +1,7 @@
 import { expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import { type Query, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
-import { type ReactNode, StrictMode } from "react";
+import { memo, type ReactNode, StrictMode } from "react";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -33,11 +33,13 @@ import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import {
+  IndependentReadTogether,
   MarginReadTogether,
   PageReadTogether,
   ReadTogether,
   useHoldReadsTogether,
   usePageReadsPending,
+  useReadsTogether,
 } from "./reference-reads-together";
 import { askQuery, commentQuery, useReferenceQuery } from "./reference-target";
 import { WHOLE_TEXT } from "./task-comments";
@@ -121,6 +123,47 @@ for (const outcome of ["failed", "empty", "unmounted"] as const) {
     }
   });
 }
+
+test("an independent batch opens while the page loader still holds its document's reads", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const reads = answerReads();
+  const tree = (loading: boolean) => (
+    <QueryClientProvider client={client}>
+      <PageReadTogether page="/issues/CORE-1/spec">
+        {loading ? <LoadingDocument /> : null}
+        <MarginReadTogether gathered>
+          <Record id="document-comment" />
+        </MarginReadTogether>
+        <IndependentReadTogether>
+          <Record id="list-first" />
+          <Record id="list-second" />
+        </IndependentReadTogether>
+      </PageReadTogether>
+    </QueryClientProvider>
+  );
+  const view = render(tree(true));
+  try {
+    await waitFor(
+      () => expect(view.getByLabelText("list-second")).toHaveTextContent("list-second"),
+      { timeout: 1_000 }
+    );
+    expect(view.getByLabelText("list-first")).toHaveTextContent("list-first");
+    expect(view.getByLabelText("document-comment")).toHaveTextContent("waiting");
+    expect(reads.mock.calls).toEqual([
+      [["/api/v1/comments/list-first", "/api/v1/comments/list-second"]],
+    ]);
+    view.rerender(tree(false));
+    await waitFor(() =>
+      expect(view.getByLabelText("document-comment")).toHaveTextContent("document-comment")
+    );
+    expect(reads.mock.calls.at(-1)).toEqual([["/api/v1/comments/document-comment"]]);
+  } finally {
+    view.unmount();
+    await afterLoaderTurn();
+    client.clear();
+    reads.mockRestore();
+  }
+});
 
 test("a page with no document opens its margin reads at mount", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -250,6 +293,128 @@ test("a route change closes the old loader without opening the next document ear
     expect(reads.mock.calls).toEqual([[["/api/v1/comments/first"]]]);
     expect(view.getByLabelText("second").textContent).toBe("waiting");
     view.rerender(tree("second", false));
+    await waitFor(() => expect(view.getByLabelText("second").textContent).toBe("second"));
+    expect(reads.mock.calls).toEqual([[["/api/v1/comments/first"]], [["/api/v1/comments/second"]]]);
+  } finally {
+    view.unmount();
+    client.clear();
+    reads.mockRestore();
+  }
+});
+
+test("a change of tab or record on one issue keeps that issue's reads together, so a margin card is not drawn again", () => {
+  let draws = 0;
+  const Card = memo(function Card(): ReactNode {
+    useReadsTogether();
+    draws += 1;
+    return null;
+  });
+  const tree = (page: string) => (
+    <PageReadTogether page={page}>
+      <MarginReadTogether gathered>
+        <Card />
+      </MarginReadTogether>
+    </PageReadTogether>
+  );
+  const view = render(tree("/issues/CORE-1"));
+  try {
+    for (const page of [
+      "/issues/CORE-1/conversation",
+      "/issues/CORE-1/activity",
+      "/issues/CORE-1/threads",
+      "/issues/CORE-1/asks/0195f3a4-7b2c-7d10-9a3e-5c1d2e3f4a5b",
+    ]) {
+      view.rerender(tree(page));
+    }
+    expect(draws, "a tab or a record of the same issue drew the card again").toBe(1);
+    view.rerender(tree("/issues/CORE-2/conversation"));
+    expect(draws, "another issue keeps the first issue's reads").toBe(2);
+  } finally {
+    view.unmount();
+  }
+});
+
+for (const opened of [true, false]) {
+  test(`after the issue's Threads tab ${opened ? "with a thread open" : "with no thread open"}, its Spec view holds the reads that become ready in separate tasks and sends them together`, async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const reads = answerReads();
+    const tree = (page: string, records: readonly string[], held: boolean) => (
+      <QueryClientProvider client={client}>
+        <PageReadTogether page={page}>
+          {opened && page.endsWith("/threads") ? (
+            <ReadTogether interactive waiting={false}>
+              {null}
+            </ReadTogether>
+          ) : null}
+          <MarginReadTogether gathered>
+            <Hold held={held} />
+            {records.map((id) => (
+              <Record id={id} key={id} />
+            ))}
+          </MarginReadTogether>
+        </PageReadTogether>
+      </QueryClientProvider>
+    );
+    const view = render(tree("/issues/CORE-1/threads", [], false));
+    try {
+      await afterLoaderTurn();
+      view.rerender(tree("/issues/CORE-1/spec", ["first"], true));
+      await waitFor(() =>
+        expect(client.getQueryState(["comment", "first"])?.fetchStatus).toBe("fetching")
+      );
+      await afterLoaderTurn();
+      view.rerender(tree("/issues/CORE-1/spec", ["first", "second"], true));
+      await waitFor(() =>
+        expect(client.getQueryState(["comment", "second"])?.fetchStatus).toBe("fetching")
+      );
+      await afterLoaderTurn();
+      expect(reads, "a read the Spec view holds").not.toHaveBeenCalled();
+      view.rerender(tree("/issues/CORE-1/spec", ["first", "second"], false));
+      await waitFor(() => expect(view.getByLabelText("second").textContent).toBe("second"));
+      expect(reads.mock.calls).toEqual([[["/api/v1/comments/first", "/api/v1/comments/second"]]]);
+    } finally {
+      view.unmount();
+      client.clear();
+      reads.mockRestore();
+    }
+  });
+}
+
+test("the issue's reads go at once while any of its threads stays open, and a hold applies again once the last one closes", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const reads = answerReads();
+  const tree = (threads: number, records: readonly string[], held = true) => (
+    <QueryClientProvider client={client}>
+      <PageReadTogether page="/issues/CORE-1/threads">
+        {Array.from({ length: threads }, (_, at) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: the threads differ only by their place.
+          <ReadTogether interactive key={at} waiting={false}>
+            {null}
+          </ReadTogether>
+        ))}
+        <MarginReadTogether gathered>
+          <Hold held={held} />
+          {records.map((id) => (
+            <Record id={id} key={id} />
+          ))}
+        </MarginReadTogether>
+      </PageReadTogether>
+    </QueryClientProvider>
+  );
+  const view = render(tree(2, []));
+  try {
+    view.rerender(tree(1, ["first"]));
+    await waitFor(() => expect(view.getByLabelText("first").textContent).toBe("first"));
+    expect(reads.mock.calls).toEqual([[["/api/v1/comments/first"]]]);
+    view.rerender(tree(0, ["first", "second"]));
+    await waitFor(() =>
+      expect(client.getQueryState(["comment", "second"])?.fetchStatus).toBe("fetching")
+    );
+    await afterLoaderTurn();
+    expect(reads.mock.calls, "a read held once no thread is open").toEqual([
+      [["/api/v1/comments/first"]],
+    ]);
+    view.rerender(tree(0, ["first", "second"], false));
     await waitFor(() => expect(view.getByLabelText("second").textContent).toBe("second"));
     expect(reads.mock.calls).toEqual([[["/api/v1/comments/first"]], [["/api/v1/comments/second"]]]);
   } finally {
@@ -474,7 +639,7 @@ const Q2_BODIES = {
 test("a question map whose read failed is read again on a window focus through the page's reads and links its #id", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
-  const source: TextSource = { id: "c-1", issue: "CORE-1", kind: "comment" };
+  const source: TextSource = { document: undefined, id: "c-1", issue: "CORE-1", kind: "comment" };
   const mapKey = ["references", "questions", "comment", "c-1"];
   const reads = refuseFirstRead(COMMENT_MAP_READ, Q2_BODIES);
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions");
@@ -767,7 +932,7 @@ test("pinned spec block links share the page's opening reads and retry only a fa
 });
 
 function renderWhileMapIsOut(client: QueryClient) {
-  const source: TextSource = { id: "c-1", issue: "CORE-1", kind: "comment" };
+  const source: TextSource = { document: undefined, id: "c-1", issue: "CORE-1", kind: "comment" };
   const bodies: { readonly [read: string]: unknown } = {
     ...Q2_BODIES,
     [HELD_ISSUE_SUMMARY_READ]: bareIssueSummary("CORE-3", "The work, renamed"),

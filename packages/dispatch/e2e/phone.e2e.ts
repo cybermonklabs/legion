@@ -15,17 +15,21 @@ import {
   editArtifact,
   getAsk,
   patchIssue,
+  putIssueState,
 } from "./api";
+import { setDefaultFont } from "./default-font";
 import {
   actionBar,
   barAction,
   connectedDot,
   documentEditor,
+  marginCard,
   needsYouCards,
   selectEditorText,
 } from "./editor";
 import { askCard, inboxList } from "./inbox-pane";
 import { openIssueDetails } from "./issue-details";
+import { expectView, viewPanel } from "./issue-views";
 import { distinctKeys, watchWrites } from "./keyed-writes";
 import { expectConsecutiveLinksClear } from "./layout";
 import { refPicker } from "./ref-picker";
@@ -82,6 +86,7 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
     title: "Cache invalidation issue with a long descriptive title",
   });
   await createMessage(issue.key, { body: pinnedMessage }, session);
+  await putIssueState(issue.key, { pinned: true });
   const alice = await asUser(browser, "alice");
 
   try {
@@ -95,7 +100,9 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
       await expect(closeButton).toBeFocused();
       await assertTabTrapped(page, '[aria-label="Navigation"]');
 
-      const keySpan = page.getByText("CORE", { exact: true });
+      const keySpan = page
+        .getByRole("dialog", { name: "Navigation" })
+        .getByText(issue.key, { exact: true });
       const [keyBox, lineHeight] = await Promise.all([
         keySpan.boundingBox(),
         keySpan.evaluate((element) => Number.parseFloat(getComputedStyle(element).lineHeight)),
@@ -117,7 +124,7 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
     } else {
       await page.goto(`/issues/${issue.key}`);
     }
-    await expect(page.getByRole("tab", { name: "Spec" })).toHaveAttribute("aria-selected", "true");
+    await expectView(page, "Spec");
     if (isPhone) {
       const reviewToggle = page.getByRole("button", { name: "Open review panel (1 open ask)" });
       await expect(reviewToggle).toBeVisible();
@@ -135,7 +142,7 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
       ).toBe(true);
       await page.getByRole("button", { name: /Close review panel/ }).click();
     }
-    await expect(page.getByRole("tabpanel", { name: "Spec" }).getByRole("article")).toContainText(
+    await expect(viewPanel(page, "Spec").getByRole("article")).toContainText(
       "The quick brown fox jumps over the lazy dog"
     );
     await expect(documentEditor(page).locator("table")).toBeVisible();
@@ -240,7 +247,13 @@ test("a phone thread trap keeps Tab inside the sheet while the composer holds a 
           if (!(active instanceof HTMLElement) || !container.contains(active)) {
             return "outside the sheet";
           }
-          return `${active.localName} ${active.getAttribute("aria-label") ?? active.textContent?.trim() ?? ""}`;
+          const label =
+            active instanceof HTMLTextAreaElement
+              ? active.labels[0]?.textContent?.trim()
+              : undefined;
+          const name =
+            active.getAttribute("aria-label") ?? label ?? active.textContent?.trim() ?? "";
+          return `${active.localName} ${name}`;
         })
       );
     }
@@ -409,6 +422,47 @@ test("a phone can open a project document's Comments margin sheet @phone @phone-
     await page.getByRole("button", { name: /Open review panel/ }).click();
     await expect(page.getByRole("tab", { name: "Comments" })).toBeVisible();
     await expect(page.getByRole("tab", { name: "Pinned" })).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): twelve comments seeded, and a thread opened and closed twice.
+test("on a phone, closing a thread gives the focus back to the card that opened it, in sight @phone @phone-only", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const words = Array.from({ length: 12 }, (_, index) => `word${index + 1}`);
+  const issue = await createIssue({
+    project: "CORE",
+    spec: words.map((word) => `Here is ${word} alone.`).join("\n\n"),
+    title: "Thread opened from its card",
+  });
+  const comments: string[] = [];
+  for (const word of words) {
+    const comment = await createComment(issue.key, {
+      anchor: { artifact: "spec", quote: `${word} alone` },
+      body: `About ${word}`,
+    });
+    comments.push(comment.id);
+  }
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/spec`);
+    await page.getByRole("button", { name: /^Open review panel/ }).tap();
+    const card = marginCard(page, comments.at(-1) ?? "").getByRole("button", { expanded: false });
+    const thread = page.getByRole("dialog", { name: "Thread" });
+    for (const close of ["Back", "Escape"]) {
+      await card.tap();
+      await expect(thread.getByRole("textbox", { name: "Reply" })).toBeFocused();
+      if (close === "Back") await thread.getByRole("button", { name: "Back" }).tap();
+      else await page.keyboard.press("Escape");
+      await expect(thread).toHaveCount(0);
+      await expect(card, `${close} lost the card`).toBeFocused();
+      await expect(card, `${close} left the card out of sight`).toBeInViewport({ ratio: 1 });
+    }
   } finally {
     await alice.close();
   }
@@ -717,6 +771,31 @@ async function expectStacked(control: Locator): Promise<void> {
   }
 }
 
+// SLOW(>=2s): Opens five pages at the reader's own font size.
+test("a page's title breaks inside its column at 280 px with a 32 px font", async ({ browser }) => {
+  const login = "alexandria@example.com";
+  const context = await asUser(browser, login, { viewport: { height: 800, width: 280 } });
+  try {
+    const page = await context.newPage();
+    await setDefaultFont(page, 32);
+    for (const { path, title } of [
+      { path: "/agents", title: "Agents" },
+      { path: "/agents/broadcasts", title: "Broadcasts" },
+      { path: "/machines", title: "Machines" },
+      { path: "/priorities", title: "Priorities" },
+      { path: `/people/${encodeURIComponent(login)}`, title: login },
+    ]) {
+      await page.goto(path);
+      const heading = page.getByRole("heading", { exact: true, level: 1, name: title });
+      await expect(heading).toBeVisible();
+      const cut = await heading.evaluate((element) => element.scrollWidth - element.clientWidth);
+      expect.soft(cut, path).toBe(0);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("a long name ends in an ellipsis wherever a link or control truncates it @phone", async ({
   browser,
@@ -801,14 +880,12 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
     const inboxOwner = inboxList(page).locator("[data-inbox-owner]", { hasText: longName });
     await expectEllipsis(inboxOwner);
     await expect.soft(inboxOwner.locator("[title]")).toHaveCount(0);
-    const authorChip = (await askCard(page, documentAsk.id)).getByRole("button", {
-      exact: true,
-      name: longTitle,
-    });
+    const authorName = (await askCard(page, documentAsk.id)).locator(
+      "[data-ask-byline] [data-byline-name]"
+    );
+    const authorChip = authorName.getByRole("link", { exact: true, name: longTitle });
     await expectEllipsis(authorChip);
-    await expect
-      .soft(authorChip.getByText(longTitle, { exact: true }))
-      .toHaveAttribute("title", `${longTitle} · e2e-long-title`);
+    await expect.soft(authorName).toHaveAttribute("title", `${longTitle} · e2e-long-title`);
 
     await navigateInApp(page, `/issues/${issue.key}`);
     await openIssueDetails(page);
@@ -854,4 +931,54 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
     await context.close();
     await setLiveSessions([]);
   }
+});
+
+// SLOW(>=2s): It seeds an issue with a spec, opens it on a 1366 px touch screen and measures the selection bar, the link box and the Edit table menu.
+test("on a wide touch screen the selection bar, the link box and the Edit table menu leave each control a touch of 44 px @phone @phone-only", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: initialMarkdown,
+    title: "Bar buttons by touch",
+  });
+  await page.setViewportSize({ height: 1024, width: 1366 });
+  await page.goto(`/issues/${issue.key}`);
+  await selectEditorText(page, "brown");
+  await expect(actionBar(page)).toHaveAttribute("data-touch", "true");
+  const sizes = await actionBar(page)
+    .getByRole("button")
+    .evaluateAll((buttons) =>
+      buttons.map((button) => {
+        const { width, height } = button.getBoundingClientRect();
+        return { name: button.textContent, width, height };
+      })
+    );
+  expect(sizes.map(({ name }) => name)).toContain("Comment");
+  expect(sizes.filter(({ width, height }) => width < 44 || height < 44)).toEqual([]);
+
+  await page.keyboard.press("Meta+k");
+  const linkBox = page.getByRole("dialog", { name: "Link address", exact: true });
+  const middle = async (control: Locator) => {
+    const box = await control.boundingBox();
+    if (!box) throw new Error("The link box draws no such control");
+    return box.y + box.height / 2;
+  };
+  const address = await middle(linkBox.getByRole("textbox", { name: "Address", exact: true }));
+  const cancel = linkBox.getByRole("button", { name: "Cancel", exact: true });
+  expect((await middle(cancel)) - address).toBeGreaterThanOrEqual(44);
+  await cancel.click();
+  await expect(linkBox).toHaveCount(0);
+
+  await documentEditor(page).getByRole("cell", { name: "3", exact: true }).click();
+  await page.getByRole("button", { name: "Edit table", exact: true }).click();
+  const rows = await page
+    .getByRole("menu", { name: "Edit table", exact: true })
+    .getByRole("menuitem")
+    .evaluateAll((items) =>
+      items.map((item) => ({ name: item.textContent, height: item.getBoundingClientRect().height }))
+    );
+  expect(rows.map(({ name }) => name)).toContain("Delete column");
+  expect(rows.filter(({ height }) => height < 44)).toEqual([]);
 });

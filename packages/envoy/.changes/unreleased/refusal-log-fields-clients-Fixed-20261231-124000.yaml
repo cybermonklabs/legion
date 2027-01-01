@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  These log lines of Dispatch name the error by its structured fields, such as its Go types and its
+  SQLSTATE, and no longer by its text: a failed read of the default branch that the CI check map is
+  read at, a failed read of the secrets broker's metadata, a token that GitHub or the sign-in pool
+  did not revoke, a repository's default branch that could not be saved, and an identity read that
+  ran past its bound. The log line of a refusal whose Envoy listener call Dispatch's own window
+  ended names that window in `call_window`, also where the window ends while the answer is read.
+time: 2026-12-31T12:40:00Z
+custom:
+    Issue: refusal-log-fields-clients

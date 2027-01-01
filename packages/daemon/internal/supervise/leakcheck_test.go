@@ -32,7 +32,7 @@ func TestALaunchTheLeakCheckRefusedCarriesItsCause(t *testing.T) {
 	t.Parallel()
 	limit := testLimits().LaunchFailures
 
-	t.Run("refused tries run out and fail the claim with the cause beside the failure", func(t *testing.T) {
+	t.Run("refused tries run out and exhaust the claim with the cause beside the failure", func(t *testing.T) {
 		h := newHarness(t)
 		refused := leakCheckRefused(h)
 		for range limit {
@@ -60,7 +60,7 @@ func TestALaunchTheLeakCheckRefusedCarriesItsCause(t *testing.T) {
 			}
 		}
 
-		h.wantState(StateFailed)
+		h.wantState(StateExhausted)
 		h.wantBudgets(Budgets{LaunchFailures: limit})
 		got := h.claim()
 		if want := "launch failures ran out: " + refused.Error(); got.Failure != want {
@@ -100,7 +100,7 @@ func TestALaunchTheLeakCheckRefusedCarriesItsCause(t *testing.T) {
 		h.wantBudgets(Budgets{LaunchFailures: 1})
 	})
 
-	t.Run("a retry of the failed claim clears it, and a try refused for another reason carries none", func(t *testing.T) {
+	t.Run("a retry of the exhausted claim clears it, and a try refused for another reason carries none", func(t *testing.T) {
 		h := newHarness(t)
 		refused := leakCheckRefused(h)
 		for range limit {
@@ -109,7 +109,7 @@ func TestALaunchTheLeakCheckRefusedCarriesItsCause(t *testing.T) {
 		if err := h.handle(RequestSpawn{Claim: h.token}); runtime.LeakCheckCause(err) == "" {
 			t.Fatalf("the spawn returned %v, want the runtime's refusal", err)
 		}
-		h.wantState(StateFailed)
+		h.wantState(StateExhausted)
 		before := len(launchingWrites(h))
 
 		h.advance(time.Hour)
@@ -147,7 +147,7 @@ func TestALaunchTheLeakCheckRefusedCarriesItsCause(t *testing.T) {
 			t.Fatalf("the relaunch returned %v, want the runtime's refusal", err)
 		}
 
-		h.wantState(StateFailed)
+		h.wantState(StateExhausted)
 		h.wantBudgets(Budgets{LaunchFailures: limit})
 		got := h.claim()
 		if want := "launch failures ran out: " + refused.Error(); got.Failure != want {
@@ -178,7 +178,7 @@ func TestALaunchTheLeakCheckRefusedCarriesItsCause(t *testing.T) {
 
 		h.observe(runtime.Gone)
 
-		h.wantState(StateFailed)
+		h.wantState(StateExhausted)
 		h.wantBudgets(Budgets{LaunchFailures: limit})
 		got := h.claim()
 		if got.Failure != "launch failures ran out" || got.FailureCause != CauseDied || got.LeakCheckCause != "" {
@@ -209,7 +209,7 @@ func TestAStartCutShortByItsContextLeavesNoLeakCheckCause(t *testing.T) {
 	testwait.Receive(t, "the start at the runtime", started)
 	suspended := make(chan error, 1)
 	go func() {
-		suspended <- h.handle(RequestSuspend{Claim: h.token, Reason: "the operator suspended it", By: SuspendedByOperator})
+		suspended <- h.handle(RequestEnd{Claim: h.token, Reason: "the daemon suspended it"})
 	}()
 	if err := testwait.Receive(t, "the start's cut", cut); err == nil {
 		t.Fatal("the start ran to completion, want it cut short by the suspension")
@@ -220,7 +220,7 @@ func TestAStartCutShortByItsContextLeavesNoLeakCheckCause(t *testing.T) {
 	}
 	h.rt.OnResume = nil
 
-	h.wantState(StateSuspended)
+	h.wantState(StateQueued)
 	if got := h.claim().LeakCheckCause; got != "" {
 		t.Errorf("the suspended claim carries the leak-check cause %q, want none: its start was stopped, not refused", got)
 	}

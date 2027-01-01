@@ -12,9 +12,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -24,6 +24,7 @@ import (
 
 // If this test fails because it is brittle, delete it.
 func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(t *testing.T) {
+	t.Parallel()
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	ciHead := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
 	streamInfo := "$JS.API.STREAM.INFO.KV_" + bus.CIStateBucket
@@ -68,12 +69,31 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		r.proxy.Freeze()
 		t.Cleanup(r.proxy.Restore)
 		r.bound("ReadRequests", func() {
-			testwait.Until(t, "the read requests' listing to send its watch's create", func() (uint64, bool) {
+			testwait.Until(t, "the read requests' listing to send its first request", func() (uint64, bool) {
 				out := r.conn.Stats().OutMsgs
 				return out, out > sent
 			})
 		}, func() error {
 			_, err := r.writer.ReadRequests(testnats.Context(t))
+			return err
+		})
+	})
+
+	t.Run("headKeys", func(t *testing.T) {
+		r := newBoundRig(t)
+		held := r.withhold(streamInfo, `"subjects_filter":"$KV.`+bus.CIStateBucket+`.*.*.pr`)
+		r.bound("headKeys", held, func() error {
+			_, err := headKeys(context.Background(), r.fake, r.store().kv(), h.number, h.sha, h.key())
+			return err
+		})
+	})
+
+	t.Run("HasRecord", func(t *testing.T) {
+		r := newBoundRig(t)
+		r.put(h, nil)
+		held := r.withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.CIStateBucket, `"last_by_subj":`)
+		r.bound("HasRecord", held, func() error {
+			_, _, err := r.writer.HasRecord(context.Background(), h.owner, h.repo, h.number, h.sha)
 			return err
 		})
 	})
@@ -203,17 +223,29 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 
 	t.Run("DoneReading", func(t *testing.T) {
 		r := newBoundRig(t)
+		if _, err := r.writer.store.requestRead(t.Context(), ciHead); err != nil {
+			t.Fatalf("write the read request: %v", err)
+		}
+		requests, err := r.writer.ReadRequests(testnats.Context(t))
+		if err != nil || len(requests) != 1 {
+			t.Fatalf("list the read request: %+v (%v)", requests, err)
+		}
 		held := r.withhold(kvSubject(readKey(h.owner, h.repo, h.number, h.sha)), "")
 		r.bound("DoneReading", held, func() error {
-			return r.writer.DoneReading(context.Background(), ciHead, 1)
+			return r.writer.DoneReading(context.Background(), requests[0])
 		})
 	})
 
 	t.Run("DoneVerifying", func(t *testing.T) {
 		r := newBoundRig(t)
+		revision, err := r.writer.store.requestVerify(t.Context(), ciHead, 1, "")
+		if err != nil {
+			t.Fatalf("write the verify request: %v", err)
+		}
+		request := listedRequest(t, r.writer, revision)
 		held := r.withhold(kvSubject(verifyKey(h.owner, h.repo, h.number, h.sha)), "")
 		r.bound("DoneVerifying", held, func() error {
-			return r.writer.DoneVerifying(context.Background(), ciHead, 1)
+			return r.writer.DoneVerifying(context.Background(), request)
 		})
 	})
 

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"slices"
 	"strconv"
@@ -10,10 +11,30 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
+
+func causeCommand() subcommand {
+	command := newSubcommand("cause", `Replays a completed staging run's cause for the given pull requests at their tested heads. It prints the failed targets left out using recorded base attempts, the members that reach other failures, and the cause verdict. It reads GitHub and Dispatch without starting a run.`, collectCause, checkCause)
+	command.flags = func(fs *flag.FlagSet, o *options) {
+		var members string
+		fs.Int64Var(&o.run, "run", 0, "staging workflow run id")
+		fs.IntVar(&o.attempt, "attempt", 1, "exact attempt to replay")
+		fs.StringVar(&members, "members", "", "staging pull requests as number@full-commit-SHA, separated by commas")
+	}
+	command.liveArgs = func(o *options, fs *flag.FlagSet) error {
+		if o.run <= 0 || o.attempt <= 0 {
+			return errors.New("cause requires --run and a positive --attempt")
+		}
+		var err error
+		o.members, err = parseCauseMembers(fs.Lookup("members").Value.String())
+		return err
+	}
+	return command
+}
 
 type causeMember struct {
 	number int
@@ -26,7 +47,7 @@ func parseCauseMembers(value string) ([]causeMember, error) {
 	for word := range strings.SplitSeq(value, ",") {
 		n, head, found := strings.Cut(word, "@")
 		number, err := strconv.Atoi(n)
-		if !found || err != nil || number <= 0 || len(head) != 40 || strings.Trim(head, "0123456789abcdef") != "" || seen[number] {
+		if !found || err != nil || number <= 0 || !commitid.Valid(head) || seen[number] {
 			return nil, fmt.Errorf("--members must list distinct pull requests as number@full-commit-SHA")
 		}
 		seen[number] = true
@@ -108,7 +129,9 @@ func collectCause(ctx context.Context, c *apiClient, o options, record *causeRec
 		return err
 	}
 	reads := mergebotgithub.New(client).ForStaging(nil)
-	failures, err := reads.FailedTargets(ctx, o.repo, mergebot.GroupRun{ID: o.run, Attempt: o.attempt, Completed: true, Conclusion: run.Conclusion})
+	failures, err := reads.FailedTargets(ctx, o.repo, mergebot.GroupRun{
+		ID: o.run, Attempt: o.attempt, HeadSHA: staging.SHA, BaseSHA: staging.BaseSHA, Completed: true, Conclusion: run.Conclusion,
+	})
 	if err != nil {
 		return err
 	}
@@ -196,6 +219,9 @@ func checkCause(record *causeRecord, _ options) result {
 			members = listed(target.Members)
 		}
 		out.summary = append(out.summary, fmt.Sprintf("%s (%s): %s", target.Label, target.Status, members))
+	}
+	for _, job := range cause.NoResult {
+		out.summary = append(out.summary, fmt.Sprintf("failed job %s has no result: its Bazel ended for a fault of the build service", job))
 	}
 	if cause.Unknown != "" {
 		out.unread("%s", cause.Unknown)

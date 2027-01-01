@@ -5,6 +5,7 @@ import { barAction, selectEditorText } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { focusThePage } from "./issue-page-g";
+import { expectView, type IssueView, openView, viewPanel } from "./issue-views";
 import { onBody, openIssue } from "./keyboard-issue";
 import { expect, type Request, test } from "./test";
 import { asUser } from "./users";
@@ -105,20 +106,20 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
       path: testInfo.outputPath(`issue-tab-conversation-${testInfo.project.name}.png`),
     });
 
-    for (const [key, tab] of [
-      ["k", "Verification"],
-      ["p", "Plan"],
-      ["e", "Steps"],
-      ["h", "Children"],
-      ["a", "Artifacts"],
-      ["v", "Activity"],
-      ["o", "Collaborators"],
-      ["s", "Spec"],
-    ] as const) {
-      await page.keyboard.press("t");
-      await page.keyboard.press(key);
-      await expect(page.getByRole("tab", { name: tab })).toHaveAttribute("aria-selected", "true");
-    }
+    const tablist = page.getByRole("tablist", { name: "Issue detail" });
+    const labels = await tablist.getByRole("tab").allTextContents();
+    await page.keyboard.press("t");
+    await page.keyboard.press("e");
+    await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/plan$`));
+    await expectView(page, "Plan");
+    await expect(tablist.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
+    await expect(viewPanel(page, "Plan")).toBeVisible();
+    const views = (
+      await page
+        .getByRole("group", { exact: true, name: "View" })
+        .getByRole("button")
+        .allTextContents()
+    ).filter((name) => name !== "All") as IssueView[];
 
     await page.keyboard.press("?");
     const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" });
@@ -129,28 +130,51 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     await expect(
       issueSection.getByRole("listitem").filter({ hasText: "Set priority P0–P3" }).locator("kbd")
     ).toHaveText(["0", "3"]);
-    await expect(
-      issueSection.getByRole("listitem").filter({ hasText: "Conversation tab" }).locator("kbd")
-    ).toHaveText(["t", "c"]);
-    await expect(
-      issueSection.getByRole("listitem").filter({ hasText: "Verification tab" }).locator("kbd")
-    ).toHaveText(["t", "k"]);
-    await expect(
-      issueSection.getByRole("listitem").filter({ hasText: "Plan tab" }).locator("kbd")
-    ).toHaveText(["t", "p"]);
-    await expect(
-      issueSection.getByRole("listitem").filter({ hasText: "Steps tab" }).locator("kbd")
-    ).toHaveText(["t", "e"]);
-    await expect(issueSection).toContainText("Activity tab");
-    await expect(
-      issueSection.getByRole("listitem").filter({ hasText: "Activity tab" }).locator("kbd")
-    ).toHaveText(["t", "v"]);
-    await expect(
-      issueSection.getByRole("listitem").filter({ hasText: "Collaborators tab" }).locator("kbd")
-    ).toHaveText(["t", "o"]);
+    const advertised = new Map<string, string[]>();
+    for (const text of labels) {
+      const name = text.replace(/\s+\d+$/, "");
+      if (name === "Dashboard") continue;
+      const entry = issueSection.getByRole("listitem").filter({ hasText: `${name} tab` });
+      await expect(entry).toBeVisible();
+      advertised.set(name, await entry.locator("kbd").allTextContents());
+    }
+    const advertisedViews = new Map<IssueView, string[]>();
+    for (const name of views) {
+      const entry = issueSection.getByRole("listitem").filter({ hasText: `${name} view` });
+      await expect(entry).toBeVisible();
+      advertisedViews.set(name, await entry.locator("kbd").allTextContents());
+    }
+    await expect(issueSection.getByRole("listitem").filter({ hasText: "Steps tab" })).toHaveCount(
+      0
+    );
     await page.screenshot({
       path: testInfo.outputPath(`issue-shortcut-help-${testInfo.project.name}.png`),
     });
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await focusThePage(page);
+    for (const [name, keys] of advertised) {
+      const [prefix, key] = keys;
+      if (prefix !== "t" || !key) throw new Error(`Missing tab chord for ${name}`);
+      await page.keyboard.press(prefix);
+      await page.keyboard.press(key);
+      await expect(tablist.getByRole("tab", { name, selected: true })).toBeVisible();
+      await expect(page.getByRole("tabpanel", { name })).toBeVisible();
+      await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/${name.toLowerCase()}$`));
+    }
+    for (const [name, keys] of advertisedViews) {
+      const [prefix, key] = keys;
+      if (prefix !== "t" || !key) throw new Error(`Missing view chord for ${name}`);
+      await page.keyboard.press(prefix);
+      await page.keyboard.press(key);
+      await expectView(page, name);
+      await expect(viewPanel(page, name)).toBeVisible();
+      await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/${name.toLowerCase()}$`));
+    }
+    await page.keyboard.press("t");
+    await page.keyboard.press("p");
+    await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/plan$`));
+    await expect(viewPanel(page, "Plan")).toBeVisible();
   } finally {
     await context.close();
   }
@@ -180,20 +204,18 @@ test("a priority the server refuses shows the header's own failure, whether the 
     const header = page.getByTestId("issue-header");
 
     await page.keyboard.press("2");
-    const failure = header
-      .getByRole("alert")
-      .filter({ hasText: `Could not update the priority of ${issue.key}.` });
+    const failure = header.getByRole("alert").filter({ hasText: "Dispatch refused the priority" });
     await expect(failure).toBeVisible();
     await expect(failure).toHaveCount(1);
     await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();
     const priority = listTrigger(header, `Priority of ${issue.key}`);
-    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} Priority`);
+    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} No priority`);
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: null });
 
     await pickFromList(priority, "P3");
     await expect(failure).toHaveCount(1);
     await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();
-    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} Priority`);
+    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} No priority`);
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: null });
   } finally {
     await context.close();
@@ -228,11 +250,8 @@ test("Escape leaves a focused header list's trigger, so the next chord is a chor
       await page.keyboard.press("t");
       await expect(page.getByTestId("chord-indicator")).toHaveText(/t/);
       await page.keyboard.press("c");
-      await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
-        "aria-selected",
-        "true"
-      );
-      await page.getByRole("tab", { name: "Spec" }).click();
+      await expectView(page, "All");
+      await openView(page, "Spec");
       await focusThePage(page);
     }
 

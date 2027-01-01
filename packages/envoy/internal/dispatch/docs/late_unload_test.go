@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -16,8 +18,8 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -663,13 +665,6 @@ func TestARoomALateSettlementLoadedIsRetiredAsTheSynchronousSettlementThatTakesI
 	r.requireNothingCounted("once the synchronous settlement that took the retry over has ended")
 }
 
-func signal(c chan struct{}) {
-	select {
-	case c <- struct{}{}:
-	default:
-	}
-}
-
 var lateUnloadSettleDeadline = time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 func TestUnloadsOfTwoRoomsInEitherOrderLeaveNoResidentBytes(t *testing.T) {
@@ -742,6 +737,7 @@ func unloadAcrossAReloadOnClock(t *testing.T, serviceClock clock.Clock) *reloade
 	holdRoomsResident(t, service)
 	stop := testwait.Context(t)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := docstest.Shutdown(t, stop, service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -800,7 +796,7 @@ func unloadAcrossAReloadOnClock(t *testing.T, serviceClock clock.Clock) *reloade
 			r.unloaded <- struct{}{}
 		}
 	}
-	go func() { r.closed <- service.srv.CloseRoom(r.room, true) }()
+	go func() { r.closed <- service.srv.closeRoom(context.Background(), r.room, true) }()
 	testwait.Receive(t, "the first room to reach its unload", entering)
 
 	r.socket = admitSocket(t, server.URL, r.room, "the socket that loads the second room")
@@ -847,7 +843,10 @@ func (r *reloadedRoom) closeUnderHeldDeparture() func() {
 	held, letDeparture := r.holdDeparture()
 	_ = r.socket.Close()
 	r.awaitHeld(held, "the second room's browser")
-	if err := r.awaitSecondClose(r.service.srv.CloseRoom); err != nil {
+	closeRoom := func(room string, force bool) error {
+		return r.service.srv.closeRoom(context.Background(), room, force)
+	}
+	if err := r.awaitSecondClose(closeRoom); err != nil {
 		r.t.Fatalf("close the second room: %v", err)
 	}
 	r.awaitUnload("the second room")

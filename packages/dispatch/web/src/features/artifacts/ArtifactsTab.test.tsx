@@ -4,25 +4,33 @@ import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { disarm } from "../../__tests__/armed-press";
 import { controlBar } from "../../__tests__/chips-line";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { statesOf } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
+import {
+  ApiError,
+  api,
+  type IssueReferencePresentation,
+  type IssueReferenceShape,
+  REQUEST_DEADLINE_MS,
+} from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,
   ArtifactUploadResponse,
   DisplayTree,
   IssueReferences,
-  IssueReferencesAnswer,
   ReferenceLink,
 } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
@@ -87,38 +95,179 @@ function Location() {
 
 function renderTab(
   artifacts: Artifact[],
-  references: IssueReferencesAnswer | Error = noReferences,
+  references:
+    | IssueReferencePresentation
+    | Error
+    | ((shape: IssueReferenceShape) => Promise<IssueReferencePresentation>) = noReferences,
   {
     isClosed = false,
     queryClient = new QueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     }),
     search = "",
+    path = `${buildIssuePath({ key: "CORE-1", kind: "artifacts" })}${search}`,
   }: {
     readonly isClosed?: boolean;
     readonly queryClient?: QueryClient;
     readonly search?: string;
+    readonly path?: string;
   } = {}
 ) {
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(artifacts);
   const getIssueReferences = spyOn(api, "getIssueReferences");
   if (references instanceof Error) {
     getIssueReferences.mockRejectedValue(references);
+  } else if (typeof references === "function") {
+    getIssueReferences.mockImplementation((_key, shape) => references(shape ?? {}));
   } else {
     getIssueReferences.mockResolvedValue(references);
   }
   const view = render(
-    <MemoryRouter
-      initialEntries={[`${buildIssuePath({ key: "CORE-1", kind: "artifacts" })}${search}`]}
-    >
+    <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={queryClient}>
         <ArtifactsTab isClosed={isClosed} />
         <Location />
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { container: document.body.appendChild(document.createElement("main")) }
   );
   return { getIssueReferences, listArtifacts, view };
 }
+
+test("the tab reads only counts until a disclosure opens", async () => {
+  const { getIssueReferences, listArtifacts, view } = renderTab([artifact]);
+  try {
+    await screen.findByTestId("artifact-diagram-png");
+    expect(getIssueReferences.mock.calls).toEqual([["CORE-1", { counts: "only" }]]);
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+  }
+});
+
+test("kept on the page behind a Threads tab the tree draws, with no ?threads=1, the tab still lists its issue's artifacts", async () => {
+  window.localStorage.removeItem("dispatch.conversation.page:alice");
+  const { getIssueReferences, listArtifacts, view } = renderTab([artifact], noReferences, {
+    path: "/issues/CORE-1/threads",
+  });
+  try {
+    await screen.findByTestId("artifact-diagram-png");
+    expect(listArtifacts.mock.calls[0]?.[0]).toBe("CORE-1");
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+  }
+});
+
+test("opening References reads its first page and leaves Referenced by closed", async () => {
+  const user = userEvent.setup();
+  const { getIssueReferences, listArtifacts, view } = renderTab([artifact], async (shape) => {
+    if (shape.counts === "only") {
+      return { references_count: 51, referenced_by_count: 1, truncated: false };
+    }
+    const offset = shape.offset ?? 0;
+    return {
+      items: Array.from({ length: offset === 0 ? 50 : 1 }, (_, i) => ({
+        also_references: false,
+        row: {
+          node: graphNode({ id: `link-${offset + i}`, kind: "issue" }),
+          name: `Linked issue ${offset + i}`,
+          kinds: ["mentions"],
+          via: { id: "CORE-1", kind: "issue" },
+        },
+      })),
+      limit: 50,
+      offset,
+      total: 51,
+    };
+  });
+
+  try {
+    const summary = await screen.findByText("References (51)");
+    expect(screen.queryByText("Linked issue 0")).not.toBeInTheDocument();
+    expect(getIssueReferences.mock.calls).toEqual([["CORE-1", { counts: "only" }]]);
+    await user.click(summary);
+    await screen.findByText("Linked issue 0");
+    expect(getIssueReferences).toHaveBeenLastCalledWith("CORE-1", {
+      direction: "out",
+      limit: 50,
+      offset: 0,
+    });
+    await user.click(screen.getByRole("button", { name: "Show more references" }));
+    await screen.findByText("Linked issue 50");
+    expect(screen.getByText("Linked issue 0")).toBeInTheDocument();
+    expect(getIssueReferences).toHaveBeenLastCalledWith("CORE-1", {
+      direction: "out",
+      limit: 50,
+      offset: 50,
+    });
+    expect(getIssueReferences).toHaveBeenCalledTimes(3);
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+  }
+});
+
+test.each(["with", "without"] as const)(
+  "Show more references hands the focus on once the last page is in, %s a connection",
+  async (connection) => {
+    const last = Promise.withResolvers<void>();
+    const { getIssueReferences, listArtifacts, view } = renderTab([artifact], async (shape) => {
+      if (shape.counts === "only") {
+        return { references_count: 2, referenced_by_count: 0, truncated: false };
+      }
+      const offset = shape.offset ?? 0;
+      if (offset > 0) await last.promise;
+      return {
+        items: [
+          {
+            also_references: false,
+            row: {
+              node: graphNode({ id: `link-${offset}`, kind: "issue" }),
+              name: `Linked issue ${offset}`,
+              kinds: ["mentions"],
+              via: { id: "CORE-1", kind: "issue" },
+            },
+          },
+        ],
+        limit: 1,
+        offset,
+        total: 2,
+      };
+    });
+    const online = onlineManager.isOnline();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const user = userEvent.setup();
+    try {
+      await user.click(await screen.findByText("References (2)"));
+      const more = await screen.findByRole("button", { name: "Show more references" });
+      act(() => {
+        more.focus();
+        onlineManager.setOnline(connection === "with");
+      });
+      await user.keyboard("{Enter}");
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(more);
+      await act(async () => onlineManager.setOnline(true));
+      await act(async () => last.resolve());
+      await screen.findByText("Linked issue 1");
+      expect(more).not.toBeInTheDocument();
+      await afterFrameAndTasks();
+      expect(document.activeElement).not.toBe(document.body);
+      expect(view.container).toContainElement(document.activeElement as HTMLElement);
+    } finally {
+      onlineManager.setOnline(online);
+      disarm();
+      view.unmount();
+      stopFocusFixup();
+      listArtifacts.mockRestore();
+      getIssueReferences.mockRestore();
+    }
+  }
+);
 
 test("a closed issue's Artifacts tab refuses a new document and an upload before a file is picked", async () => {
   const user = userEvent.setup();
@@ -795,7 +944,7 @@ test("References lists the issue's links and Referenced by the nodes that link t
     expect(view.container).not.toHaveTextContent("more references beyond 8 hops");
 
     expect(getIssueReferences).toHaveBeenCalledTimes(1);
-    expect(getIssueReferences).toHaveBeenCalledWith("CORE-1");
+    expect(getIssueReferences).toHaveBeenCalledWith("CORE-1", { counts: "only" });
     expect(
       fetches.mock.calls.map(([input]) => (input instanceof Request ? input.url : String(input)))
     ).toEqual([]);

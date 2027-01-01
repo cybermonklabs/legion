@@ -5,7 +5,6 @@ import (
 	"maps"
 	"path"
 	"slices"
-	"strings"
 )
 
 type BaseRun struct {
@@ -32,7 +31,7 @@ func validBaseFiles(base []BaseFile) []BaseFile {
 		if b.Run <= 0 || b.Attempt <= 0 || b.Job == "" || b.File == nil || b.File.Version != FailedTargetsVersion || b.File.TargetsOnly || len(b.File.BazelOptions) == 0 {
 			continue
 		}
-		if FindCause([]FailedJob{{Evidence: FailedTargetEvidence{File: b.File}}}, nil).Unknown == "" {
+		if cause := FindCause([]FailedJob{{Evidence: FailedTargetEvidence{File: b.File}}}, nil); cause.Unknown == "" && len(cause.NoResult) == 0 {
 			valid = append(valid, b)
 		}
 	}
@@ -59,6 +58,9 @@ func baseFailuresOf(job string, options []string, base []BaseFile) map[string][]
 		}
 		ref := BaseRun{Run: b.Run, Attempt: b.Attempt}
 		for _, target := range b.File.Targets {
+			if target.BuildServiceFailure() {
+				continue
+			}
 			failures[target.Label] = append(failures[target.Label], baseFailure{ref, target.Status, target.Records})
 		}
 	}
@@ -107,14 +109,10 @@ func uniqueBaseRuns(refs []BaseRun) []BaseRun {
 
 type namedReach struct {
 	files, packages, dirs map[string]bool
-	biome                 bool
 }
 
 func (r reachRule) namedReach(target FailedTarget) namedReach {
-	named := namedReach{
-		files: make(map[string]bool, len(target.NamedPaths)), packages: make(map[string]bool), dirs: make(map[string]bool),
-		biome: target.Label == "//.github/scripts:check_biome_tree",
-	}
+	named := namedReach{files: make(map[string]bool, len(target.NamedPaths)), packages: make(map[string]bool), dirs: make(map[string]bool)}
 	for _, p := range target.NamedPaths {
 		named.files[p] = true
 		if pkg, found := r.pkg(p); found {
@@ -133,18 +131,11 @@ func (r reachRule) namedReach(target FailedTarget) namedReach {
 func (r reachRule) reachesNamed(member MemberChange, named namedReach) bool {
 	for _, paths := range [][]string{member.Files, member.Added, member.Removed} {
 		for _, p := range paths {
-			if r.global(p) || named.files[p] || named.biome && strings.HasPrefix(p, ".github/biome/") {
+			if r.global(p) || named.files[p] {
 				return true
 			}
-			if named.dirs[path.Dir(p)] {
-				switch path.Base(p) {
-				case "BUILD", "BUILD.bazel":
-					return true
-				case "biome.json", "biome.jsonc", ".gitignore":
-					if named.biome {
-						return true
-					}
-				}
+			if base := path.Base(p); named.dirs[path.Dir(p)] && (base == "BUILD" || base == "BUILD.bazel") {
+				return true
 			}
 			if pkg, found := r.pkg(p); found && named.packages[pkg] {
 				return true

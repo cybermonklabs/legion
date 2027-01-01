@@ -6,6 +6,7 @@ import { primarySpec, roleDocument } from "../../api/issue-cache";
 import {
   artifactBlocksQuery,
   issueAsksQuery,
+  issueCommentsKey,
   issueCoverageQuery,
   issueResultsQuery,
   referenceTargetsQuery,
@@ -13,6 +14,7 @@ import {
 } from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
+import { addAskedReference } from "../refs/asked-references";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
 import {
@@ -23,7 +25,7 @@ import {
   type TreeAsk,
   type TreeNode,
 } from "./issue-tree";
-import { addAskedReference, citedReferences } from "./row-references";
+import { citedReferences } from "./row-references";
 import { NO_TARGET_NAMING, targetNaming } from "./target-naming";
 import { askState } from "./tree-drafts";
 import {
@@ -109,7 +111,7 @@ function useLastAnswered(refs: readonly string[], answered: boolean): readonly s
 
 export const issueCommentsQuery = (key: string) =>
   queryOptions({
-    queryKey: ["comments", key],
+    queryKey: issueCommentsKey(key),
     queryFn: () => api.listComments(key),
   });
 

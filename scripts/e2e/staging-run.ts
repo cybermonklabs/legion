@@ -26,6 +26,8 @@ type Wire = {
   document?: { artifact_id: string; version: number };
   tasks?: Wire[];
   steps?: Wire[];
+  items?: Wire[] | null;
+  total: number;
   holders?: Wire[];
   number: number;
   pull_request?: number;
@@ -127,7 +129,12 @@ function parsed<T>(text: string): T {
 const toolEnv: NodeJS.ProcessEnv = { ...env };
 delete toolEnv.STAGING_RUN_SCRATCH_TOKEN;
 
-async function command(argv: string[], childEnv = toolEnv, input?: string): Promise<string> {
+async function command(
+  argv: string[],
+  childEnv = toolEnv,
+  input?: string,
+  label = `${argv[0]} ${argv[1]}`
+): Promise<string> {
   const proc = Bun.spawn(argv, {
     env: childEnv,
     stdin: input === undefined ? "ignore" : Buffer.from(input),
@@ -141,9 +148,23 @@ async function command(argv: string[], childEnv = toolEnv, input?: string): Prom
     new Response(proc.stderr).text(),
   ]);
   if (status !== 0) {
+    if (label.startsWith("dispatch artifact ")) {
+      const spelling = /^- Dispatch stores this text under another spelling: ([^\r\n]*)/m;
+      const difference = spelling.exec(stdout)?.[1] ?? spelling.exec(stderr)?.[1];
+      if (difference !== undefined) {
+        const added =
+          /^Dispatch adds the attribute ([a-z][a-z0-9_-]{0,31})(?:="[^"]*")? to line ([1-9]\d*)\./.exec(
+            difference
+          );
+        const detail = added
+          ? `Dispatch would add the attribute ${added[1]} on line ${added[2]}`
+          : "Dispatch would rewrite the submitted Markdown";
+        throw new Error(`${label} exited ${status}: ${detail}; nothing was uploaded`);
+      }
+    }
     const http = /(?:HTTP |\()([45]\d\d)\b/.exec(stderr);
     if (http?.[1]) throw new HTTPError(Number(http[1]), argv[0] ?? "command", argv[2] ?? "read");
-    throw new Error(`${argv[0]} ${argv[1]} exited ${status}`);
+    throw new Error(`${label} exited ${status}`);
   }
   return stdout;
 }
@@ -185,7 +206,10 @@ function cli(target: Target, dir: string, args: string[], input?: string) {
   const argv = binary
     ? [binary]
     : [process.execPath, join(import.meta.dir, "../../packages/envoy-client/bin/dispatch.ts")];
-  return command([...argv, ...args], childEnv, input);
+  const subcommand = args[0];
+  const nameAt = args.indexOf("--name");
+  const name = subcommand === "artifact" && nameAt >= 0 ? ` ${args[nameAt + 1]}` : "";
+  return command([...argv, ...args], childEnv, input, `dispatch ${subcommand}${name}`);
 }
 
 async function localRequest<T>(
@@ -322,8 +346,16 @@ async function readEvents(
   }
 }
 
+async function readSteps(api: (path: string) => Promise<Wire>, issue: string) {
+  const page = await api(`/api/v2/issues/${issue}/step-tasks?limit=200`);
+  if (!Number.isSafeInteger(page?.total)) throw new Error("invalid step task page");
+  const tasks = page.items ?? [];
+  if (page.total > tasks.length)
+    throw new Error(`${issue} has ${page.total} step tasks, more than one page holds`);
+  return { issue, tasks };
+}
+
 const routeNames = {
-  steps: "steps",
   handoffs: "handoffs",
   roles: "role-holders",
   results: "results",
@@ -341,8 +373,7 @@ export async function discover(
   reads: DiscoveryReads = { dispatch, github }
 ) {
   const repo = `repos/${target.repo}`;
-  const issuePath = `/api/v1/issues/${run.issue}`;
-  const steps = await reads.dispatch(target, dir, `${issuePath}/steps`);
+  const steps = await readSteps((path) => reads.dispatch(target, dir, path), run.issue);
   const refs = await reads.github<Wire[]>(
     target,
     `${repo}/git/matching-refs/heads/${encodeURIComponent(`legion/${run.issue}`)}`
@@ -359,7 +390,7 @@ export async function discover(
   }
   const candidates = new Set(run.pulls);
   const pulls = [...run.pulls];
-  for (const task of steps.tasks ?? []) {
+  for (const task of steps.tasks) {
     for (const step of task.steps ?? []) {
       if (step.repo === target.repo && step.pull_request && Number.isSafeInteger(step.pull_request))
         candidates.add(step.pull_request);
@@ -446,7 +477,7 @@ async function capture(
   });
   await get("issue.json", () => api(path));
   await get("events.json", () => readEvents((p) => dispatch<Wire[]>(target, dir, p), path));
-  const steps = await get("steps.json", () => api(`${path}/${routeNames.steps}`));
+  const steps = await get("steps.json", () => readSteps(api, run.issue));
   const holders = await get("role-holders.json", () => api(`${path}/${routeNames.roles}`));
   const handoffs = await get("handoffs.json", () =>
     dispatch<Wire[]>(target, dir, `${path}/${routeNames.handoffs}`)
@@ -478,6 +509,20 @@ async function capture(
     pulls = await get("prs.json", () =>
       Promise.all(run.pulls.map((id) => github(target, `repos/${target.repo}/pulls/${id}`)))
     );
+  if (target.mode === "single-node") {
+    const repo = `repos/${target.repo}`;
+    const repository = await get("repository.json", () => github(target, repo));
+    await get("default-branch-rules.json", async () => {
+      requireInput(repository?.default_branch, "GitHub did not name the default branch");
+      const branch = encodeURIComponent(repository.default_branch);
+      const rules = await github<unknown[]>(
+        target,
+        `${repo}/rules/branches/${branch}?per_page=100`
+      );
+      requireInput(Array.isArray(rules) && rules.length < 100, "could not read the rules whole");
+      return rules;
+    });
+  }
   for (const pull of pulls ?? []) {
     if (!Number.isSafeInteger(pull.number) || !run.pulls.includes(pull.number)) continue;
     await get(`pr-${pull.number}-reviews.json`, () =>
@@ -485,7 +530,10 @@ async function capture(
     );
     if (/^[a-f0-9]{40}$/.test(pull.head?.sha))
       await get(`pr-${pull.number}-checks.json`, () =>
-        github(target, `repos/${target.repo}/commits/${pull.head.sha}/check-runs?per_page=100`)
+        github(
+          target,
+          `repos/${target.repo}/commits/${pull.head.sha}/check-runs?per_page=100${target.mode === "single-node" ? "&filter=all" : ""}`
+        )
       );
     else errors[`pr-${pull.number}-checks.json`] = "pull request has no exact head SHA";
   }
@@ -791,14 +839,14 @@ async function main() {
             );
             if (result) break;
           } else if (v["until-plan"]) {
-            const steps = await api(`${path}/steps`);
-            result = steps.tasks?.find(
+            const steps = await readSteps(api, run.issue);
+            result = steps.tasks.find(
               (task) => task.document?.artifact_id && task.document.version > 0
             )?.document;
             if (result) break;
           } else if (v.completed || v.commit || v["fix-check"] || v["after-capture"]) {
-            const steps = await api(`${path}/steps`);
-            result = (steps.tasks ?? [])
+            const steps = await readSteps(api, run.issue);
+            result = steps.tasks
               .flatMap((task) => task.steps ?? [])
               .find(
                 (step) =>

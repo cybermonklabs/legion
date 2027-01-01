@@ -8,13 +8,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
-	"github.com/sjawhar/legion/daemon/internal/pause"
+	"github.com/sjawhar/legion/daemon/internal/daemon/intakelimit"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -95,9 +94,6 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
 		_, _ = fmt.Fprintln(stdout, productionCheckLine(key, cfg.Projects[key]))
 		_, _ = fmt.Fprintln(stdout, defaultStepsLine(key, cfg.Projects[key]))
-		if line := watchedWorkflowsLine(key, cfg.Projects[key]); line != "" {
-			_, _ = fmt.Fprintln(stdout, line)
-		}
 	}
 	_, _ = fmt.Fprintln(stdout, modelsLine(cfg))
 	if line, ok := planGuidanceLine(cfg); ok {
@@ -111,10 +107,7 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	for _, gap := range deployment.OpenFromConfiguration() {
 		_, _ = fmt.Fprintln(stdout, gap.OpenLine())
 	}
-	if setting, unavailable := pause.Unavailable(cfg); unavailable {
-		_, _ = fmt.Fprintln(stdout, "pause unavailable: "+string(setting))
-	}
-	if line, derived := daemon.IntakeHandlerLimitLine(cfg); derived {
+	if line, derived := intakelimit.IntakeHandlerLimitLine(cfg); derived {
 		_, _ = fmt.Fprintln(stdout, line)
 	}
 	if cfg.Runtime.Name == "kubernetes" {
@@ -151,11 +144,11 @@ func designGateSteps(steps []record.DesignStep) string {
 }
 
 func productionCheckLine(key string, project config.Project) string {
-	effect := "no production check"
+	effect := "names no production check role in the plans it sends Dispatch, so Dispatch generates no production task"
 	if role := project.ProductionCheck; role != "" {
-		effect = fmt.Sprintf("a production check the %s works", role)
+		effect = fmt.Sprintf("names the %s as the production check role of the plans it sends Dispatch: where an issue's Verification configures work after the merge (an after_merge or default_branch check without ci_check), Dispatch's generated production task of each merged task needs its own report on that merge, whatever the Verification's checks report", role)
 	}
-	return fmt.Sprintf("projects.%s.production_check: %s — a merge that closes one of its issues opens %s",
+	return fmt.Sprintf("projects.%s.production_check: %s — Legion opens no production check, and %s",
 		key, project.ProductionCheckWord(), effect)
 }
 
@@ -182,21 +175,8 @@ func controllerAccountLine(pod config.PodConfig, cache config.RepositoryCacheCon
 }
 
 func defaultStepsLine(key string, project config.Project) string {
-	return fmt.Sprintf("projects.%s.default_steps: [%s] — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's merge, with its retro beside it",
+	return fmt.Sprintf("projects.%s.default_steps: [%s] — a task whose plan block names neither steps nor a sub-owner runs these steps, and the plan Legion selects itself for an admitted issue that holds no plan runs them as one task each, then Legion's merge, with its retro beside it; that plan leaves out the planning and implementation steps for an issue opened from a pull request, and an issue whose experiment's group is owner-alone, if it was not opened from a pull request, runs its owner's implementer and acceptance tasks instead, and one opened from a pull request gets only its owner's acceptance, which merges that pull request",
 		key, strings.Join(plan.Written(project.RunsByDefault()), ", "))
-}
-
-func watchedWorkflowsLine(key string, project config.Project) string {
-	if len(project.WatchedWorkflows) == 0 {
-		return ""
-	}
-	entries := make([]string, len(project.WatchedWorkflows))
-	for i, workflow := range project.WatchedWorkflows {
-		entries[i] = fmt.Sprintf("%q", workflow.String())
-	}
-	return fmt.Sprintf("projects.%s.watched_workflows: [%s] — each workflow's runs on its repository's default branch, of the events after its @, and no run a pull request names: "+
-		"the daemon alerts on each failed one where its %s names a topic, and where it names none logs each such alert as having no recipient",
-		key, strings.Join(entries, ", "), alertline.TopicVariable)
 }
 
 func reservedUnder(request, limit string) string {

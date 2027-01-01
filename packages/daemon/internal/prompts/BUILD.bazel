@@ -1,4 +1,3 @@
-load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -6,15 +5,11 @@ go_library(
     srcs = [
         "prompts.go",
         "repository_role.go",
-        "sections.go",
     ],
     embedsrcs = [
+        "roles/architect-operations.md",
         "roles/architect-root.md",
         "roles/architect.md",
-        "roles/core/common.md",
-        "roles/core/implementer.md",
-        "roles/core/reviewer.md",
-        "roles/core/tester.md",
         "roles/implementer.md",
         "roles/merger.md",
         "roles/planner.md",
@@ -22,11 +17,12 @@ go_library(
         "roles/tester.md",
         "roles/architect-child.md",
         "roles/claude-mechanics.md",
+        "roles/codex-mechanics.md",
         "roles/controller-headless.md",
         "roles/controller-interactive.md",
         "roles/controller.md",
         "roles/pod.md",
-        "roles/sub-owner.md",
+        "roles/common.md",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/prompts",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -43,13 +39,14 @@ go_test(
     size = "small",
     srcs = [
         "composition_test.go",
+        "controller_role_duties_test.go",
         "profile_test.go",
         "prompts_test.go",
         "repository_role_test.go",
         "roles_test.go",
+        "task_by_command_test.go",
     ],
     data = [
-        "roles/mechanics/interactive.md",  # keep
         "//packages/pi-legion:tree",  # keep
     ],
     embed = [":prompts"],
@@ -58,14 +55,6 @@ go_test(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/plan",
     ],
-)
-
-# keep
-go_control_test(
-    name = "control_composed_workflows_v87_drop_owner_hint",
-    driver = "//scripts:e2e/composed-workflows.sh",
-    library = ":prompts",
-    patch = "//scripts:e2e/controls/composed-workflows/v87-drop-owner-hint.patch",
 )
 
 # keep
@@ -85,4 +74,10 @@ filegroup(
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["roles/controller.md"],
+    visibility = ["//packages/pi-legion:__pkg__"],
 )

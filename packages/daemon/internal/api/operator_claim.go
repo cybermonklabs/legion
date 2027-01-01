@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"time"
 
@@ -14,40 +15,69 @@ import (
 )
 
 type OperatorClaim struct {
-	Token                claim.Token       `json:"token"`
-	Tree                 string            `json:"tree"`
-	Issue                string            `json:"issue"`
-	Role                 claim.Role        `json:"role"`
-	Generation           uint64            `json:"generation"`
-	State                string            `json:"state"`
-	Session              string            `json:"session"`
-	SessionFile          string            `json:"sessionFile"`
-	ForgottenSession     string            `json:"forgottenSession,omitempty"`
-	ForgottenSessionFile string            `json:"forgottenSessionFile,omitempty"`
-	PhaseNotRestarted    string            `json:"phaseNotRestarted,omitempty"`
-	Locator              *runtime.Locator  `json:"locator,omitempty"`
-	Budgets              BudgetsView       `json:"budgets"`
-	UncertainStreak      int               `json:"uncertainStreak"`
-	Pending              *DeliveryView     `json:"pending,omitempty"`
-	SuspendedBy          string            `json:"suspendedBy,omitempty"`
-	SuspensionHeld       bool              `json:"suspensionHeld,omitempty"`
-	SuspensionHeldBy     string            `json:"suspensionHeldBy,omitempty"`
-	Compacting           bool              `json:"compacting,omitempty"`
-	ProcessGone          bool              `json:"processGone,omitempty"`
-	PluginContract       int               `json:"pluginContract"`
-	UpdateRound          string            `json:"updateRound,omitempty"`
-	UpdateHead           string            `json:"updateHead,omitempty"`
-	LastTurnStart        *time.Time        `json:"lastTurnStart,omitempty"`
-	LastTurnEnd          *time.Time        `json:"lastTurnEnd,omitempty"`
-	LastDeathCause       string            `json:"lastDeathCause,omitempty"`
-	LastDeathAt          *time.Time        `json:"lastDeathAt,omitempty"`
-	LastStartFailure     string            `json:"lastStartFailure,omitempty"`
-	LastStartFailureAt   *time.Time        `json:"lastStartFailureAt,omitempty"`
-	LastReady            *time.Time        `json:"lastReady,omitempty"`
-	Step                 *StepView         `json:"step,omitempty"`
-	Failure              *ClaimFailureView `json:"failure,omitempty"`
-	LeakCheckCause       string            `json:"leakCheckCause,omitempty"`
-	LaunchProfile        string            `json:"launchProfile,omitempty"`
+	Token              claim.Token       `json:"token"`
+	Tree               string            `json:"tree"`
+	Issue              string            `json:"issue"`
+	Role               claim.Role        `json:"role"`
+	Generation         uint64            `json:"generation"`
+	State              string            `json:"state"`
+	InTurn             bool              `json:"inTurn"`
+	Session            string            `json:"session"`
+	SessionFile        string            `json:"sessionFile"`
+	PhaseNotRestarted  string            `json:"phaseNotRestarted,omitempty"`
+	Locator            *runtime.Locator  `json:"locator,omitempty"`
+	Budgets            BudgetsView       `json:"budgets"`
+	UncertainStreak    int               `json:"uncertainStreak"`
+	Pending            *DeliveryView     `json:"pending,omitempty"`
+	Compacting         bool              `json:"compacting,omitempty"`
+	ProcessGone        bool              `json:"processGone,omitempty"`
+	PluginContract     int               `json:"pluginContract"`
+	UpdateRound        string            `json:"updateRound,omitempty"`
+	UpdateHead         string            `json:"updateHead,omitempty"`
+	LastTurnStart      *time.Time        `json:"lastTurnStart,omitempty"`
+	LastTurnEnd        *time.Time        `json:"lastTurnEnd,omitempty"`
+	LastDeathCause     string            `json:"lastDeathCause,omitempty"`
+	LastDeathAt        *time.Time        `json:"lastDeathAt,omitempty"`
+	LastStartFailure   string            `json:"lastStartFailure,omitempty"`
+	LastStartFailureAt *time.Time        `json:"lastStartFailureAt,omitempty"`
+	LastReady          *time.Time        `json:"lastReady,omitempty"`
+	Step               *StepView         `json:"step,omitempty"`
+	Failure            *ClaimFailureView `json:"failure,omitempty"`
+	LeakCheckCause     string            `json:"leakCheckCause,omitempty"`
+	LaunchProfile      string            `json:"launchProfile,omitempty"`
+	stored             supervise.ClaimState
+}
+
+type legacyOperatorClaim struct {
+	OperatorClaim
+	InTurn *bool `json:"inTurn,omitempty"`
+}
+
+func operatorClaimWords(r *http.Request) bool {
+	contract, stated := statedContract(r)
+	return stated && contract >= entryNumber(claimWordsContract)
+}
+
+func operatorClaimFor(view OperatorClaim) legacyOperatorClaim {
+	view.State = claimStateAt(string(view.stored), 0)
+	return legacyOperatorClaim{OperatorClaim: view}
+}
+
+// operatorClaimAt is view with the claim word the contract r states reads (claimStateAt). A reader
+// before the claim words is served operatorClaimFor's stored state in its place.
+func operatorClaimAt(r *http.Request, view OperatorClaim) OperatorClaim {
+	contract, _ := statedContract(r)
+	view.State = claimStateAt(view.State, contract)
+	return view
+}
+
+func (s *server) writeOperatorClaim(w http.ResponseWriter, r *http.Request, status int, view OperatorClaim) {
+	view.Locator = operatorClaimLocator(r, view.Locator)
+	if !operatorClaimWords(r) {
+		s.writeUnparsedAnswer(w, r, status, operatorClaimFor(view))
+		return
+	}
+	s.writeUnparsedAnswer(w, r, status, operatorClaimAt(r, view))
 }
 
 type BudgetsView struct {
@@ -83,6 +113,7 @@ type OperatorClaims struct {
 	Claims          []OperatorClaim  `json:"claims"`
 	PodUpdateRounds *PodUpdateRounds `json:"pod_update_rounds"`
 	Next            string           `json:"next,omitempty"`
+	legacy          bool
 }
 
 func (c OperatorClaims) MarshalJSON() ([]byte, error) {
@@ -94,7 +125,17 @@ func (c OperatorClaims) MarshalJSON() ([]byte, error) {
 	if out.PodUpdateRounds == nil {
 		out.PodUpdateRounds = &PodUpdateRounds{}
 	}
-	return json.Marshal(out)
+	if !c.legacy {
+		return json.Marshal(out)
+	}
+	claims := make([]legacyOperatorClaim, len(out.Claims))
+	for i, view := range out.Claims {
+		claims[i] = operatorClaimFor(view)
+	}
+	return json.Marshal(struct {
+		wire
+		Claims []legacyOperatorClaim `json:"claims"`
+	}{wire: out, Claims: claims})
 }
 
 type PodUpdateRounds struct {
@@ -124,15 +165,13 @@ func operatorView(c supervise.Claim, step supervise.StepRecord) OperatorClaim {
 		Issue:              c.Issue,
 		Role:               c.Role,
 		Generation:         c.Generation,
-		State:              string(c.State),
+		State:              string(ClaimWordOf(c.State)),
+		InTurn:             InTurn(c.State),
 		Session:            c.Session,
 		SessionFile:        c.SessionFile,
 		Locator:            c.Locator,
 		Budgets:            BudgetsViewOf(c.Budgets),
 		UncertainStreak:    c.UncertainStreak,
-		SuspendedBy:        string(c.SuspendedBy),
-		SuspensionHeld:     c.SuspensionHeld,
-		SuspensionHeldBy:   string(c.SuspensionHeldBy),
 		Compacting:         c.Compacting,
 		ProcessGone:        c.ProcessGone,
 		PluginContract:     c.PluginContract,
@@ -149,6 +188,7 @@ func operatorView(c supervise.Claim, step supervise.StepRecord) OperatorClaim {
 		Failure:            FailureViewOf(c),
 		LeakCheckCause:     c.LeakCheckCause,
 		LaunchProfile:      c.LaunchProfile,
+		stored:             c.State,
 	}
 	if p := c.Pending; p != nil {
 		view.Pending = &DeliveryView{

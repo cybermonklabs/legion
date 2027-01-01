@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BROKER_VARIABLES } from "@legion/cipher-client/environment"
+import { CLAUDE_SAVE_SOCKET } from "../src/claude-keeper"
 
 const paneVariables = [
   "DISPATCH_URL",
@@ -11,6 +12,7 @@ const paneVariables = [
   "ENVOY_TOKEN",
   "ENVOY_TOKEN_FILE",
   "CLAUDE_CONFIG_DIR",
+  CLAUDE_SAVE_SOCKET,
   "ENVOY_CONFIG_FILE",
   "XDG_CONFIG_HOME",
   "DISPATCH_TOKEN_BROKER",
@@ -29,12 +31,12 @@ export function isolatePaneEnvironment(): void {
     configDirectory = mkdtempSync(join(tmpdir(), "claude-envoy-config-"))
     process.env["ENVOY_CONFIG_FILE"] = join(configDirectory, "envoy.json")
     writeFileSync(process.env["ENVOY_CONFIG_FILE"], "{}\n")
-  })
+  }, 150_000)
   afterEach(() => {
     for (const [name, value] of original) {
       if (value === undefined) delete process.env[name]
       else process.env[name] = value
     }
     rmSync(configDirectory, { recursive: true, force: true })
-  })
+  }, 150_000)
 }

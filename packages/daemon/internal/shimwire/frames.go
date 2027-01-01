@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
@@ -57,6 +59,9 @@ const (
 	TypeLauncherLeakCheckResult      = "launcher_leak_check_result"
 	TypeLauncherAdopt                = "launcher_adopt"
 	TypeLauncherAdoptResult          = "launcher_adopt_result"
+	TypeLauncherRefreshGitHub        = "launcher_refresh_github"
+	TypeLauncherRefreshGitHubResult  = "launcher_refresh_github_result"
+	TypeTurnEndAck                   = "turn_end_ack"
 )
 
 const SyntheticModel = "<synthetic>"
@@ -90,11 +95,17 @@ type Hello2 struct {
 	BootToken    string             `json:"bootToken"`
 	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
 	ModelTotals  bool               `json:"modelTotals,omitempty"`
+	// TurnEnds says the shim numbers each agent_end (turnEnd) and, after this hello, sends again
+	// each end the daemon did not acknowledge. A shim from before numbered turn ends omits it.
+	TurnEnds bool `json:"turnEnds,omitempty"`
 }
 
+// AgentSecretsEnrollment asks for the enrolment to be written. Generation names the run it belongs to,
+// and a launcher refuses one that is not its present run. A daemon that speaks to a shim omits it.
 type AgentSecretsEnrollment struct {
 	ID           string `json:"id"`
 	EnrollmentID string `json:"enrollmentId"`
+	Generation   uint64 `json:"generation,omitempty"`
 }
 
 type AgentSecretsEnrollmentResult struct {
@@ -103,8 +114,10 @@ type AgentSecretsEnrollmentResult struct {
 	Error string `json:"error,omitempty"`
 }
 
+// AgentSecretsToken asks for the pod's projected token. Generation reads as in AgentSecretsEnrollment.
 type AgentSecretsToken struct {
-	ID string `json:"id"`
+	ID         string `json:"id"`
+	Generation uint64 `json:"generation,omitempty"`
 }
 
 type AgentSecretsTokenResult struct {
@@ -115,18 +128,23 @@ type AgentSecretsTokenResult struct {
 }
 
 type LauncherHello struct {
-	Token              string `json:"token"`
-	Sandbox            string `json:"sandbox"`
-	Role               string `json:"role"`
-	PodUID             string `json:"podUid"`
-	LauncherID         string `json:"launcherId"`
-	LeakCheckTag       string `json:"leakCheckTag,omitempty"`
-	LeakCheckInstalled bool   `json:"leakCheckInstalled,omitempty"`
-	ResumesBySession   bool   `json:"resumesBySession,omitempty"`
-	ReadsWorkspace     bool   `json:"readsWorkspace,omitempty"`
-	CredentialWait     bool   `json:"credentialWait,omitempty"`
-	ActsAfterGiveUp    bool   `json:"actsAfterGiveUp,omitempty"`
-	Pool               bool   `json:"pool,omitempty"`
+	Token              string   `json:"token"`
+	Sandbox            string   `json:"sandbox"`
+	Role               string   `json:"role"`
+	PodUID             string   `json:"podUid"`
+	LauncherID         string   `json:"launcherId"`
+	LeakCheckTag       string   `json:"leakCheckTag,omitempty"`
+	LeakCheckInstalled bool     `json:"leakCheckInstalled,omitempty"`
+	ResumesBySession   bool     `json:"resumesBySession,omitempty"`
+	ReadsWorkspace     bool     `json:"readsWorkspace,omitempty"`
+	CredentialWait     bool     `json:"credentialWait,omitempty"`
+	ActsAfterGiveUp    bool     `json:"actsAfterGiveUp,omitempty"`
+	Pool               bool     `json:"pool,omitempty"`
+	NestedFiles        bool     `json:"nestedFiles,omitempty"`
+	AgentPrograms      []string `json:"agentPrograms,omitempty"`
+	// Orders names the orders of the controller that this launcher takes, such as
+	// LauncherOrderCompact. The daemon sends no other one, because an unknown frame ends the connection.
+	Orders []string `json:"orders,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -172,11 +190,29 @@ type LauncherAdoptResult struct {
 	Error string `json:"error,omitempty"`
 }
 
+type LauncherRefreshGitHub struct {
+	ID string            `json:"id"`
+	GH map[string]string `json:"gh"`
+}
+
+type LauncherRefreshGitHubResult struct {
+	ID    string `json:"id"`
+	OK    bool   `json:"ok,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
 type LauncherHelloAck struct {
 	MemoryGuard *LauncherMemoryGuard `json:"memoryGuard,omitempty"`
 	VolumeTrim  *LauncherVolumeTrim  `json:"volumeTrim,omitempty"`
 	KernelKills bool                 `json:"kernelKills,omitempty"`
 	AgentKills  bool                 `json:"agentKills,omitempty"`
+	// AgentRuns says that this daemon takes launcher_start_task, launcher_turn_ended and
+	// launcher_saved_report. A launcher sends none of them without it, because an unknown frame ends the
+	// connection.
+	AgentRuns bool `json:"agentRuns,omitempty"`
+	// DeclaredWaits says that this daemon takes the waits that an agent saved. Without it the launcher
+	// keeps each one and the runner goes on with the ends of its turns.
+	DeclaredWaits bool `json:"declaredWaits,omitempty"`
 }
 
 type LauncherMemoryGuard struct {
@@ -297,33 +333,45 @@ const (
 )
 
 type LauncherChild struct {
-	Generation uint64 `json:"generation"`
-	PID        int    `json:"pid"`
+	Generation   uint64             `json:"generation"`
+	PID          int                `json:"pid"`
+	Agent        *LauncherAgent     `json:"agent,omitempty"`
+	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
 }
 
 type LauncherExit struct {
 	Generation uint64 `json:"generation"`
 	Code       int    `json:"code"`
 	Signal     string `json:"signal,omitempty"`
+	ScopeEnded bool   `json:"scopeEnded,omitempty"`
 }
 
 const LauncherExitSetupFailed = -2
+const LauncherExitMissingCheckout = -3
 
+// LauncherState is what the launcher says of its child. UnsentReports counts the reports that the agent
+// saved and that have no final answer, and UnsentReportsUnknown is true when the launcher could not list them.
 type LauncherState struct {
-	Child    *LauncherChild `json:"child,omitempty"`
-	LastExit *LauncherExit  `json:"lastExit,omitempty"`
+	Child                *LauncherChild `json:"child,omitempty"`
+	LastExit             *LauncherExit  `json:"lastExit,omitempty"`
+	UnsentReports        int            `json:"unsentReports,omitempty"`
+	UnsentReportsUnknown bool           `json:"unsentReportsUnknown,omitempty"`
 }
 
 type LauncherStart struct {
 	ID               string                    `json:"id"`
 	Generation       uint64                    `json:"generation"`
+	Claim            string                    `json:"claim,omitempty"`
+	TaskScope        bool                      `json:"taskScope,omitempty"`
 	Argv             []string                  `json:"argv"`
 	Env              []string                  `json:"env"`
 	Files            map[string]string         `json:"files,omitempty"`
 	ResumeFile       string                    `json:"resumeFile,omitempty"`
+	ResumeSessionID  string                    `json:"resumeSessionId,omitempty"`
 	ResumeSession    string                    `json:"resumeSession,omitempty"`
 	AgentExecutable  string                    `json:"agentExecutable,omitempty"`
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
+	Agent            *LauncherAgentOrder       `json:"agent,omitempty"`
 }
 
 type LauncherGitHubCredential struct {
@@ -362,18 +410,26 @@ type LauncherStartResult struct {
 }
 
 type LauncherStop struct {
+	ProveScope bool   `json:"proveScope,omitempty"`
 	ID         string `json:"id"`
 	Generation uint64 `json:"generation"`
 	GraceMs    int    `json:"graceMs"`
 }
 
 type LauncherStopResult struct {
-	ID    string `json:"id"`
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
+	ScopeEnded bool   `json:"scopeEnded,omitempty"`
+	ID         string `json:"id"`
+	OK         bool   `json:"ok"`
+	Error      string `json:"error,omitempty"`
 }
 
-type HelloAck struct{}
+// HelloAck answers a shim's hello. TurnEndAcks says the daemon acknowledges each numbered
+// turn end with a TurnEndAck, so the shim sends every turn end it holds unacknowledged again
+// on this connection; an older daemon's hello_ack says nothing, and the shim sends none again.
+type HelloAck struct {
+	RecordTaskScopeEnd bool `json:"recordTaskScopeEnd,omitempty"`
+	TurnEndAcks        bool `json:"turnEndAcks,omitempty"`
+}
 
 type NegotiateProtocol struct {
 	ID              string `json:"id"`
@@ -381,9 +437,10 @@ type NegotiateProtocol struct {
 }
 
 type Prompt struct {
-	ID         string `json:"id"`
-	DeliveryID string `json:"deliveryId"`
-	Message    string `json:"message"`
+	ID         string            `json:"id"`
+	DeliveryID string            `json:"deliveryId"`
+	Message    string            `json:"message"`
+	TaskLaunch *claim.TaskLaunch `json:"taskLaunch,omitempty"`
 }
 
 type Response struct {
@@ -414,9 +471,35 @@ type AgentStart struct {
 	DeliveryID string `json:"deliveryId,omitempty"`
 }
 
-type AgentEnd struct{}
+// AgentEnd is the end of a turn, or from the agent also an end it goes on from, which Continues
+// tells apart by the agent's own IsTerminal and Yielded; the shim sends the daemon only the end of
+// a turn, without the two. TurnEnd is the shim's number of it, counted from 1 in each shim
+// process, which the daemon acknowledges with a TurnEndAck once it has recorded the end; it is 0
+// from a shim that numbers no turn end.
+type AgentEnd struct {
+	TurnEnd    uint64 `json:"turnEnd,omitempty"`
+	IsTerminal *bool  `json:"isTerminal,omitempty"`
+	Yielded    *bool  `json:"yielded,omitempty"`
+}
 
-const PromptStatusCompleted = "completed"
+// Continues reports whether the agent goes on with its own work after this end, as it does for a
+// retry or a switch to another model, so the end is no turn's. An agent that waits for a
+// background job, or has queued input to read, has yielded: that end is its turn's, although
+// isTerminal is false. An agent that sends no isTerminal ends its turn with each agent_end.
+func (f AgentEnd) Continues() bool {
+	return f.IsTerminal != nil && !*f.IsTerminal && (f.Yielded == nil || !*f.Yielded)
+}
+
+// TurnEndAck tells the shim that the daemon has recorded every turn end numbered TurnEnd or
+// lower, so the shim no longer holds them to send again.
+type TurnEndAck struct {
+	TurnEnd uint64 `json:"turnEnd"`
+}
+
+const (
+	PromptStatusCompleted = "completed"
+	PromptStatusAborted   = "aborted"
+)
 
 type PromptResult struct {
 	ID           string       `json:"id"`
@@ -575,17 +658,23 @@ func (LauncherLeakCheck) FrameType() string            { return TypeLauncherLeak
 func (LauncherLeakCheckResult) FrameType() string      { return TypeLauncherLeakCheckResult }
 func (LauncherAdopt) FrameType() string                { return TypeLauncherAdopt }
 func (LauncherAdoptResult) FrameType() string          { return TypeLauncherAdoptResult }
+func (LauncherRefreshGitHub) FrameType() string        { return TypeLauncherRefreshGitHub }
+func (LauncherRefreshGitHubResult) FrameType() string  { return TypeLauncherRefreshGitHubResult }
 func (ModelTotals) FrameType() string                  { return TypeModelTotals }
 func (ModelTotalsResult) FrameType() string            { return TypeModelTotalsResult }
 func (ModelTotalsFinal) FrameType() string             { return TypeModelTotalsFinal }
 func (LegionSetModel) FrameType() string               { return TypeLegionSetModel }
+func (TurnEndAck) FrameType() string                   { return TypeTurnEndAck }
 
 func (f Hello) MarshalJSON() ([]byte, error) {
 	type plain Hello
 	return marshalFrame(TypeHello, plain(f))
 }
 
-func (HelloAck) MarshalJSON() ([]byte, error) { return marshalFrame(TypeHelloAck, struct{}{}) }
+func (f HelloAck) MarshalJSON() ([]byte, error) {
+	type plain HelloAck
+	return marshalFrame(TypeHelloAck, plain(f))
+}
 
 func (f NegotiateProtocol) MarshalJSON() ([]byte, error) {
 	type plain NegotiateProtocol
@@ -617,7 +706,15 @@ func (f AgentStart) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeAgentStart, plain(f))
 }
 
-func (AgentEnd) MarshalJSON() ([]byte, error) { return marshalFrame(TypeAgentEnd, struct{}{}) }
+func (f AgentEnd) MarshalJSON() ([]byte, error) {
+	type plain AgentEnd
+	return marshalFrame(TypeAgentEnd, plain(f))
+}
+
+func (f TurnEndAck) MarshalJSON() ([]byte, error) {
+	type plain TurnEndAck
+	return marshalFrame(TypeTurnEndAck, plain(f))
+}
 
 func (f ToolExecutionStart) MarshalJSON() ([]byte, error) {
 	type plain ToolExecutionStart
@@ -762,6 +859,16 @@ func (f LauncherAdoptResult) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeLauncherAdoptResult, plain(f))
 }
 
+func (f LauncherRefreshGitHub) MarshalJSON() ([]byte, error) {
+	type plain LauncherRefreshGitHub
+	return marshalFrame(TypeLauncherRefreshGitHub, plain(f))
+}
+
+func (f LauncherRefreshGitHubResult) MarshalJSON() ([]byte, error) {
+	type plain LauncherRefreshGitHubResult
+	return marshalFrame(TypeLauncherRefreshGitHubResult, plain(f))
+}
+
 func (f Hello) Validate() error {
 	if f.BootToken == "" {
 		return fmt.Errorf("%w: hello carries no bootToken", ErrMalformedFrame)
@@ -829,7 +936,7 @@ func validateWorkspaceMergedHeads(kind string, heads []string) error {
 		return fmt.Errorf("%w: %s carries %d merged heads, limit %d", ErrMalformedFrame, kind, len(heads), MaxWorkspaceWorkMergedHeads)
 	}
 	for i, head := range heads {
-		if !commitIDShape.MatchString(head) {
+		if !commitid.Valid(head) {
 			return fmt.Errorf("%w: %s mergedHeads %d, %q, is not a commit id", ErrMalformedFrame, kind, i, cutForError(head))
 		}
 	}
@@ -842,9 +949,11 @@ func (f WorkspaceWorkResult) Validate() error {
 		return fmt.Errorf("%w: workspace-work-result carries no id", ErrMalformedFrame)
 	case !f.OK && f.Error == "":
 		return fmt.Errorf("%w: workspace-work-result refuses without a reason", ErrMalformedFrame)
+	case !f.OK && (f.Changed || f.Count != 0 || len(f.Commits) != 0):
+		return fmt.Errorf("%w: workspace-work-result refuses and still reports work", ErrMalformedFrame)
 	case f.OK && f.Head == "":
 		return fmt.Errorf("%w: workspace-work-result carries no head", ErrMalformedFrame)
-	case f.Head != "" && !commitIDShape.MatchString(f.Head):
+	case f.Head != "" && !commitid.Valid(f.Head):
 		return fmt.Errorf("%w: workspace-work-result head %q is not a commit id", ErrMalformedFrame, cutForError(f.Head))
 	case len(f.Commits) > MaxWorkspaceWorkCommits:
 		return fmt.Errorf("%w: workspace-work-result lists %d commits, limit %d", ErrMalformedFrame, len(f.Commits), MaxWorkspaceWorkCommits)
@@ -852,20 +961,19 @@ func (f WorkspaceWorkResult) Validate() error {
 		return fmt.Errorf("%w: workspace-work-result counts %d commits and lists %d", ErrMalformedFrame, f.Count, len(f.Commits))
 	}
 	for i, commit := range f.Commits {
-		if !commitIDShape.MatchString(commit) {
+		if !commitid.Valid(commit) {
 			return fmt.Errorf("%w: workspace-work-result commit %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(commit))
 		}
 	}
 	return nil
 }
 
-var commitIDShape = regexp.MustCompile(`^[0-9a-f]{40}$`)
-
 func cutForError(value string) string {
-	if len(value) <= 64 {
+	limit, _ := commitid.HexLength(commitid.SHA256)
+	if len(value) <= limit {
 		return value
 	}
-	return value[:64] + "…"
+	return value[:limit] + "…"
 }
 
 var digestShape = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -959,18 +1067,29 @@ func (f Hello2) Validate() error {
 	if f.BootToken == "" {
 		return fmt.Errorf("%w: hello2 carries no bootToken", ErrMalformedFrame)
 	}
-	if f.AgentSecrets == nil {
+	return validateAgentSecrets("hello2", f.AgentSecrets)
+}
+
+// Validate reads the login of a child, which the daemon acts on. The rest of a state is a report.
+func (f LauncherState) Validate() error {
+	if f.Child == nil {
 		return nil
 	}
-	switch id := f.AgentSecrets; {
+	return validateAgentSecrets("launcher_state child", f.Child.AgentSecrets)
+}
+
+func validateAgentSecrets(kind string, id *AgentSecretsHello) error {
+	switch {
+	case id == nil:
+		return nil
 	case id.Thumbprint == "":
-		return fmt.Errorf("%w: hello2 agentSecrets carries no thumbprint", ErrMalformedFrame)
+		return fmt.Errorf("%w: %s agentSecrets carries no thumbprint", ErrMalformedFrame, kind)
 	case !thumbprintShape.MatchString(id.Thumbprint):
-		return fmt.Errorf("%w: hello2 agentSecrets thumbprint is not a base64url SHA-256", ErrMalformedFrame)
+		return fmt.Errorf("%w: %s agentSecrets thumbprint is not a base64url SHA-256", ErrMalformedFrame, kind)
 	case id.PodToken == "":
-		return fmt.Errorf("%w: hello2 agentSecrets carries no podToken", ErrMalformedFrame)
+		return fmt.Errorf("%w: %s agentSecrets carries no podToken", ErrMalformedFrame, kind)
 	case strings.Count(id.PodToken, ".") != 2:
-		return fmt.Errorf("%w: hello2 agentSecrets podToken is not a JWT", ErrMalformedFrame)
+		return fmt.Errorf("%w: %s agentSecrets podToken is not a JWT", ErrMalformedFrame, kind)
 	}
 	return nil
 }
@@ -1003,10 +1122,12 @@ func (f LauncherStart) Validate() error {
 		return fmt.Errorf("%w: launcher_start carries no generation", ErrMalformedFrame)
 	case len(f.Argv) == 0:
 		return fmt.Errorf("%w: launcher_start carries no argv", ErrMalformedFrame)
+	case strings.ContainsAny(f.Claim, "/\x00"):
+		return fmt.Errorf("%w: launcher_start claim %q is not a single path element", ErrMalformedFrame, f.Claim)
 	}
 	for name := range f.Files {
-		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\x00") {
-			return fmt.Errorf("%w: launcher_start file name %q is not a plain file name", ErrMalformedFrame, name)
+		if name == "." || strings.ContainsRune(name, 0) || !filepath.IsLocal(filepath.FromSlash(name)) || path.Clean(name) != name {
+			return fmt.Errorf("%w: launcher_start file name %q is no path under the generation's directory", ErrMalformedFrame, name)
 		}
 	}
 	if credential := f.GitHubCredential; credential != nil {
@@ -1036,7 +1157,7 @@ func (f LauncherStart) Validate() error {
 			return fmt.Errorf("%w: launcher_start argv holds %s %d times, want it exactly once for resumeSession", ErrMalformedFrame, resume, held)
 		}
 	}
-	return nil
+	return f.validateAgent()
 }
 
 // Validate refuses an adoption the launcher cannot act on before it writes anything: one with no
@@ -1047,10 +1168,6 @@ func (f LauncherStart) Validate() error {
 // role's gh directory or is not in its clean form (path.Clean).
 func (f LauncherAdopt) Validate() error {
 	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: launcher_adopt carries no id", ErrMalformedFrame)
-	case f.Issue == "":
-		return fmt.Errorf("%w: launcher_adopt carries no issue", ErrMalformedFrame)
 	case f.Repo == "":
 		return fmt.Errorf("%w: launcher_adopt carries no repo", ErrMalformedFrame)
 	case f.DefaultBranch == "":
@@ -1061,13 +1178,19 @@ func (f LauncherAdopt) Validate() error {
 		return fmt.Errorf("%w: launcher_adopt carries no initArgv", ErrMalformedFrame)
 	case len(f.Provision) == 0:
 		return fmt.Errorf("%w: launcher_adopt carries no provision file", ErrMalformedFrame)
-	case len(f.Roles) == 0:
-		return fmt.Errorf("%w: launcher_adopt carries no role", ErrMalformedFrame)
 	}
 	for name := range f.Provision {
 		if !plainName(name) {
 			return fmt.Errorf("%w: launcher_adopt provision file name %q is not a plain file name", ErrMalformedFrame, name)
 		}
+	}
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: launcher_adopt carries no id", ErrMalformedFrame)
+	case f.Issue == "":
+		return fmt.Errorf("%w: launcher_adopt carries no issue", ErrMalformedFrame)
+	case len(f.Roles) == 0:
+		return fmt.Errorf("%w: launcher_adopt carries no role", ErrMalformedFrame)
 	}
 	for role, files := range f.Roles {
 		if !plainName(role) || strings.HasPrefix(role, ".") {
@@ -1196,7 +1319,7 @@ func Decode(line []byte) (Frame, error) {
 	case TypeHello:
 		return decodeInto[Hello](trimmed)
 	case TypeHelloAck:
-		return HelloAck{}, nil
+		return decodeInto[HelloAck](trimmed)
 	case TypeNegotiateProtocol:
 		return decodeInto[NegotiateProtocol](trimmed)
 	case TypePrompt:
@@ -1210,7 +1333,7 @@ func Decode(line []byte) (Frame, error) {
 	case TypeAgentStart:
 		return decodeInto[AgentStart](trimmed)
 	case TypeAgentEnd:
-		return AgentEnd{}, nil
+		return decodeInto[AgentEnd](trimmed)
 	case TypeToolExecutionStart:
 		return decodeInto[ToolExecutionStart](trimmed)
 	case TypeToolExecutionEnd:
@@ -1267,6 +1390,10 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherAdopt](trimmed)
 	case TypeLauncherAdoptResult:
 		return decodeInto[LauncherAdoptResult](trimmed)
+	case TypeLauncherRefreshGitHub:
+		return decodeInto[LauncherRefreshGitHub](trimmed)
+	case TypeLauncherRefreshGitHubResult:
+		return decodeInto[LauncherRefreshGitHubResult](trimmed)
 	case TypeModelTotals:
 		return decodeInto[ModelTotals](trimmed)
 	case TypeModelTotalsResult:
@@ -1275,6 +1402,28 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[ModelTotalsFinal](trimmed)
 	case TypeLegionSetModel:
 		return decodeInto[LegionSetModel](trimmed)
+	case TypeTurnEndAck:
+		return decodeInto[TurnEndAck](trimmed)
+	case TypeLauncherStartTask:
+		return decodeInto[LauncherStartTask](trimmed)
+	case TypeLauncherStartTaskAnswer:
+		return decodeInto[LauncherStartTaskAnswer](trimmed)
+	case TypeLauncherTurnEnded:
+		return decodeInto[LauncherTurnEnded](trimmed)
+	case TypeLauncherTurnEndedAnswer:
+		return decodeInto[LauncherTurnEndedAnswer](trimmed)
+	case TypeLauncherSavedReport:
+		return decodeInto[LauncherSavedReport](trimmed)
+	case TypeLauncherSavedReportAnswer:
+		return decodeInto[LauncherSavedReportAnswer](trimmed)
+	case TypeLauncherCancelTurn:
+		return decodeInto[LauncherCancelTurn](trimmed)
+	case TypeLauncherCancelTurnAnswer:
+		return decodeInto[LauncherCancelTurnAnswer](trimmed)
+	case TypeLauncherCompact:
+		return decodeInto[LauncherCompact](trimmed)
+	case TypeLauncherCompactAnswer:
+		return decodeInto[LauncherCompactAnswer](trimmed)
 	default:
 		return Raw{Type: head.Type, JSON: bytes.Clone(trimmed)}, nil
 	}

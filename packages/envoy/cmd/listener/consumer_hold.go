@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -47,19 +47,17 @@ func decideConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 			acknowledgeConsumerCopy(cfg, message, item, sessionID, timer)
 			return
 		}
-		if metadata.NumDelivered >= consumerMaxDeliver {
+		if cfg.lastTry(message) {
 			cfg.logger.DeliveryLog(slog.LevelWarn, consumerCopyUnheldLine, sessionID, item.Topic, item.EventID, "last_delivery",
 				slog.String("reason", "last_delivery"), slog.Uint64("delivered", metadata.NumDelivered))
 		} else if cfg.deferredUnplaceable.holdForConsumer(metadata.Sequence.Stream) {
 			cfg.attemptCache.Clear(bus.MsgIDKey(item), sessionID)
 			cfg.messagesNAKed.Inc()
-			message.finalizeAfter(cfg.copyHold())
+			message.retryAfter(cfg.copyHold())
 			return
 		} else {
 			cfg.logger.DeliveryLog(slog.LevelWarn, consumerCopyUnheldLine, sessionID, item.Topic, item.EventID, "deferral_cap",
 				slog.String("reason", "deferral_cap"), slog.Int("cap", unplaceableDeferralCap))
-			reportNoRecordWake(cfg, message, item, sessionID, legionEntryRead{})
-			return
 		}
 	}
 	if !reads {
@@ -70,7 +68,7 @@ func decideConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 	}
 	took, err := consumerTookCopy(cfg, sessionID, metadata.Sequence.Stream)
 	if err != nil {
-		cfg.logger.DeliveryLog(slog.LevelWarn, "listener could not read how far the session's consumer has read, so the copy it holds reports the session's wake",
+		cfg.logger.DeliveryLog(slog.LevelWarn, "listener got no answer when it asked how far the session's consumer has read, so the listener reports the session's wake now",
 			sessionID, item.Topic, item.EventID, "consumer_unread", slog.String("error", err.Error()))
 	}
 	if took {

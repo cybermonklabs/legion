@@ -4,6 +4,7 @@ import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { spawnWithinAsync } from "@legion/test-fixtures/row-clock";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import { capturedAnswer } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import { LABEL_FEATURES_FIXTURE } from "./owner-cases-fixture";
 import {
@@ -16,8 +17,9 @@ import {
   scenarios,
   useOwnerCaseRig,
 } from "./owner-cases-rig-fixtures";
+import { PLANS_ROUTE } from "./planning-capture";
 import { StagedCase } from "./rebuild-case";
-import { OWNER_CASES } from "./run-names";
+import { OWNER_CASES } from "./run-names/run-names";
 import { sha256 } from "./scored-run-fixtures";
 import { LaunchRequest } from "./scored-runs-contracts";
 import { rowWithLimit, SCRIPT_RUN } from "./test-limit";
@@ -162,6 +164,29 @@ describe("run_owner_cases", () => {
   );
 });
 
+describe("a staged case that holds the /api/v1 answer of the plans read", () => {
+  const stored = capturedAnswer("/api/v1/projects/INFRA/plans?planned_or_rated=true&limit=20", {
+    project: "INFRA",
+    issues: [],
+    total: 0,
+    finished_total: 0,
+  });
+  const current = StagedCase.parse(JSON.parse(bundleOf("c".repeat(40))));
+  const old = {
+    ...current,
+    dispatch: [...current.dispatch.filter((read) => !PLANS_ROUTE.test(read.path)), stored],
+  };
+
+  test("is refused when it is loaded, with the words to stage it again", () => {
+    expect(StagedCase.safeParse(old).error?.issues).toMatchObject([
+      {
+        path: ["dispatch"],
+        message: `the case holds the answer of GET ${stored.path}, which dispatch plans no longer asks: stage the case again`,
+      },
+    ]);
+  });
+});
+
 test(
   "a bundleFor bundle answers the owner's `dispatch read --issue` in the replay's Dispatch stand-in, each read captured",
   ...rowWithLimit(async () => {
@@ -279,6 +304,8 @@ describe("owner_cases_session", () => {
         "launch_env",
         "owner_launch",
         "owner_cases_launch",
+        "announced",
+        "start_listening",
         "owner_daemon",
         "owner_cases_arm",
         "owner_cases_entry",
@@ -383,7 +410,7 @@ describe("owner_cases_session", () => {
     expect({ status, ...JSON.parse(body) }).toEqual({
       status: "502",
       code: "DISPATCH_FAILED",
-      error: expect.stringContaining("the read of GET /api/v1/issues/INFRA-6680 failed"),
+      error: expect.stringContaining("the read of GET /api/v2/issues/INFRA-6680 failed"),
     });
     expect(JSON.parse(read("texts/issues.json"))).toEqual([
       { key: "INFRA-5535", tree: "INFRA-4896", phase: "planning", status: "in_progress" },

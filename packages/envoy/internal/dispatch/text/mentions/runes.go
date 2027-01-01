@@ -22,6 +22,11 @@ import (
 // that a cut reads the same few kilobytes whatever the length of the text it cuts.
 const longestWholeReferenceRunes = 1024
 
+// WindowRunes is how far past its limit HeadRefs needs a text: the longest reference it keeps whole,
+// and one rune that tells whether the text goes on. HeadRefs answers the same for a text and for
+// the text's first limit and WindowRunes runes.
+const WindowRunes = longestWholeReferenceRunes + 1
+
 // HeadRefs is value cut to at most limit runes, ellipsis included, at a place no reference
 // crosses: the cut of a text a reader is shown with its references drawn (an Inbox subject, a
 // candidate's first line, an excerpt), where text.HeadRunes would leave half of one - `CORE-12` of
@@ -37,7 +42,7 @@ const longestWholeReferenceRunes = 1024
 // text.Extract reads them, a bare issue key and a `#id` as Mentions reads its candidates, each taken
 // with the inline link around it whole, as goldmark reads links - a title, an address in angle
 // brackets, brackets in the words and words over a line break included. A URL of anywhere else
-// names nothing Dispatch holds, so it is cut as text is. What a cut reads is counted (headWork).
+// names nothing Dispatch holds, so it is cut as text is. What a cut reads is counted (headBytes).
 //
 // Where a reference starts before the cut and ends after it, the cut moves back to its start - the
 // link's `[` where a link wraps it. A code span the cut opens and does not close counts as
@@ -133,15 +138,7 @@ func HeadRefsOfPiece(piece string, limit int, ellipsis string, origins text.Orig
 	return HeadRefs(text.ByteOrderMark+piece, limit+1, ellipsis, origins)[len(text.ByteOrderMark):]
 }
 
-// headBytes counts what headWork answers.
 var headBytes atomic.Uint64
-
-// headWork is how many bytes HeadRefs has read, in all, since the process started: every byte its
-// walk over a value steps over to the last rune it reads, and each window a head is read from,
-// once for each head (headOf). It is what holds a cut to the window it reads
-// (TestHeadRefsCostsTheSameOnABodyOfAnyLength), where a cut that read the whole of a line of 1 MiB
-// took seconds.
-func headWork() uint64 { return headBytes.Load() }
 
 // headOf is the head of window, value's first runes, cut at cut (HeadRefs), without its ellipsis:
 // window up to where the walk back ends (headEnd), or, where that leaves nothing past floor, the

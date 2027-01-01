@@ -1,48 +1,32 @@
-import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { beforeAll, describe, expect, test } from "bun:test";
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import {
-  dispatchStackEnabled,
-  startDispatchStack,
-  useDispatchStackDirectory,
-} from "./dispatch-stack";
+import { dispatchStackEnabled } from "./dispatch-stack";
+import { checkoutBinaries } from "./envoy-stack";
 
-const GUARD_MS = 3_000;
-const BOOT_LINE = "stand-in Dispatch: booting, and never serving";
 const REPORTER_GUARD_MS = 30_000;
 const SECRET = fixtureSecret("childlog");
+const ENVOY_PACKAGES = [
+  "./internal/testnats/cmd/natsd",
+  "./internal/testnats/cmd/fixturebuckets",
+  "./cmd/listener",
+];
 
-const stackDirectory = useDispatchStackDirectory();
-const standInDirectory = temporaryDirectory("dispatch-stand-in");
 const reporterDirectory = temporaryDirectory("ci-results-reporter");
 
 describe.skipIf(!dispatchStackEnabled)("the Dispatch stack's start", () => {
-  test(
-    "waits for its server to answer until the row's guard, then fails naming it with its log's tail",
-    async () => {
-      useRowGuard(GUARD_MS);
-      const server = path.join(standInDirectory, "dispatch");
-      writeFileSync(
-        server,
-        `#!/bin/sh\necho '${BOOT_LINE}'\nexec '${process.execPath}' -e 'process.on("SIGINT", () => process.exit(0)); setInterval(() => {}, 1_000_000)'\n`
-      );
-      chmodSync(server, 0o755);
-      const failure = await startDispatchStack({ work: stackDirectory, server }).then(
-        async (stack) => {
-          await stack.stop();
-          return new Error("the stand-in answered GET /api/v1");
-        },
-        (error: unknown) => error
-      );
-      expect(failure).toBeInstanceOf(Error);
-      expect((failure as Error).message).toMatch(/^Dispatch was not ready by the guard in force: /);
-      expect((failure as Error).message.endsWith(`: ${BOOT_LINE}`)).toBe(true);
-    },
-    GUARD_MS
-  );
+  let envoyBin = "";
+  beforeAll(async () => {
+    envoyBin = await checkoutBinaries({
+      bin: path.join(reporterDirectory, "envoy-bin"),
+      packages: ENVOY_PACKAGES,
+      stack: "Envoy",
+      binaries: "natsd, fixturebuckets and the listener",
+    });
+  });
 
   test(
     "the CI results stack's inner Dispatch start writes its failure through the caller's reporter",
@@ -60,6 +44,9 @@ describe.skipIf(!dispatchStackEnabled)("the Dispatch stack's start", () => {
       for (const [name, script] of Object.entries(standIns)) {
         writeFileSync(path.join(bin, name), `#!/bin/sh\n${script}\n`);
         chmodSync(path.join(bin, name), 0o755);
+      }
+      for (const name of ENVOY_PACKAGES.map((pkg) => path.basename(pkg))) {
+        symlinkSync(path.join(envoyBin, name), path.join(bin, name));
       }
       const driver = path.join(reporterDirectory, "start.ts");
       writeFileSync(

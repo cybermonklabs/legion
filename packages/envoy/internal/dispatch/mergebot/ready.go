@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const (
@@ -12,70 +13,47 @@ const (
 	CICheck   = contracts.CIJob
 )
 
-// VerdictJobName chooses between the split and one-job workflow layouts.
 func VerdictJobName(hasCIOK, onlyCI bool) string {
 	return contracts.CIVerdictJob(hasCIOK, onlyCI)
 }
 
-const PrivateNamesCheck = "private-names"
-
-// IssueResults is what the caller read of one pull request's Dispatch issue: its acceptance
-// and the Verification document's before_merge checks (api.GateReader.ResultsAt).
-// Read means the reads succeeded, including a Git-history proof where needed. A check whose
-// answer at this head is a read that failed (read_failed) leaves Read false, and Failing names it
-// as well: whether the bot would take the pull request is not known. AcceptanceRequired means
-// the pull request has a Dispatch issue. AcceptancePassed means the right actor accepted this
-// pull request and, on a Legion pull request, each planned owner acceptance step passed too.
-// Each accepted commit must be at this head or carry across only merges of the base.
-// Failing names each before_merge check whose pass does not stand at this head, by its block id.
-// NoBranchNoResult names those of Failing that name no branch and whose answer at this head is no
-// result, with no CI side, or, for a check CI proves, a ci-ok run that proves no check (the ci case
-// absent), while no check of the issue names branches: the owner's interim keeps no pull request
-// out for them (Ready). The gate's answer still fails them, as the results route does.
-// A pull request with no Dispatch issue has Read true, AcceptanceRequired false and no failing
-// check. After-merge checks are not read. A group exposes fixed reasons, not these issue-owned ids.
-// DesignGateNotOpen is the stage- and land-mode design gate read before those results
-// (Bot.readIssue): set, it leaves the results unread. A gate read that fails does not set it:
-// readIssue answers the read's error instead.
-// StaleHead and UnreadableCIRepo say why the gate fails a check no result could pass, so the bot's
-// log names what an operator fixes (Bot.readIssue); no readiness rule reads them, and the interim
-// waives none of the checks they fail. StaleHead is set where the bot asked at a head that is not
-// the pull request's stored open head and a check applies there: every applicable check fails.
-// UnreadableCIRepo names each applicable check whose `ci_repo` Dispatch cannot read as
-// owner/repo, with the value it holds: such a check fails at every pull request.
 type IssueResults struct {
 	Read               bool
+	DependsOnCI        bool
 	AcceptanceRequired bool
 	AcceptancePassed   bool
 	Failing            []string
 	NoBranchNoResult   []string
+	NotCompleted       []string
+	NotCompletedRuns   []string
 	DesignGateNotOpen  bool
 	StaleHead          *StaleHead
 	UnreadableCIRepo   []UnreadableCIRepo
+	RecordUndecided    []string
+	RecordKeys         []string
+	CI                 *OwnCI
+	// MissingEvidence is the task evidence that the merge of the pull request lacks (R24), as
+	// workflowstore's MergeEvidence decided it at EvidenceHead. Each task word in Failing is
+	// the FailingName of one item. Both are empty when no task-form decision was made.
+	MissingEvidence []workflowstore.MissingEvidence
+	EvidenceHead    string
 }
 
-// StaleHead is the pull request's head Dispatch stores (Stored) beside the head the bot asked at
-// (Asked), where they differ or the stored pull request is no longer open.
 type StaleHead struct {
 	Stored, Asked string
 }
 
-// UnreadableCIRepo is a check, by its block id, and the `ci_repo` value Dispatch cannot read.
 type UnreadableCIRepo struct {
 	Check, Value string
 }
 
-// Readiness is Ready's answer: whether the bot takes the pull request into a group, and, where it
-// does not, the code of the one fact that keeps it out, with the check that code names (Check,
-// for LeftOutCheckNotPassed) or the fact not read (Fact, one of the LeftOutFact names, for
-// LeftOutFactNotRead), as the group's record gives them (LeftOut). Ready answers
-// LeftOutWaitsForLayer for the window's own wait for a lower layer, and Build names that layer
-// (LeftOut.Behind) from the window's verdict.
 type Readiness struct {
 	Ready  bool
 	Reason LeftOutReason
 	Check  string
 	Fact   string
+
+	Copied bool
 }
 
 // Ready decides whether the bot takes pr at its current head and admission pass.
@@ -86,6 +64,10 @@ type Readiness struct {
 // The first fact that does not hold is the answer's code:
 //
 //   - The repository's default branch was read (LeftOutFactDefaultBranch).
+//   - Its head branch is in the repository, not in a fork (LeftOutFromFork): the bot stages a
+//     fork's code under no tester. GitHub's isCrossRepository says so; a pull request whose fork
+//     fact no read or event has given counts as in the repository, and it cannot be ready: an
+//     approval counts only where a reconcile read returned it, and that read records the fact.
 //   - Its tree has not turned it back into a draft (LeftOutDraft), and the window frees it at this
 //     pass (admission.Kind is mergewindow.Free): those two are the explicit holds, and the bot
 //     keeps no store of holds of its own. A head the window holds is
@@ -125,7 +107,13 @@ type Readiness struct {
 //     it no more. A newer run of its name by another App hides no run of that App: the CI record
 //     keeps the newest run of each check name per App (cistore.State.ChecksByApp), and the
 //     window's view of the head carries them (mergewindow.PullRequest.CheckRuns).
-//   - Where the bot reads a Legion pull request's design gate, it must read open (LeftOutDesignGateNotOpen).
+//   - The fact on its own ci, where one was read (IssueResults.CI, R16): its chosen run at the
+//     head passed, or stopped at its limit while ci is optional under main's rules (LeftOutCheckNotPassed
+//     with ci in Check otherwise; LeftOutFactOwnCI where the fact is unread). OwnCIReader's
+//     GitHub implementation passes over completed draft runs with only skipped jobs.
+//   - Where the bot reads a Legion pull request's design readiness, its issue must be ready: work
+//     started with any required first approval for an issue whose work runs as tasks, an open
+//     design gate for any other issue (LeftOutDesignGateNotOpen).
 //   - Its issue's acceptance and before_merge results were read (LeftOutFactIssueResults).
 //     Its own acceptance passed and, for a Legion pull request, each planned owner acceptance
 //     step also passed (LeftOutIssueAcceptanceNotPassed otherwise). Each accepted commit is
@@ -135,6 +123,12 @@ type Readiness struct {
 //     repository until the bot reads the Dispatch check's verdict, a check that names no branch
 //     and has no result at the head keeps no pull request out, until any check of its issue names
 //     branches (the owner's interim, dispatch://INFRA-7964/ask/391ff4e2-f5a7-436a-9c24-4e4908ffad5d).
+//     A check is not among them where its newest standing result at the pull request's head or
+//     at a head that a push replaced (pull_request_former_heads) is a failure: a merge of the
+//     base can leave a manual check with no result at the new head, and that does not clear its
+//     failure (INFRA-4843). A result at a commit that is none of those heads does not decide it.
+//     With DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, no check that CI does not run is among them:
+//     such a check needs a result or a carry at the head.
 func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, apps map[string][]int64, defaultBranch string, approval mergewindow.ApprovalCheck) Readiness {
 	return readiness(pr, &admission, results, required, apps, defaultBranch, approval)
 }
@@ -149,11 +143,15 @@ func readiness(pr mergewindow.PullRequest, admission *mergewindow.Admission, res
 	}
 	approvalRules := required
 	headChecks := mergewindow.RequiredHeadChecks(required)
+	refusal := mergewindow.BotRefuses(pr)
+	if refusal == mergewindow.BotRefusesFork {
+		return Readiness{Reason: LeftOutReason(refusal)}
+	}
 	if pr.Draft {
 		return Readiness{Reason: LeftOutDraft}
 	}
-	if pr.ClaimIssueMissing {
-		return Readiness{Reason: LeftOutDispatchClaimUnknownIssue}
+	if refusal != "" {
+		return Readiness{Reason: LeftOutReason(refusal)}
 	}
 	if admission != nil {
 		switch admission.Kind {
@@ -194,6 +192,17 @@ func readiness(pr mergewindow.PullRequest, admission *mergewindow.Admission, res
 	if name, failed := mergewindow.FirstUnsuccessfulCheck(pr, headChecks, apps); failed {
 		return notPassed(name)
 	}
+	if r, refused := ownCIReadiness(results.CI, slices.Contains(required, CICheck)); refused {
+		return r
+	}
+	return issueReadiness(results)
+}
+
+func issueReadiness(results IssueResults) Readiness {
+	return issueReadinessWithWait(results, false)
+}
+
+func issueReadinessWithWait(results IssueResults, allowWaiting bool) Readiness {
 	if results.DesignGateNotOpen {
 		return Readiness{Reason: LeftOutDesignGateNotOpen}
 	}
@@ -203,17 +212,26 @@ func readiness(pr mergewindow.PullRequest, admission *mergewindow.Admission, res
 	if results.AcceptanceRequired && !results.AcceptancePassed {
 		return Readiness{Reason: LeftOutIssueAcceptanceNotPassed}
 	}
-	if slices.ContainsFunc(results.Failing, func(check string) bool { return !slices.Contains(results.NoBranchNoResult, check) }) {
+	if slices.ContainsFunc(results.Failing, func(check string) bool {
+		return !slices.Contains(results.NoBranchNoResult, check) && !(allowWaiting && slices.Contains(results.NotCompleted, check))
+	}) {
 		return Readiness{Reason: LeftOutIssueResultsNotPassed}
 	}
 	return Readiness{Ready: true}
 }
 
+func requiredChecksWhileRunning(pr mergewindow.PullRequest, s mergewindow.Snapshot) ([]mergewindow.RunningCheck, bool) {
+	if s.DefaultBranch == "" || mergewindow.BotRefuses(pr) != "" || !pr.Rank.Known {
+		return nil, false
+	}
+	return mergewindow.RunningHolder(pr, s.RequiredChecks, mergewindow.RequiredHeadChecks(s.RequiredChecks), s.Rules.CheckApps, s.ApprovalCheck)
+}
+
 func notPassed(name string) Readiness {
 	if name == CIOKCheck {
-		return Readiness{Reason: LeftOutCIOKNotPassed}
+		return Readiness{Reason: LeftOutCIOKNotPassed, Copied: true}
 	}
-	return Readiness{Reason: LeftOutCheckNotPassed, Check: name}
+	return Readiness{Reason: LeftOutCheckNotPassed, Check: name, Copied: true}
 }
 
 func notRead(fact string) Readiness {

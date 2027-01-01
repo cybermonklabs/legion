@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "ghroute",
     srcs = [
-        "alias.go",
         "dir.go",
         "help.go",
         "private_names.go",
@@ -36,7 +35,9 @@ go_test(
         "route_test.go",
         "shown_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ghroute/ghroute_test.tsv",
     data = [
+        ":go_files",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon/cmd/legion:files_testdata_gh_help_any",  # keep
         "//packages/daemon/cmd/legion:files_testdata_gh_help_walk_all",  # keep

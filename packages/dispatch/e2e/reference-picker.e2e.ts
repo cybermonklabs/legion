@@ -1,6 +1,10 @@
 /** @stack real the picker's rows come from the server's search and its registry read, and the row
  *  that reaches another project's node is that search answering across projects */
-import { DISPATCH_WRITING_BOXES, type DispatchWritingBox } from "@legion/contracts";
+import {
+  DISPATCH_WRITING_BOXES,
+  type DispatchWritingBox,
+  type IssueStatus,
+} from "@legion/contracts";
 
 import { searchResponse } from "../web/src/__tests__/search-fixture";
 import type { Issue, SearchResult, SearchResultKind } from "../web/src/api/types";
@@ -8,6 +12,7 @@ import { REF_PICKER_PARTY_WORDS, REF_PICKER_WORDS } from "../web/src/features/re
 import { MEANING_PAUSE_MS } from "../web/src/features/search/useTieredSearch";
 import { setLiveSessions } from "./agents";
 import {
+  createAsk,
   createIssue,
   createPriority,
   createProject,
@@ -17,10 +22,12 @@ import {
   getIssue,
   syncArchitectureSource,
 } from "./api";
+import { asTester, OPTIONS } from "./ask-card";
 import { DOCUMENT_PAGES, savedDocument } from "./document-pages";
 import { doorRowsFault } from "./door-rows";
 import { documentEditor, openSpec, placeCaret } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { drawer, peekTrigger } from "./inbox-drawer";
 import { expectIssuePageDrawn } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { editTitleButton, issueHeader } from "./issue-page-p";
@@ -70,7 +77,7 @@ function issueHit({ key, title, status }: Issue): SearchResult {
     href: `/issues/${key}`,
     id: key,
     kind: "issue",
-    owner: { key, kind: "issue", status, title },
+    owner: { key, kind: "issue", status: status as IssueStatus, title },
     rank: 1,
     snippet: title,
   };
@@ -101,9 +108,9 @@ test("the three triggers select their own kinds and keyword search answers first
     for (const label of [PERSON_LOGIN, SESSION_TITLE, ROLE_TOKEN]) {
       await expect(parties.getByRole("option", { name: label }).first()).toBeVisible();
     }
-    expect((await pickerRows(parties)).every((row) => /^(People|Agents|Roles): /u.test(row))).toBe(
-      true
-    );
+    expect(
+      (await pickerRows(parties)).every((row) => /^(People|Agents|Roles|Dates): /u.test(row))
+    ).toBe(true);
     await expect(parties.getByRole("option", { name: COMPONENT_TITLE })).toHaveCount(0);
     await expect(parties.getByRole("group")).toHaveCount(0);
     await field.fill(`@${SESSION_TITLE}`);
@@ -708,7 +715,17 @@ test("each box the writing list leaves without a picker opens none at any door",
 }) => {
   test.setTimeout(120_000);
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "A title to edit" });
+  const issue = await createIssue({
+    assignee: "alice",
+    force: true,
+    project: "CORE",
+    title: "A title to edit",
+  });
+  const ask = await createAsk(
+    issue.key,
+    { options: [...OPTIONS], question: "Which build do we keep?" },
+    asTester
+  );
   const priority = await createPriority({ owner: "alice", title: "Keep one build" });
   const alice = await asUser(browser, "alice");
   const reached = new Set<DispatchWritingBox>();
@@ -737,8 +754,8 @@ test("each box the writing list leaves without a picker opens none at any door",
     await expectNone("priority-title", page.getByRole("textbox", { name: "Title" }));
     await page.keyboard.press("Escape");
 
-    await page.goto("/delivery");
-    await expect(page.getByRole("heading", { name: "Set up the delivery timeline" })).toBeVisible();
+    await page.goto("/settings");
+    await expect(page.getByRole("button", { name: "Save delivery settings" })).toBeVisible();
     await expectNone("delivery-production-jobs", page.getByLabel("Production jobs"));
     await expectNone("delivery-population-authors", page.getByLabel("Population authors"));
     await expectNone("delivery-excluded-repos", page.getByLabel("Excluded repositories"));
@@ -749,6 +766,15 @@ test("each box the writing list leaves without a picker opens none at any door",
     await editTitleButton(page).click();
     const issueTitle = issueHeader(page).getByRole("textbox", { name: "Issue title" });
     await expectNone("issue-title", issueTitle);
+    await page.keyboard.press("Escape");
+
+    await page.goto("/agents");
+    await peekTrigger(page).click();
+    const card = drawer(page).locator(`[data-inbox-row="${ask.id}"] [data-ask-card="${ask.id}"]`);
+    await expect(card).toBeVisible();
+    await card.locator("[data-ask-menu-button]").click();
+    await page.locator('[data-ask-menu] [data-ask-menu-item="rewrite-with-instructions"]').click();
+    await expectNone("rewrite-instructions", card.locator("[data-rewrite-instructions-field]"));
     await page.keyboard.press("Escape");
 
     const covered = new Set(

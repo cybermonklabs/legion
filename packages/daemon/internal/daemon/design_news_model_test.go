@@ -17,9 +17,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -162,26 +162,28 @@ func (s *newsModelStore) PutDelivery(ctx context.Context, token claim.Token, d s
 	return nil
 }
 
-func (s *newsModelStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) error {
+func (s *newsModelStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	if err := s.take(c.Token); err != nil {
-		return err
+		return false, err
 	}
-	if err := s.Store.PutClaimAndDelivery(ctx, c, d); err != nil {
-		return err
+	over, err := s.Store.PutClaimAndDelivery(ctx, c, d)
+	if err != nil {
+		return false, err
 	}
 	s.land(c.Token, &d)
-	return nil
+	return over, nil
 }
 
-func (s *newsModelStore) RetireDelivery(ctx context.Context, c supervise.Claim, id string) error {
+func (s *newsModelStore) RetireDelivery(ctx context.Context, c supervise.Claim, id string) (bool, error) {
 	if err := s.take(c.Token); err != nil {
-		return err
+		return false, err
 	}
-	if err := s.Store.RetireDelivery(ctx, c, id); err != nil {
-		return err
+	over, err := s.Store.RetireDelivery(ctx, c, id)
+	if err != nil {
+		return false, err
 	}
 	s.land(c.Token, nil)
-	return nil
+	return over, nil
 }
 
 func (s *newsModelStore) MarkDeliveryRan(ctx context.Context, token claim.Token, id string) error {
@@ -609,11 +611,11 @@ func (m *newsModel) gens(row *newsModelRow) (uint64, uint64) {
 	return m.rootGen, m.rootGen
 }
 
-func (m *newsModel) answer(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
-	changes := dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}
+func (m *newsModel) answer(pair record.VersionPair) (documents.ArtifactChanges, error) {
+	changes := documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}
 	if !m.workUnchanged(pair.From, pair.To) {
 		changes.DecisionOnly = false
-		changes.Sections = []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}}
+		changes.Sections = []documents.ArtifactSectionChange{{Heading: "Design", Change: documents.ChangeChanged}}
 	}
 	return changes, nil
 }
@@ -823,6 +825,10 @@ func (m *newsModel) quiesce() {
 				m.wait()
 			}
 			m.do("hello")
+			m.r.inTx(func(tx pgx.Tx) error {
+				_, err := m.r.engine.PhaseWorkerOwedEntry(m.r.ctx, tx, pathChild, m.childGen, claim.RoleReviewer, rev.token)
+				return err
+			})
 			m.do("sweep")
 			m.do("reconcile")
 			m.do("starts")

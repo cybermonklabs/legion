@@ -8,9 +8,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -30,7 +30,7 @@ func newCreditRig(t *testing.T) *creditRig {
 	r.child = r.member(reconcileChild, reconcileRoot, phase.Implementing)
 	r.told(reconcileChild, record.AudienceHolder, 3)
 	r.told(reconcileRoot, record.AudienceHolder, 5)
-	r.token = r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, "", 1)
+	r.token = r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, 1)
 	r.store = outboxTreeStore(t, r.pool)
 	return r
 }
@@ -112,7 +112,7 @@ func TestAStartComputedFromAnUnfinalCreditTellsThePairBeforeItOnceThatCreditIsGi
 		t.Fatalf("the start carries %+v, want version 5 since version 4: the case's premise", computed.Items)
 	}
 
-	if err := r.store.RetireDelivery(r.ctx, r.claim(), first.ID); err != nil {
+	if _, err := r.store.RetireDelivery(r.ctx, r.claim(), first.ID); err != nil {
 		t.Fatalf("retire D1 before its turn's result: %v", err)
 	}
 	if took := r.took(); took != 3 {
@@ -141,12 +141,12 @@ func TestAStartComputedFromAnUnfinalCreditTellsThePairBeforeItOnceThatCreditIsGi
 func TestARaisePastAnUnfinalCreditGoesWithThatCredit(t *testing.T) {
 	t.Parallel()
 	r := newCreditRig(t)
-	r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
+	r.client.answer = func(pair record.VersionPair) (documents.ArtifactChanges, error) {
 		if pair.From == 4 && pair.To == 5 {
-			return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
+			return documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
 		}
-		return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
-			Sections: []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}}}, nil
+		return documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
+			Sections: []documents.ArtifactSectionChange{{Heading: "Design", Change: documents.ChangeChanged}}}, nil
 	}
 	first := r.confirmedTask("outbox:1", 3, 4)
 	if err := r.reconcile(0); err != nil {
@@ -156,7 +156,7 @@ func TestARaisePastAnUnfinalCreditGoesWithThatCredit(t *testing.T) {
 		t.Fatalf("the child's holder took version %d after the reconcile, want 5: the raise past an ask-only pair, the case's premise", took)
 	}
 
-	if err := r.store.RetireDelivery(r.ctx, r.claim(), first.ID); err != nil {
+	if _, err := r.store.RetireDelivery(r.ctx, r.claim(), first.ID); err != nil {
 		t.Fatalf("retire D1 before its turn's result: %v", err)
 	}
 	if took := r.took(); took != 3 {

@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A Stop that comes while the session still waits for Dispatch to accept a person's Send or Aside now
+  withdraws that message once Dispatch accepts it, as it withdraws a message already accepted: the
+  stopped answer names it, it never becomes a turn, and the session's `envoy-host-record` entries hold its
+  withdrawal, also where Oh My Pi ends before Dispatch has answered.
+  Before, such a Stop named nothing and the message ran as the next turn. The Stop still aborts the
+  running turn at once; only its answer waits for the accept, within the accept's own time limit. A
+  message that Dispatch refuses is not withdrawn, and the answer does not name it. A run that starts
+  during that wait is a turn of its own in the live view, with its own Stop.
+time: 2026-12-25T13:00:00Z
+custom:
+  Issue: INFRA-9373

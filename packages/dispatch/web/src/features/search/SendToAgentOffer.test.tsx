@@ -7,17 +7,25 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock } from "../../__tests__/fake-clock";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api, NetworkError } from "../../api/client";
-import type { IssueClaim, IssueDetails, Message } from "../../api/types";
+import { eventRefreshTargets } from "../../api/event-refresh";
+import { issueQuery, whoAmIQuery } from "../../api/queries";
+import { refreshQueries } from "../../api/query-refresh";
+import type { IssueClaim, IssueDetails, Message, SearchResult } from "../../api/types";
+import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { ShellSearch } from "../shell/ShellDialogs";
+import { userPreferenceStorageKey } from "../shell/userPreference";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { SearchPalette } from "./SearchPalette";
+import { SEND_TO_AGENT_OPTION_ID } from "./SendToAgentOffer";
 import { searchAnswer } from "./search-fixture";
+import { optionId } from "./search-model";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -82,7 +90,7 @@ function issueDetails(
     progress: { children: null, tasks: null },
     project: "CORE",
     rank: "U",
-    referenced_by_count: 0,
+    referenced_by_count: null,
     repo: null,
     resolved_repo: null,
     route: null,
@@ -97,39 +105,80 @@ function issueDetails(
   };
 }
 
+const ANSWER_CARD_KEY = userPreferenceStorageKey("alice", "search.answer-card");
+
 interface Stubs {
   readonly createAgentMessage: Mock<typeof api.createAgentMessage>;
+  readonly createMessage: Mock<typeof api.createMessage>;
   readonly queryClient: QueryClient;
   readonly restore: () => void;
+  readonly search: Mock<typeof api.search>;
 }
 
-function openBar(claim: IssueClaim | null, holderState: IssueClaimHolderState | null): Stubs {
+interface BarOptions {
+  readonly answerCard?: "off" | "on";
+  readonly issueCached?: boolean;
+}
+
+function openBar(
+  claim: IssueClaim | null,
+  holderState: IssueClaimHolderState | null,
+  { answerCard, issueCached = false }: BarOptions = {}
+): Stubs {
   const search = spyOn(api, "search").mockResolvedValue(oneHit());
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issueDetails(claim, holderState));
   const listAgentStates = spyOn(api, "listAgentStates").mockRejectedValue(new Error("no registry"));
   const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue({
     deliveries: [{ delivery: "aside", state: "sent" }],
   } as Message);
+  const createMessage = spyOn(api, "createMessage").mockResolvedValue({} as Message);
+  const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
+    answer: { configured: false, model: "" },
+    can_change: false,
+    model_configured: false,
+  });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  if (answerCard !== undefined) {
+    window.localStorage.setItem(ANSWER_CARD_KEY, answerCard);
+    queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
+    queryClient.setQueryData(whoAmIQuery().queryKey, {
+      event_head: "0",
+      kind: "user",
+      login: "alice",
+    });
+  }
+  if (issueCached) {
+    queryClient.setQueryData(issueQuery(issueKey).queryKey, issueDetails(claim, holderState));
+  }
   const view = render(
     <MemoryRouter initialEntries={[`/issues/${issueKey}`]}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
-          <SearchPalette onClose={() => {}} open />
+          <ShellSearch onClose={() => {}} open />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
   return {
     createAgentMessage,
+    createMessage,
     queryClient,
     restore: () => {
-      for (const stub of [search, getIssue, listAgentStates, createAgentMessage]) {
+      for (const stub of [
+        search,
+        getIssue,
+        listAgentStates,
+        createAgentMessage,
+        createMessage,
+        capability,
+      ]) {
         stub.mockRestore();
       }
       view.unmount();
       queryClient.clear();
+      if (answerCard !== undefined) window.localStorage.removeItem(ANSWER_CARD_KEY);
     },
+    search,
   };
 }
 
@@ -222,6 +271,112 @@ test("approving sends one message naming the issue and the words, and the bar sa
     bar.restore();
   }
 });
+
+test.each([
+  ["sent", "Sent to", null],
+  ["queued", "Queued:", null],
+  ["failed", "Could not send it", "The session no longer accepts Aside."],
+] as const)(
+  "a pending send shows its %s settlement when the delivery event arrives",
+  async (state, text, error) => {
+    const user = userEvent.setup();
+    const bar = openBar(sessionClaim, "live");
+    const at = new Date().toISOString();
+    const pending = {
+      ...messageDeliveryFields(),
+      attempt: 1,
+      created_at: at,
+      delivery: "aside",
+      envelope_id: null,
+      error: null,
+      message_id: "message-one",
+      reply_id: null,
+      session_id: "",
+      state: "pending",
+    } as const;
+    const message: Message = {
+      ...messageCorrectionFields(),
+      author: { id: "alice", kind: "user" },
+      body: `${issueKey}: ${words}`,
+      broadcast_id: null,
+      created_at: at,
+      deliveries: [pending],
+      id: pending.message_id,
+      in_reply_to: null,
+      issue_key: null,
+      reply_block: null,
+      target: `session:${session}`,
+    };
+    const getMessage = spyOn(api, "getMessageThread").mockResolvedValue({ message, replies: [] });
+    bar.createAgentMessage.mockResolvedValue(message);
+    try {
+      await typeWords(user);
+      await user.click(await screen.findByText(offerLabel));
+
+      const outcome = await screen.findByTestId("search-send-to-agent-said");
+      expect(outcome.textContent).toContain("On its way");
+      expect(screen.queryByText(offerLabel)).toBeNull();
+      await waitFor(() => expect(getMessage).toHaveBeenCalledWith(message.id));
+      getMessage.mockResolvedValue({
+        message: {
+          ...message,
+          deliveries: [
+            {
+              ...pending,
+              envelope_id: state === "failed" ? null : "envelope-one",
+              error,
+              ...(error === null
+                ? {}
+                : { first_tried_at: "2026-12-27T10:02:30Z", stopped_at: "2026-12-27T10:02:42Z" }),
+              session_id: session,
+              state,
+            },
+          ],
+        },
+        replies: [],
+      });
+      act(() => {
+        refreshQueries(
+          bar.queryClient,
+          eventRefreshTargets(
+            {
+              actor: message.author,
+              created_at: at,
+              id: 1,
+              issue_key: null,
+              notify: false,
+              payload: {
+                attempt: 1,
+                delivery: "aside",
+                ...(error === null ? {} : { error }),
+                message_id: message.id,
+                session_id: session,
+                state,
+                target: message.target ?? undefined,
+                title: "Implementer",
+              },
+              seq: 0,
+              type: "message.delivery",
+            },
+            "alice"
+          )
+        );
+      });
+      await waitFor(() =>
+        expect(screen.getByTestId("search-send-to-agent-said").textContent).toContain(text)
+      );
+      if (error !== null) {
+        expect(screen.getByRole("alert").textContent).toEndWith(
+          `: ${error} Dispatch tried at ${momentOnPage("2026-12-27T10:02:30Z")} and gave up within a minute.`
+        );
+      }
+      expect(bar.createAgentMessage).toHaveBeenCalledTimes(1);
+    } finally {
+      getMessage.mockRestore();
+      bar.restore();
+    }
+  }
+);
 
 test("a send the listener queued for a session that has stopped says so, and is not offered again", async () => {
   const user = userEvent.setup();
@@ -327,4 +482,55 @@ test("a send the person stopped says it may have been sent, not that it could no
     realClock();
     bar.restore();
   }
+});
+
+const hitOption = optionId(oneHit().items?.[0] as SearchResult);
+
+async function pressTheLastRow(answerCard: "off" | "on") {
+  const user = userEvent.setup();
+  const bar = openBar(sessionClaim, "live", { answerCard, issueCached: true });
+  try {
+    await typeWords(user);
+    await waitFor(() => {
+      expect(bar.search.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(screen.getAllByRole("option").map((option) => option.id)).toContain(hitOption);
+    });
+    const offered = screen
+      .getAllByRole("option")
+      .some((option) => option.id === SEND_TO_AGENT_OPTION_ID);
+    await user.keyboard("{ArrowUp}");
+    const chosen = screen
+      .getByRole("combobox", { name: "Search" })
+      .getAttribute("aria-activedescendant");
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(screen.queryByText(`Sending to the agent on ${issueKey}…`)).toBeNull()
+    );
+    return {
+      chosen,
+      issueMessages: bar.createMessage.mock.calls.length,
+      offered,
+      sent: bar.createAgentMessage.mock.calls.map((call) => [call[0], call[1]]),
+    };
+  } finally {
+    bar.restore();
+  }
+}
+
+test("with the answer card preview off, the bar offers the row, and ArrowUp then Enter sends the words, as on main", async () => {
+  expect(await pressTheLastRow("off")).toEqual({
+    chosen: SEND_TO_AGENT_OPTION_ID,
+    issueMessages: 0,
+    offered: true,
+    sent: [[session, { body: `${issueKey}: ${words}`, delivery: "aside" }]],
+  });
+});
+
+test("with the answer card preview on, the bar offers no row that sends the words to the agent, and ArrowUp then Enter sends no message", async () => {
+  expect(await pressTheLastRow("on")).toEqual({
+    chosen: hitOption,
+    issueMessages: 0,
+    offered: false,
+    sent: [],
+  });
 });

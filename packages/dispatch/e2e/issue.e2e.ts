@@ -3,11 +3,15 @@
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { getUnsubscribeCalls, setInterests, setLiveSessions } from "./agents";
 import {
+  answerAsk,
   createAsk,
   createComment,
   createIssue,
+  createIssueArtifact,
   createMessage,
+  createPriority,
   createProject,
+  editAsk,
   getIssue,
   getIssueEvents,
   mintAgentToken,
@@ -15,18 +19,36 @@ import {
   putProjectDefaultRepository,
 } from "./api";
 import { recordClipboard } from "./clipboard";
+import { setDefaultFont } from "./default-font";
 import { needsYouCards } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { focusHolder } from "./focus";
 import { nextFrames } from "./frames";
+import { untilRoutesSeeRequests } from "./held-press";
 import { issueDetailsButton, issueDetailsRow, openIssueDetails } from "./issue-details";
+import { expectView, viewPanel } from "./issue-views";
 import { watchWrites } from "./keyed-writes";
 import { resetDatabase } from "./reset";
 import { safariPress } from "./safari-press";
 import { clearIssueCreator } from "./seed";
-import { expect, type Locator, test } from "./test";
+import { type Browser, expect, type Locator, test } from "./test";
+import { expectQueriesSettled, issueAskReads, watchApiRequests } from "./traffic";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
+
+async function expectOptions(options: Locator, rows: readonly string[]): Promise<void> {
+  await expect
+    .poll(() =>
+      options.evaluateAll((all) =>
+        all.map((option) =>
+          `${option.querySelector('svg[data-icon="check"]') === null ? "" : "✓"}${option.textContent ?? ""}`
+            .replace(/\s+/g, " ")
+            .trim()
+        )
+      )
+    )
+    .toEqual(rows);
+}
 
 test("database reset clears fake Envoy subscribers before the next issue", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -485,6 +507,438 @@ test("an answered ask remains in the issue conversation", async ({ browser }) =>
   }
 });
 
+type AskListRow = { id: string; state: string };
+
+// SLOW(>=2s): Visit cached Notes after answering on Spec, then retry a refused Notes read.
+test("Back keeps a pending question visible while the previous document's ask read fails", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "# Release plan\n",
+    title: "Release decisions",
+  });
+  const { artifact: notes } = await createIssueArtifact(issue.key, {
+    content: "# Release notes\n",
+    name: "notes.md",
+  });
+  const answer = await createAsk(
+    issue.key,
+    { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship the release?" },
+    session
+  );
+  const pending = await createAsk(issue.key, { question: "Who will publish the notes?" }, session);
+  const alice = await asUser(browser, "alice");
+  const page = await alice.newPage();
+  const traffic = watchApiRequests(page);
+  const notesPath = `/issues/${issue.key}/artifacts/${notes.slug}`;
+  const reads = issueAskReads(issue.key);
+  const isNotes = reads.document(notes.id);
+  const isSpec = reads.document(issue.primary_artifact_id);
+  const answeredCard = needsYouCards(page).getByTestId(`ask-${answer.id}`);
+  const pendingCard = needsYouCards(page).getByTestId(`ask-${pending.id}`);
+  const pendingRow = expect.objectContaining({ id: pending.id, state: "open" });
+  const notesReadStarted = Promise.withResolvers<void>();
+  const releaseNotesRead = Promise.withResolvers<void>();
+  try {
+    const initialNotes = page.waitForResponse((response) => isNotes(new URL(response.url())));
+    await page.goto(notesPath);
+    const cached = await initialNotes;
+    expect(cached.status()).toBe(200);
+    expect(await cached.json()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: answer.id, state: "open" }),
+        pendingRow,
+      ])
+    );
+    await expectQueriesSettled(page, traffic, async () => {
+      await expect(answeredCard).toBeVisible();
+      await expect(pendingCard).toBeVisible();
+    });
+
+    await page.keyboard.press("t");
+    await page.keyboard.press("s");
+    await expect(page).toHaveURL(`/issues/${issue.key}/spec`);
+    await expectQueriesSettled(page, traffic, () => expect(answeredCard).toBeVisible());
+    await answeredCard.getByRole("radio", { name: "Ship" }).check();
+    const written = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === `/api/v1/asks/${answer.id}/answer`
+    );
+    const freshSpecRead = page.waitForResponse(
+      (response) => response.ok() && isSpec(new URL(response.url()))
+    );
+    await answeredCard.getByRole("button", { exact: true, name: "Answer" }).click();
+    expect((await written).ok()).toBe(true);
+    const specRows: AskListRow[] = await (await freshSpecRead).json();
+    expect(specRows).toEqual(expect.arrayContaining([pendingRow]));
+    expect(specRows.some((row) => row.id === answer.id)).toBe(false);
+    await expectQueriesSettled(page, traffic, () => expect(answeredCard).toHaveCount(0));
+    await expect(pendingCard).toBeVisible();
+
+    await page.route(isNotes, async (route) => {
+      notesReadStarted.resolve();
+      await releaseNotesRead.promise;
+      await route.fulfill({
+        json: { code: "UNPROCESSABLE", message: "Cannot read notes asks" },
+        status: 422,
+      });
+    });
+    await untilRoutesSeeRequests(page);
+    const notesRead = page.waitForResponse((response) => isNotes(new URL(response.url())));
+    await page.goBack();
+    await expect(page).toHaveURL(notesPath);
+    await notesReadStarted.promise;
+    await expect(pendingCard).toBeVisible();
+    await expect(answeredCard).toHaveCount(0);
+    releaseNotesRead.resolve();
+    expect((await notesRead).status()).toBe(422);
+    const failure = page
+      .getByTestId("margin-sheet")
+      .getByRole("alert")
+      .filter({ hasText: "Could not load this document's asks." });
+    await expectQueriesSettled(page, traffic, () => expect(failure).toBeVisible());
+    await expect(pendingCard).toBeVisible();
+    await expect(answeredCard).toHaveCount(0);
+
+    await page.unroute(isNotes);
+    const retriedNotes = page.waitForResponse((response) => isNotes(new URL(response.url())));
+    await failure.getByRole("button", { exact: true, name: "Retry" }).click();
+    const retried = await retriedNotes;
+    expect(retried.status()).toBe(200);
+    const notesRows: AskListRow[] = await retried.json();
+    expect(notesRows).toEqual(expect.arrayContaining([pendingRow]));
+    expect(notesRows.some((row) => row.id === answer.id)).toBe(false);
+    await expect(failure).toHaveCount(0);
+    await expect(pendingCard).toBeVisible();
+    await expect(answeredCard).toHaveCount(0);
+
+    await page.getByRole("tab", { name: "Conversation" }).click();
+    const conversationAsk = viewPanel(page, "All").getByTestId(`ask-${answer.id}`);
+    await expect(conversationAsk).toHaveCount(1);
+    await expect(conversationAsk).toContainText("Answered by");
+    await expect(pendingCard).toBeVisible();
+  } finally {
+    releaseNotesRead.resolve();
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): Answer through the margin and hold two live list reads across another question opening.
+test("a later-started document read keeps the pending question that an earlier request saw", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: "# Release plan\n", title: "Release" });
+  const answer = await createAsk(
+    issue.key,
+    { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship the release?" },
+    session
+  );
+  const alice = await asUser(browser, "alice");
+  const page = await alice.newPage();
+  const traffic = watchApiRequests(page);
+  const margin = page.getByTestId("margin-sheet");
+  const pinned = margin.getByRole("tab", { name: "Pinned" });
+  const comments = margin.getByRole("tab", { name: "Comments" });
+  const twoOpen = margin.getByRole("button", { name: "Close review panel (2 open asks)" });
+  const reads = issueAskReads(issue.key);
+  const isSpec = reads.document(issue.primary_artifact_id);
+  const inRace = (url: URL) => isSpec(url) || reads.whole(url);
+  const wholeStarted = Promise.withResolvers<void>();
+  const readWhole = Promise.withResolvers<void>();
+  const specSample = Promise.withResolvers<AskListRow[]>();
+  const sendSpec = Promise.withResolvers<void>();
+  try {
+    await page.setViewportSize({ height: 900, width: 1024 });
+    await page.goto(`/issues/${issue.key}/spec`);
+    await margin.getByRole("button", { name: "Open review panel (1 open ask)" }).click();
+    const answeredCard = needsYouCards(page).getByTestId(`ask-${answer.id}`);
+    await expectQueriesSettled(page, traffic, () => expect(answeredCard).toBeVisible());
+    await answeredCard.getByRole("radio", { name: "Ship" }).check();
+    const written = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === `/api/v1/asks/${answer.id}/answer`
+    );
+    await answeredCard.getByRole("button", { exact: true, name: "Answer" }).click();
+    expect((await written).ok()).toBe(true);
+    await expectQueriesSettled(page, traffic, () => expect(answeredCard).toHaveCount(0));
+
+    let tookWhole = false;
+    let tookSpec = false;
+    await page.route(inRace, async (route) => {
+      const url = new URL(route.request().url());
+      if (reads.whole(url) && !tookWhole) {
+        tookWhole = true;
+        wholeStarted.resolve();
+        await readWhole.promise;
+        await route.fulfill({ response: await route.fetch() });
+      } else if (isSpec(url) && !tookSpec) {
+        tookSpec = true;
+        const response = await route.fetch();
+        specSample.resolve(await response.json());
+        await sendSpec.promise;
+        await route.fulfill({ response });
+      } else {
+        await route.fulfill({ json: { message: "Later ask read unavailable" }, status: 422 });
+      }
+    });
+    await untilRoutesSeeRequests(page);
+    await pinned.click();
+    await expect(pinned).toHaveAttribute("aria-selected", "true");
+    await wholeStarted.promise;
+    const driver = await createAsk(
+      issue.key,
+      { question: "Is the release schedule final?" },
+      session
+    );
+    const earlierRows = await specSample.promise;
+    const driverRow = expect.objectContaining({ id: driver.id, state: "open" });
+    expect(earlierRows).toEqual(expect.arrayContaining([driverRow]));
+
+    const pending = await createAsk(issue.key, { question: "Who publishes the release?" }, session);
+    const pendingRow = expect.objectContaining({ id: pending.id, state: "open" });
+    expect(earlierRows.some((ask) => ask.id === pending.id)).toBe(false);
+    const wholeResponse = page.waitForResponse((response) => reads.whole(new URL(response.url())));
+    readWhole.resolve();
+    const whole = await wholeResponse;
+    expect(whole.status()).toBe(200);
+    expect(await whole.json()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: answer.id, state: "answered" }),
+        driverRow,
+        pendingRow,
+      ])
+    );
+    await expect(twoOpen).toHaveText("Review (2)");
+
+    const specResponse = page.waitForResponse(
+      (response) => response.ok() && isSpec(new URL(response.url()))
+    );
+    const refusedRefresh = page.waitForResponse(
+      (response) => response.status() === 422 && isSpec(new URL(response.url()))
+    );
+    sendSpec.resolve();
+    const spec = await specResponse;
+    expect(spec.status()).toBe(200);
+    expect(await spec.json()).toEqual(earlierRows);
+    await refusedRefresh;
+    await expectQueriesSettled(page, traffic, () =>
+      expect(pinned).toHaveAttribute("aria-selected", "true")
+    );
+    await expect(twoOpen).toHaveText("Review (2)");
+
+    await comments.click();
+    await expect(comments).toHaveAttribute("aria-selected", "true");
+    const failure = margin.getByRole("alert").filter({
+      hasText: "Could not load this document's asks.",
+    });
+    await expect(failure).toBeVisible();
+    await page.unroute(inRace);
+    const refreshedSpec = page.waitForResponse((response) => isSpec(new URL(response.url())));
+    await failure.getByRole("button", { exact: true, name: "Retry" }).click();
+    const refreshed = await refreshedSpec;
+    expect(refreshed.status()).toBe(200);
+    expect(await refreshed.json()).toEqual(expect.arrayContaining([driverRow, pendingRow]));
+    await expect(failure).toHaveCount(0);
+    await expect(needsYouCards(page).getByTestId(`ask-${pending.id}`)).toBeVisible();
+    await expect(needsYouCards(page).getByTestId(`ask-${driver.id}`)).toBeVisible();
+    await expect(answeredCard).toHaveCount(0);
+  } finally {
+    readWhole.resolve();
+    sendSpec.resolve();
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): Overlap Spec and Pinned reads across an answer by another viewer.
+test("an externally answered anchored question stays out after an overlapping issue read", async ({
+  browser,
+}) => {
+  await expectExternalAnswerStaysOut(browser, "spec");
+});
+
+// SLOW(>=2s): Overlap Spec and Pinned reads across an answer by another viewer.
+test("an externally answered unanchored question stays out after an overlapping issue read", async ({
+  browser,
+}) => {
+  await expectExternalAnswerStaysOut(browser);
+});
+
+// SLOW(>=2s): Overlap Spec and Pinned reads across an answer to a Plan question.
+test("an externally answered plan question stays out after an overlapping issue read", async ({
+  browser,
+}) => {
+  await expectExternalAnswerStaysOut(browser, "plan");
+});
+
+async function expectExternalAnswerStaysOut(browser: Browser, anchorDocument?: "spec" | "plan") {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "The release is ready for review.",
+    title: "Release",
+  });
+  const plan =
+    anchorDocument === "plan"
+      ? (
+          await createIssueArtifact(issue.key, {
+            content: "The rollout is ready.",
+            name: "plan.md",
+          })
+        ).artifact
+      : undefined;
+  const question = await createAsk(
+    issue.key,
+    {
+      anchor:
+        anchorDocument === undefined
+          ? undefined
+          : {
+              artifact: plan?.slug ?? "spec",
+              quote: plan ? "rollout is ready" : "ready for review",
+            },
+      options: [{ label: "Ship" }, { label: "Hold" }],
+      question: "Ship the reviewed release?",
+    },
+    session
+  );
+  if (plan !== undefined) expect(plan.role).toBe("plan");
+  if (anchorDocument === undefined) {
+    expect(question.anchor).toBeNull();
+  } else {
+    expect(question.anchor?.artifact_id).toBe(plan?.id ?? issue.primary_artifact_id);
+  }
+  const driver = await createAsk(
+    issue.key,
+    { options: [{ label: "Publish" }, { label: "Wait" }], question: "Who publishes the notes?" },
+    session
+  );
+  const alice = await asUser(browser, "alice");
+  const page = await alice.newPage();
+  const traffic = watchApiRequests(page);
+  const margin = page.getByTestId("margin-sheet");
+  const pinned = margin.getByRole("tab", { name: "Pinned" });
+  const comments = margin.getByRole("tab", { name: "Comments" });
+  const oneOpen = margin.getByRole("button", { name: "Close review panel (1 open ask)" });
+  const reads = issueAskReads(issue.key);
+  const isSpec = reads.document(issue.primary_artifact_id);
+  const isWhole = reads.whole;
+  const specStarted = Promise.withResolvers<void>();
+  const readSpec = Promise.withResolvers<void>();
+  const wholeSnapshot = Promise.withResolvers<unknown>();
+  const releaseWhole = Promise.withResolvers<void>();
+  const staleCard = needsYouCards(page).getByTestId(`ask-${question.id}`);
+  const pendingCard = needsYouCards(page).getByTestId(`ask-${driver.id}`);
+  const answeredCard = page.locator(
+    `[data-margin-item="${question.id}"][data-margin-section="decided"]`
+  );
+  const openRow = expect.objectContaining({ id: question.id, state: "open" });
+  const answeredRow = expect.objectContaining({ id: question.id, state: "answered" });
+  try {
+    await page.setViewportSize({ height: 900, width: 1024 });
+    const specPath = `/issues/${issue.key}/spec`;
+    await page.goto(specPath);
+    await margin.getByRole("button", { name: "Open review panel (2 open asks)" }).click();
+    await expectQueriesSettled(page, traffic, async () => {
+      await expect(staleCard).toBeVisible();
+      await expect(pendingCard).toBeVisible();
+    });
+
+    let tookSpec = false;
+    let tookWhole = false;
+    await page.route(
+      (url) => isSpec(url) || isWhole(url),
+      async (route) => {
+        const url = new URL(route.request().url());
+        if (isSpec(url) && !tookSpec) {
+          tookSpec = true;
+          specStarted.resolve();
+          await readSpec.promise;
+        } else if (isWhole(url) && !tookWhole) {
+          tookWhole = true;
+          const response = await route.fetch();
+          expect(response.status()).toBe(200);
+          wholeSnapshot.resolve(await response.json());
+          await releaseWhole.promise;
+          await route.fulfill({ response });
+          return;
+        } else {
+          await route.fulfill({ json: { message: "Later ask read unavailable" }, status: 422 });
+          return;
+        }
+        await route.fulfill({ response: await route.fetch() });
+      }
+    );
+    await untilRoutesSeeRequests(page);
+    const edited = await editAsk(
+      driver.id,
+      { question: "Who publishes the revised notes?" },
+      session
+    );
+    expect(edited.id).toBe(driver.id);
+    await specStarted.promise;
+    await pinned.click();
+    await expect(pinned).toHaveAttribute("aria-selected", "true");
+    await expect(
+      margin.getByRole("button", { name: "Close review panel (2 open asks)" })
+    ).toHaveText("Review (2)");
+    const staleRows = await wholeSnapshot.promise;
+    expect(staleRows).toEqual(expect.arrayContaining([openRow]));
+    expect(staleRows).not.toEqual(expect.arrayContaining([answeredRow]));
+
+    const answer = await answerAsk(
+      question.id,
+      { expected_edited_at: question.edited_at, selected: ["Ship"] },
+      { login: "bob" }
+    );
+    expect(answer.state).toBe("answered");
+
+    const freshResponse = page.waitForResponse(
+      (response) => response.ok() && isSpec(new URL(response.url()))
+    );
+    readSpec.resolve();
+    const fresh = await freshResponse;
+    expect(fresh.status()).toBe(200);
+    const freshRows: AskListRow[] = await fresh.json();
+    expect(freshRows).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: driver.id, state: "open" })])
+    );
+    if (anchorDocument === "spec") {
+      expect(freshRows).toEqual(expect.arrayContaining([answeredRow]));
+    } else {
+      expect(freshRows.some((row) => row.id === question.id)).toBe(false);
+    }
+    await expect(oneOpen).toHaveText("Review (1)");
+
+    const staleResponse = page.waitForResponse(
+      (response) => response.ok() && isWhole(new URL(response.url()))
+    );
+    releaseWhole.resolve();
+    const stale = await staleResponse;
+    expect(await stale.finished()).toBeNull();
+    expect(await stale.json()).toEqual(staleRows);
+    await expectQueriesSettled(page, traffic, () =>
+      expect(pinned).toHaveAttribute("aria-selected", "true")
+    );
+    await expect(oneOpen).toHaveText("Review (1)");
+    await comments.click();
+    await expect(comments).toHaveAttribute("aria-selected", "true");
+    await expect(pendingCard).toBeVisible();
+    await expect(pendingCard).toContainText(edited.question);
+    await expect(staleCard).toHaveCount(0);
+    if (anchorDocument === "spec") await expect(answeredCard).toContainText("Ship");
+    await expect(page).toHaveURL(specPath);
+  } finally {
+    readSpec.resolve();
+    releaseWhole.resolve();
+    await alice.close();
+  }
+}
+
 test("a quote-anchored ask identifies its document in the margin and Conversation", async ({
   browser,
 }) => {
@@ -516,7 +970,7 @@ test("a quote-anchored ask identifies its document in the margin and Conversatio
     await expect(marginCard).toContainText("quoted passage");
 
     await page.getByRole("tab", { name: "Conversation" }).click();
-    const conversationCard = page.locator("#issue-conversation-panel").getByTestId(`ask-${ask.id}`);
+    const conversationCard = viewPanel(page, "All").getByTestId(`ask-${ask.id}`);
     await expect(conversationCard.getByRole("link", { name: "spec.md" })).toHaveAttribute(
       "href",
       documentHref
@@ -555,14 +1009,14 @@ test("closing an issue removes its asks from the inbox and pinning stays private
     await page.getByRole("button", { name: "Pin issue" }).click();
     await expect(page.getByRole("button", { name: "Unpin issue" })).toBeEnabled();
     await page.reload();
-    await expect(page.getByRole("heading", { name: "Pinned" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Pinned", exact: true })).toBeVisible();
     const bob = await asUser(browser, "bob");
     const bobPage = await bob.newPage();
     try {
       await bobPage.goto("/?assignee=everyone");
       await expect(bobPage.locator("[data-inbox-row]")).toHaveCount(1);
       await expect(bobPage.getByText("First ask", { exact: true })).toHaveCount(0);
-      await expect(bobPage.getByRole("heading", { name: "Pinned" })).toHaveCount(0);
+      await expect(bobPage.getByRole("heading", { name: "Pinned", exact: true })).toHaveCount(0);
     } finally {
       await bob.close();
     }
@@ -641,7 +1095,7 @@ test("pinning survives an immediate full navigation", async ({ browser }) => {
   }
 });
 
-test("a human can unsubscribe an agent from an issue and the session is told", async ({
+test("a human can request an agent's unsubscribe from an issue and the session is told", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -674,11 +1128,15 @@ test("a human can unsubscribe an agent from an issue and the session is told", a
     await subscribedAgents.getByRole("button", { name: "Unsubscribe" }).click();
     const dialog = page.getByRole("dialog", { name: "Unsubscribe" });
     await expect(dialog).toContainText(
-      `Unsubscribe Worker (e2e) from ${issue.key}? They will be told.`
+      `Unsubscribe Worker (e2e) from ${issue.key}? The agent's program ends the subscription when it gets your request, and tells the agent.`
     );
     await dialog.getByRole("button", { name: "Confirm" }).click();
 
-    await expect(page.getByRole("region", { name: "Subscribed agents" })).toHaveCount(0);
+    await expect(
+      subscribedAgents.getByText("Unsubscribe requested", { exact: true })
+    ).toBeVisible();
+    await expect(subscribedAgents.getByRole("button", { name: "Unsubscribe" })).toHaveCount(0);
+    await expect(subscribedAgents).toContainText("the agent's program has not confirmed it yet");
 
     await expect
       .poll(async () =>
@@ -688,15 +1146,19 @@ test("a human can unsubscribe an agent from an issue and the session is told", a
 
     await expect
       .poll(async () =>
-        (await getIssueEvents(issue.key)).some((event) => event.type === "subscription.removed")
+        (await getIssueEvents(issue.key))
+          .map((event) => event.type)
+          .filter((type) => type.startsWith("subscription."))
       )
-      .toBe(true);
+      .toEqual(["subscription.remove_requested"]);
 
     await page.getByRole("tab", { name: "Activity" }).click();
-    await expect(page.getByRole("list", { name: "Issue activity" })).toContainText("unsubscribed");
+    await expect(page.getByRole("list", { name: "Issue activity" })).toContainText(
+      "Unsubscribe requested for Worker (e2e)"
+    );
     await page.getByRole("tab", { name: "Conversation" }).click();
     await expect(page.getByRole("list", { name: "Conversation turns" })).not.toContainText(
-      "unsubscribed"
+      "Unsubscribe requested"
     );
   } finally {
     await alice.close();
@@ -800,6 +1262,65 @@ test("issue header keeps each group whole, its properties in Details, and the wh
     const valueTop = await top(routeRow.locator("dd"));
     expect(Math.abs(nameTop - valueTop)).toBeLessThan(20);
     await expect(pageFits()).resolves.toBe(true);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a cold load of the spec, and a tap that opens the picker before one that leaves it
+test("on a touch screen 1280 px wide, the version picker takes a tap just over it, and the tab or view button above keeps its own edge", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: "One line.", title: "Tap the picker" });
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}/spec`);
+    const picker = listTrigger(page, "Version");
+    await expect(picker).toBeVisible();
+    const box = await picker.boundingBox();
+    if (box === null) throw new Error("the version picker is not drawn");
+    await page.touchscreen.tap(box.x + box.width / 2, box.y - 6);
+    await expect(picker).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(picker).toHaveAttribute("aria-expanded", "false");
+
+    const controls = [
+      ...(await page.getByTestId("issue-tabs").getByRole("tab").all()).map((control) => ({
+        control,
+        state: "aria-selected",
+      })),
+      ...(
+        await page.getByRole("group", { exact: true, name: "View" }).getByRole("button").all()
+      ).map((control) => ({ control, state: "aria-pressed" })),
+    ];
+    let over: (typeof controls)[number] | undefined;
+    let tab: { height: number; width: number; x: number; y: number } | null = null;
+    for (const candidate of controls) {
+      const edge = await candidate.control.boundingBox();
+      if (
+        edge === null ||
+        (await candidate.control.getAttribute(candidate.state)) === "true" ||
+        edge.y + edge.height > box.y ||
+        Math.min(edge.x + edge.width, box.x + box.width) <= Math.max(edge.x, box.x) ||
+        (tab !== null && edge.y + edge.height <= tab.y + tab.height)
+      ) {
+        continue;
+      }
+      over = candidate;
+      tab = edge;
+    }
+    if (over === undefined || tab === null) {
+      throw new Error("no tab or view button stands over the picker");
+    }
+    const left = Math.max(tab.x, box.x);
+    const right = Math.min(tab.x + tab.width, box.x + box.width);
+    await page.touchscreen.tap((left + right) / 2, tab.y + tab.height - 1);
+    await expect(over.control).toHaveAttribute(over.state, "true");
   } finally {
     await context.close();
   }
@@ -930,14 +1451,11 @@ test("issue header delivers the click that ends a title edit to the control unde
         page.getByTestId("issue-header").getByRole("heading", { level: 1, name: "Short title" })
       ).toBeVisible();
 
-      const pin = page.getByRole("button", { name: "Pin issue" });
+      const pin = page.getByRole("button", { exact: true, name: "Pin issue" });
       await pressWhileEditingTitle(pin);
-      await expect(page.getByRole("button", { name: "Unpin issue" })).toHaveAttribute(
-        "aria-pressed",
-        "true"
-      );
+      await expect(page.getByRole("button", { name: "Unpin issue" })).toBeVisible();
       await pressWhileEditingTitle(page.getByRole("button", { name: "Unpin issue" }));
-      await expect(pin).toHaveAttribute("aria-pressed", "false");
+      await expect(pin).toBeVisible();
 
       await pressWhileEditingTitle(page.getByRole("button", { name: "Close issue" }));
       await expect(page.getByRole("button", { name: "Reopen issue" })).toBeVisible();
@@ -1002,10 +1520,7 @@ test("Enter in the title's editor, and a click outside it, close it and leave th
     await page.keyboard.press("t");
     await expect(page.getByTestId("chord-indicator")).toHaveText(/t/);
     await page.keyboard.press("c");
-    await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
-      "aria-selected",
-      "true"
-    );
+    await expectView(page, "All");
 
     await typeTitle("Saved by a click outside");
     await header.getByText(issue.key, { exact: true }).click();
@@ -1015,6 +1530,137 @@ test("Enter in the title's editor, and a click outside it, close it and leave th
       { title: "Saved by Enter" },
       { title: "Saved by a click outside" },
     ]);
+  } finally {
+    await context.close();
+  }
+});
+
+test("a long title keeps its lines and its place while it is edited @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const title =
+    "A title long enough to take several lines of the header on a phone and two at a desk, so that a box of one line would hide its end from the person who edits it";
+  const issue = await createIssue({ project: "CORE", title });
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const header = page.getByTestId("issue-header");
+    const heading = header.getByRole("heading", { level: 1, name: title });
+    const editor = header.getByRole("textbox", { name: "Issue title" });
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ height: 900, width });
+      await page.goto(`/issues/${issue.key}`);
+      await expect(heading).toBeVisible();
+      const read = await heading.boundingBox();
+      expect(read?.height, `the title takes one line at ${width} px`).toBeGreaterThan(50);
+
+      await header.getByRole("button", { name: "Edit title" }).click();
+      await expect(editor).toBeFocused();
+      expect(await editor.boundingBox(), `the title moves at ${width} px`).toEqual(read);
+      expect(
+        await editor.evaluate((box: HTMLTextAreaElement) => ({
+          caret: box.selectionStart,
+          hidden: box.scrollHeight - box.clientHeight,
+        }))
+      ).toEqual({ caret: title.length, hidden: 0 });
+      await editor.click({ position: { x: 2, y: 2 } });
+      await expect(editor).toBeFocused();
+      const edge = await editor.evaluate((box: HTMLTextAreaElement) => {
+        const frame = box.parentElement?.parentElement;
+        if (!frame) throw new Error("the title's text area has no frame");
+        const drawn = getComputedStyle(frame).borderTopColor;
+        frame.style.borderColor = "var(--color-focus)";
+        return { drawn, focus: getComputedStyle(frame).borderTopColor };
+      });
+      expect(edge.drawn, "the frame under the mouse does not show the focus").toBe(edge.focus);
+      await page.keyboard.press("Escape");
+      await expect(heading).toBeVisible();
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): Four page loads, and two titles opened at two sizes and with a large font.
+test("by touch, the box of a one-line title is 44 px high and its words stay where the heading drew them", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Ship it" });
+  const priority = await createPriority({ owner: "alice", title: "Ship it" });
+  const place = (part: Locator) =>
+    part.evaluate((at) => {
+      const { height, width, x, y } = at.getBoundingClientRect();
+      const { borderTopWidth, lineHeight, paddingTop } = getComputedStyle(at);
+      const words = y + Number.parseFloat(borderTopWidth) + Number.parseFloat(paddingTop);
+      return { height, hidden: at.scrollHeight - at.clientHeight, lineHeight, width, words, x, y };
+    });
+
+  for (const hasTouch of [true, false]) {
+    const context = await asUser(browser, "alice", { hasTouch });
+    try {
+      for (const kind of ["issue", "priority"] as const) {
+        const page = await context.newPage();
+        await page.goto(kind === "issue" ? `/issues/${issue.key}` : `/priorities/${priority.id}`);
+        const header = page.getByTestId(`${kind}-header`);
+        const heading = header.getByRole("heading", { level: 1, name: "Ship it" });
+        const editor = header.getByRole("textbox", {
+          name: kind === "issue" ? "Issue title" : "Title",
+        });
+        const opener =
+          kind === "issue" ? header.getByRole("button", { name: "Edit title" }) : heading;
+        const heightAt = async (width: number, height = 900) => {
+          await page.setViewportSize({ height, width });
+          await expect(heading).toBeVisible();
+          const closed = await place(heading);
+          await opener.click();
+          await expect(editor).toBeFocused();
+          const boxHeight = hasTouch ? Math.max(44, closed.height) : closed.height;
+          expect(
+            await place(editor),
+            `the box of the ${kind}'s title at ${width} px, touch ${hasTouch}`
+          ).toEqual({ ...closed, height: boxHeight });
+          await page.keyboard.press("Enter");
+          await expect(editor).toHaveCount(0);
+          return closed.height;
+        };
+        expect(await heightAt(390)).toBe(38);
+        expect(await heightAt(1024)).toBe(30);
+        await setDefaultFont(page, 32);
+        expect(await heightAt(280, 1200)).toBeGreaterThan(44);
+        await page.close();
+      }
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test("text of two lines pasted into the middle of a title becomes one line with the caret after it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "prefix suffix" });
+  const context = await asUser(browser, "alice", {
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}`);
+    const header = page.getByTestId("issue-header");
+    await header.getByRole("button", { name: "Edit title" }).click();
+    const editor = header.getByRole("textbox", { name: "Issue title" });
+    await expect(editor).toBeFocused();
+    await editor.evaluate((box: HTMLTextAreaElement) => box.setSelectionRange(7, 7));
+    await page.evaluate(() => navigator.clipboard.writeText("A\n  B"));
+    await page.keyboard.press("ControlOrMeta+v");
+    await expect(editor).toHaveValue("prefix A   Bsuffix");
+    await page.keyboard.type("X");
+    await expect(editor, "the caret leaves the pasted text").toHaveValue("prefix A   BXsuffix");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => getIssue(issue.key)).toMatchObject({ title: "prefix A   BXsuffix" });
   } finally {
     await context.close();
   }
@@ -1039,7 +1685,7 @@ test("issue header reassigns through the Assignee picker; a personal token's iss
     await expect(control).toHaveAccessibleName(`Assignee of ${issue.key} bob`);
     await control.focus();
     await control.click();
-    await expect(people.getByRole("option")).toHaveText(["Unassigned", "alice", "✓bob"]);
+    await expectOptions(people.getByRole("option"), ["Unassigned", "alice", "✓bob"]);
 
     const patch = page.waitForRequest(
       (request) =>
@@ -1128,7 +1774,7 @@ test("issue header suggests its project's default repository, and a child resolv
     );
     await control.focus();
     await control.click();
-    await expect(repositories.getByRole("option")).toHaveText(["✓Inherit", "acme/widgets"]);
+    await expectOptions(repositories.getByRole("option"), ["✓Inherit", "acme/widgets"]);
 
     const patch = page.waitForRequest(
       (request) =>
@@ -1157,7 +1803,7 @@ test("issue header suggests its project's default repository, and a child resolv
     });
 
     await control.click();
-    await expect(repositories.getByRole("option")).toHaveText([
+    await expectOptions(repositories.getByRole("option"), [
       "Inherit",
       "acme/widgets",
       "✓acme/gadgets",
@@ -1192,9 +1838,10 @@ test("issue header suggests its project's default repository, and a child resolv
       "placeholder",
       "owner/name"
     );
-    await expect(
-      page.getByRole("listbox", { name: `Repository of ${bare.key} options` }).getByRole("option")
-    ).toHaveText(["✓Inherit"]);
+    await expectOptions(
+      page.getByRole("listbox", { name: `Repository of ${bare.key} options` }).getByRole("option"),
+      ["✓Inherit"]
+    );
   } finally {
     await context.close();
   }
@@ -1219,7 +1866,7 @@ test("an open issue's header follows its project's default repository as it is s
     const repositories = page.getByRole("listbox", { name: `Repository of ${issue.key} options` });
     const listed = async (rows: string[], placeholder?: string): Promise<void> => {
       await control.click();
-      await expect(repositories.getByRole("option")).toHaveText(rows);
+      await expectOptions(repositories.getByRole("option"), rows);
       if (placeholder !== undefined) {
         await expect(page.getByRole("combobox", { name: "Search repositories" })).toHaveAttribute(
           "placeholder",
@@ -1280,7 +1927,7 @@ test("an issue takes a repository other than its project's default, and keeps it
       "acme/widgets, inherited or the project's default"
     );
     await control.click();
-    await expect(repositories.getByRole("option")).toHaveText(["✓Inherit", "acme/widgets"]);
+    await expectOptions(repositories.getByRole("option"), ["✓Inherit", "acme/widgets"]);
 
     const written = page.waitForResponse(
       (response) =>
@@ -1297,7 +1944,7 @@ test("an issue takes a repository other than its project's default, and keeps it
     await page.reload();
     await expect(control).toHaveAccessibleName(`Repository of ${issue.key} other/elsewhere`);
     await control.click();
-    await expect(repositories.getByRole("option")).toHaveText([
+    await expectOptions(repositories.getByRole("option"), [
       "Inherit",
       "acme/widgets",
       "✓other/elsewhere",

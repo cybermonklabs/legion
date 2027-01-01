@@ -17,7 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/singleflight"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -54,6 +54,8 @@ type loadedSource struct {
 	model.ArchitectureSource
 	version          string
 	edgesWithoutKind bool
+	failedTree       *string
+	failedKind       string
 }
 
 type Importer struct {
@@ -82,13 +84,9 @@ type Importer struct {
 	pushes  map[string]*pushedSource
 	ended   endedFlights
 
-	afterFlightTaken func()
-	afterSyncRefusal func()
-	afterCalledAt    func()
+	build string
 
-	afterFailureSuperseded func()
-
-	afterSourcesLocked func(tx pgx.Tx)
+	importerHooks
 }
 
 func NewImporter(database *store.Store, github *githubapp.Client, broker *events.Broker) *Importer {
@@ -107,6 +105,17 @@ func (i *Importer) Close() {
 	i.running.Close()
 }
 
+// ServesBuild names the commit this process serves. A failure of the notes that a process of
+// another build recorded is not this build's to repeat, since its parser or limits can differ, so
+// a sync reads that tree again; the five-minute pass still leaves such a source out while the
+// delivery intake holds its durable, so the next push or a person's sync re-judges it. An
+// unstamped build names "" (or never calls it), which is one build with every other unstamped
+// process and not with a stamped one.
+func (i *Importer) ServesBuild(commit string) *Importer {
+	i.build = commit
+	return i
+}
+
 func (i *Importer) HasApp() bool {
 	return i != nil && i.github != nil
 }
@@ -121,11 +130,13 @@ type scheduledSource struct {
 	due bool
 }
 
+const currentFailure = `failed_tree_at = last_sync_at`
+
 func (i *Importer) scheduledSources(ctx context.Context) ([]scheduledSource, error) {
 	rows, err := i.store.Pool.Query(ctx, `
 		select project_key, repo, not coalesce(
-		    succeeded_at = last_sync_at
-		    and succeeded_at > now() - make_interval(secs => $1)
+		    ((succeeded_at = last_sync_at and last_sync_at > now() - make_interval(secs => $1))
+		     or (`+currentFailure+` and succeeded_at is not null))
 		    and exists (select 1 from duty_holds where name = $2 and expires_at > now()),
 		    false) as due
 		from architecture_sources
@@ -198,34 +209,33 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 	if calledAt.IsZero() {
 		calledAt = time.Now()
 	}
-	if i.afterCalledAt != nil {
-		i.afterCalledAt()
-	}
+	i.runAfterCalledAt()
 	for {
+		started := false
 		answered := i.syncs.DoChan(key, func() (any, error) {
+			started = true
 			if ended := i.ended.fresh(key, calledAt); ended != nil {
 				return ended, ended.err
 			}
 			flight, err := i.flight(ctx, project, repo)
 			flight.err = err
-			i.ended.record(key, flight)
+			if !refusedAtCommit(err) {
+				i.ended.record(key, flight)
+			}
 			return flight, err
 		})
-		if i.afterFlightTaken != nil {
-			i.afterFlightTaken()
-		}
+		i.runAfterFlightTaken()
 		select {
 		case <-ctx.Done():
 			return model.ArchitectureSource{}, time.Time{}, ctx.Err()
 		case result := <-answered:
 			flight := result.Val.(*syncFlight)
-			if served := flight.servedAt(); !served.Before(calledAt) {
+			ownAnswer := started || !refusedAtCommit(result.Err)
+			if served := flight.servedAt(); ownAnswer && !served.Before(calledAt) {
 				events.ObserveCommittedID(ctx, flight.eventID)
 				return flight.source, served, result.Err
 			}
-			if i.afterSyncRefusal != nil {
-				i.afterSyncRefusal()
-			}
+			i.runAfterSyncRefusal()
 		}
 	}
 }
@@ -268,13 +278,17 @@ func (i *Importer) loadSourceByRepo(ctx context.Context, project, repo string) (
 	var source loadedSource
 	var err error
 	source.ArchitectureSource, err = scanOneSource(i.store.Pool.QueryRow(ctx,
-		`select `+SourceColumns+`, xmin::text, exists (
+		`select `+SourceColumns+`, architecture_sources.xmin::text, exists (
 			select 1 from components c
 			join component_depends d on d.project_key = c.project_key and d.from_id = c.id
 			where c.project_key = architecture_sources.project_key and c.source_id = architecture_sources.id
-			  and d.kind is null)
-		from architecture_sources where project_key = $1 and repo = $2`, project, repo),
-		project+" from "+repo, &source.version, &source.edgesWithoutKind)
+			  and d.kind is null),
+			recorded.tree, coalesce(recorded.kind, '')
+		from architecture_sources
+		left join lateral (select failed_tree_sha as tree, failed_tree_kind as kind
+			where `+currentFailure+` and failed_tree_build = $3) recorded on true
+		where project_key = $1 and repo = $2`, project, repo, i.build),
+		project+" from "+repo, &source.version, &source.edgesWithoutKind, &source.failedTree, &source.failedKind)
 	return source, err
 }
 
@@ -295,14 +309,17 @@ func scanOneSource(row pgx.Row, name string, extra ...any) (model.ArchitectureSo
 	return source, nil
 }
 
-func (i *Importer) resolve(ctx context.Context, source *loadedSource) (owner, name, token string, err error) {
-	owner, name, err = refs.SplitGitHubRepo(source.Repo)
-	if err != nil {
-		return "", "", "", err
+// resolve finds the installation that reads the source's repository and mints its token. importErr is
+// a failure of the source's name or of GitHub, which the source's row records, and err one of the
+// database, which it does not.
+func (i *Importer) resolve(ctx context.Context, source *loadedSource) (owner, name, token string, importErr, err error) {
+	owner, name, importErr = refs.SplitGitHubRepo(source.Repo)
+	if importErr != nil {
+		return "", "", "", importErr, nil
 	}
-	installation, err := i.github.Installation(ctx, owner, name)
-	if err != nil {
-		return "", "", "", err
+	installation, importErr := i.github.Installation(ctx, owner, name)
+	if importErr != nil {
+		return "", "", "", importErr, nil
 	}
 	if installation.ID != source.InstallationID {
 		var version string
@@ -317,15 +334,15 @@ func (i *Importer) resolve(ctx context.Context, source *loadedSource) (owner, na
 		case err == nil:
 			source.version = version
 		case !errors.Is(err, pgx.ErrNoRows):
-			return "", "", "", fmt.Errorf("record re-resolved installation: %w", err)
+			return "", "", "", nil, fmt.Errorf("record re-resolved installation: %w", err)
 		}
 		source.InstallationID = installation.ID
 	}
-	token, err = i.github.Token(ctx, installation.ID)
-	if err != nil {
-		return "", "", "", err
+	token, importErr = i.github.Token(ctx, installation.ID)
+	if importErr != nil {
+		return "", "", "", importErr, nil
 	}
-	return owner, name, token, nil
+	return owner, name, token, nil, nil
 }
 
 func (i *Importer) inTransaction(ctx context.Context, write func(pgx.Tx) error) error {
@@ -400,6 +417,9 @@ func (i *Importer) abortMoved(ctx context.Context, tx pgx.Tx, source model.Archi
 	return updated, errSourceMoved
 }
 
+// heldComponentsError names each component id of a source's notes that another source holds.
+type heldComponentsError struct{ error }
+
 func heldElsewhere(ctx context.Context, tx pgx.Tx, source model.ArchitectureSource, repos map[int64]string, parsed notes.Model) error {
 	ids := make([]string, 0, len(parsed.Components))
 	for _, component := range parsed.Components {
@@ -426,7 +446,10 @@ func heldElsewhere(ctx context.Context, tx pgx.Tx, source model.ArchitectureSour
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the components of the project's other sources: %w", err)
 	}
-	return errors.Join(problems...)
+	if len(problems) != 0 {
+		return heldComponentsError{errors.Join(problems...)}
+	}
+	return nil
 }
 
 func (i *Importer) project(
@@ -453,9 +476,7 @@ func (i *Importer) project(
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}
-	if i.afterSourcesLocked != nil {
-		i.afterSourcesLocked(tx)
-	}
+	i.runAfterSourcesLocked(tx)
 	if moved {
 		return i.abortMoved(ctx, tx, source.ArchitectureSource)
 	}
@@ -528,7 +549,8 @@ func (i *Importer) project(
 
 	updated, err := ScanSource(tx.QueryRow(ctx, `
 		update architecture_sources
-		set last_sync_at = now(), last_commit = $3, last_error = null, last_tree_sha = $4, succeeded_at = now()
+		set last_sync_at = now(), last_commit = $3, last_error = null, last_tree_sha = $4, succeeded_at = now(),
+		    failed_tree_sha = null, failed_tree_kind = null, failed_tree_build = null, failed_tree_at = null
 		where project_key = $1 and id = $2
 		returning `+SourceColumns, source.Project, source.ID, commit, treeSHA))
 	if err != nil {
@@ -542,14 +564,8 @@ func (i *Importer) project(
 	changed := locked.lastCommit == nil || *locked.lastCommit != commit || locked.lastError != nil
 	var event model.Event
 	if changed {
-		event, err = i.events.Append(ctx, tx, model.Event{
-			ProjectKey: &source.Project,
-			Type:       "architecture.synced",
-			Actor:      SystemActor,
-			Payload: map[string]any{
-				"repo": source.Repo, "branch": source.Branch, "commit": commit, "components": len(parsed.Components),
-			},
-		})
+		event, err = i.events.Append(ctx, tx, model.ArchitectureSynced.New(model.Event{ProjectKey: &source.Project}, SystemActor,
+			model.ArchitectureSyncedEventPayload{Repo: source.Repo, Branch: source.Branch, Commit: commit, Components: len(parsed.Components)}))
 		if err != nil {
 			return model.ArchitectureSource{}, fmt.Errorf("append architecture.synced: %w", err)
 		}
@@ -679,17 +695,23 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 		return i.abortMoved(ctx, tx, source.ArchitectureSource)
 	}
 	if locked.superseded {
-		if i.afterFailureSuperseded != nil {
-			i.afterFailureSuperseded()
-		}
+		i.runAfterFailureSuperseded()
 		return model.ArchitectureSource{}, errSuperseded
 	}
 
+	var failedTree, failedKind, failedBuild *string
+	var refused *contentFailure
+	if errors.As(failure, &refused) {
+		failedTree, failedKind, failedBuild = &refused.tree, &refused.kind, &i.build
+	}
 	updated, err := ScanSource(tx.QueryRow(ctx, `
 		update architecture_sources
-		set last_sync_at = now(), last_error = $3
+		set last_sync_at = now(), last_error = $3,
+		    failed_tree_sha = $4, failed_tree_kind = $5, failed_tree_build = $6,
+		    failed_tree_at = case when $5::text is null then null else now() end,
+		    succeeded_at = case when $5::text is null then succeeded_at else coalesce(succeeded_at, '-infinity') end
 		where project_key = $1 and id = $2
-		returning `+SourceColumns, source.Project, source.ID, message))
+		returning `+SourceColumns, source.Project, source.ID, message, failedTree, failedKind, failedBuild))
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("record architecture sync failure: %w", err)
 	}
@@ -700,12 +722,8 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	changed := locked.lastError == nil || *locked.lastError != message
 	var event model.Event
 	if changed {
-		event, err = i.events.Append(ctx, tx, model.Event{
-			ProjectKey: &source.Project,
-			Type:       "architecture.sync_failed",
-			Actor:      SystemActor,
-			Payload:    map[string]any{"repo": source.Repo, "branch": source.Branch, "error": message},
-		})
+		event, err = i.events.Append(ctx, tx, model.ArchitectureSyncFailed.New(model.Event{ProjectKey: &source.Project}, SystemActor,
+			model.ArchitectureSyncFailedEventPayload{Repo: source.Repo, Branch: source.Branch, Error: message}))
 		if err != nil {
 			return model.ArchitectureSource{}, fmt.Errorf("append architecture.sync_failed: %w", err)
 		}
@@ -748,11 +766,24 @@ func capFailureMessage(failure error) string {
 	return fmt.Sprintf("%s\n… and %d more problems", strings.Join(lines[:kept], "\n"), len(lines)-kept)
 }
 
+// AccessWords is the reason GitHub refused Dispatch a source, in the words of the sentinel that
+// names it, or "" for an error that is no access failure.
+func AccessWords(err error) string {
+	switch {
+	case errors.Is(err, githubapp.ErrNoAppKey):
+		return "the app has no private key configured"
+	case errors.Is(err, githubapp.ErrNoInstallation):
+		return "the GitHub App is not installed"
+	case errors.Is(err, githubapp.ErrNoContentsRead):
+		return "the installation lacks Contents: read"
+	case errors.Is(err, githubapp.ErrNoBranch):
+		return "the branch does not exist"
+	}
+	return ""
+}
+
 func IsAccessFailure(err error) bool {
-	return errors.Is(err, githubapp.ErrNoAppKey) ||
-		errors.Is(err, githubapp.ErrNoInstallation) ||
-		errors.Is(err, githubapp.ErrNoContentsRead) ||
-		errors.Is(err, githubapp.ErrNoBranch)
+	return AccessWords(err) != ""
 }
 
 func snapshotFiles(files map[string][]byte) map[string]string {

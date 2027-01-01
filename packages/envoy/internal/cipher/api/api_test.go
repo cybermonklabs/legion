@@ -19,6 +19,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
@@ -39,8 +41,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -100,6 +100,11 @@ func newProfiledTestServer(t *testing.T, file string, adjust func(*api.Deps), pr
 
 func newTestServerOf(t *testing.T, file string, clk clock.Clock, arm oidc.WaitArm, adjust func(*api.Deps), providerOptions ...ciphertest.ProviderOption) *testServer {
 	t.Helper()
+	return newBrokerTestServer(t, file, clk, arm, nil, adjust, providerOptions...)
+}
+
+func newBrokerTestServer(t *testing.T, file string, clk clock.Clock, arm oidc.WaitArm, preparePolicy func(*policy.Loader), adjust func(*api.Deps), providerOptions ...ciphertest.ProviderOption) *testServer {
+	t.Helper()
 	st := storetest.Open(t)
 
 	local := memory.New(
@@ -110,6 +115,9 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, arm oidc.WaitAr
 	loader := policytest.Loader(local)
 	if file != "" {
 		loader.Profiles = policytest.Profiles(t, file)
+	}
+	if preparePolicy != nil {
+		preparePolicy(&loader)
 	}
 	cur := policytest.Bound(t, loader, st, nil)
 
@@ -142,12 +150,12 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, arm oidc.WaitAr
 
 	// BROKER_POD_REGISTRARS: both daemon accounts listed for every pod account this package's
 	// tests register — the worker's and the other pods', the rig exchange's two accounts, an
-	// account no exchange entry lists, and the first daemon's own account, whose sibling pod a
-	// rollout registers — so every test of the route reaches the refusal it asserts. A test of the
-	// list itself narrows it with adjust.
+	// account no exchange entry lists, the first daemon's own account, whose sibling pod a
+	// rollout registers, and panePodAccount, a pane registrar whose pods trade too — so every test
+	// of the route reaches the refusal it asserts. A test of the list itself narrows it with adjust.
 	podRegistrars := api.PodRegistrars{}
 	for _, registrar := range []string{daemonAccount, otherDaemonAccount} {
-		for _, pod := range []string{workerAccount, otherAccount, ciphertest.ExchangeAccount, ciphertest.ExchangeRolesAccount, unlistedAccount, daemonAccount} {
+		for _, pod := range []string{workerAccount, otherAccount, ciphertest.ExchangeAccount, ciphertest.ExchangeRolesAccount, unlistedAccount, daemonAccount, panePodAccount} {
 			podRegistrars[api.PodRegistrar{Registrar: registrar, Pod: pod}] = struct{}{}
 		}
 	}
@@ -345,6 +353,7 @@ type wireCreateRequestResponse struct {
 	GrantID       *string `json:"grant_id"`
 	RecordID      *string `json:"record_id"`
 	Coalesced     bool    `json:"coalesced"`
+	FreshGrant    bool    `json:"fresh_grant"`
 	ApproveURL    *string `json:"approve_url"`
 	JudgeDeciding *bool   `json:"judge_deciding"`
 	Detail        *string `json:"detail"`
@@ -473,6 +482,33 @@ func TestHealthzFailsWhileTheProxyHoldsNoIntermediate(t *testing.T) {
 	holds.Store(true)
 	if status, body := ts.req(t, http.MethodGet, "/healthz", nil, nil); status != http.StatusOK {
 		t.Fatalf("GET /healthz once the proxy holds one = %d %s, want 200", status, body)
+	}
+}
+
+func TestHealthzFailsUntilTheHubHasAnsweredTheAuthService(t *testing.T) {
+	t.Parallel()
+	var login atomic.Value
+	ts := newTestServerWith(t, func(d *api.Deps) {
+		d.LoginReady = func() error { return login.Load().(func() error)() }
+	})
+	for _, row := range []struct {
+		name   string
+		answer error
+		status int
+		code   string
+	}{
+		{"no answer yet", errors.New("no answer yet"), http.StatusServiceUnavailable, "LOGIN_LEVEL_PENDING"},
+		{"a refusal", api.ErrLoginRefused, http.StatusServiceUnavailable, "LOGIN_LEVEL_REFUSED"},
+		{"an accepted level", nil, http.StatusOK, ""},
+	} {
+		login.Store(func() error { return row.answer })
+		status, body := ts.req(t, http.MethodGet, "/healthz", nil, nil)
+		if status != row.status || row.code != "" && decode[wireError](t, body).Code != row.code {
+			t.Fatalf("GET /healthz after %s = %d %s, want %d %s", row.name, status, body, row.status, row.code)
+		}
+		if status, body := ts.req(t, http.MethodGet, "/v1/settings", nil, nil); status != http.StatusOK {
+			t.Fatalf("GET /v1/settings after %s = %d %s, want the 200 it always answers", row.name, status, body)
+		}
 	}
 }
 
@@ -894,17 +930,59 @@ func TestCreateRequestWithProofTypJWSIs400(t *testing.T) {
 func TestCreateRequestWithUnknownSecretNameIs400UnknownSecret(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
+	purgeAt := time.Now().Add(24 * time.Hour)
+	deleted := policytest.Secret("DELETED_KEY", testApprover, policy.TierHuman, "v1")
+	deleted.DeletedAt = &purgeAt
+	ts.Secrets.Put(deleted)
+	ts.Secrets.Put(refusedSecret("UNOWNED_KEY"))
+	for name, want := range map[string]string{"NOT_A_REAL_SECRET": "absent", "DELETED_KEY": "deleted, human tier", "UNOWNED_KEY": "held, no owner"} {
+		held, ok := ts.Secrets.Get(policytest.ID(name))
+		got := "held"
+		switch {
+		case !ok:
+			got = "absent"
+		case held.DeletedAt != nil:
+			got = "deleted, " + held.Tags[policy.TagTier] + " tier"
+		case held.Tags[policy.TagOwner] == "":
+			got = "held, no owner"
+		}
+		if got != want {
+			t.Fatalf("the store holds %s as %q before the requests, want %q", name, got, want)
+		}
+	}
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
-	for _, name := range []string{"NOT_A_REAL_SECRET", "github.leg_ion"} {
-		compact := signAgentSecretRequest(t, sessionKey, ts.URL, "need it", name)
-		status, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
+	ask := func(names ...string) (int, []byte) {
+		t.Helper()
+		compact := signAgentSecretRequest(t, sessionKey, ts.URL, "need it", names...)
+		return ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
 			map[string]any{"request": compact, "session_id": nil})
+	}
+	answers := map[string]answerRead{}
+	for _, names := range [][]string{{"NOT_A_REAL_SECRET"}, {"github.leg_ion"}, {"DELETED_KEY"}, {"UNOWNED_KEY"}, {"run", "WORKER_TOKEN"}} {
+		status, body := ask(names...)
 		if status != http.StatusBadRequest {
-			t.Fatalf("POST /v1/requests (%s) = %d, want 400: %s", name, status, body)
+			t.Fatalf("POST /v1/requests (%v) = %d, want 400: %s", names, status, body)
 		}
 		werr := decode[wireError](t, body)
 		if werr.Code != "UNKNOWN_SECRET" {
-			t.Fatalf("POST /v1/requests (%s): code = %q, want UNKNOWN_SECRET", name, werr.Code)
+			t.Fatalf("POST /v1/requests (%v): code = %q, want UNKNOWN_SECRET", names, werr.Code)
+		}
+		refused := names[0] + ": "
+		if !strings.HasPrefix(werr.Error, refused) || strings.Contains(werr.Error, "WORKER_TOKEN") {
+			t.Errorf("POST /v1/requests (%v): error = %q, want it to begin %q and name no served secret", names, werr.Error, refused)
+		}
+		answer := answerOf(t, status, body)
+		answer.body = strings.Replace(answer.body, refused, "", 1)
+		answers[names[0]] = answer
+	}
+	requireSameAnswers(t, "a request, its own name left out", answers)
+
+	deleted.DeletedAt = nil
+	for name, repaired := range map[string]memory.Secret{"DELETED_KEY": deleted, "UNOWNED_KEY": policytest.Secret("UNOWNED_KEY", testApprover, policy.TierAgent, "v1")} {
+		ts.Secrets.Put(repaired)
+		status, body := ask(name)
+		if status != http.StatusOK || decode[wireCreateRequestResponse](t, body).State != "pending" {
+			t.Fatalf("POST /v1/requests (%s) once nothing is wrong with the secret = %d %s; want 200 pending", name, status, body)
 		}
 	}
 }
@@ -1019,6 +1097,103 @@ func TestAnAutomaticGrantReturnedNearExpiryStillReleases(t *testing.T) {
 	}
 }
 
+func (ts *testServer) askForGrant(t *testing.T, enrollmentID string, key *ecdsa.PrivateKey, name string, lifetime int, fresh bool) wireCreateRequestResponse {
+	t.Helper()
+	const reason = "read the fixture secret"
+	var compact string
+	if lifetime == 0 {
+		compact = signAgentSecretRequest(t, key, ts.URL, reason, name)
+	} else {
+		compact = signAgentSecretRequestFor(t, key, ts.URL, reason, lifetime, name)
+	}
+	payload := map[string]any{
+		"request":    compact,
+		"session_id": "session-a",
+	}
+	if fresh {
+		payload["fresh_grant"] = true
+	}
+	status, body := ts.session(t, key, enrollmentID, http.MethodPost, "/v1/requests", payload)
+	if status != http.StatusOK {
+		t.Fatalf("create %s with lifetime %d and fresh_grant=%t = %d %s, want 200", name, lifetime, fresh, status, body)
+	}
+	return decode[wireCreateRequestResponse](t, body)
+}
+
+func TestFreshGrantCreatesADifferentRequestAndGrant(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	enrollmentID, key := ts.newSessionEnrollment(t, t.Name(), testApprover)
+
+	first := ts.askForGrant(t, enrollmentID, key, "WORKER_TOKEN", 0, false)
+	if first.State != "granted" || first.RequestID == "" || first.GrantID == nil || *first.GrantID == "" || first.FreshGrant {
+		t.Fatalf("first create = %+v, want an ordinary granted request", first)
+	}
+	if _, err := ts.Store.Pool.Exec(t.Context(), `update requests set policy_revision = null where id = $1`, first.RequestID); err != nil {
+		t.Fatal(err)
+	}
+	if again := ts.askForGrant(t, enrollmentID, key, "WORKER_TOKEN", 0, false); again.State != "granted" ||
+		again.RequestID != first.RequestID || again.GrantID == nil || *again.GrantID != *first.GrantID || again.FreshGrant {
+		t.Fatalf("ordinary create = %+v, want request %s and its existing grant %s", again, first.RequestID, *first.GrantID)
+	}
+
+	fresh := ts.askForGrant(t, enrollmentID, key, "WORKER_TOKEN", 0, true)
+	if fresh.State != "granted" || !fresh.FreshGrant || fresh.RequestID == "" || fresh.RequestID == first.RequestID ||
+		fresh.GrantID == nil || *fresh.GrantID == "" || *fresh.GrantID == *first.GrantID {
+		t.Fatalf("fresh create = %+v, want acknowledged new request and grant, distinct from %s and %s", fresh, first.RequestID, *first.GrantID)
+	}
+	var revision *int64
+	if err := ts.Store.Pool.QueryRow(t.Context(), `select policy_revision from requests where id = $1`, fresh.RequestID).Scan(&revision); err != nil {
+		t.Fatal(err)
+	}
+	if want := ts.machine.Policy.Get().Head.Revision; revision == nil || *revision != want {
+		t.Fatalf("fresh request revision = %v, want current revision %d", revision, want)
+	}
+}
+
+func TestFreshGrantCreatesItsOwnPendingRequest(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	enrollmentID, key := ts.newSessionEnrollment(t, t.Name(), testApprover)
+
+	first := ts.askForGrant(t, enrollmentID, key, "DEEL_API_KEY", 0, false)
+	if first.State != "pending" || first.RequestID == "" || first.RecordID == nil || *first.RecordID == "" || first.GrantID != nil {
+		t.Fatalf("first create = %+v, want a pending request with an approval record", first)
+	}
+	if again := ts.askForGrant(t, enrollmentID, key, "DEEL_API_KEY", 0, false); again.State != "pending" ||
+		again.RequestID != first.RequestID || !again.Coalesced || again.FreshGrant {
+		t.Fatalf("ordinary create = %+v, want to join pending request %s", again, first.RequestID)
+	}
+
+	fresh := ts.askForGrant(t, enrollmentID, key, "DEEL_API_KEY", 0, true)
+	if fresh.State != "pending" || !fresh.FreshGrant || fresh.Coalesced || fresh.GrantID != nil ||
+		fresh.RequestID == "" || fresh.RequestID == first.RequestID ||
+		fresh.RecordID == nil || *fresh.RecordID == "" || *fresh.RecordID == *first.RecordID {
+		t.Fatalf("fresh create = %+v, want acknowledged new pending request and record, distinct from %s and %s", fresh, first.RequestID, *first.RecordID)
+	}
+}
+
+func TestOrdinaryRequestJoinsTheMatchingPendingRequest(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	enrollmentID, key := ts.newSessionEnrollment(t, t.Name(), testApprover)
+	older := ts.askForGrant(t, enrollmentID, key, "DEEL_API_KEY", 60, false)
+	newer := ts.askForGrant(t, enrollmentID, key, "DEEL_API_KEY", 120, true)
+	if older.State != "pending" || newer.State != "pending" || older.RequestID == "" ||
+		newer.RequestID == "" || newer.RequestID == older.RequestID || !newer.FreshGrant {
+		t.Fatalf("created %+v and %+v, want two distinct pending requests", older, newer)
+	}
+	for _, row := range []struct {
+		lifetime int
+		want     string
+	}{{60, older.RequestID}, {120, newer.RequestID}} {
+		got := ts.askForGrant(t, enrollmentID, key, "DEEL_API_KEY", row.lifetime, false)
+		if got.State != "pending" || !got.Coalesced || got.FreshGrant || got.RequestID != row.want {
+			t.Errorf("ordinary request for %d seconds gave %+v, want to join %s", row.lifetime, got, row.want)
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestCreateRequestWithMaxGrantNeedsLifetime(t *testing.T) {
 	t.Parallel()
@@ -1085,6 +1260,211 @@ func TestAFailedMintIs502MintFailed(t *testing.T) {
 	}
 	if strings.Contains(logged.String(), canary) {
 		t.Fatalf("the broker's log holds the stored refresh token: %q", logged.String())
+	}
+}
+
+func TestAReleasedGoogleTokenRefusesAnotherGrantWithItsExpiry(t *testing.T) {
+	for _, rejectBody := range []bool{false, true} {
+		name := "normal_response"
+		if rejectBody {
+			name = "body_write_rejected"
+		}
+		t.Run(name, func(t *testing.T) { checkGoogleTokenHandoff(t, rejectBody) })
+	}
+}
+
+type rejectingResponseBody struct {
+	*httptest.ResponseRecorder
+	writes int
+}
+
+func (w *rejectingResponseBody) Write([]byte) (int, error) {
+	w.writes++
+	return 0, io.ErrClosedPipe
+}
+
+func checkGoogleTokenHandoff(t *testing.T, rejectBody bool) {
+	t.Helper()
+	logged := policytest.CaptureLog(t)
+	const account = "test-robot@example-project.iam.gserviceaccount.com"
+	expiry := time.Now().UTC().Truncate(time.Second).Add(45 * time.Minute)
+	var mints atomic.Int32
+	ts := newBrokerTestServer(t, "", nil, nil, func(loader *policy.Loader) {
+		loader.Configuration.ServiceAccounts = map[string]string{"GOOGLE_FIRST": account, "GOOGLE_SECOND": account}
+		for name := range loader.Configuration.ServiceAccounts {
+			source := policytest.TypeSecret(name, testApprover, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+account+`"}`)
+			source.Tags[policy.TagOneLiveToken] = "true"
+			loader.Store.(*memory.Store).Put(source)
+		}
+	}, func(d *api.Deps) {
+		d.Machine.Minters = map[string]requests.TypeMinter{
+			policy.TypeGoogleServiceAccount: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+				mints.Add(1)
+				return secrets.Minted{Value: "fixture-google-token", Expires: expiry}, nil
+			}},
+		}
+	})
+	first, key := ts.newSessionEnrollment(t, "google-first", testApprover)
+	status, body := ts.session(t, key, first, http.MethodPost, "/v1/requests", map[string]any{
+		"request": signAgentSecretRequest(t, key, ts.URL, "read both", "GOOGLE_FIRST", "GOOGLE_SECOND"),
+	})
+	if status != http.StatusBadRequest || decode[wireError](t, body).Code != "DUPLICATE_GOOGLE_ACCOUNT" {
+		t.Fatalf("request for both names = %d %s; want DUPLICATE_GOOGLE_ACCOUNT", status, body)
+	}
+	approve := func(enrollment string, key *ecdsa.PrivateKey) string {
+		t.Helper()
+		status, body := ts.session(t, key, enrollment, http.MethodPost, "/v1/requests", map[string]any{
+			"request": signAgentSecretRequest(t, key, ts.URL, "read the project", "GOOGLE_FIRST"),
+		})
+		created := decode[wireCreateRequestResponse](t, body)
+		if status != http.StatusOK || created.State != "pending" || created.RecordID == nil {
+			t.Fatalf("create = %d %s; want a pending approval", status, body)
+		}
+		ts.decide(t, testApprover, *created.RecordID, true)
+		status, body = ts.session(t, key, enrollment, http.MethodGet, "/v1/requests/"+created.RequestID, nil)
+		granted := decode[wireRequestStatus](t, body)
+		if status != http.StatusOK || granted.GrantID == nil {
+			t.Fatalf("status after approval = %d %s; want a grant", status, body)
+		}
+		return *granted.GrantID
+	}
+	grant := approve(first, key)
+	response := httptest.NewRecorder()
+	failed := &rejectingResponseBody{ResponseRecorder: response}
+	var writer http.ResponseWriter = response
+	if rejectBody {
+		writer = failed
+	}
+	ts.handler.ServeHTTP(writer, ts.sessionCall(t, key, first, http.MethodPost, "/v1/grants/"+grant+"/values", nil, nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("first release = %d %s; want status 200", response.Code, response.Body)
+	}
+	if rejectBody {
+		if failed.writes != 1 || response.Body.Len() != 0 {
+			t.Fatalf("first release tried %d writes and accepted %d bytes; want one write and zero accepted bytes", failed.writes, response.Body.Len())
+		}
+	} else if !strings.Contains(response.Body.String(), "fixture-google-token") {
+		t.Fatalf("first release = %s; want the token", response.Body)
+	}
+	second, key := ts.newSessionEnrollment(t, "google-second", testApprover)
+	path := "/v1/grants/" + approve(second, key) + "/values"
+	status, body = ts.session(t, key, second, http.MethodPost, path, nil)
+	reply := decode[wireError](t, body)
+	if status != http.StatusConflict || reply.Code != "ACCOUNT_TOKEN_LIVE" || !strings.Contains(reply.Error, expiry.Format(time.RFC3339)) ||
+		strings.Contains(string(body), "fixture-google-token") || mints.Load() != 1 {
+		t.Fatalf("second release = %d %s, %d mints; want ACCOUNT_TOKEN_LIVE with the expiry and no second mint", status, body, mints.Load())
+	}
+	if status, body = ts.session(t, key, second, http.MethodPost, path, nil); status != http.StatusForbidden || decode[wireError](t, body).Code != "GRANT_NOT_LIVE" {
+		t.Fatalf("retry of the refused grant = %d %s; want GRANT_NOT_LIVE", status, body)
+	}
+	var failures []string
+	for line := range strings.Lines(logged.String()) {
+		if strings.Contains(line, "grant values response write failed") {
+			failures = append(failures, line)
+		}
+	}
+	if !rejectBody {
+		if len(failures) != 0 {
+			t.Fatalf("normal response logged a write failure: %q", failures)
+		}
+		return
+	}
+	if len(failures) != 1 {
+		t.Fatalf("zero accepted bytes, next approved release refused with the original expiry and one mint, but got %d response write failure logs; want one", len(failures))
+	}
+	line := failures[0]
+	for _, want := range []string{"grant=" + grant, "account=" + account, "expires_at=" + expiry.Format(time.RFC3339), "held until the token expires"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("response write failure log %q does not contain %q", line, want)
+		}
+	}
+	if strings.Contains(line, "fixture-google-token") {
+		t.Error("response write failure log contains the credential")
+	}
+	t.Log(strings.TrimSpace(line))
+}
+
+// TestAMintInProgressIs409AccountTokenPending: while one release of a one-live-token account waits
+// on its mint, another session's approved release of the account is answered 409
+// ACCOUNT_TOKEN_PENDING with the reservation's expiry, mints nothing and keeps its grant live: once
+// the first mint hands its token out, the same grant's next release is 409 ACCOUNT_TOKEN_LIVE.
+func TestAMintInProgressIs409AccountTokenPending(t *testing.T) {
+	t.Parallel()
+	const account = "test-robot@example-project.iam.gserviceaccount.com"
+	expiry := time.Now().UTC().Truncate(time.Second).Add(45 * time.Minute)
+	minting, finish := make(chan struct{}), make(chan struct{})
+	var mints atomic.Int32
+	ts := newBrokerTestServer(t, "", nil, nil, func(loader *policy.Loader) {
+		loader.Configuration.ServiceAccounts = map[string]string{"GOOGLE_FIRST": account}
+		source := policytest.TypeSecret("GOOGLE_FIRST", testApprover, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+account+`"}`)
+		source.Tags[policy.TagOneLiveToken] = "true"
+		loader.Store.(*memory.Store).Put(source)
+	}, func(d *api.Deps) {
+		d.Machine.Minters = map[string]requests.TypeMinter{
+			policy.TypeGoogleServiceAccount: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+				if mints.Add(1) == 1 {
+					close(minting)
+					<-finish
+				}
+				return secrets.Minted{Value: "fixture-google-token", Expires: expiry}, nil
+			}},
+		}
+	})
+	released := false
+	allowMint := func() {
+		if !released {
+			released = true
+			close(finish)
+		}
+	}
+	t.Cleanup(allowMint)
+	approve := func(enrollment string, key *ecdsa.PrivateKey) string {
+		t.Helper()
+		status, body := ts.session(t, key, enrollment, http.MethodPost, "/v1/requests", map[string]any{
+			"request": signAgentSecretRequest(t, key, ts.URL, "read the project", "GOOGLE_FIRST"),
+		})
+		created := decode[wireCreateRequestResponse](t, body)
+		if status != http.StatusOK || created.State != "pending" || created.RecordID == nil {
+			t.Fatalf("create = %d %s; want a pending approval", status, body)
+		}
+		ts.decide(t, testApprover, *created.RecordID, true)
+		status, body = ts.session(t, key, enrollment, http.MethodGet, "/v1/requests/"+created.RequestID, nil)
+		granted := decode[wireRequestStatus](t, body)
+		if status != http.StatusOK || granted.GrantID == nil {
+			t.Fatalf("status after approval = %d %s; want a grant", status, body)
+		}
+		return *granted.GrantID
+	}
+	first, firstKey := ts.newSessionEnrollment(t, "google-first", testApprover)
+	firstCall := ts.sessionCall(t, firstKey, first, http.MethodPost, "/v1/grants/"+approve(first, firstKey)+"/values", nil, nil)
+	firstResponse := httptest.NewRecorder()
+	firstDone := make(chan struct{})
+	go func() {
+		defer close(firstDone)
+		ts.handler.ServeHTTP(firstResponse, firstCall)
+	}()
+	testwait.Receive(t, "the first release to reach its mint", minting)
+	second, secondKey := ts.newSessionEnrollment(t, "google-second", testApprover)
+	path := "/v1/grants/" + approve(second, secondKey) + "/values"
+	status, body := ts.session(t, secondKey, second, http.MethodPost, path, nil)
+	reply := decode[wireError](t, body)
+	var reserved bool
+	var expires time.Time
+	if err := ts.Store.Pool.QueryRow(t.Context(), `select not released, expires_at from google_account_live_tokens where account = $1`, account).Scan(&reserved, &expires); err != nil {
+		t.Fatalf("read the first release's reservation of %s: %v", account, err)
+	}
+	if want := expires.UTC().Format(time.RFC3339Nano); status != http.StatusConflict || reply.Code != "ACCOUNT_TOKEN_PENDING" || !reserved || !strings.HasSuffix(reply.Error, " "+want) ||
+		strings.Contains(string(body), "fixture-google-token") || mints.Load() != 1 {
+		t.Fatalf("release during the first mint = %d %s, %d mints, reservation row unreleased %t; want 409 ACCOUNT_TOKEN_PENDING ending with the reservation's expiry %s and no second mint", status, body, mints.Load(), reserved, want)
+	}
+	allowMint()
+	testwait.Receive(t, "the first release to answer", firstDone)
+	if firstResponse.Code != http.StatusOK || !strings.Contains(firstResponse.Body.String(), "fixture-google-token") {
+		t.Fatalf("first release = %d %s; want the token", firstResponse.Code, firstResponse.Body)
+	}
+	status, body = ts.session(t, secondKey, second, http.MethodPost, path, nil)
+	if reply := decode[wireError](t, body); status != http.StatusConflict || reply.Code != "ACCOUNT_TOKEN_LIVE" || mints.Load() != 1 {
+		t.Fatalf("the pending grant's next release = %d %s, %d mints; want its grant live and refused 409 ACCOUNT_TOKEN_LIVE", status, body, mints.Load())
 	}
 }
 
@@ -1532,6 +1912,7 @@ func TestEachPersonsMachineLoginSpendsTheirOwnBucket(t *testing.T) {
 		d.LauncherLimits = &api.LauncherLimits{
 			PerAddress: ratelimit.Limit{Every: time.Hour, Burst: 100},
 			PerLogin:   ratelimit.Limit{Every: time.Hour, Burst: 1},
+			PerAccount: ratelimit.Limit{Every: time.Hour, Burst: 100},
 		}
 	})
 	login := func(loginHint, service string) int {

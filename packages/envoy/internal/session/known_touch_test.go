@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -144,7 +144,7 @@ func knownTouchStartWithKnownReadFirst(t *testing.T) {
 	client := setupHeldNATS(t)
 	clk := &knownClock{at: time.Now().Add(-25 * time.Hour).Truncate(time.Millisecond)}
 	seed := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(clocktest.New(clk.Now())))
-	if err := seed.RecordWithin(t.Context(), KnownSession{SessionID: "ses_start_touch", Topics: []string{"notifications.team.start"}}, nil); err != nil {
+	if err := register(t, seed, KnownSession{SessionID: "ses_start_touch", Topics: []string{"notifications.team.start"}}); err != nil {
 		t.Fatal(err)
 	}
 	seed.StopWatch()
@@ -205,7 +205,7 @@ func knownTouchStartWithSessionReadFirst(t *testing.T) {
 	clk := &knownClock{at: time.Now().Add(-25 * time.Hour).Truncate(time.Millisecond)}
 	seed := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(clocktest.New(clk.Now())))
 	const id = "ses_late_known_read"
-	if err := seed.RecordWithin(t.Context(), KnownSession{SessionID: id, Topics: []string{"notifications.team.late_start"}}, nil); err != nil {
+	if err := register(t, seed, KnownSession{SessionID: id, Topics: []string{"notifications.team.late_start"}}); err != nil {
 		t.Fatal(err)
 	}
 	seed.StopWatch()

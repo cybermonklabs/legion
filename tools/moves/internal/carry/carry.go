@@ -84,7 +84,7 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 		_, _ = fmt.Fprintf(stdout, "legion-carry: the branch at %s already holds %s (%s): nothing to carry\n", gitx.Short(head), target, gitx.Short(upstream))
 		return Result{}, nil
 	}
-	moves, err := manifest.Enumerate(ctx, r, base, upstream)
+	moves, err := manifest.Enumerate(ctx, r, base, upstream, upstream)
 	if err != nil {
 		return Result{}, err
 	}
@@ -170,7 +170,7 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 	}
 	if patches != nil {
 		for _, id := range patches.FormatPending {
-			_, _ = fmt.Fprintf(stdout, "legion-carry: FORMATTING PENDING: map %s: bazel_format did not run on your branch's side, which holds a patch conflict; once you resolve the conflict, %s\n", id, vcs.FormattingRecovery)
+			_, _ = fmt.Fprintf(stdout, "legion-carry: FORMATTING PENDING: map %s: formatting (bazel_format or biome_format) did not run on your branch's side, which holds a patch conflict; once you resolve the conflict, %s\n", id, vcs.FormattingRecovery)
 		}
 	}
 	if merged.Clean {

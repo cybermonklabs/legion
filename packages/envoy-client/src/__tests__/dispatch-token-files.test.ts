@@ -13,6 +13,7 @@ import { stubDeviceLoginBroker } from "@legion/cipher-client/test/device-logins"
 import { DISPATCH_READ_ONLY_TOKEN } from "@legion/contracts";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { until } from "@legion/test-fixtures/wait";
 import { callOf, type FakeDispatchCall, startFakeDispatch } from "../../test/fake-dispatch";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
@@ -39,7 +40,7 @@ beforeEach(() => {
 const READ_ONLY_REFUSAL = {
   code: DISPATCH_READ_ONLY_TOKEN,
   error:
-    "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads: nothing ran",
+    "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran",
 };
 
 interface Presented {
@@ -81,9 +82,12 @@ const issue = {
 };
 
 const READS: Readonly<Record<string, unknown>> = {
-  "/api/v1/projects": [
-    { key: "CORE", name: "Core", open_asks: 0, created_at: "2026-09-01T00:00:00Z" },
-  ],
+  "/api/v2/projects": {
+    items: [{ key: "CORE", name: "Core", created_at: "2026-09-01T00:00:00Z" }],
+    total: 1,
+    limit: 200,
+    offset: 0,
+  },
   "/api/v1/issues/DSP-1": issue,
   "/api/v1/whoami": WHOAMI_NO_CUT,
   "/api/v1/issues/DSP-1/events": [],
@@ -105,9 +109,9 @@ function dispatchAnswer(call: FakeDispatchCall): Response {
   if (call.method === "POST" && pathname === "/api/v1/issues/DSP-1/comments") {
     return Response.json(READ_ONLY_REFUSAL, { status: 403 });
   }
-  if (call.method === "POST" && pathname === "/api/v1/issues/DSP-1/messages") {
+  if (call.method === "POST" && pathname === "/api/v2/issues/DSP-1/messages") {
     return Response.json(
-      routeAnswer("POST /api/v1/issues/{key}/messages", {
+      routeAnswer("POST /api/v2/issues/{key}/messages", {
         id: "message-1",
         issue_key: "DSP-1",
         advice: { issue_status: "in_progress", session_writes_since_human: 0, your_open_asks: [] },
@@ -270,14 +274,6 @@ function expectFileCredential(
       htu: `${dispatchUrl}${presented.url.pathname}`,
     },
   ]);
-}
-
-async function until(done: () => boolean): Promise<void> {
-  const deadline = Date.now() + 5_000;
-  while (!done()) {
-    if (Date.now() > deadline) throw new Error("timed out waiting");
-    await Bun.sleep(5);
-  }
 }
 
 function quotedRun(text: string, bytes: string): string | undefined {
@@ -544,7 +540,7 @@ const PUBLIC_URL_ROWS: readonly PublicUrlRow[] = [
     publicUrl: PUBLIC_ORIGIN,
     holds: {
       kind: "credential",
-      refused: [`${PUBLIC_ORIGIN}/api/v1/projects`, "<stand-in>/api/v1/projects"],
+      refused: [`${PUBLIC_ORIGIN}/api/v2/projects`, "<stand-in>/api/v2/projects"],
     },
   },
 ];
@@ -565,14 +561,15 @@ describe("the dispatch command's token files", () => {
         ENVOY_URL: listener.url,
         ...changed.env,
       });
-      const { code, stdout } = await run(["projects"], env, cwd);
+      const { code, stdout, stderr } = await run(["projects"], env, cwd);
       const sent = dispatch.presented.length + listener.presented.length - heard;
       const wrong = [
         code === 2 ? [] : [`exits ${code}`],
-        stdout.includes(TOKEN_FILE) && stdout.includes(KEY_FILE) ? [] : ["names no token file"],
-        stdout.includes(wordsOf(named, copy, cwd)) ? [] : [`does not say "${named}"`],
+        stdout === "" ? [] : ["prints on standard output"],
+        stderr.includes(TOKEN_FILE) && stderr.includes(KEY_FILE) ? [] : ["names no token file"],
+        stderr.includes(wordsOf(named, copy, cwd)) ? [] : [`does not say "${named}"`],
         REFUSED.filter(
-          (other) => other.named !== named && stdout.includes(wordsOf(other.named, copy, cwd))
+          (other) => other.named !== named && stderr.includes(wordsOf(other.named, copy, cwd))
         ).map((other) => `also says "${other.named}"`),
         sent === 0 ? [] : [`sends ${sent} requests`],
         changed.ranNothing?.() === false ? ["runs the envoy.json's command"] : [],
@@ -590,17 +587,17 @@ describe("the dispatch command's token files", () => {
       dispatch.url,
       Object.assign({}, ...changes.map((changed) => changed.env ?? {}))
     );
-    const { code, stdout } = await run(["projects"], env, cwd);
-    expect(code).toBe(2);
-    for (const { named } of together) expect(stdout).toContain(wordsOf(named, copy, cwd));
+    const { code, stdout, stderr } = await run(["projects"], env, cwd);
+    expect({ code, stdout }).toEqual({ code: 2, stdout: "" });
+    for (const { named } of together) expect(stderr).toContain(wordsOf(named, copy, cwd));
 
     const broken = path.join(copy.dir, "broken-checkout");
     mkdirSync(path.join(broken, ".envoy"), { recursive: true });
     writeFileSync(path.join(broken, ".envoy", "envoy.json"), "{ not json");
     const unread = await run(["projects"], commandEnvironment(copy, dispatch.url), broken);
-    expect(unread.code).toBe(2);
-    expect(unread.stdout).toContain(`${path.join(broken, ".envoy", "envoy.json")}: invalid JSON`);
-    expect(unread.stdout).toContain("so whether it sets dispatch.token cannot be told");
+    expect({ code: unread.code, stdout: unread.stdout }).toEqual({ code: 2, stdout: "" });
+    expect(unread.stderr).toContain(`${path.join(broken, ".envoy", "envoy.json")}: invalid JSON`);
+    expect(unread.stderr).toContain("so whether it sets dispatch.token cannot be told");
     expect(dispatch.presented).toEqual([]);
   });
 
@@ -639,7 +636,7 @@ describe("the dispatch command's token files", () => {
       ).dispatch
     );
     if (config === null) throw new Error("Dispatch is off");
-    const elsewhere = `http://localhost:${new URL(dispatch.url).port}/api/v1/projects`;
+    const elsewhere = `http://localhost:${new URL(dispatch.url).port}/api/v2/projects`;
     const refusal = await Promise.resolve()
       .then(() => config.credential.headers("GET", elsewhere))
       .then(
@@ -686,15 +683,27 @@ describe("the dispatch command's token files", () => {
     const dispatch = standInDispatch();
     const listener = standInListener();
     const copy = copyFiles();
-    const env = commandEnvironment(copy, dispatch.url, { ENVOY_URL: listener.url });
+    const listenerToken = fixtureSecret("envoy");
+    const env = commandEnvironment(copy, dispatch.url, {
+      ENVOY_URL: listener.url,
+      ENVOY_TOKEN: listenerToken,
+    });
+    const message = ["message", "--issue", "DSP-1", "--body", "hello"];
 
-    const posted = await run(["message", "--issue", "DSP-1", "--body", "hello"], env, copy.dir);
+    const posted = await run(message, env, copy.dir);
     expect(posted.code, posted.stdout).toBe(0);
     expect(posted.stdout).toContain("not subscribed to DSP-1");
     expect(listener.presented.map(({ url }) => url.pathname)).toContain("/v1/interests/ses-1");
     for (const { authorization, dpop } of listener.presented) {
-      expect([authorization, dpop]).toEqual([null, null]);
+      expect([authorization, dpop]).toEqual([`Bearer ${listenerToken}`, null]);
     }
+
+    listener.presented.length = 0;
+    const filesAlone = await run(message, { ...env, ENVOY_TOKEN: undefined }, copy.dir);
+    expect(filesAlone.code, filesAlone.stdout).toBe(0);
+    expect(filesAlone.stdout).not.toContain("not subscribed");
+    expect(listener.presented).toEqual([]);
+
     for (const presented of dispatch.presented) {
       expectFileCredential(presented, copy.token, copy.key, dispatch.url);
     }
@@ -719,11 +728,14 @@ describe("the dispatch command's token files", () => {
       copy.dir
     );
     expect([broker.trades, dispatch.presented, listener.presented]).toEqual([[], [], []]);
-    expect(refused.code).toBe(2);
-    expect(refused.stdout).toContain("AGENT_SECRETS_URL is set");
-    expect(refused.stdout).toContain("AGENT_SECRETS_MACHINE_IDENTITY is set");
+    expect({ code: refused.code, stdout: refused.stdout }).toEqual({ code: 2, stdout: "" });
+    expect(refused.stderr).toContain("AGENT_SECRETS_URL is set");
+    expect(refused.stderr).toContain("AGENT_SECRETS_MACHINE_IDENTITY is set");
 
-    const env = commandEnvironment(copy, dispatch.url, { ENVOY_URL: listener.url });
+    const env = commandEnvironment(copy, dispatch.url, {
+      ENVOY_URL: listener.url,
+      ENVOY_TOKEN: fixtureSecret("envoy"),
+    });
     expect((await run(["projects"], env, copy.dir)).code).toBe(0);
     expect((await run(["message", "--issue", "DSP-1", "--body", "hi"], env, copy.dir)).code).toBe(
       0
@@ -831,14 +843,16 @@ describe("the dispatch command's token files", () => {
       }
     );
     try {
-      await until(() => landed() > 0);
+      await until("the renamer to write its first token", () => landed() > 0);
       for (let read = 0; read < 50; read += 1) {
         const before = landed();
         await client.listProjects();
         const sent = dispatch.presented.at(-1);
         if (sent === undefined) throw new Error("the read sent nothing");
         expect([read, carried(sent) >= before]).toEqual([read, true]);
-        if (read % 10 === 9 && read < 49) await until(() => landed() > before);
+        if (read % 10 === 9 && read < 49) {
+          await until("the renamer to write the next token", () => landed() > before);
+        }
       }
     } finally {
       renamer.kill();
@@ -971,11 +985,11 @@ describe("the dispatch command's token files", () => {
     if (!command.dispatch.enabled) throw new Error(`Dispatch is off: ${command.dispatch.error}`);
     expect(command.dispatch.url).toBe(url);
     expect(command.dispatch.credential.scheme).toBe("DPoP");
-    const headers = await command.dispatch.credential.headers("GET", `${url}/api/v1/projects`);
+    const headers = await command.dispatch.credential.headers("GET", `${url}/api/v2/projects`);
     expectFileCredential(
       presentedOf({
         method: "GET",
-        url: new URL(`${url}/api/v1/projects`),
+        url: new URL(`${url}/api/v2/projects`),
         headers: new Headers(headers),
       }),
       copy.token,

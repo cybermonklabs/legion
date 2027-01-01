@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -25,12 +26,55 @@ var legionTables = []string{
 	"issue_facts", "issue_facts_computed", "issue_filings", "issue_sessions", "session_titles",
 }
 
+func TestLegionSeedKeepsTheLastChangeThroughLateAndRepeatedRows(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `drop trigger if exists legion_observations_current on legion_observations`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `insert into projects (key, name, default_assignee) values ('ALPHA', 'Alpha', 'alice@d.example')`); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	phase := func(minute int, value string) legionseed.Observation {
+		return legionseed.Observation{Issue: "ALPHA-1", Field: legion.FieldPhase, Value: value, At: start.Add(time.Duration(minute) * time.Minute)}
+	}
+	for _, rows := range [][]legionseed.Observation{
+		{phase(3, `"reviewing"`), phase(1, `"testing"`), phase(2, `"reviewing"`)},
+		{phase(4, `"reviewing"`)},
+		{phase(0, `"planning"`)},
+	} {
+		if err := writeLegionBatch(ctx, tx, "ALPHA", rows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var value string
+	var observed, changed time.Time
+	var history int
+	if err := tx.QueryRow(ctx, `
+		select value::text, observed_at, changed_at,
+			(select count(*) from legion_observations where issue_key = 'ALPHA-1')
+		from legion_current where issue_key = 'ALPHA-1' and field = 'phase'
+	`).Scan(&value, &observed, &changed, &history); err != nil {
+		t.Fatal(err)
+	}
+	if history != 5 || value != `"reviewing"` || !observed.Equal(start.Add(4*time.Minute)) || !changed.Equal(start.Add(2*time.Minute)) {
+		t.Errorf("got %d rows, phase %s observed %s and changed %s, want 5 rows and reviewing at minutes 4 and 2", history, value, observed, changed)
+	}
+}
+
 // TestSeedWritesTheLegionHistoryAtProductionsShape holds the history the seed writes to its
 // shape: every table of it holds rows; the issues that carry
 // Legion phase work (legion.PhaseWorkKeys, over the whole log) are the worked issues, each with
 // its stored row; the open rows are the sizes' count, stand under the page trees' roots alone and
 // close as their issues do, and every row names its tree's root as its `tree` names it;
-// legion_current holds the newest observation of every field, as its trigger keeps it; the
+// legion_current holds the newest observation of every field; the
 // observations are claim states of the daemon's seven, about 94% of them, beside phases, slots,
 // trees and waits, some stored out of time order; the admission blocks read as the daemon's and
 // build waiting lines that move and lines that stand; every titled session carries a Legion title
@@ -48,7 +92,7 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 	s := newSizes(0.001)
 	s.LegionIssues, s.LegionPageIssues, s.LegionLargeTree = 6, 5, 2
 	s.LegionOpenRows, s.LegionAdmissionBlocks, s.LegionStrayFilings = 3, 4, 1
-	run, err := seed(ctx, database, s, io.Discard)
+	run, err := seed(ctx, seedStoreOf(t, database), s, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +197,7 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 	t.Run("the observations are the daemon's fields, some stored out of time order", func(t *testing.T) {
 		var claims, total, phases, slots, trees, waits int
 		if err := database.Pool.QueryRow(ctx, `
-			select count(*) filter (where field like 'claim.%'), count(*),
+			select count(*) filter (where field like 'claim.%' or field like 'in\_turn.%'), count(*),
 			       count(*) filter (where field = $2), count(*) filter (where field = $3),
 			       count(*) filter (where field = $4), count(*) filter (where field = $5)
 			from legion_observations where project = $1 and issue_key <> ''
@@ -165,14 +209,18 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 			t.Errorf("the worked issues hold %d observations, not the sizes' %d", total, want)
 		}
 		if share := float64(claims) / float64(total); share < 0.92 || share > 0.96 {
-			t.Errorf("%.3f of the issues' observations are claim states, not about 94%%", share)
+			t.Errorf("%.3f of the issues' observations are claim words and turns, not about 94%%", share)
 		}
 		if phases == 0 || slots == 0 || trees != len(worked) || waits == 0 {
 			t.Errorf("the issues hold %d phases, %d slots, %d trees and %d waits; want each, and one tree an issue", phases, slots, trees, waits)
 		}
-		if states := keyStrings(`select distinct value #>> '{}' from legion_observations
-			where project = $1 and field like 'claim.%' order by 1`, project); !slices.Equal(states, slices.Sorted(slices.Values(legionClaimStates))) {
-			t.Errorf("the claims take the states %v, not the daemon's %v", states, legionClaimStates)
+		if words := keyStrings(`select distinct value #>> '{}' from legion_observations
+			where project = $1 and field like 'claim.%' order by 1`, project); !slices.Equal(words, slices.Sorted(slices.Values(legionClaimWords))) {
+			t.Errorf("the claims take the words %v, not the daemon's %v", words, legionClaimWords)
+		}
+		if turns := keyStrings(`select distinct value::text from legion_observations
+			where project = $1 and field like 'in\_turn.%' order by 1`, project); !slices.Equal(turns, []string{"false", "true"}) {
+			t.Errorf("the claims' turns take %v, want false and true", turns)
 		}
 		if late := count(`select count(*) from (
 				select observed_at < lag(observed_at) over (partition by issue_key order by id) as late

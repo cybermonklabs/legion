@@ -6,6 +6,7 @@ import { compactVerify, importJWK, type JWK } from "jose";
 import { serveMetadataIdentity } from "../../test/metadata-server";
 import { boxes, CLIENT_ID, MACHINE_SESSION, signedIn, stubIssuer } from "../../test/sign-ins";
 import { type BrokerEnvironment, brokerTokenClient } from "../environment";
+import { SettingError } from "../error-text";
 import { ENROLLMENT_SELF_PATH, enrollmentEnded } from "../signin-pass-over";
 import { SIGNIN_CLIENT_ID_VAR, SIGNIN_CLIENT_SECRET_FILE_VAR } from "../signins";
 import { BrokerTradeFailedError } from "../token-errors";
@@ -17,7 +18,7 @@ import {
   SUBJECT_TOKEN_TYPE_PERSON,
   TOKEN_PATH,
 } from "../wire";
-import { accepted } from "./stub";
+import { accepted, refusalOf } from "./stub";
 
 const PERSON = "ada@example.com";
 const MACHINE_TOKEN = fixtureSecret("machine");
@@ -175,6 +176,35 @@ test("a check the broker answers with anything but live or not live is refused n
     `ask the broker whether ${PERSON}'s sign-in holds a live enrollment, since this machine cannot renew it (GET ${ENROLLMENT_SELF_PATH}): HTTP 503 ISSUER_UNAVAILABLE`
   );
   expect(refusal?.message).not.toContain("secret-looking-words");
+  expect(broker.trades()).toHaveLength(0);
+});
+
+test("an enrollment check refusal does not print a sign-in's non-email person", async () => {
+  const broker = standIn({ status: 503, body: { code: "ISSUER_UNAVAILABLE" } });
+  const person = fixtureSecret("person");
+  const record = await signedIn(person, { enrollment_id: ENROLLMENT });
+  const env = unconfigured(await box(broker.url, "https://accounts.example", [record]));
+  const refusal = await refusalOf(() => brokerTokenClient(env));
+  expect(refusal).toBeInstanceOf(BrokerTradeFailedError);
+  expect(refusal?.message).toContain("a sign-in that names no email address");
+  expect(refusal?.message).toContain("HTTP 503 ISSUER_UNAVAILABLE");
+  expect(Bun.inspect(refusal)).not.toContain(person);
+  expect(broker.checks()).toHaveLength(1);
+  expect(broker.trades()).toHaveLength(0);
+});
+
+test("an invalid sign-in key stops the enrollment check with a setting diagnostic", async () => {
+  const broker = standIn({ status: 200, body: {} });
+  const person = fixtureSecret("person");
+  const key = fixtureSecret("key");
+  const record = await signedIn(person, { enrollment_id: ENROLLMENT, box_key: key });
+  const env = unconfigured(await box(broker.url, "https://accounts.example", [record]));
+  const refusal = await refusalOf(() => brokerTokenClient(env));
+  expect(refusal).toBeInstanceOf(SettingError);
+  expect(refusal?.message).toContain("box key");
+  expect(Bun.inspect(refusal)).not.toContain(person);
+  expect(Bun.inspect(refusal)).not.toContain(key);
+  expect(broker.checks()).toHaveLength(0);
   expect(broker.trades()).toHaveLength(0);
 });
 

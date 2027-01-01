@@ -14,11 +14,12 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -519,6 +520,11 @@ func TestTheCacheIsReadyAfterTheFirstScan(t *testing.T) {
 	if err := w.Servable(); !errors.Is(err, kvwatch.ErrRefilling) {
 		t.Fatalf("Servable before any read = %v, want %v", err, kvwatch.ErrRefilling)
 	}
+	ended, end := context.WithCancel(t.Context())
+	end()
+	if err := w.WaitFollowing(ended); !errors.Is(err, context.Canceled) {
+		t.Fatalf("WaitFollowing before any read = %v, want its context's end", err)
+	}
 
 	w.Start()
 	for range 2 {
@@ -529,6 +535,9 @@ func TestTheCacheIsReadyAfterTheFirstScan(t *testing.T) {
 	}
 	if !w.Ready() || !into.has("before-start") {
 		t.Fatalf("ready %v with the existing key applied %v, want both", w.Ready(), into.has("before-start"))
+	}
+	if err := w.WaitFollowing(testwait.Context(t)); err != nil {
+		t.Fatalf("WaitFollowing after the first complete read: %v", err)
 	}
 	if err := w.Servable(); err != nil || !w.Following() || w.NeedsRead() {
 		t.Fatalf("after the first complete read: Servable %v, Following %v, NeedsRead %v; want nil, true, false",
@@ -840,7 +849,7 @@ func TestARewatchOntoARecreatedBucketKeepsTheCopyUntilTheReadCompletes(t *testin
 	into := newSeen()
 	now := newClock()
 	logger, records := jsonLogger(t)
-	w := kvwatch.New("test cache", kv, into, kvwatch.WithNow(now.Now), kvwatch.WithLogger(logger), kvwatch.WithStreamProbeInterval(0))
+	w := kvwatch.New("test cache", kv, into, kvwatch.WithNow(now.Now), kvwatch.WithLogger(logger), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
@@ -867,6 +876,11 @@ func TestARewatchOntoARecreatedBucketKeepsTheCopyUntilTheReadCompletes(t *testin
 	if w.Following() || w.Servable() != nil || len(into.completions()) != 1 {
 		t.Fatalf("while the new read runs: Following %v, Servable %v, %d reads completed; want not following, served, one",
 			w.Following(), w.Servable(), len(into.completions()))
+	}
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := w.WaitFollowing(ended); !errors.Is(err, context.Canceled) {
+		t.Fatalf("WaitFollowing while the new read runs = %v, want its context's end: the old copy is served, but not followed", err)
 	}
 	reads := into.reads()
 	if last := reads[len(reads)-1]; len(reads) != 2 || !last.Recreated || last.Epoch != 1 || w.Epoch() != 1 {
@@ -897,7 +911,7 @@ func TestCheckReportsABucketRecreatedUnderALiveWatcher(t *testing.T) {
 	}
 	into := newSeen()
 	now := newClock()
-	w := kvwatch.New("test cache", kv, into, answeredRewatch(t), kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0))
+	w := kvwatch.New("test cache", kv, into, answeredRewatch(t), kvwatch.WithNow(now.Now), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
@@ -985,6 +999,43 @@ func serves(t *testing.T, w *kvwatch.Watcher, when string) {
 	}
 }
 
+// The connection drops after the read's consumer was made and before the read is installed. The
+// read's consumer went with that connection, so the read completes nothing, and the copy does not
+// follow until the reconnect hook's Rewatch reads the bucket again.
+func TestAReadWhoseConnectionDroppedWhileItsWatchWasCreatedCompletesNothing(t *testing.T) {
+	t.Parallel()
+	conn, kv := bucket(t, testnats.URL(t))
+	putKeys(t, kv, "kept")
+	into := newSeen()
+	w := kvwatch.New("test cache", kv, into, kvwatchtest.WithoutStreamProbe())
+	t.Cleanup(w.Stop)
+	w.Start()
+	eventually(t, "the first read's completion", w.Following)
+
+	created, end := newHeldCreate(t), newHeldEnd(t)
+	installed := watchOnInBackground(t, w, scripted(kv, func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
+		watcher, err := end.step()(ctx, kv)
+		close(created.created)
+		<-created.release
+		return watcher, err
+	}).handle())
+	wait(t, created.created, "the second read's consumer to be made")
+	w.Disconnected()
+	created.let()
+	installed()
+	wait(t, end.reached, "the second read to deliver every record")
+	end.let()
+	wait(t, end.handled, "the second read's end to be handled")
+	if completed := len(into.completions()); completed != 1 || w.Following() {
+		t.Fatalf("after a disconnect during the watch's create: %d reads completed, Following %v; want only the first, not following", completed, w.Following())
+	}
+
+	if err := w.Rewatch(t.Context(), conn); err != nil {
+		t.Fatalf("rewatch: %v", err)
+	}
+	eventually(t, "the completion of the read after the reconnect", w.Following)
+}
+
 func TestAHeldReadReleasedTooLateNeitherCompletesNorRestoresServing(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -1026,7 +1077,7 @@ func TestAHeldReadReleasedTooLateNeitherCompletesNorRestoresServing(t *testing.T
 			}
 			into := newSeen()
 			now := newClock()
-			w := kvwatch.New("test cache", kv, into, kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0),
+			w := kvwatch.New("test cache", kv, into, kvwatch.WithNow(now.Now), kvwatchtest.WithoutStreamProbe(),
 				kvwatch.WithScanIdleTimeout(time.Hour))
 			t.Cleanup(w.Stop)
 			w.Start()
@@ -1073,7 +1124,7 @@ func TestAStaleEpisodeOutlastsFailedReadsUntilOneCompletes(t *testing.T) {
 	now := newClock()
 	arm := &armed{}
 	w := kvwatch.New("test cache", kv, into, answeredRewatch(t), kvwatch.WithNow(now.Now), kvwatch.WithAfterFunc(arm.afterFunc()),
-		kvwatch.WithScanIdleAfterFunc(arm.idleFunc()), kvwatch.WithStreamProbeInterval(0))
+		kvwatch.WithScanIdleAfterFunc(arm.idleFunc()), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
@@ -1159,7 +1210,7 @@ func TestATimedOutReadIsReadAgainByTheWatcher(t *testing.T) {
 		now := newClock()
 		handle := scripted(kv, append([]watchStep{stallsAfter(1)}, steps...)...)
 		w := kvwatch.New("test cache", handle.handle(), into, answeredRewatch(t), kvwatch.WithAfterFunc(arm.afterFunc()),
-			kvwatch.WithScanIdleAfterFunc(arm.idleFunc()), kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0))
+			kvwatch.WithScanIdleAfterFunc(arm.idleFunc()), kvwatch.WithNow(now.Now), kvwatchtest.WithoutStreamProbe())
 		t.Cleanup(w.Stop)
 		w.Start()
 		eventually(t, "the scan's one record", func() bool { return into.has("one") })
@@ -1272,7 +1323,7 @@ func TestABucketRecreatedWithAShorterTTLShortensTheStaleBound(t *testing.T) {
 	conn, kv := bucket(t, uri)
 	into := newSeen()
 	now := newClock()
-	w := kvwatch.New("test cache", kv, into, kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0),
+	w := kvwatch.New("test cache", kv, into, kvwatch.WithNow(now.Now), kvwatchtest.WithoutStreamProbe(),
 		kvwatch.WithScanIdleTimeout(time.Hour))
 	t.Cleanup(w.Stop)
 	w.Start()
@@ -1490,7 +1541,7 @@ func TestConcurrentRewatchesOntoARecreatedBucketKeepTheNewKeys(t *testing.T) {
 	release := func() { releaseOnce.Do(func() { close(slow.release) }) }
 	t.Cleanup(release)
 	into := newSeen()
-	w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), slow, kv.Streams()), into, answeredRewatch(t), kvwatch.WithStreamProbeInterval(0))
+	w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), slow, kv.Streams()), into, answeredRewatch(t), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
@@ -1797,7 +1848,7 @@ func TestARewatchOntoABucketRestoredWithAnOlderStreamRefillsTheCache(t *testing.
 		t.Fatalf("put live-key: %v", err)
 	}
 	into := newSeen()
-	w := kvwatch.New("probe cache", live, into, kvwatch.WithStreamProbeInterval(0))
+	w := kvwatch.New("probe cache", live, into, kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	w.Start()
 	type watchState struct {

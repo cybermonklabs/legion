@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { actorActText, type SessionAnswer } from "@legion/contracts";
 import { urlForText } from "@legion/contracts/log-text";
@@ -6,7 +6,7 @@ import { deletedMark, editedMark } from "./actor-text";
 import { dispatchWordsText, QUESTION_HEAD, textHead } from "./ask-answer";
 import { leftOutWords, type ReadTime } from "./dispatch-commands/as-of";
 import type { DispatchConfigResolution } from "./dispatch-config";
-import { AnswerCut, DispatchClient, DispatchNoRouteError, isNoRoute } from "./dispatch-http";
+import { AnswerCut, answeredByOlderBuild, DispatchClient } from "./dispatch-http";
 import { ownerTitle } from "./dispatch-owner";
 import { sessionDirectory, writeAtomically } from "./dispatch-session-directory";
 import { messageFor } from "./errors";
@@ -32,10 +32,6 @@ export const NO_ANSWERS_ROUTE_REASON = "this Dispatch build has no answers route
 
 export function isSessionAnswersText(text: string): boolean {
   return text.startsWith(SESSION_ANSWERS_MARKER) || text.startsWith(FAILURE_MARKER);
-}
-
-export function isNoAnswersRoute(error: unknown): boolean {
-  return isNoRoute(error) || error instanceof DispatchNoRouteError;
 }
 
 export function renderSessionAnswerItem(item: SessionAnswer): string {
@@ -491,13 +487,13 @@ export function sessionAnswerHeld(
   return takes.newInput?.has(item.id) === true || !sessionAnswerTaken(item, takes.taken);
 }
 
+function identityKey({ kind, id }: SessionAnswerIdentity): string {
+  return JSON.stringify([kind, id]);
+}
+
 export function sessionAnswersPrintedTargeted(snapshot: SessionAnswersSnapshot): SessionAnswer[] {
-  const printed = new Set(
-    snapshot.shown.flatMap((identity) => (identity.kind === "message" ? [identity.id] : []))
-  );
-  return snapshot.items.filter(
-    (item) => item.kind === "message" && printed.has(item.id) && item.targeted === true
-  );
+  const printed = new Set(snapshot.shown.map(identityKey));
+  return snapshot.items.filter((item) => printed.has(identityKey(item)) && item.targeted === true);
 }
 
 export function sessionAnswersAfterTakes<Read extends SessionAnswersFilterable>(
@@ -510,17 +506,16 @@ export function sessionAnswersAfterTakes<Read extends SessionAnswersFilterable>(
   const takes: SessionAnswersTakes = { taken, newInput };
   const held = new Set<string>();
   for (const item of sessionAnswersPrintedTargeted(snapshot)) {
-    if (sessionAnswerHeld(item, takes)) held.add(item.id);
+    if (sessionAnswerHeld(item, takes)) held.add(identityKey(item));
   }
   if (held.size === 0) return read;
-  const isHeld = (identity: SessionAnswerIdentity): boolean =>
-    identity.kind === "message" && held.has(identity.id);
+  const isHeld = (identity: SessionAnswerIdentity): boolean => held.has(identityKey(identity));
   const { options } = snapshot;
   const inWindow = sessionAnswersWithinWindow(snapshot.items, options.now);
   const leftOut = listedCount(snapshot.items, inWindow, options.total) - snapshot.shown.length;
-  const shownKeys = new Set(snapshot.shown.map(({ kind, id }) => JSON.stringify([kind, id])));
+  const shownKeys = new Set(snapshot.shown.map(identityKey));
   const blocks = inWindow
-    .filter((item) => shownKeys.has(JSON.stringify([item.kind, item.id])) && !isHeld(item))
+    .filter((item) => shownKeys.has(identityKey(item)) && !isHeld(item))
     .map((item) => renderSessionAnswerItemAt(item, options.asOf));
   const items = snapshot.items.filter((item) => !isHeld(item));
   const kept = {
@@ -671,6 +666,7 @@ export async function readSessionAnswers(
           ...(atCut ? {} : { since: new Date(now() - SESSION_ANSWERS_WINDOW_MS).toISOString() }),
           maxChars: SESSION_ANSWERS_MAX_CHARS,
           commandOutcomes: true,
+          targetedComments: true,
         },
         cut
       );
@@ -687,6 +683,15 @@ export async function readSessionAnswers(
           if (asOf !== undefined && sessionAnswersWereLeftOut(response, cut)) {
             current.noRouteReported = false;
             current.omittedAtCut = true;
+            if (directory !== undefined) {
+              try {
+                const parsed = JSON.parse(readFileSync(join(directory, CACHE_FILE), "utf-8"));
+                if (parsed?.dispatch_url === url) {
+                  rmSync(join(directory, CACHE_FILE), { force: true });
+                }
+              } catch {}
+            }
+            current.cache = undefined;
             return { omittedAt: asOf };
           }
           if (!Array.isArray(response?.items) || typeof response.total !== "number") {
@@ -711,7 +716,7 @@ export async function readSessionAnswers(
           return { cache };
         },
         (error: unknown): ReadOutcome => {
-          if (isNoAnswersRoute(error)) {
+          if (answeredByOlderBuild(error)) {
             state.noRouteUntil.set(url, now() + NO_ROUTE_BACKOFF_MS);
             return { noRoute: true };
           }

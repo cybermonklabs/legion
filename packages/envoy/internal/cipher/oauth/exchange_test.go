@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -89,9 +90,26 @@ type identities struct {
 	reads                               []kubernetes.ReadEntry
 	workflows                           []github.WorkflowEntry
 	results                             []github.ResultEntry
+	deploys                             []github.DeployEntry
 	machines                            []google.GoogleEntry
 	personPods                          identity.PersonPods
 	waitArm                             oidc.WaitArm
+	coldReason                          string
+	warmed                              map[string]string
+}
+
+func keptCold(reason string) func(*identities) {
+	return func(id *identities) { id.coldReason = reason }
+}
+
+func warmedToo(issuer *oidctest.Issuer, key *oidctest.Key) func(*identities) {
+	return func(id *identities) {
+		id.warmed = maps.Clone(id.warmed)
+		if id.warmed == nil {
+			id.warmed = map[string]string{}
+		}
+		id.warmed[issuer.URL()] = key.KeyID()
+	}
 }
 
 func (id identities) registry(t *testing.T) *identity.Registry {
@@ -125,7 +143,7 @@ func (id identities) build() (*identity.Registry, error) {
 	}
 	runs, err := github.New(github.Config{
 		Issuer: id.githubIssuer.URL, Audience: id.githubIssuer.Audience, Keys: id.githubIssuer.Keys,
-		Workflows: id.workflows, Results: id.results,
+		Workflows: id.workflows, Results: id.results, Deploys: id.deploys,
 	})
 	if err != nil {
 		return nil, err
@@ -155,10 +173,29 @@ type exchangeFixture struct {
 	config       oauth.ExchangeConfig
 }
 
+var fixtureKeys = struct {
+	sync.Mutex
+	byKid map[string]*oidctest.Key
+}{byKid: map[string]*oidctest.Key{}}
+
+func fixtureKey(t *testing.T, kid string) *oidctest.Key {
+	t.Helper()
+	fixtureKeys.Lock()
+	defer fixtureKeys.Unlock()
+	key, ok := fixtureKeys.byKid[kid]
+	if !ok {
+		key = oidctest.NewKey(t, kid)
+		fixtureKeys.byKid[kid] = key
+	}
+	return key
+}
+
 func newExchangeFixture(t *testing.T, adjust func(*oauth.Config), changes ...func(*identities)) *exchangeFixture {
 	t.Helper()
 	cluster, ghIssuer := oidctest.New(t), oidctest.New(t)
-	clusterKey, githubKey := cluster.PublishKey(t, "cluster-key"), ghIssuer.PublishKey(t, "github-key")
+	clusterKey, githubKey := fixtureKey(t, "cluster-key"), fixtureKey(t, "github-key")
+	cluster.Publish(clusterKey)
+	ghIssuer.Publish(githubKey)
 	arm := testwait.BoundArm(t)
 	githubKeys, err := oidc.NewKeys(context.Background(), ghIssuer.URL(), oidc.WithWaitArm(arm))
 	if err != nil {
@@ -188,10 +225,45 @@ func newExchangeFixture(t *testing.T, adjust func(*oauth.Config), changes ...fun
 		c.Exchange = config
 		adjust(c)
 	})
-	return &exchangeFixture{fixture: inner, cluster: cluster, clusterKey: clusterKey, githubIssuer: ghIssuer, githubKey: githubKey, identities: id, config: config}
+	f := &exchangeFixture{fixture: inner, cluster: cluster, clusterKey: clusterKey, githubIssuer: ghIssuer, githubKey: githubKey, identities: id, config: config}
+	f.warmKeys(t, f.publishedKeys())
+	return f
+}
+
+func (f *exchangeFixture) publishedKeys() map[string]string {
+	published := map[string]string{f.cluster.URL(): f.clusterKey.KeyID(), f.githubIssuer.URL(): f.githubKey.KeyID()}
+	maps.Copy(published, f.identities.warmed)
+	return published
+}
+
+func (f *exchangeFixture) warmKeys(t *testing.T, published map[string]string) {
+	t.Helper()
+	if f.identities.coldReason != "" {
+		return
+	}
+	for _, tt := range f.config.Registry.TokenTypes() {
+		issuers := tt.Issuers
+		if tt.Keys != nil {
+			issuers = []identity.TypeIssuer{{URL: tt.Issuer, Keys: tt.Keys}}
+		}
+		for _, issuer := range issuers {
+			kid, ok := published[issuer.URL]
+			if !ok {
+				continue
+			}
+			if _, err := issuer.Keys.Key(testwait.Context(t), kid, ""); err != nil {
+				t.Fatalf("read the key set of %s before the test's first proof: %v", issuer.URL, err)
+			}
+		}
+	}
 }
 
 func (f *exchangeFixture) replica(t *testing.T, changes ...func(*identities)) *exchangeFixture {
+	t.Helper()
+	return f.replicaWith(t, func(*oauth.Config) {}, changes...)
+}
+
+func (f *exchangeFixture) replicaWith(t *testing.T, adjust func(*oauth.Config), changes ...func(*identities)) *exchangeFixture {
 	t.Helper()
 	id := f.identities
 	for _, change := range changes {
@@ -199,8 +271,13 @@ func (f *exchangeFixture) replica(t *testing.T, changes ...func(*identities)) *e
 	}
 	config := f.config
 	config.Registry = id.registry(t)
-	inner := newFixtureOn(t, f.dsn, func(c *oauth.Config) { c.Exchange = config })
-	return &exchangeFixture{fixture: inner, cluster: f.cluster, clusterKey: f.clusterKey, githubIssuer: f.githubIssuer, githubKey: f.githubKey, identities: id, config: config}
+	inner := newFixtureOn(t, f.dsn, func(c *oauth.Config) {
+		c.Exchange = config
+		adjust(c)
+	})
+	r := &exchangeFixture{fixture: inner, cluster: f.cluster, clusterKey: f.clusterKey, githubIssuer: f.githubIssuer, githubKey: f.githubKey, identities: id, config: config}
+	r.warmKeys(t, r.publishedKeys())
+	return r
 }
 
 func (f *exchangeFixture) podToken(t *testing.T, uid string, change func(map[string]any)) string {
@@ -319,7 +396,7 @@ func TestAPodExchangesItsTokenForOneThatIntrospects(t *testing.T) {
 	want := oauthwire.Introspection{
 		Active: true, Session: "implementer-g1", Person: person, ProjectScope: oauthwire.ProjectScopeNamed,
 		Projects: []string{project}, ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key),
-		ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor,
+		ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor, Authority: answer.Authority,
 	}
 	if !reflect.DeepEqual(answer, want) {
 		t.Errorf("Introspect = %+v, want %+v", answer, want)
@@ -338,6 +415,7 @@ func (f *exchangeFixture) introspected(t *testing.T, token string) oauthwire.Int
 		t.Fatalf("Introspect: %v", err)
 	}
 	ciphertest.RequireValidFor(t, answer, sent, received)
+	answer.Records = oauthwire.TokenRecords{}
 	return answer
 }
 
@@ -352,7 +430,7 @@ func TestAReadEntrysPodExchangesForATokenThatOnlyReads(t *testing.T) {
 	key := newKey(t)
 	token := f.exchanged(t, f.readPodForm(t), key)
 	answer := f.introspected(t, token)
-	want := oauthwire.Introspection{Active: true, Scope: "read", ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), Session: readSession, Service: readService, ProjectScope: "none", ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+	want := oauthwire.Introspection{Active: true, Scope: "read", ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), Session: readSession, Service: readService, ProjectScope: "none", ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor, Authority: answer.Authority}
 	if !reflect.DeepEqual(answer, want) {
 		t.Errorf("Introspect = %+v, want %+v", answer, want)
 	}
@@ -450,7 +528,7 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 			answer := f.introspected(t, accessTokenOf(t, status, body))
 			lifetimeHolds(t, answer.ExpiresAt, before, after)
 			want := today[kind]
-			want.Session, want.Thumbprint, want.ExpiresAt, want.ValidFor = tr.session, thumbprint(t, tr.key), answer.ExpiresAt, answer.ValidFor
+			want.Session, want.Thumbprint, want.ExpiresAt, want.ValidFor, want.Authority = tr.session, thumbprint(t, tr.key), answer.ExpiresAt, answer.ValidFor, answer.Authority
 			withRecordedAccount(t, f, kind, answer, &want)
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("Introspect = %+v, want %+v", answer, want)
@@ -480,7 +558,7 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			answer := f.introspected(t, c.token)
 			lifetimeHolds(t, answer.ExpiresAt, before, after)
-			c.want.ExpiresAt, c.want.ValidFor = answer.ExpiresAt, answer.ValidFor
+			c.want.ExpiresAt, c.want.ValidFor, c.want.Authority = answer.ExpiresAt, answer.ValidFor, answer.Authority
 			if !reflect.DeepEqual(answer, c.want) {
 				t.Errorf("Introspect = %+v, want %+v", answer, c.want)
 			}
@@ -522,14 +600,59 @@ func TestAWorkflowTokenIsRefusedTheSecondTime(t *testing.T) {
 	t.Parallel()
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	key := newKey(t)
-	subject := f.workflowToken(t, "4242", nil)
+	subject := f.workflowToken(t, "4242", func(claims map[string]any) { claims["exp"] = float64(time.Now().Unix()) + 600.5 })
 	f.exchanged(t, exchangeForm(subject, oauthwire.SubjectTokenTypeGitHub, "ci-release"), key)
-	status, body := f.exchange(t, exchangeForm(subject, oauthwire.SubjectTokenTypeGitHub, "ci-release"), key)
-	if status != http.StatusBadRequest || body["error"] != "invalid_request" {
-		t.Fatalf("the second exchange of one workflow token = %d %v, want 400 invalid_request", status, body)
+	var live bool
+	if err := f.pool.QueryRow(context.Background(), `select expires_at > now() from oauth_exchange_jtis where jti = 'run-4242'`).Scan(&live); err != nil || !live {
+		t.Fatalf("the record of the token taken is live: %v, %v, want true", live, err)
 	}
+	status, body := f.exchange(t, exchangeForm(subject, oauthwire.SubjectTokenTypeGitHub, "ci-release"), key)
+	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "must be used only once")
 	fresh := f.workflowToken(t, "4243", nil)
 	f.exchanged(t, exchangeForm(fresh, oauthwire.SubjectTokenTypeGitHub, "ci-release"), key)
+}
+
+// An exp outside the range that the exchange takes is refused at each use, before the token is recorded.
+func TestAWorkflowTokenWhoseExpiryIsNoTimeIsNeverTaken(t *testing.T) {
+	t.Parallel()
+	f := newExchangeFixture(t, func(*oauth.Config) {})
+	key := newKey(t)
+	const unread, ahead = "Unable to parse the JSON web token", "too far in the future"
+	for i, tc := range []struct {
+		name string
+		exp  any
+		says string
+	}{
+		{"null", nil, unread},
+		{"zero", 0, unread},
+		{"half a second", 0.5, unread},
+		{"one that wraps round", 9223372000000000000, unread},
+		{"the least number", math.MinInt64, unread},
+		{"a second before 1970", -1, unread},
+		{"half a second before 1970", -0.5, unread},
+		{"the end of 9999", 253402300799, ahead},
+		{"the start of 10000", 253402300800, unread},
+		{"the greatest number", math.MaxInt64, unread},
+		{"past the greatest number", 1e19, unread},
+		{"text", "253402300799", unread},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tokens, spent := f.count(t, "oauth_access_tokens"), f.count(t, "oauth_exchange_jtis")
+			subject := f.workflowToken(t, fmt.Sprintf("no-time-%d", i), func(claims map[string]any) { claims["exp"] = tc.exp })
+			for _, use := range []string{"first", "second"} {
+				status, body := f.exchange(t, exchangeForm(subject, oauthwire.SubjectTokenTypeGitHub, "ci-release"), key)
+				if description, _ := body["error_description"].(string); status != http.StatusBadRequest || body["error"] != "invalid_request" || !strings.Contains(description, tc.says) {
+					t.Errorf("the %s exchange = %d %v %q, want 400 invalid_request saying %q", use, status, body["error"], description, tc.says)
+				}
+			}
+			if got := f.count(t, "oauth_access_tokens") - tokens; got != 0 {
+				t.Errorf("the two exchanges stored %d access tokens, want none", got)
+			}
+			if got := f.count(t, "oauth_exchange_jtis") - spent; got != 0 {
+				t.Errorf("the two exchanges recorded %d spent tokens, want none", got)
+			}
+		})
+	}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -748,27 +871,6 @@ func (f *exchangeFixture) signInToken(t *testing.T, key *ecdsa.PrivateKey, perso
 	t.Helper()
 	credential := f.newSignInCredential(t, scopes)
 	return f.devBoxTokenWith(t, key, oauthwire.Claims{Operator: person, CredentialID: credential, DispatchScopes: &scopes})
-}
-
-func TestADevBoxSessionExchangesItsMachineToken(t *testing.T) {
-	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
-	key := newKey(t)
-	machineToken := f.devBoxToken(t, key, person)
-	exchanged := f.exchanged(t, exchangeForm(machineToken, "urn:ietf:params:oauth:token-type:access_token", "ada-devbox"), key)
-	answer, err := f.provider.IntrospectAs(context.Background(), exchanged, testReader)
-	if err != nil {
-		t.Fatalf("Introspect: %v", err)
-	}
-	if !answer.Active || answer.Session != "ada-devbox" || answer.Person != person {
-		t.Fatalf("Introspect = %+v, want a live token of ada-devbox acting for %s", answer, person)
-	}
-	if answer.ProjectScope != oauthwire.ProjectScopePerson || answer.Projects != nil {
-		t.Errorf("Introspect = %+v, want a token acting as its person that names no project, since the trade asked for none", answer)
-	}
-	if answer.Thumbprint != thumbprint(t, key) {
-		t.Errorf("Introspect answered thumbprint %q, want the machine's own key %q", answer.Thumbprint, thumbprint(t, key))
-	}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -1060,7 +1162,7 @@ func fixedNameListing(name string) func(*identities) {
 	return listing(
 		[]kubernetes.AccountEntry{
 			{Account: account, Project: project, Person: person},
-			{Account: daemonAccount, Project: project, Person: person, Session: name},
+			{Account: daemonAccount, Project: project, Person: person, Session: exchange.FixedSessions(name)},
 			{Account: otherAccount, Project: otherProject, Person: otherPerson},
 		},
 		[]github.WorkflowEntry{
@@ -1566,17 +1668,6 @@ func TestARestrictedMembersEmptyListIsRefused(t *testing.T) {
 		person+" is a restricted member, who sees only the projects that name them, and the trade asked for 0; set AGENT_SECRETS_PROJECTS to the one project this session works on.")
 }
 
-// If this test fails because it is brittle, delete it.
-func TestAFullMembersEmptyListIsTaken(t *testing.T) {
-	t.Parallel()
-	access := newFakeAccess()
-	access.kinds[person] = projectaccess.MemberFull
-	f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
-	key := newKey(t)
-	token := f.exchanged(t, exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key)
-	f.introspectsProjects(t, token, oauthwire.ProjectScopePerson, nil)
-}
-
 func TestAPersonWithNoDispatchRowIsTaken(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
@@ -1606,7 +1697,7 @@ func TestAK3OutageRefusesAMachineTradeWhoeverApprovedIt(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestASignInTradeAsksNoMemberKind(t *testing.T) {
+func TestASignInTradeThatNamesAProjectAsksNoMemberKind(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
 	access.kinds[person] = projectaccess.MemberRestricted
@@ -1616,15 +1707,13 @@ func TestASignInTradeAsksNoMemberKind(t *testing.T) {
 		form := signInForm(f.personToken(t, person, deviceAudience, true, signInDomain), f.machineToken(t, signInMachine, machineAudience, true), "ada-box-1")
 		return f.exchange(t, withProjects(form, raw), key)
 	}
-	status, body := trade("")
-	f.introspectsProjects(t, accessTokenOf(t, status, body), oauthwire.ProjectScopePerson, nil)
-	status, body = trade("PRIV")
+	status, body := trade("PRIV")
 	f.introspectsProjects(t, accessTokenOf(t, status, body), oauthwire.ProjectScopePerson, []string{"PRIV"})
 	status, body = trade("SECRET")
 	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "The token names a project its person cannot see: SECRET.")
 	for _, question := range access.questions() {
 		if strings.HasPrefix(question, "kind ") {
-			t.Fatalf("a sign-in trade asked Dispatch %q, want no member kind asked of a person the broker verified itself", question)
+			t.Fatalf("a sign-in trade that names a project asked Dispatch %q, want no member kind asked of a person the broker verified itself", question)
 		}
 	}
 }
@@ -1985,7 +2074,7 @@ func TestAJobEntryMintsATokenThatNamesItsIdentityAndNoPerson(t *testing.T) {
 			answer := f.introspected(t, f.exchanged(t, c.form, key))
 			want := oauthwire.Introspection{
 				Active: true, Session: c.session, Service: c.service, ProjectScope: c.scope, Projects: c.projects,
-				ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor,
+				ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor, Authority: answer.Authority,
 			}
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("Introspect = %+v, want %+v: a job's token names its identity as its service, no person and no OAuth scope, and carries its entry's scope and whole list", answer, want)
@@ -2222,6 +2311,7 @@ func TestTheNamedPodGrantsIssueCreateAcrossDynamicSessionsAndDropsItOnRead(t *te
 				Projects:     []string{project},
 				ExpiresAt:    answer.ExpiresAt,
 				ValidFor:     answer.ValidFor,
+				Authority:    answer.Authority,
 				ClientID:     oauthwire.ExchangeClientID,
 				Thumbprint:   jkt,
 			}
@@ -2245,6 +2335,7 @@ func TestTheNamedPodGrantsIssueCreateAcrossDynamicSessionsAndDropsItOnRead(t *te
 			Projects:     []string{project},
 			ExpiresAt:    answer.ExpiresAt,
 			ValidFor:     answer.ValidFor,
+			Authority:    answer.Authority,
 			ClientID:     oauthwire.ExchangeClientID,
 			Thumbprint:   jkt,
 		}

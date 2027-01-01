@@ -49,6 +49,14 @@
       "types": "./src/startup-turn.ts",
       "bun": "./src/startup-turn.ts"
     },
+    "./host-intent": {
+      "types": "./src/host-intent.ts",
+      "bun": "./src/host-intent.ts"
+    },
+    "./host-agent-registry": {
+      "types": "./src/host-agent-registry.ts",
+      "bun": "./src/host-agent-registry.ts"
+    },
     "./subagent-session": {
       "types": "./src/subagent-session.ts",
       "bun": "./src/subagent-session.ts"
@@ -61,6 +69,18 @@
       "types": "./src/agent-stream.ts",
       "bun": "./src/agent-stream.ts"
     },
+    "./agent-stream-children": {
+      "types": "./src/agent-stream-children.ts",
+      "bun": "./src/agent-stream-children.ts"
+    },
+    "./agent-stream-tools": {
+      "types": "./src/agent-stream-tools.ts",
+      "bun": "./src/agent-stream-tools.ts"
+    },
+    "./loop-slice": {
+      "types": "./src/loop-slice.ts",
+      "bun": "./src/loop-slice.ts"
+    },
     "./delivery-pictures": {
       "types": "./src/delivery-pictures.ts",
       "bun": "./src/delivery-pictures.ts"
@@ -72,6 +92,10 @@
     "./accept-user-turn": {
       "types": "./src/accept-user-turn.ts",
       "bun": "./src/accept-user-turn.ts"
+    },
+    "./stop-told": {
+      "types": "./src/stop-told.ts",
+      "bun": "./src/stop-told.ts"
     },
     "./shell-command": {
       "types": "./src/shell-command.ts",
@@ -105,6 +129,10 @@
       "types": "./src/claim-first-turn-bound.ts",
       "bun": "./src/claim-first-turn-bound.ts"
     },
+    "./register-retry-budget": {
+      "types": "./src/register-retry-budget.ts",
+      "bun": "./src/register-retry-budget.ts"
+    },
     "./role-claim-retry-delay": {
       "types": "./src/role-claim-retry-delay.ts",
       "bun": "./src/role-claim-retry-delay.ts"
@@ -128,10 +156,6 @@
     "./stall-limits": {
       "types": "./src/stall-limits.ts",
       "bun": "./src/stall-limits.ts"
-    },
-    "./stall-watchdog": {
-      "types": "./src/stall-watchdog.ts",
-      "bun": "./src/stall-watchdog.ts"
     },
     "./workspace-recreated": {
       "types": "./src/workspace-recreated.ts",
@@ -165,9 +189,21 @@
       "types": "./test/host-registry.ts",
       "bun": "./test/host-registry.ts"
     },
+    "./test/host-stub": {
+      "types": "./test/host-stub.ts",
+      "bun": "./test/host-stub.ts"
+    },
     "./test/image-manifest": {
       "types": "./test/image-manifest.ts",
       "bun": "./test/image-manifest.ts"
+    },
+    "./test/inventory": {
+      "types": "./test/inventory.ts",
+      "bun": "./test/inventory.ts"
+    },
+    "./test/lazy-schema-checks": {
+      "types": "./test/lazy-schema-checks.ts",
+      "bun": "./test/lazy-schema-checks.ts"
     },
     "./test/omp-harness": {
       "types": "./test/omp-harness.ts",
@@ -176,6 +212,14 @@
     "./test/omp-natives": {
       "types": "./test/omp-natives.ts",
       "bun": "./test/omp-natives.ts"
+    },
+    "./test/recorded-dispatch": {
+      "types": "./test/recorded-dispatch.ts",
+      "bun": "./test/recorded-dispatch.ts"
+    },
+    "./test/report-process": {
+      "types": "./test/report-process.ts",
+      "bun": "./test/report-process.ts"
     },
     "./test/skills-guard": {
       "types": "./test/skills-guard.ts",
@@ -189,8 +233,8 @@
   "scripts": {
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bun x --no-install tsgo --noEmit",
     "test": "bun run test:main && bun run test:jj",
-    "test:main": "bun test --timeout 210000 --preload @legion/test-fixtures/row-deadline --path-ignore-patterns src/jj-attribution.test.ts",
-    "test:jj": "bun test --timeout 520000 --preload @legion/test-fixtures/row-deadline src/jj-attribution.test.ts",
+    "test:main": "bun test --timeout 60000 --preload @legion/test-fixtures/row-deadline --path-ignore-patterns src/jj-attribution.test.ts",
+    "test:jj": "bun test --timeout 60000 --preload @legion/test-fixtures/row-deadline src/jj-attribution.test.ts",
     "lint": "bunx biome check src/ test/"
   },
   "devDependencies": {

@@ -14,8 +14,11 @@ go_library(
 go_test(
     name = "searchorigin_test",
     srcs = ["origin_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/searchorigin/searchorigin_test.tsv",
     deps = [
         ":searchorigin",
+        "//packages/envoy/internal/credentialform",
+        "//packages/envoy/internal/credentialform/credentialformtest",
         "//packages/envoy/internal/dispatch/accesslog",
     ],
 )

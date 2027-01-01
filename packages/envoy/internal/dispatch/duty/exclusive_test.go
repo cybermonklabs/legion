@@ -2,6 +2,7 @@ package duty_test
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"strings"
@@ -9,11 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -190,7 +193,7 @@ func TestExclusiveTakesALeaseWhoseHolderDiedWithoutUnlocking(t *testing.T) {
 		t.Fatalf("acquire the dying holder's connection: %v", err)
 	}
 	var locked bool
-	if err := holder.QueryRow(ctx, duty.TakeLease, duty.LeaseNamespace, name).Scan(&locked); err != nil || !locked {
+	if err := holder.QueryRow(ctx, duty.TakeLease, advisorystore.LeaseNamespace, name).Scan(&locked); err != nil || !locked {
 		holder.Release()
 		t.Fatalf("hold the lease: %v (%t)", err, locked)
 	}
@@ -214,11 +217,11 @@ func waitForRelease(t *testing.T, database *store.Store, name string) {
 		t.Fatalf("acquire a connection to wait on the lease: %v", err)
 	}
 	defer waiter.Release()
-	if _, err := waiter.Exec(ctx, `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, name); err != nil {
+	if _, err := waiter.Exec(ctx, `select pg_advisory_lock($1, hashtext($2))`, advisorystore.LeaseNamespace, name); err != nil {
 		t.Fatalf("wait for the dead holder's %q lease: %v", name, err)
 	}
 	var freed bool
-	if err := waiter.QueryRow(ctx, duty.FreeLease, duty.LeaseNamespace, name).Scan(&freed); err != nil || !freed {
+	if err := waiter.QueryRow(ctx, duty.FreeLease, advisorystore.LeaseNamespace, name).Scan(&freed); err != nil || !freed {
 		t.Fatalf("give the waited-for lease back: %v (%t)", err, freed)
 	}
 }
@@ -276,10 +279,11 @@ func TestExclusiveLeavesThePeriodUnservedWhenShutdownCutsThePassShort(t *testing
 	}
 }
 
-//nolint:paralleltest // load beside the 500 ms quiet span could delay a wrong gate's cancel until after the span and the rollback, letting the defect pass.
 func TestExclusiveFreesTheLeaseWhenShutdownInterruptsThePeriodRead(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
-	leases := leasesOf(t, database)
+	reads := make(periodReads, 2)
+	leases := storetest.Leases(t, storetest.Traced(t, database.Pool, reads, nil))
 	var logs logtest.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	ctx := testwait.Context(t)
@@ -288,6 +292,7 @@ func TestExclusiveFreesTheLeaseWhenShutdownInterruptsThePeriodRead(t *testing.T)
 	if !duty.Exclusive(ctx, logger, leases, "edit-notices", tickDue, time.Hour, func(context.Context) {}) {
 		t.Fatal("the first gate did not run, so the lease connection has no prepared period read")
 	}
+	testwait.Receive(t, "the first gate's period read", reads)
 
 	holder := beginPassTableHolder(t, ctx, database)
 	if _, err := holder.Exec(ctx, lockPassTable); err != nil {
@@ -307,9 +312,32 @@ func TestExclusiveFreesTheLeaseWhenShutdownInterruptsThePeriodRead(t *testing.T)
 	if ran, early := storetest.WaitForQueuedBehind(t, holder, gatePID, answered); early {
 		t.Fatalf("the gate answered (ran %t) before its period read queued behind duty_passes:\n%s", ran, logs.String())
 	}
+	readCtx := testwait.Receive(t, "the gate's period read", reads)
+	beside, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take the connection of the read beside the gate's: %v", err)
+	}
+	defer beside.Release()
+	cut := make(chan error, 1)
+	go func() {
+		_, err := beside.Exec(stopping, `select from duty_passes`)
+		cut <- err
+	}()
+	if err, early := storetest.WaitForQueuedBehind(t, holder, beside.Conn().PgConn().PID(), cut); early {
+		t.Fatalf("the read beside the gate's ended with %v before it queued behind duty_passes", err)
+	}
 	stop()
-	testwait.Quiet(t, "the gate's answer while its period read waits on duty_passes", answered, 500*time.Millisecond,
-		"pgx sets the socket deadline on its own cancellation goroutine, so no state shows that the read is about to end; real Postgres I/O cannot run in synctest, and no later action is ordered after that cancellation")
+	if err := readCtx.Err(); err != nil {
+		t.Fatalf("the stop ended the context of the gate's period read: %v", err)
+	}
+	if err := testwait.Receive(t, "the stop to end the read beside the gate's", cut); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the read on the stopped context ended with %v, want context.Canceled", err)
+	}
+	select {
+	case ran := <-answered:
+		t.Fatalf("the gate answered (ran %t) while its period read waited on duty_passes:\n%s", ran, logs.String())
+	default:
+	}
 	if waiting, err := storetest.QueuedBehind(ctx, holder, gatePID); err != nil || !waiting {
 		t.Fatalf("the gate's period read stopped waiting on duty_passes at the cancel (backend %d waiting %t, read error %v)", gatePID, waiting, err)
 	}
@@ -326,7 +354,7 @@ func TestExclusiveFreesTheLeaseWhenShutdownInterruptsThePeriodRead(t *testing.T)
 	if output := logs.String(); strings.Contains(output, `msg="dispatch duty: free the lease"`) {
 		t.Fatalf("the stopped gate could not unlock its lease:\n%s", output)
 	}
-	if stat := leases.Stat(); stat.TotalConns() != 1 || stat.IdleConns() != 1 {
+	if stat := storetest.OpenedLeases(t, leases).Stat(); stat.TotalConns() != 1 || stat.IdleConns() != 1 {
 		t.Fatalf("lease pool after the stopped gate: total %d, idle %d; want its connection returned",
 			stat.TotalConns(), stat.IdleConns())
 	}
@@ -334,6 +362,17 @@ func TestExclusiveFreesTheLeaseWhenShutdownInterruptsThePeriodRead(t *testing.T)
 		t.Fatal("another session could not take the lease the stopped gate gave back")
 	}
 }
+
+type periodReads chan context.Context
+
+func (r periodReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "from duty_passes") {
+		r <- ctx
+	}
+	return ctx
+}
+
+func (periodReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 type pidLeases struct {
 	duty.Leases
@@ -613,5 +652,37 @@ func TestALeaseHeldInAnotherDatabaseIsNotHeldHere(t *testing.T) {
 	}
 	if held {
 		t.Fatal("a lease another database's session holds reads as held here: pg_locks is the whole server's, and this read is not kept to this database")
+	}
+}
+
+// A pass and a transaction take a lease in exclusive mode, so a session that holds its lock in shared
+// mode is no holder of the lease.
+//
+// Negative control: a read that asks for no mode answers that the lease is held.
+func TestALeaseHeldInSharedModeIsNotHeld(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	const name = "search-items-worker"
+	for _, row := range []struct {
+		take string
+		held bool
+	}{
+		{`select pg_advisory_xact_lock_shared($1, hashtext($2))`, false},
+		{`select pg_advisory_xact_lock($1, hashtext($2))`, true},
+	} {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, row.take, advisorystore.LeaseNamespace, name); err != nil {
+			t.Fatalf("%s: %v", row.take, err)
+		}
+		if held, err := duty.LeaseHeld(ctx, database.Pool, name); err != nil || held != row.held {
+			t.Errorf("beside a session that ran %s, LeaseHeld answers %v, %v; want %v", row.take, held, err, row.held)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

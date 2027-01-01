@@ -12,15 +12,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	corev1 "k8s.io/api/core/v1"
 )
 
 const (
-	TreeRoot           = "/legion"
+	TreeRoot           = rolestart.TreeRoot
 	SessionsSubPath    = "sessions"
 	CacheRoot          = "/legion/cache"
-	LauncherDir        = launcher.FixedRoot + "/" + launcher.RoleLauncherDir
 	LauncherPrivateDir = launcher.FixedRoot + "/" + launcher.RolePrivateDir
 	LauncherTokenFile  = launcher.LauncherTokenFile
 	GHConfigDir        = launcher.FixedRoot + "/" + launcher.RoleGHDir
@@ -30,15 +30,14 @@ const (
 )
 
 const (
-	RolesDir                      = launcher.FixedRoot + "/roles"
-	RoleHomesDir                  = RolesDir + "/" + launcher.RoleHomesDir
-	TestPGDir                     = RolesDir + "/" + launcher.TestPGDirName
-	TestPGLogFile                 = launcher.FixedRoot + "/" + launcher.RoleTestPGLog
-	WorkloadIdentityDir           = RolesDir + "/" + launcher.WorkloadIdentityDirName
-	ControllerWorkloadIdentityDir = launcher.FixedRoot + "/" + launcher.WorkloadIdentityDirName
-	SessionWriterDir              = RolesDir + "/" + launcher.SessionWriterDirName
-	HomeMountsDir                 = launcher.HomeMountsDir
-	RoleProbeDir                  = launcher.FixedRoot + "/role-probe"
+	RolesDir            = launcher.FixedRoot + "/roles"
+	RoleHomesDir        = RolesDir + "/" + launcher.RoleHomesDir
+	TestPGDir           = RolesDir + "/" + launcher.TestPGDirName
+	TestPGLogFile       = launcher.FixedRoot + "/" + launcher.RoleTestPGLog
+	WorkloadIdentityDir = RolesDir + "/" + launcher.WorkloadIdentityDirName
+	SessionWriterDir    = RolesDir + "/" + launcher.SessionWriterDirName
+	HomeMountsDir       = launcher.HomeMountsDir
+	RoleProbeDir        = launcher.FixedRoot + "/role-probe"
 )
 
 func roleDir(role claim.Role) string { return RolesDir + "/" + string(role) }
@@ -63,8 +62,8 @@ func containerHomePath(path string) string {
 
 const (
 	AgentSecretsKeyDir       = launcher.FixedRoot + "/" + launcher.RoleAgentSecretsDir
-	AgentSecretsTokenDir     = launcher.FixedRoot + "/agent-secrets-token"
-	AgentSecretsTokenFile    = "token"
+	AgentSecretsTokenDir     = launcher.AgentSecretsTokenDir
+	AgentSecretsTokenFile    = launcher.AgentSecretsTokenFile
 	AgentSecretsExchangeDir  = launcher.FixedRoot + "/agent-secrets-exchange"
 	AgentSecretsExchangeFile = "token"
 )
@@ -78,7 +77,6 @@ const (
 	defaultAgent    = "/opt/omp/bin/omp"
 	claudeBun       = "/usr/local/bin/bun"
 	claudePluginDir = "/opt/legion/claude-envoy"
-	claudeCodePin   = "/opt/legion/claude-code"
 	envoyPlugin     = "/opt/legion/pi-envoy"
 	legionPlugin    = launcher.PiLegionRoot
 	initTempDir     = "/tmp"
@@ -197,10 +195,12 @@ const (
 	VWSRoot           = "/vws"
 	vwsRunDir         = VWSRoot + "/run"
 	vwsDiskDevice     = "/dev/vws-disk"
-	vwsdBinary        = "/opt/lattice/bin/vwsd"
 	vwsGitCacheCADir  = "/etc/git-cache"
 	vwsGitCacheCAFile = vwsGitCacheCADir + "/" + gitCacheCAKey
 )
+
+// VWSDBinary is the path to the virtual workspace sidecar executable in the worker image.
+const VWSDBinary = "/opt/lattice/bin/vwsd"
 
 const (
 	gitCacheClientConfigMap = "git-cache-client"

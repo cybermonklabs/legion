@@ -5,7 +5,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -18,15 +19,16 @@ import (
 )
 
 func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor, worker *conflicts.Client) *mergewindow.Evaluator {
-	return &mergewindow.Evaluator{
-		Pool:       pool,
-		GitHub:     gitHub,
-		Worker:     worker,
-		Repos:      repos,
-		ClaimRepos: mergeBotRepositories(boot.MergeBotModes, repos),
-		QueueCaps:  boot.MergeWindowQueueCaps,
-		Log:        slog.Default(),
-		CIGate:     boot.MergeWindowCIGate,
+	evaluator := &mergewindow.Evaluator{
+		Pool:                pool,
+		GitHub:              gitHub,
+		Worker:              worker,
+		Repos:               repos,
+		ClaimRepos:          mergeBotRepositories(boot.MergeBotModes, repos),
+		QueueCaps:           boot.MergeWindowQueueCaps,
+		Log:                 slog.Default(),
+		CIGate:              boot.MergeWindowCIGate,
+		RunningHolderLimits: boot.MergeWindowRunningHolderLimits,
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 			load := attributor.LoadWindowSnapshot
 			if boot.MergeBotModes.Of(repo) != mergebot.ModeOff {
@@ -36,14 +38,17 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 			snapshot.BotHeadChecks = boot.MergeBotModes.HeadChecksEnabled(repo)
 			return snapshot, err
 		},
-		OnEvaluation:   bot.OnEvaluation,
-		OnPass:         bot.OnPass,
-		WantsJudgement: bot.WantsJudgement,
 	}
+	if bot != nil {
+		evaluator.OnEvaluation = bot.OnEvaluation
+		evaluator.OnPass = bot.OnPass
+		evaluator.WantsJudgement = bot.WantsJudgement
+	}
+	return evaluator
 }
 
-func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, deps api.Deps, worker *conflicts.Client, writer mergeBotWriter) *mergebot.Bot {
-	gate := api.NewGateReader(deps, worker)
+func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, deps core.Deps, worker *conflicts.Client, writer mergeBotWriter) *mergebot.Bot {
+	gate := apiMoveDelivery.NewGateReader(deps, worker)
 	records := mergebotstore.New(pool).WithEvents(deps.Events)
 	reads := mergebotgithub.New(gitHub)
 	if writer.grants != nil {
@@ -53,6 +58,7 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 	bot := &mergebot.Bot{
 		Modes:         boot.MergeBotModes,
 		GroupSizes:    boot.MergeBotGroupSizes,
+		Intervals:     boot.mergeBotIntervals(),
 		Stacks:        boot.MergeBotStacks,
 		Store:         records,
 		GitHub:        &reads,
@@ -61,14 +67,14 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		Results:       gate.ResultsAt,
 		Log:           slog.Default(),
 		Tokens:        mergeBotTokens{writer: writer},
-		Teller:        api.NewMergeBotTeller(deps),
+		Teller:        apiMoveDelivery.NewMergeBotTeller(deps),
 		Writes:        mergebotgithub.NewLandWrites(writer.gitHub, pool, writer),
-	}
-	if boot.MergeBotFast {
-		bot.Intervals = mergebot.FastIntervals()
 	}
 	if worker != nil {
 		bot.Builder = worker
+	}
+	if gitHub != nil {
+		bot.OwnCI = reads.OwnCI
 	}
 	return bot
 }

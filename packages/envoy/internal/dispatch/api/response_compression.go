@@ -6,14 +6,11 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"strconv"
-	"strings"
-	"sync"
-)
 
-const (
-	compressedEncoding  = "gzip"
-	compressibleMinimum = 1024
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // command sets it around its whole root handler too (refuseContentSniffing), which is what
@@ -21,48 +18,20 @@ func compressAnswers(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Vary", "Accept-Encoding")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if !AcceptsEncoding(r.Header.Get("Accept-Encoding"), compressedEncoding) {
+		if !core.AcceptsEncoding(r.Header.Get("Accept-Encoding"), core.CompressedEncoding) {
 			handler(&typedWriter{ResponseWriter: w}, r)
 			return
 		}
 		answer := &compressingWriter{ResponseWriter: w}
 		handler(answer, r)
-		answer.finish()
-	}
-}
-
-func AcceptsEncoding(header, coding string) bool {
-	if header == "" {
-		return false
-	}
-	wildcard := false
-	for rest := header; rest != ""; {
-		var field string
-		field, rest, _ = strings.Cut(rest, ",")
-		name, parameters, _ := strings.Cut(field, ";")
-		name = strings.TrimSpace(name)
-		switch {
-		case strings.EqualFold(name, coding):
-			return !refusedWeight(parameters)
-		case name == "*":
-			wildcard = !refusedWeight(parameters)
+		if err := answer.finish(); err != nil {
+			if accesslog.MarkClosedByClient(w) {
+				return
+			}
+			accesslog.NoteStreamEnd(r.Context(), accesslog.StreamEndWrite)
+			panic(http.ErrAbortHandler)
 		}
 	}
-	return wildcard
-}
-
-func refusedWeight(parameters string) bool {
-	for rest := parameters; rest != ""; {
-		var parameter string
-		parameter, rest, _ = strings.Cut(rest, ";")
-		name, value, found := strings.Cut(parameter, "=")
-		if !found || !strings.EqualFold(strings.TrimSpace(name), "q") {
-			continue
-		}
-		weight, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
-		return err == nil && weight <= 0
-	}
-	return false
 }
 
 func compressibleAnswer(header http.Header) bool {
@@ -73,24 +42,6 @@ func compressibleAnswer(header http.Header) bool {
 	mediaType = strings.TrimSpace(mediaType)
 	return strings.EqualFold(mediaType, "application/json") ||
 		(len(mediaType) > len("+json") && strings.EqualFold(mediaType[len(mediaType)-len("+json"):], "+json"))
-}
-
-const answerCompressionLevel = gzip.BestSpeed
-
-var gzipWriters = sync.Pool{New: func() any {
-	writer, _ := gzip.NewWriterLevel(io.Discard, answerCompressionLevel)
-	return writer
-}}
-
-func acquireGzip(w io.Writer) *gzip.Writer {
-	writer := gzipWriters.Get().(*gzip.Writer)
-	writer.Reset(w)
-	return writer
-}
-
-func releaseGzip(writer *gzip.Writer) {
-	writer.Reset(io.Discard)
-	gzipWriters.Put(writer)
 }
 
 type compressingWriter struct {
@@ -108,14 +59,14 @@ func (w *compressingWriter) pass(body []byte, compress bool) (int, error) {
 		w.settled = true
 		if compress {
 			w.Header().Del("Content-Length")
-			w.Header().Set("Content-Encoding", compressedEncoding)
-			w.gzip = acquireGzip(w.ResponseWriter)
+			w.Header().Set("Content-Encoding", core.CompressedEncoding)
+			w.gzip = core.AcquireGzip(w.ResponseWriter)
 		}
 		status := w.status
 		if status == 0 {
 			status = http.StatusOK
 		}
-		if answerNamesNoType(w.Header(), status) {
+		if core.AnswerNamesNoType(w.Header(), status) {
 			w.Header().Set("Content-Type", "application/octet-stream")
 		}
 		w.ResponseWriter.WriteHeader(status)
@@ -142,13 +93,6 @@ func (w *compressingWriter) pass(body []byte, compress bool) (int, error) {
 	return max(written-held, 0), err
 }
 
-func answerNamesNoType(header http.Header, status int) bool {
-	if status == http.StatusNoContent || status == http.StatusNotModified {
-		return false
-	}
-	return header.Get("Content-Type") == ""
-}
-
 type typedWriter struct {
 	http.ResponseWriter
 	wrote bool
@@ -157,7 +101,7 @@ type typedWriter struct {
 func (w *typedWriter) WriteHeader(status int) {
 	if !w.wrote && status >= http.StatusOK {
 		w.wrote = true
-		if answerNamesNoType(w.Header(), status) {
+		if core.AnswerNamesNoType(w.Header(), status) {
 			w.Header().Set("Content-Type", "application/octet-stream")
 		}
 	}
@@ -167,7 +111,7 @@ func (w *typedWriter) WriteHeader(status int) {
 func (w *typedWriter) Write(body []byte) (int, error) {
 	if !w.wrote {
 		w.wrote = true
-		if answerNamesNoType(w.Header(), http.StatusOK) {
+		if core.AnswerNamesNoType(w.Header(), http.StatusOK) {
 			w.Header().Set("Content-Type", "application/octet-stream")
 		}
 	}
@@ -177,7 +121,7 @@ func (w *typedWriter) Write(body []byte) (int, error) {
 func (w *typedWriter) ReadFrom(body io.Reader) (int64, error) {
 	if !w.wrote {
 		w.wrote = true
-		if answerNamesNoType(w.Header(), http.StatusOK) {
+		if core.AnswerNamesNoType(w.Header(), http.StatusOK) {
 			w.Header().Set("Content-Type", "application/octet-stream")
 		}
 	}
@@ -187,14 +131,18 @@ func (w *typedWriter) ReadFrom(body io.Reader) (int64, error) {
 	return io.Copy(w.ResponseWriter, body)
 }
 
-func (w *typedWriter) Flush() {
+func (w *typedWriter) FlushError() error {
 	if !w.wrote {
 		w.wrote = true
-		if answerNamesNoType(w.Header(), http.StatusOK) {
+		if core.AnswerNamesNoType(w.Header(), http.StatusOK) {
 			w.Header().Set("Content-Type", "application/octet-stream")
 		}
 	}
-	_ = http.NewResponseController(w.ResponseWriter).Flush()
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *typedWriter) Flush() {
+	_ = w.FlushError()
 }
 
 func (w *typedWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
@@ -228,11 +176,11 @@ func (w *compressingWriter) Write(body []byte) (int, error) {
 	if !compressibleAnswer(w.Header()) {
 		return w.pass(body, false)
 	}
-	if len(w.held)+len(body) >= compressibleMinimum {
+	if len(w.held)+len(body) >= core.CompressibleMinimum {
 		return w.pass(body, true)
 	}
 	if w.held == nil {
-		w.held = make([]byte, 0, compressibleMinimum)
+		w.held = make([]byte, 0, core.CompressibleMinimum)
 	}
 	w.held = append(w.held, body...)
 	return len(body), nil
@@ -240,32 +188,40 @@ func (w *compressingWriter) Write(body []byte) (int, error) {
 
 func (w *compressingWriter) ReadFrom(body io.Reader) (int64, error) {
 	if !w.settled && compressibleAnswer(w.Header()) {
-		return io.Copy(writeOnly{w}, body)
+		return io.Copy(core.WriteOnly{Writer: w}, body)
 	}
 	if !w.settled {
 		_, _ = w.pass(nil, false)
 	}
 	if w.gzip != nil {
-		return io.Copy(writeOnly{w.gzip}, body)
+		return io.Copy(core.WriteOnly{Writer: w.gzip}, body)
 	}
 	if from, ok := w.ResponseWriter.(io.ReaderFrom); ok {
 		return from.ReadFrom(body)
 	}
-	return io.Copy(writeOnly{w.ResponseWriter}, body)
+	return io.Copy(core.WriteOnly{Writer: w.ResponseWriter}, body)
 }
 
-type writeOnly struct{ io.Writer }
-
-func (w *compressingWriter) Flush() {
+func (w *compressingWriter) FlushError() error {
 	if !w.settled {
-		_, _ = w.pass(nil, compressibleAnswer(w.Header()) && len(w.held) >= compressibleMinimum)
-	}
-	if w.gzip != nil && w.err == nil {
-		if err := w.gzip.Flush(); err != nil {
-			w.err = err
+		if _, err := w.pass(nil, compressibleAnswer(w.Header()) && len(w.held) >= core.CompressibleMinimum); err != nil {
+			return err
 		}
 	}
-	_ = http.NewResponseController(w.ResponseWriter).Flush()
+	if w.gzip != nil {
+		if w.err != nil {
+			return w.err
+		}
+		if err := w.gzip.Flush(); err != nil {
+			w.err = err
+			return err
+		}
+	}
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *compressingWriter) Flush() {
+	_ = w.FlushError()
 }
 
 func (w *compressingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
@@ -282,16 +238,19 @@ func (w *compressingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 
 func (w *compressingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-func (w *compressingWriter) finish() {
+func (w *compressingWriter) finish() error {
 	if w.gzip != nil {
-		if err := w.gzip.Close(); err != nil && w.err == nil {
+		err := w.gzip.Close()
+		core.ReleaseGzip(w.gzip)
+		w.gzip = nil
+		if err != nil && w.err == nil {
 			w.err = err
 		}
-		releaseGzip(w.gzip)
-		w.gzip = nil
-		return
+		return w.err
 	}
 	if !w.settled {
-		_, _ = w.pass(nil, false)
+		_, err := w.pass(nil, false)
+		return err
 	}
+	return w.err
 }

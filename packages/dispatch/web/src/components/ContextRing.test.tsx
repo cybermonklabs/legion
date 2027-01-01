@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
@@ -37,7 +37,7 @@ describe("the context ring", () => {
     try {
       const ring = screen.getByRole("button", { name: "Context window, 34 percent used" });
       expect(ring.getAttribute("aria-expanded")).toBe("false");
-      expect(ring.getAttribute("title")).toBe("68,000 of 200,000 tokens");
+      expect(within(ring).getByTitle("68,000 of 200,000 tokens")).toBeTruthy();
       expect(screen.getByTestId("agent-context-share").textContent).toBe("34% of the window");
       expect(screen.queryByTestId("agent-context-popover")).toBeNull();
 
@@ -122,6 +122,21 @@ describe("the context ring", () => {
     }
   });
 
+  test("the ring says its tokens as its description, and a held Enter opens the panel once", async () => {
+    const user = userEvent.setup();
+    const view = render(<Host usage={{ contextWindow: 200_000, tokens: 68_000 }} />);
+    try {
+      const ring = screen.getByRole("button", { name: "Context window, 34 percent used" });
+      expect(ring).toHaveAccessibleDescription("68,000 of 200,000 tokens");
+      act(() => ring.focus());
+      await user.keyboard("{Enter>4/}");
+      expect(ring).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByTestId("agent-context-popover")).toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  });
+
   test("Escape closes the panel and leaves the focus on the ring", async () => {
     const user = userEvent.setup();
     const view = render(<Host usage={{ contextWindow: 200_000, tokens: 68_000 }} />);
@@ -134,6 +149,31 @@ describe("the context ring", () => {
       expect(screen.queryByTestId("agent-context-popover")).toBeNull();
       expect(ring.getAttribute("aria-expanded")).toBe("false");
       expect(document.activeElement).toBe(ring);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("Tab from the ring of an open panel goes to the control after it and Shift+Tab to the one before it, and the panel stays", async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <>
+        <button type="button">Before</button>
+        <Host usage={{ contextWindow: 200_000, tokens: 68_000 }} />
+        <button type="button">After</button>
+      </>
+    );
+    try {
+      const ring = screen.getByTestId("agent-context-ring");
+      await user.click(ring);
+      await user.tab();
+      expect(screen.getByRole("button", { name: "After" })).toHaveFocus();
+      expect(screen.getByTestId("agent-context-popover")).toBeInTheDocument();
+
+      act(() => ring.focus());
+      await user.tab({ shift: true });
+      expect(screen.getByRole("button", { name: "Before" })).toHaveFocus();
+      expect(screen.getByTestId("agent-context-popover")).toBeInTheDocument();
     } finally {
       view.unmount();
     }

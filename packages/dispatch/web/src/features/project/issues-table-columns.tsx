@@ -1,30 +1,32 @@
+import { Checkbox } from "@legion/design/ui";
 import type { ColumnDef, FilterFn, RowData } from "@tanstack/react-table";
 import { createContext, type ReactNode, useContext, useMemo } from "react";
 import { Link } from "react-router-dom";
 import type { UserState } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
-import { StatusPill } from "../../components/Pill";
+import { Timestamp } from "../../components/list/age";
+import { ClaimChip } from "../../components/list/holder";
+import { LabelsGroup } from "../../components/list/labels";
+import { PriorityControl } from "../../components/list/priority";
+import { StatusPill } from "../../components/list/status";
 import { TruncatedText } from "../../components/TruncatedText";
 import type { LayoutColumns } from "../../components/table-layout";
 import { issueNumber, issueProject } from "../../lib/issue-key";
 import { compareTimestamps } from "../../lib/timestamps";
-import { checkboxAccent, textMutedOnCanvas } from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   linkHoverText,
   linkText,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { ClaimChip } from "../issue/ClaimChip";
 import { issuePriority } from "../issue/issue-priority";
-import { PriorityControl } from "../issue/PriorityControl";
 import { ProgressChips } from "../issue/ProgressChips";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
 import { PriorityChip } from "../priorities/PriorityChip";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
-import { Timestamp } from "../refs/Timestamp";
 import { type IssueStatus, issueStatuses, statusLabel } from "./board-model";
 import type { IssueListing } from "./issues-table-data";
 import {
@@ -38,7 +40,6 @@ import {
   type Item,
   matchesFilters,
 } from "./issues-table-model";
-import { LabelsGroup } from "./LabelsGroup";
 import { issueIsUnread, UnreadDot } from "./UnreadDot";
 
 declare module "@tanstack/react-table" {
@@ -49,6 +50,7 @@ declare module "@tanstack/react-table" {
     text?: boolean;
     numeric?: boolean;
     wrap?: boolean;
+    fillsByTouch?: boolean;
     value?: [TData, TValue];
   }
 }
@@ -66,6 +68,9 @@ function QueuePlace({ place }: { readonly place: number | undefined }): ReactNod
 const inPicks: FilterFn<Item> = (row, id, value: string[]) =>
   matchesFilters(row.original, [{ id, value }]);
 
+const BOX_CELL =
+  "flex any-pointer-coarse:h-11 any-pointer-coarse:items-center any-pointer-coarse:justify-center";
+
 const renderings = (
   userState: UserState | undefined,
   onMark: (key: string) => void,
@@ -73,25 +78,29 @@ const renderings = (
 ): Record<ColumnId, Partial<ColumnDef<Item>>> => ({
   select: {
     header: ({ table }) => (
-      <input
-        aria-label="Select every row on this page"
-        checked={table.getIsAllPageRowsSelected()}
-        className={checkboxAccent}
-        onChange={table.getToggleAllPageRowsSelectedHandler()}
-        type="checkbox"
-      />
+      <span className={`${BOX_CELL} min-w-0 flex-1`}>
+        <Checkbox
+          checked={table.getIsAllPageRowsSelected()}
+          label="Select every row on this page"
+          labelHidden
+          onCheckedChange={(checked) => table.toggleAllPageRowsSelected(checked)}
+          pressSquare
+        />
+      </span>
     ),
     cell: ({ row }) => (
-      <input
-        aria-label={`Select ${row.original.issue.key}`}
-        checked={row.getIsSelected()}
-        className={checkboxAccent}
-        onChange={(event) => {
-          if (event.target.checked) onMark(row.id);
-          row.toggleSelected(event.target.checked);
-        }}
-        type="checkbox"
-      />
+      <span className={BOX_CELL}>
+        <Checkbox
+          checked={row.getIsSelected()}
+          label={`Select ${row.original.issue.key}`}
+          labelHidden
+          onCheckedChange={(checked) => {
+            if (checked) onMark(row.id);
+            row.toggleSelected(checked);
+          }}
+          pressSquare
+        />
+      </span>
     ),
     enableHiding: false,
   },
@@ -191,10 +200,11 @@ const renderings = (
       issueStatuses.indexOf(a.original.issue.status as IssueStatus) -
       issueStatuses.indexOf(b.original.issue.status as IssueStatus),
     cell: ({ getValue }) => {
-      const label = statusLabel(getValue<IssueStatus>());
+      const status = getValue<IssueStatus>();
+      const label = statusLabel(status);
       return (
         <span className="flex min-w-0 [&>span]:min-w-0 [&>span]:max-w-full">
-          <StatusPill>
+          <StatusPill status={status}>
             <TruncatedText className="min-w-0" title={label}>
               {label}
             </TruncatedText>
@@ -414,7 +424,7 @@ export function issueTableLayout(
     },
     ...(fitted.length === 0 ? {} : { fits: Object.fromEntries(fitted) }),
     ...(yielding.length === 0 ? {} : { yields: Object.fromEntries(yielding) }),
-    ...(wrapped.length === 0 ? {} : { wrappedHeaders: wrapped }),
+    ...(wrapped.length === 0 ? {} : { wholeHeaders: wrapped }),
     ...(pins === undefined || registryPins === undefined
       ? {}
       : { pins: { ...registryPins, wide: { ...registryPins.wide, columns: pins } } }),
@@ -465,7 +475,8 @@ export function useIssueTableColumns(
           ...(picks?.order === undefined ? {} : { order: picks.order }),
           ...(picks?.show === undefined ? {} : { show: picks.show }),
           ...(picks?.always === undefined ? {} : { always: picks.always }),
-          ...(layout.wrappedHeaders?.includes(column.id) === true ? { wrap: true } : {}),
+          ...(layout.wholeHeaders?.includes(column.id) === true ? { wrap: true } : {}),
+          ...(column.id === "select" ? { fillsByTouch: true } : {}),
         },
       };
     });

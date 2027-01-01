@@ -1,9 +1,11 @@
 package pgmigrate
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"reflect"
 	"slices"
@@ -16,11 +18,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testpg"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -33,11 +37,14 @@ func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 		var timedOut *LockTimeoutError
 		return errors.As(err, &timedOut) && timedOut == lockTimeout
 	}
-	pgTimeout := &pgconn.PgError{Code: lockNotAvailable}
-	isPgTimeout := func(err error) bool {
-		var pgErr *pgconn.PgError
-		return errors.As(err, &pgErr) && pgErr == pgTimeout
+	isError := func(want *pgconn.PgError) func(error) bool {
+		return func(err error) bool {
+			var pgErr *pgconn.PgError
+			return errors.As(err, &pgErr) && pgErr == want
+		}
 	}
+	pgTimeout := &pgconn.PgError{Code: lockNotAvailable}
+	deadlock := &pgconn.PgError{Code: deadlockDetected}
 	production := append([]time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second}, slices.Repeat([]time.Duration{10 * time.Second}, 16)...)
 	for _, row := range []struct {
 		name     string
@@ -47,8 +54,10 @@ func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 	}{
 		{"RetryLockTimeouts of a *LockTimeoutError", Locking.RetryLockTimeouts, lockTimeout, isLockTimeout},
 		{"RetryVersionTableLockTimeouts of a *LockTimeoutError", Locking.RetryVersionTableLockTimeouts, lockTimeout, isLockTimeout},
-		{"RetryVersionTableLockTimeouts of SQLSTATE 55P03", Locking.RetryVersionTableLockTimeouts, pgTimeout, isPgTimeout},
-		{"RetryTableLockTimeouts of SQLSTATE 55P03", retryTable, pgTimeout, isPgTimeout},
+		{"RetryVersionTableLockTimeouts of SQLSTATE 55P03", Locking.RetryVersionTableLockTimeouts, pgTimeout, isError(pgTimeout)},
+		{"RetryTableLockTimeouts of SQLSTATE 55P03", retryTable, pgTimeout, isError(pgTimeout)},
+		{"RetryLockTimeouts of SQLSTATE 40P01", Locking.RetryLockTimeouts, deadlock, isError(deadlock)},
+		{"RetryTableLockTimeouts of SQLSTATE 40P01", retryTable, deadlock, isError(deadlock)},
 	} {
 		for _, budget := range []struct {
 			name   string
@@ -105,6 +114,45 @@ func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 	}
 }
 
+type sleepsAtOnce struct{ *clocktest.Fake }
+
+func (c sleepsAtOnce) Sleep(_ context.Context, d time.Duration) error {
+	c.Advance(d)
+	return nil
+}
+
+//nolint:paralleltest // each row's logtest.SetDefault sets the process's default logger, which the retry's WARN lines go to
+func TestARetrysLinesNameLockTimeoutOnlyWhereALockWaitEndedTheAttempt(t *testing.T) {
+	for _, row := range []struct {
+		lost  string
+		ended *pgconn.PgError
+		bound bool
+	}{
+		{"gave up waiting for a lock", &pgconn.PgError{Code: lockNotAvailable, Message: "canceling statement due to lock timeout"}, true},
+		{"was refused a lock", &pgconn.PgError{Code: lockNotAvailable, Message: `could not obtain lock on relation "held"`}, false},
+		{"lost a deadlock", &pgconn.PgError{Code: deadlockDetected}, false},
+		{"could not serialize", &pgconn.PgError{Code: serializationFailure}, false},
+	} {
+		t.Run(row.lost, func(t *testing.T) {
+			records := &logtest.Recorder{}
+			logtest.SetDefault(t, records)
+			err := Locking{RetryBudget: 3 * time.Second, Clock: sleepsAtOnce{clocktest.New(time.Unix(0, 0).UTC())}}.RetryTableConflicts(t.Context(), "a fill", "held", func(context.Context) error { return row.ended })
+			if !errors.Is(err, row.ended) {
+				t.Fatalf("the retry returned %v, want the attempts' error %v", err, row.ended)
+			}
+			paused, last := warnings(records, "pgmigrate: a fill "+row.lost+"; after its pause"), warnings(records, "pgmigrate: a fill "+row.lost+" on its last attempt")
+			if len(paused) == 0 || len(last) != 1 {
+				t.Fatalf("the retry wrote %d lines about a pause and %d about its last attempt, want at least one and one", len(paused), len(last))
+			}
+			for _, line := range append(paused, last...) {
+				if bound, named := line["lock_timeout"]; named != row.bound {
+					t.Errorf("the line of attempt %s names lock_timeout %q: %t, want %t", line["attempt"], bound, named, row.bound)
+				}
+			}
+		})
+	}
+}
+
 func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 	t.Parallel()
 	spent := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 10 * time.Second}
@@ -132,6 +180,7 @@ func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 			retry := clocktest.WithNow(fake, func() time.Time { return fake.Now().Add(time.Duration(late.Load())) })
 			run := Locking{RetryBudget: 24 * time.Second, Clock: retry}
 			if row.forRun {
+				run.Deadline = giveUp(t)
 				run = run.ForRun()
 			}
 			pgTimeout := &pgconn.PgError{Code: lockNotAvailable}
@@ -226,7 +275,7 @@ func TestATimedOutAttemptsDiagnosisSpendsTheRunsBudget(t *testing.T) {
 	t.Parallel()
 	const diagnosis = 3 * time.Second
 	fake := clocktest.New(time.Unix(0, 0).UTC())
-	run := Locking{RetryBudget: 24 * time.Second, Clock: fake}.ForRun()
+	run := Locking{RetryBudget: 24 * time.Second, Clock: fake, Deadline: giveUp(t)}.ForRun()
 	var attempts atomic.Int32
 	done := make(chan error, 1)
 	go func() {
@@ -378,7 +427,7 @@ func TestAStatementTimeoutIsNoLockTimeoutAndIsNotRetried(t *testing.T) {
 	ctx := testwait.Context(t)
 	runner := connect(t, ctx, testpg.URL(t))
 	migration := Migration{Version: 1, Name: "0001_sleep.up.sql", SQL: "set local statement_timeout = '100ms'; select pg_sleep(1)"}
-	run := Locking{RetryBudget: threeAttempts}.ForRun()
+	run := Locking{RetryBudget: threeAttempts, Deadline: giveUp(t)}.ForRun()
 	attempts := 0
 	err := run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 		attempts++
@@ -620,6 +669,45 @@ type stallingForwarder struct {
 	conns       []net.Conn
 	closing     bool
 	wg          sync.WaitGroup
+
+	held     chan struct{}
+	released chan struct{}
+
+	holdRequest     bool
+	requestHeld     chan struct{}
+	requestReleased chan struct{}
+	heldClient      net.Conn
+	answer          bytes.Buffer
+	otherServerEnds int
+}
+
+func (f *stallingForwarder) holdNextRequest() <-chan struct{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.holdRequest = true
+	f.requestHeld, f.requestReleased = make(chan struct{}), make(chan struct{})
+	return f.requestHeld
+}
+
+func (f *stallingForwarder) releaseRequest() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.requestReleased != nil {
+		close(f.requestReleased)
+		f.requestReleased = nil
+	}
+}
+
+func (f *stallingForwarder) heldAnswer() []byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return bytes.Clone(f.answer.Bytes())
+}
+
+func (f *stallingForwarder) serverEndsBesideTheHeld() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.otherServerEnds
 }
 
 func (f *stallingForwarder) stall() {
@@ -628,10 +716,13 @@ func (f *stallingForwarder) stall() {
 	f.stalled = true
 }
 
-func (f *stallingForwarder) stallResponses() {
+func (f *stallingForwarder) releaseResponses() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.stallServer = true
+	if f.released != nil {
+		close(f.released)
+		f.held, f.released = nil, nil
+	}
 }
 
 func (f *stallingForwarder) route(cfg *pgx.ConnConfig) {
@@ -658,6 +749,17 @@ func (f *stallingForwarder) track(conn net.Conn) bool {
 
 func (f *stallingForwarder) pump(dst, src net.Conn, fromServer bool) {
 	defer f.wg.Done()
+	client := src
+	if fromServer {
+		client = dst
+		defer func() {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if client != f.heldClient {
+				f.otherServerEnds++
+			}
+		}()
+	}
 	buf := make([]byte, 16*1024)
 	for {
 		n, err := src.Read(buf)
@@ -667,9 +769,29 @@ func (f *stallingForwarder) pump(dst, src net.Conn, fromServer bool) {
 			if halted {
 				f.swallowed = true
 			}
+			var released chan struct{}
+			if fromServer && f.released != nil {
+				released = f.released
+				select {
+				case <-f.held:
+				default:
+					close(f.held)
+				}
+			}
+			if !fromServer && f.holdRequest {
+				f.holdRequest, f.heldClient = false, client
+				released = f.requestReleased
+				close(f.requestHeld)
+			}
+			if fromServer && client == f.heldClient {
+				f.answer.Write(buf[:n])
+			}
 			f.mu.Unlock()
 			if halted {
 				return
+			}
+			if released != nil {
+				<-released
 			}
 			if _, err := dst.Write(buf[:n]); err != nil {
 				return
@@ -695,6 +817,8 @@ func startForwarder(t *testing.T, dsn string) *stallingForwarder {
 	f := &stallingForwarder{addr: listener.Addr().(*net.TCPAddr)}
 	t.Cleanup(func() {
 		listener.Close()
+		f.releaseResponses()
+		f.releaseRequest()
 		f.mu.Lock()
 		f.closing = true
 		for _, conn := range f.conns {
@@ -1152,6 +1276,326 @@ func TestAFirstLockOutwaitsAHolderThatEndsWithinItsRetries(t *testing.T) {
 	}
 }
 
+func TestARefusedLockIsTriedAgainSoonAndAWaitThatRanOutLater(t *testing.T) {
+	t.Parallel()
+	refused := &pgconn.PgError{Code: lockNotAvailable, Message: `could not obtain lock on relation "held"`}
+	waited := &pgconn.PgError{Code: lockNotAvailable, Message: "canceling statement due to lock timeout"}
+	refusedAfterAWait := &LockTimeoutError{Err: refused, Wait: &LockWait{}}
+	ends := []error{refused, refused, waited, &LockTimeoutError{Err: refused}, &pgconn.PgError{Code: deadlockDetected}, refused, refusedAfterAWait, refused, nil}
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	done := make(chan error, 1)
+	go func() {
+		n := 0
+		done <- retryTable(Locking{Clock: fake}, context.Background(), "held", func(context.Context) error {
+			n++
+			return ends[n-1]
+		})
+	}()
+	pauses, err := driveRetry(t, fake, done)
+	short := LockRefusedRetryPause
+	if want := []time.Duration{short, short, 2 * time.Second, short, 4 * time.Second, short, 8 * time.Second, short}; err != nil || !slices.Equal(pauses, want) {
+		t.Errorf("the retry paused %v and returned %v, want the pauses %v and no error", pauses, err, want)
+	}
+}
+
+// TestAMigrationThatLosesADeadlockRunsAgain closes the circle in one order: the migration holds first and stops at an
+// advisory lock until the save waits for first, and only then asks for second, which the save holds. The save's own
+// deadlock check comes an hour later, so the migration's finds the circle and Postgres ends the migration's attempt.
+func TestAMigrationThatLosesADeadlockRunsAgain(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	url := testpg.URL(t)
+	runner, saver, observer := connect(t, ctx, url), connect(t, ctx, url), connect(t, ctx, url)
+	if _, err := observer.Exec(ctx, "create table first (id integer); create table second (id integer); select pg_advisory_lock(1)"); err != nil {
+		t.Fatal(err)
+	}
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	done, attemptEnded := retryExec(t, ctx, Locking{Timeout: time.Hour, Clock: fake}, runner, Migration{Version: 1, Name: "0001_circle.up.sql", SQL: `
+		set local deadlock_timeout = '10ms';
+		lock table first in exclusive mode;
+		select pg_advisory_xact_lock(1);
+		lock table second in exclusive mode;
+		alter table first add column seen integer;`})
+	holds := func(what string, conn *pgx.Conn, granted bool) {
+		t.Helper()
+		testwait.Until(t, what, func() (string, bool) {
+			var seen bool
+			if err := observer.QueryRow(ctx, `select exists (select from pg_locks where pid = $1 and relation = 'first'::regclass
+				and mode in ('ExclusiveLock', 'RowExclusiveLock') and granted = $2)`, conn.PgConn().PID(), granted).Scan(&seen); err != nil {
+				t.Fatal(err)
+			}
+			return "not seen in pg_locks", seen
+		})
+	}
+	holds("the migration to hold first", runner, true)
+	saved := goUntilCleanup(t, ctx, func(ctx context.Context) error {
+		return pgx.BeginFunc(ctx, saver, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, "set local deadlock_timeout = '1h'; insert into second values (1); insert into first values (1)")
+			return err
+		})
+	})
+	holds("the save to wait for first", saver, false)
+	if _, err := observer.Exec(ctx, "select pg_advisory_unlock(1)"); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the migration's first attempt to lose the deadlock", attemptEnded)
+	if err := testwait.Receive(t, "the save to end", saved); err != nil {
+		t.Fatalf("the save returned %v, want it kept", err)
+	}
+	awaitRetryPause(t, fake, done, "the pause after the lost deadlock", fake.Now().Add(LockTimeoutRetryPause))
+	fake.Advance(LockTimeoutRetryPause)
+	if err := testwait.Receive(t, "the migration's second attempt", done); err != nil {
+		t.Fatalf("the migration after a lost deadlock = %v, want it applied", err)
+	}
+	var inFirst, inSecond int
+	if err := observer.QueryRow(ctx, `select (select count(*) from first where seen is null), (select count(*) from second)`).Scan(&inFirst, &inSecond); err != nil || inFirst != 1 || inSecond != 1 {
+		t.Fatalf("the save's rows after the migration = %d and %d, %v; want 1 and 1", inFirst, inSecond, err)
+	}
+}
+
+// TestARefusedLockNamesNoHolderOfAnEarlierWait lets the migration wait for first until the lock watch has read that wait,
+// and get it, before it is refused second. The session that held first is then not the one to end.
+func TestARefusedLockNamesNoHolderOfAnEarlierWait(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	url := testpg.URL(t)
+	runner, observer := connect(t, ctx, url), connect(t, ctx, url)
+	if _, err := observer.Exec(ctx, "create table first (id integer); create table second (id integer)"); err != nil {
+		t.Fatal(err)
+	}
+	write := func(table string) (uint32, pgx.Tx) {
+		t.Helper()
+		conn := connect(t, ctx, url)
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, "insert into "+table+" values (1)"); err != nil {
+			t.Fatal(err)
+		}
+		return conn.PgConn().PID(), tx
+	}
+	firstPID, firstWrite := write("first")
+	write("second")
+	observed := make(chan error, 1)
+	tracer := &watchQueryTracer{onEnd: func(sql string, err error) {
+		if sql == lockWaitQuery {
+			select {
+			case observed <- err:
+			default:
+			}
+		}
+	}}
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	locking := Locking{Timeout: time.Hour, Clock: fake, WatchConn: preOpenedWatchConn(t, ctx, url, 3, tracer)}
+	done := goUntilCleanup(t, ctx, func(ctx context.Context) error {
+		return pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
+			return locking.Exec(ctx, tx, Migration{Version: 1, Name: "0001_both.up.sql", SQL: `
+				lock table first in share row exclusive mode;
+				lock table second in share row exclusive mode nowait;`}, nil)
+		})
+	})
+	testwait.Until(t, "the migration to wait for first", func() (string, bool) {
+		var waiting bool
+		if err := observer.QueryRow(ctx, `select exists (select from pg_locks where pid = $1 and relation = 'first'::regclass
+			and mode = 'ShareRowExclusiveLock' and not granted and waitstart is not null)`, runner.PgConn().PID()).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return "not seen in pg_locks", waiting
+	})
+	reading := fake.Now().Add(watchInterval(time.Hour))
+	fake.AwaitArmedAt(t, "the watch's first reading", reading)
+	fake.Set(reading)
+	if err := testwait.Receive(t, "the watch to read the wait for first", observed); err != nil {
+		t.Fatalf("read the wait for first: %v", err)
+	}
+	if err := firstWrite.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	err := testwait.Receive(t, "the migration to be refused second", done)
+	var refused *LockTimeoutError
+	if !errors.As(err, &refused) || refused.Wait == nil {
+		t.Fatalf("the migration = %v, want a *LockTimeoutError that holds the wait for first", err)
+	}
+	DiagnoseLockTimeout(ctx, err)
+	if pid := fmt.Sprintf("pid %d", firstPID); len(refused.Diagnoses) != 0 || strings.Contains(err.Error(), pid) {
+		t.Errorf("the refusal names %s, which held first and has let it go: %v", pid, err)
+	}
+}
+
+// TestALockStatementWithNowaitWaitsForAVacuumOnEachOfItsTables holds the second table as a vacuum does. NOWAIT alone
+// would refuse every attempt; the first lock waits, long enough for Postgres to cancel a routine autovacuum.
+func TestALockStatementWithNowaitWaitsForAVacuumOnEachOfItsTables(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	url := testpg.URL(t)
+	runner, holder, observer := connect(t, ctx, url), connect(t, ctx, url), connect(t, ctx, url)
+	if _, err := observer.Exec(ctx, "create table first (id integer); create table second (id integer)"); err != nil {
+		t.Fatal(err)
+	}
+	vacuum, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = vacuum.Rollback(context.Background()) })
+	if _, err := vacuum.Exec(ctx, "lock table second in share update exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	if FirstLockTimeout <= time.Second {
+		t.Fatalf("FirstLockTimeout is %s, want it above deadlock_timeout's 1s, after which Postgres cancels an autovacuum that a lock waits for", FirstLockTimeout)
+	}
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	done, attemptEnded := retryExec(t, ctx, Locking{Timeout: time.Hour, Clock: fake}, runner, Migration{Version: 1, Name: "0001_both.up.sql", SQL: `
+		lock table only public.first, only public.second in share row exclusive mode nowait;
+		alter table first add column seen integer;`})
+	pause := LockTimeoutRetryPause
+	tryAgainAfterALostFirstLock := func() {
+		select {
+		case <-attemptEnded:
+		default:
+		}
+		if slices.ContainsFunc(fake.Armed(), fake.Now().Add(pause).Equal) {
+			fake.Advance(pause)
+			pause = nextPause(pause)
+		}
+	}
+	testwait.Until(t, "the first lock to wait for the vacuum on second", func() (string, bool) {
+		tryAgainAfterALostFirstLock()
+		var waiting bool
+		if err := observer.QueryRow(ctx, `select exists (select from pg_locks where pid = $1 and relation = 'second'::regclass
+			and mode = 'ShareUpdateExclusiveLock' and not granted)`, runner.PgConn().PID()).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return "no waiting first lock in pg_locks", waiting
+	})
+	if err := vacuum.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the migration to end after the vacuum", func() (string, bool) {
+		tryAgainAfterALostFirstLock()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("the migration beside a vacuum that ended = %v, want it applied", err)
+			}
+			return "", true
+		default:
+			return "not ended", false
+		}
+	})
+}
+
+func TestALeadingAccessShareNowaitFencesBeforeFirstLocks(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	url := testpg.URL(t)
+	holderConn := connect(t, ctx, url)
+	runner := connect(t, ctx, url)
+	if _, err := holderConn.Exec(ctx, `
+		create table projection (id integer);
+		create table source_nodes (id integer);
+		create table source_tuples (id integer);
+		create function truncate_projection() returns trigger language plpgsql as $$
+		begin
+			truncate projection;
+			return null;
+		end
+		$$;
+		create trigger project_truncate after truncate on source_tuples
+			for each statement execute function truncate_projection();
+		insert into source_tuples values (1);
+		insert into projection values (1);`); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := holderConn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, `set local lock_timeout = '500ms';
+		lock table source_tuples in access exclusive mode;
+		lock table projection in share update exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+
+	migration := Migration{Name: "0001_projection.up.sql", Version: 1, SQL: `
+		/* Source fence; commas and semicolons in this comment are inert. */
+		LOCK TABLE public.source_nodes, public.source_tuples
+			IN ACCESS /* read-compatible */ SHARE MODE NOWAIT;
+		alter table projection add column migrated boolean not null default true;
+	`}
+	locking := Locking{Timeout: 500 * time.Millisecond}
+	err = pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
+		return locking.Exec(ctx, tx, migration, nil)
+	})
+	var refusal *LockTimeoutError
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &refusal) || refusal.FirstLock || refusal.Wait != nil ||
+		!errors.As(err, &pgErr) || pgErr.Code != "55P03" || !refusedAtOnce(err) ||
+		!(strings.HasSuffix(pgErr.Message, `"public.source_tuples"`) || strings.HasSuffix(pgErr.Message, `"source_tuples"`)) {
+		t.Errorf("runner returned %v, want NOWAIT refusal on source_tuples before inferred preflight", err)
+	}
+
+	if _, err := holder.Exec(ctx, "truncate source_tuples"); err != nil {
+		t.Fatalf("truncate after the refusal: %v", err)
+	}
+	var rows int
+	if err := holder.QueryRow(ctx, "select count(*) from projection").Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("old trigger left %d rows after truncate, want 0: %v", rows, err)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
+		if err := locking.Exec(ctx, tx, migration, nil); err != nil {
+			return err
+		}
+		var modes []string
+		if err := tx.QueryRow(ctx, `
+			select coalesce(array_agg(mode order by relation, mode), '{}')
+			from pg_locks
+			where pid = pg_backend_pid() and locktype = 'relation' and granted
+			  and relation in ('source_nodes'::regclass, 'source_tuples'::regclass)`).Scan(&modes); err != nil {
+			return err
+		}
+		if want := []string{"AccessShareLock", "AccessShareLock"}; !slices.Equal(modes, want) {
+			t.Errorf("source lock modes on retry = %v, want %v", modes, want)
+		}
+		var inferred bool
+		if err := tx.QueryRow(ctx, `select exists (
+			select from pg_locks where pid = pg_backend_pid() and granted
+			  and relation = 'projection'::regclass and mode = 'ShareUpdateExclusiveLock'
+		)`).Scan(&inferred); err != nil || !inferred {
+			t.Errorf("projection held its inferred first lock = %t, want true: %v", inferred, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("retry after release: %v", err)
+	}
+	var migrated bool
+	if err := runner.QueryRow(ctx, "select migrated from projection where id = 1").Scan(&migrated); err != nil || !migrated {
+		t.Errorf("retry preserved the original row with migrated = %t, want true: %v", migrated, err)
+	}
+}
+
+func TestLeadingAccessShareNowaitOnlyConsumesTheFirstStatement(t *testing.T) {
+	t.Parallel()
+	const first = `/* ; */ LoCk TABLE public."a;b", ONLY other IN ACCESS SHARE MODE NOWAIT;`
+	for _, row := range []struct{ sql, prefix string }{
+		{first + "\n" + first, first},
+		{strings.TrimSuffix(first, ";"), strings.TrimSuffix(first, ";")},
+		{`select $$` + first + `$$; ` + first, ""},
+		{`set local lock_timeout = '500ms'; ` + first, ""},
+		{`lock table source in access share mode; ` + first, ""},
+		{`lock table source in share row exclusive mode nowait; ` + first, ""},
+	} {
+		if got := row.sql[:leadingAccessShareNowait(row.sql)]; got != row.prefix {
+			t.Errorf("leading lock of %q = %q, want %q", row.sql, got, row.prefix)
+		}
+	}
+}
+
 func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1540,7 +1984,6 @@ func TestTheFirstLockHonorsAlterTableOnly(t *testing.T) {
 			return err
 		}
 		if sql == only {
-			// PostgreSQL reports the preparatory lock and the ALTER's own lock separately.
 			var modes []string
 			if err := tx.QueryRow(ctx, `select coalesce(array_agg(mode order by mode), '{}')
 				from pg_locks
@@ -1561,9 +2004,8 @@ func TestTheFirstLockHonorsAlterTableOnly(t *testing.T) {
 		only + ` alter table parent add column note text;`,
 		`alter table only parent enable row level security; alter table rls_first_lock.parent add column note text;`,
 		`alter table only (rls_first_lock.parent) detach partition rls_first_lock.child;`,
+		`do $$ begin if to_regclass('rls_first_lock.child') is not null then execute $q$alter table only rls_first_lock.child enable row level security;$q$; end if; end $$;`,
 	} {
-		// The mixed names resolve to one parent; its recursive touch must win in
-		// either sort order. DETACH keeps recursion despite its ONLY keyword.
 		err := run(control)
 		var refusal *LockTimeoutError
 		if !errors.As(err, &refusal) || !refusal.FirstLock {
@@ -1572,6 +2014,9 @@ func TestTheFirstLockHonorsAlterTableOnly(t *testing.T) {
 	}
 	if err := run(only); err != nil {
 		t.Errorf("ONLY policy change on parent waited for the held child: %v", err)
+	}
+	if err := run(`do $$ begin if to_regclass('rls_first_lock.absent') is not null then execute $q$alter table only rls_first_lock.absent enable row level security;$q$; end if; end $$;`); err != nil {
+		t.Errorf("guarded EXECUTE on an absent table failed: %v", err)
 	}
 }
 
@@ -1712,6 +2157,7 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 	run := Locking{
 		Clock:       fake,
 		RetryBudget: time.Second,
+		Deadline:    giveUp(t),
 		WatchConn: func(ctx context.Context) (*pgx.Conn, func(), error) {
 			dials.Add(1)
 			return dial(ctx)
@@ -1741,7 +2187,7 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 		var holdingAndWaiting bool
 		err := observer.QueryRow(ctx, `select
 			exists(select 1 from pg_locks where pid = $1 and relation = 'a'::regclass and mode = 'AccessExclusiveLock' and granted)
-			and exists(select 1 from pg_locks where pid = $1 and relation = 'b'::regclass and mode = 'AccessExclusiveLock' and not granted)`,
+			and exists(select 1 from pg_locks where pid = $1 and relation = 'b'::regclass and mode = 'AccessExclusiveLock' and not granted and waitstart is not null)`,
 			runnerPID).Scan(&holdingAndWaiting)
 		if err != nil {
 			t.Fatal(err)
@@ -1823,7 +2269,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 			t.Fatal(err)
 		}
 		migration := Migration{Version: 1, Name: "0001_add_c.up.sql", SQL: "alter table t add column c int"}
-		run := Locking{Timeout: longTimeout, RetryBudget: budget}.ForRun()
+		run := Locking{Timeout: longTimeout, RetryBudget: budget, Deadline: giveUp(t)}.ForRun()
 		began := time.Now()
 		done, _ := retryExec(t, ctx, run, runner, migration)
 		err = testwait.Receive(t, "RetryLockTimeouts to return", done)
@@ -1881,7 +2327,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 			Name:    "0001_sleep_then_add_c.up.sql",
 			SQL:     "select pg_sleep(1.5); alter table t add column c int",
 		}
-		run := Locking{Timeout: longTimeout, RetryBudget: budget}.ForRun()
+		run := Locking{Timeout: longTimeout, RetryBudget: budget, Deadline: giveUp(t)}.ForRun()
 		began := time.Now()
 		done, _ := retryExec(t, ctx, run, runner, migration)
 		err = testwait.Receive(t, "RetryLockTimeouts to return", done)
@@ -1934,7 +2380,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 			NonTransactional: true,
 		}
 		signIn, seenPastDeadline := countCancelReadings(2)
-		run := Locking{IndexBuildTimeout: longTimeout, RetryBudget: budget}.ForRun()
+		run := Locking{IndexBuildTimeout: longTimeout, RetryBudget: budget, Deadline: giveUp(t)}.ForRun()
 		done := goUntilCleanup(t, ctx, func(ctx context.Context) error {
 			return run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 				return run.ExecNonTransactional(ctx, runner, migration, signIn)
@@ -1998,7 +2444,7 @@ func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 		}
 		migration := Migration{Version: 1, Name: "0001_backfill.up.sql", SQL: "create table n (id int); update t set id = id where id = 1"}
 		signIn, seenPastDeadline := countCancelReadings(2)
-		run := Locking{Timeout: longTimeout, RetryBudget: budget}.ForRun()
+		run := Locking{Timeout: longTimeout, RetryBudget: budget, Deadline: giveUp(t)}.ForRun()
 		done := goUntilCleanup(t, ctx, func(ctx context.Context) error {
 			return run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 				return pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
@@ -2071,7 +2517,7 @@ create table asks (id int primary key)`); err != nil {
 			Name:    "0001_asks_node.up.sql",
 			SQL:     "alter table asks add column node_id int, add constraint asks_node foreign key (node_id) references graph_nodes (id) not valid",
 		}
-		run := Locking{Timeout: longTimeout, RetryBudget: budget}.ForRun()
+		run := Locking{Timeout: longTimeout, RetryBudget: budget, Deadline: giveUp(t)}.ForRun()
 		began := time.Now()
 		done, _ := retryExec(t, ctx, run, runner, migration)
 		err = testwait.Receive(t, "RetryLockTimeouts to return", done)
@@ -2179,120 +2625,60 @@ func (t *watchQueryTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data 
 	}
 }
 
-func TestACutStillClassifiesALockWhenItsResponseIsLost(t *testing.T) {
-	t.Parallel()
-	t.Run("cutting Scan fails after sending cancelWaitQuery", func(t *testing.T) {
-		t.Parallel()
-		const lockTimeout = contextCutLockTimeout
-		interval := watchInterval(lockTimeout)
-		budget := interval + interval/2
-		ctx := testwait.Context(t)
-		url := testpg.URL(t)
-		runner := connect(t, ctx, url)
-		if _, err := runner.Exec(ctx, "create table t (id int)"); err != nil {
-			t.Fatal(err)
-		}
-		holderConn := connect(t, ctx, url)
-		holder, err := holderConn.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-		if _, err := holder.Exec(ctx, "select count(*) from t"); err != nil {
-			t.Fatal(err)
-		}
-		forwarder := startForwarder(t, url)
-		var dials atomic.Int32
-		var scanStalled atomic.Bool
-		read := make(chan struct{}, 1)
-		var direct pgx.ConnConfig
-		signIn := func(_ context.Context, cfg *pgx.ConnConfig) error {
-			if dials.Add(1) > 1 {
-				cfg.Host, cfg.Port, cfg.TLSConfig, cfg.Fallbacks = direct.Host, direct.Port, direct.TLSConfig, direct.Fallbacks
-				cfg.Tracer, cfg.DefaultQueryExecMode = direct.Tracer, direct.DefaultQueryExecMode
-				return nil
-			}
-			direct = *cfg
-			forwarder.route(cfg)
-			cfg.DefaultQueryExecMode = pgx.QueryExecModeExec
-			cfg.Tracer = &watchQueryTracer{
-				onStart: func(sql string) {
-					if strings.Contains(sql, "pg_cancel_backend") {
-						scanStalled.Store(true)
-						forwarder.stallResponses()
-					}
-				},
-				onEnd: func(sql string, _ error) {
-					if !strings.Contains(sql, "pg_cancel_backend") {
-						select {
-						case read <- struct{}{}:
-						default:
-						}
-					}
-				},
-			}
-			return nil
-		}
-		migration := Migration{Version: 1, Name: "0001_add_c.up.sql", SQL: "alter table t add column c int"}
-		observer := connect(t, ctx, url)
-		runnerPID := runner.PgConn().PID()
-		fake := clocktest.New(time.Unix(0, 0).UTC())
-		run := Locking{Timeout: lockTimeout, RetryBudget: budget, Clock: fake}.ForRun()
-		done := goUntilCleanup(t, ctx, func(ctx context.Context) error {
-			return run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
-				return pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
-					return run.Exec(ctx, tx, migration, signIn)
-				})
-			})
-		})
-		testwait.Until(t, "the migration to wait for its lock on t", func() (bool, bool) {
-			select {
-			case err := <-done:
-				t.Fatalf("RetryLockTimeouts returned before the migration waited on t: %v", err)
-			default:
-			}
-			var waiting bool
-			if err := observer.QueryRow(ctx, `select exists(select 1 from pg_locks where pid = $1 and not granted and relation = 't'::regclass)`, runnerPID).Scan(&waiting); err != nil {
-				t.Fatal(err)
-			}
-			return waiting, waiting
-		})
-		awaitRetryPause(t, fake, done, "the watch's first tick", fake.Now().Add(interval))
-		awaitRetryPause(t, fake, done, "the attempt's cut", fake.Now().Add(budget))
-		fake.Advance(interval)
-		testwait.Until(t, "the watch's first reading", func() (struct{}, bool) {
-			select {
-			case <-read:
-				return struct{}{}, true
-			case err := <-done:
-				t.Fatalf("RetryLockTimeouts returned before the watch's first reading ended: %v", err)
-			default:
-			}
-			return struct{}{}, false
-		})
-		fake.Advance(budget - interval)
-		err = testwait.Receive(t, "RetryLockTimeouts to return after the cut", done)
-		if !scanStalled.Load() || !forwarder.holding() {
-			t.Fatalf("the cutting reading's response was not stalled (stalled=%t, holding=%t); err=%v", scanStalled.Load(), forwarder.holding(), err)
-		}
-		var timedOut *LockTimeoutError
-		if !errors.As(err, &timedOut) || !timedOut.RunDeadline {
-			t.Fatalf("RetryLockTimeouts = %v, want a *LockTimeoutError with RunDeadline true", err)
-		}
-		if timedOut.Wait == nil || timedOut.Wait.Object != "t" || timedOut.Wait.Mode != "AccessExclusiveLock" {
-			t.Errorf("timedOut.Wait = %+v, want AccessExclusiveLock on t observed before the failed cutting Scan", timedOut.Wait)
-		}
-		wantDiag := fmt.Sprintf("diagnosis of pid %d", holderConn.PgConn().PID())
-		if len(timedOut.Diagnoses) != 1 || !strings.Contains(timedOut.Diagnoses[0], wantDiag) {
-			t.Errorf("timedOut.Diagnoses = %q, want one diagnosis naming %q", timedOut.Diagnoses, wantDiag)
-		}
-	})
+type cuttingReadings struct {
+	started atomic.Int32
+	onStart func(ctx context.Context, n int32)
+	onEnd   func(n int32, err error)
 }
 
-func waitBehindAReader(t *testing.T, ctx context.Context, url string) (pid uint32, blockedErr <-chan error) {
+type cuttingReadingKey struct{}
+
+func (c *cuttingReadings) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !strings.Contains(data.SQL, "pg_cancel_backend") {
+		return ctx
+	}
+	n := c.started.Add(1)
+	if c.onStart != nil {
+		c.onStart(ctx, n)
+	}
+	return context.WithValue(ctx, cuttingReadingKey{}, n)
+}
+
+func (c *cuttingReadings) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if n, ok := ctx.Value(cuttingReadingKey{}).(int32); ok && c.onEnd != nil {
+		c.onEnd(n, data.Err)
+	}
+}
+
+type readerWait struct {
+	setup, read, statement string
+	lockType, mode         string
+}
+
+func alterBehindAReadOf(table string) readerWait {
+	return readerWait{
+		setup:     "create table " + table + " (id int)",
+		read:      "select count(*) from " + table,
+		statement: "alter table " + table + " add column c int",
+		lockType:  "relation",
+		mode:      "AccessExclusiveLock",
+	}
+}
+
+func rowLockBehindAReaderOf(table string) readerWait {
+	return readerWait{
+		setup:     "create table " + table + " (id int); insert into " + table + " values (1)",
+		read:      "select id from " + table + " where id = 1 for update",
+		statement: "select id from " + table + " where id = 1 for update",
+		lockType:  "transactionid",
+		mode:      "ShareLock",
+	}
+}
+
+func waitBehindAReader(t *testing.T, ctx context.Context, url string, blocked *pgx.Conn, w readerWait) (holder pgx.Tx, ended <-chan error, pid uint32) {
 	t.Helper()
 	admin := connect(t, ctx, url)
-	if _, err := admin.Exec(ctx, "create table t (id int)"); err != nil {
+	if _, err := admin.Exec(ctx, w.setup); err != nil {
 		t.Fatal(err)
 	}
 	holderConn := connect(t, ctx, url)
@@ -2301,23 +2687,22 @@ func waitBehindAReader(t *testing.T, ctx context.Context, url string) (pid uint3
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(ctx, "select count(*) from t"); err != nil {
+	if _, err := holder.Exec(ctx, w.read); err != nil {
 		t.Fatal(err)
 	}
-	blocked := connect(t, ctx, url)
-	ended := goUntilCleanup(t, ctx, func(ctx context.Context) error {
-		_, err := blocked.Exec(ctx, "alter table t add column c int")
+	ended = goUntilCleanup(t, ctx, func(ctx context.Context) error {
+		_, err := blocked.Exec(ctx, w.statement)
 		return err
 	})
 	pid = blocked.PgConn().PID()
-	testwait.Until(t, "the statement to wait for ACCESS EXCLUSIVE on t", func() (bool, bool) {
+	testwait.Until(t, "the statement to wait for "+w.mode+" behind the reader", func() (bool, bool) {
 		var waiting bool
-		if err := admin.QueryRow(ctx, `select exists(select 1 from pg_locks where pid = $1 and not granted and locktype = 'relation' and mode = 'AccessExclusiveLock')`, pid).Scan(&waiting); err != nil {
+		if err := admin.QueryRow(ctx, `select exists(select 1 from pg_locks where pid = $1 and not granted and locktype = $2 and mode = $3 and waitstart is not null)`, pid, w.lockType, w.mode).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		return waiting, waiting
 	})
-	return pid, ended
+	return holder, ended, pid
 }
 
 func handedConnections(t *testing.T, ctx context.Context, configs ...*pgx.ConnConfig) func(context.Context) (*pgx.Conn, func(), error) {
@@ -2353,72 +2738,203 @@ func handedConnections(t *testing.T, ctx context.Context, configs ...*pgx.ConnCo
 	}
 }
 
-func TestACuttingReadingAfterAFailedOneKeepsItsScanPastTheStop(t *testing.T) {
+func leftOfGiveUp(t *testing.T) time.Duration {
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		return time.Until(end)
+	}
+	return 1<<63 - 1
+}
+
+func giveUp(t testing.TB) clock.Deadline {
+	return DeadlineForTest(testwait.GiveUpAt(t))
+}
+
+func withCuttingBound(reason string, bound func() time.Duration) watchOption {
+	if strings.TrimSpace(reason) == "" {
+		panic("pgmigrate: withCuttingBound needs the reason this test's cutting readings take its bound in place of the test's give-up")
+	}
+	return func(w *watch) { w.cuttingBound = bound }
+}
+
+func TestACuttingReadingsDialSlowerThanItsBoundStillCancelsTheWait(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	url := testpg.URL(t)
-	pid, blockedErr := waitBehindAReader(t, ctx, url)
-
-	forwarder := startForwarder(t, url)
-	direct, err := pgx.ParseConfig(url)
+	blocked := connect(t, ctx, url)
+	_, blockedErr, pid := waitBehindAReader(t, ctx, url, blocked, alterBehindAReadOf("t"))
+	config, err := pgx.ParseConfig(url)
 	if err != nil {
 		t.Fatal(err)
 	}
-	direct.DefaultQueryExecMode = pgx.QueryExecModeExec
-	var running atomic.Pointer[watch]
-	var cuttingReadings atomic.Int32
-	firstEnded := make(chan error, 1)
-	secondStarted := make(chan struct{})
-	direct.Tracer = &watchQueryTracer{
-		onStart: func(sql string) {
-			if !strings.Contains(sql, "pg_cancel_backend") {
-				return
+	var handed atomic.Bool
+	dialEnded := make(chan error, 1)
+	dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
+		select {
+		case <-ctx.Done():
+		case <-time.After(2 * deadlineCancelTimeout):
+		}
+		if err := ctx.Err(); err != nil {
+			select {
+			case dialEnded <- err:
+			default:
 			}
-			switch cuttingReadings.Add(1) {
-			case 1:
-				forwarder.stall()
-			case 2:
-				running.Load().cancel()
-				close(secondStarted)
+			return nil, nil, err
+		}
+		conn, err := pgx.ConnectConfig(ctx, config)
+		if err == nil {
+			handed.Store(true)
+		}
+		return conn, nil, err
+	}
+	w := startWatch(ctx, clock.Real(), time.Hour, dial, pid, time.Now(), true, giveUp(t), withCuttingBound("a watch that bounded its dial by the reading's bound would meet production's bound, which this dial outlasts, so the test fails it; the readings after the dial take the test's give-up", func() time.Duration {
+		if !handed.Load() {
+			return deadlineCancelTimeout
+		}
+		return leftOfGiveUp(t)
+	}))
+	defer w.stop(nil)
+	var ended error
+	testwait.Until(t, "the watch to cancel the statement after its slow dial", func() (string, bool) {
+		select {
+		case err := <-dialEnded:
+			t.Fatalf("a dial of the watch ended with %v before it connected, with the watch still running: a dial slower than the reading's bound never connects, so nothing cancels the wait", err)
+		case ended = <-blockedErr:
+			return "the statement ended", true
+		default:
+		}
+		return "the statement still waits", false
+	})
+	var pgErr *pgconn.PgError
+	if !errors.As(ended, &pgErr) || pgErr.Code != queryCanceled {
+		t.Fatalf("the blocked statement ended with %v, want SQLSTATE %s from the watch", ended, queryCanceled)
+	}
+	wait, cancelled, watchErr := w.stop(ended)
+	if !cancelled {
+		t.Errorf("the watch reports no cancel (watch error %v), want one", watchErr)
+	}
+	if wait == nil || wait.Object != "t" || wait.Mode != "AccessExclusiveLock" {
+		t.Errorf("wait = %+v, want AccessExclusiveLock on t, the wait the cutting reading read", wait)
+	}
+}
+
+func TestACuttingReadingTheStopEndedCannotCancelTheRunnersNextStatement(t *testing.T) {
+	t.Parallel()
+	t.Run("before its connection answered a reading", func(t *testing.T) {
+		t.Parallel()
+		stoppedReadingCannotCancelTheNextStatement(t, alterBehindAReadOf("t1"), 1)
+	})
+	t.Run("after its connection answered a reading", func(t *testing.T) {
+		t.Parallel()
+		stoppedReadingCannotCancelTheNextStatement(t, rowLockBehindAReaderOf("t1"), 2)
+	})
+}
+
+func stoppedReadingCannotCancelTheNextStatement(t *testing.T, firstWait readerWait, held int32) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	url := testpg.URL(t)
+	runner := connect(t, ctx, url)
+	firstReader, first, pid := waitBehindAReader(t, ctx, url, runner, firstWait)
+
+	forwarder := startForwarder(t, url)
+	config, err := pgx.ParseConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forwarder.route(config)
+	config.DefaultQueryExecMode = pgx.QueryExecModeExec
+	holding := make(chan (<-chan struct{}), 1)
+	answered := make(chan error, 1)
+	config.Tracer = &cuttingReadings{
+		onStart: func(_ context.Context, n int32) {
+			if n == held {
+				holding <- forwarder.holdNextRequest()
 			}
 		},
-		onEnd: func(sql string, err error) {
-			if strings.Contains(sql, "pg_cancel_backend") && cuttingReadings.Load() == 1 {
-				select {
-				case firstEnded <- err:
-				default:
-				}
+		onEnd: func(n int32, err error) {
+			if n < held {
+				answered <- err
 			}
 		},
 	}
-	throughForwarder := direct.Copy()
-	forwarder.route(throughForwarder)
-	dial := handedConnections(t, ctx, throughForwarder, direct)
+	dial := handedConnections(t, ctx, config)
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
 	cut := start.Add(time.Second)
-	w := startWatch(ctx, fake, 2*time.Second, dial, pid, cut, true)
-	running.Store(w)
-	defer w.stop()
+	w := startWatch(ctx, fake, 2*time.Second, dial, pid, cut, true, giveUp(t))
+	defer w.stop(nil)
 	fake.AwaitArmedAt(t, "the attempt's cut", cut)
 	fake.Advance(time.Second)
-	if err := testwait.Receive(t, "the first cutting reading to fail at its own bound", firstEnded); err == nil {
-		t.Fatal("the first cutting reading ended with no error, want its own bound to end it: the forwarder swallowed its query")
+	if held > 1 {
+		if err := testwait.Receive(t, "the first cutting reading to answer", answered); err != nil {
+			t.Fatalf("the first cutting reading ended with %v, want its row, which pins its connection", err)
+		}
+		fake.AwaitArmedAt(t, "the second cutting reading's tick", cut.Add(deadlineInterval))
+		fake.Advance(deadlineInterval)
 	}
-	fake.AwaitArmedAt(t, "the second cutting reading's tick", cut.Add(deadlineInterval))
-	fake.Advance(deadlineInterval)
-	testwait.Receive(t, "the second cutting reading to start", secondStarted)
-	wait, cancelled, _ := w.stop()
-	if !cancelled {
-		t.Errorf("the watch reports no cancel, want one")
+	testwait.Receive(t, "the forwarder to hold the stopped reading's query", testwait.Receive(t, "the reading to hold to start", holding))
+	if err := firstReader.Commit(ctx); err != nil {
+		t.Fatal(err)
 	}
-	if wait == nil || wait.Object != "t" || wait.Mode != "AccessExclusiveLock" {
-		t.Fatalf("wait = %+v, want AccessExclusiveLock on t: the stop ended the reading that signalled the backend, so it named no wait", wait)
+	if err := testwait.Receive(t, "the runner's first statement to return once its reader ended", first); err != nil {
+		t.Fatalf("the runner's first statement ended with %v, want none", err)
 	}
-	err = testwait.Receive(t, "the blocked statement to be cancelled by the second cutting reading", blockedErr)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != queryCanceled {
-		t.Errorf("the blocked statement ended with %v, want SQLSTATE %s from the second cutting reading", err, queryCanceled)
+	if _, _, watchErr := w.stop(nil); watchErr != nil {
+		t.Fatalf("the stop returned the watch error %v, want none", watchErr)
+	}
+	testwait.Until(t, "Postgres to close the cancel request that the stopped reading's connection sent as it closed", func() (int, bool) {
+		ends := forwarder.serverEndsBesideTheHeld()
+		return ends, ends > 0
+	})
+	secondReader, second, _ := waitBehindAReader(t, ctx, url, runner, alterBehindAReadOf("t2"))
+	forwarder.releaseRequest()
+	row := testwait.Until(t, "the stopped reading's answer once Postgres ran it", func() ([][]byte, bool) {
+		return cuttingReadingRow(t, forwarder.heldAnswer())
+	})
+	const columns, object, signal = 6, 2, 5
+	if len(row) != columns || string(row[object]) != "t2" {
+		t.Fatalf("the stopped reading answered %q, want the %d columns of the cutting reading's row of the runner's next statement's wait on t2", row, columns)
+	}
+	switch string(row[signal]) {
+	case "t":
+		err := testwait.Receive(t, "the runner's next statement to end after the stopped reading signalled its backend", second)
+		t.Fatalf("the runner's next statement ended with %v while its reader still held t2, want it still waiting: the reading the stop ended signalled its backend once Postgres ran it", err)
+	case "f":
+	default:
+		t.Fatalf("the stopped reading's signal column is %q, want false", row[signal])
+	}
+	select {
+	case err := <-second:
+		t.Fatalf("the runner's next statement ended with %v while its reader still held t2, want it still waiting", err)
+	default:
+	}
+	if err := secondReader.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the runner's next statement to return once its reader ended", second); err != nil {
+		t.Errorf("the runner's next statement ended with %v, want none", err)
+	}
+}
+
+func cuttingReadingRow(t *testing.T, answer []byte) (row [][]byte, complete bool) {
+	t.Helper()
+	frontend := pgproto3.NewFrontend(bytes.NewReader(answer), io.Discard)
+	for {
+		message, err := frontend.Receive()
+		if err != nil {
+			return nil, false
+		}
+		switch m := message.(type) {
+		case *pgproto3.DataRow:
+			row = make([][]byte, len(m.Values))
+			for i, value := range m.Values {
+				row[i] = bytes.Clone(value)
+			}
+		case *pgproto3.ErrorResponse:
+			t.Fatalf("the stopped reading ended with SQLSTATE %s: %s, want its row", m.Code, m.Message)
+		case *pgproto3.ReadyForQuery:
+			return row, true
+		}
 	}
 }
 
@@ -2442,4 +2958,79 @@ func stringConstants(node *pg_query.Node, found *[]string) {
 		})
 	}
 	visit(node.ProtoReflect())
+}
+
+func TestALockingPinsItsStatementTimeoutExactlyOrRefusesIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	url := testpg.URL(t)
+	const statementTimeoutSetting = "select current_setting('statement_timeout')"
+	for _, row := range []struct {
+		timeout time.Duration
+		want    string
+		refused bool
+	}{
+		{timeout: 0, want: "5min"},
+		{timeout: time.Millisecond, want: "1ms"},
+		{timeout: 1500 * time.Millisecond, want: "1500ms"},
+		{timeout: 2147483647 * time.Millisecond, want: "2147483647ms"},
+		{timeout: 500 * time.Microsecond, want: "7s", refused: true},
+		{timeout: 10 * time.Nanosecond, want: "7s", refused: true},
+		{timeout: -time.Nanosecond, want: "7s", refused: true},
+		{timeout: 1500 * time.Microsecond, want: "7s", refused: true},
+		{timeout: 2147483648 * time.Millisecond, want: "7s", refused: true},
+	} {
+		t.Run("StatementTimeout "+row.timeout.String(), func(t *testing.T) {
+			conn := connect(t, ctx, url)
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.Background())
+			if _, err := tx.Exec(ctx, "set local statement_timeout = '7s'"); err != nil {
+				t.Fatal(err)
+			}
+			readback := &statementPinReadback{Tx: tx}
+			pinErr := Locking{StatementTimeout: row.timeout}.Pin(ctx, readback)
+			if pinErr != nil {
+				if err := tx.QueryRow(ctx, statementTimeoutSetting).Scan(&readback.statementTimeout); err != nil {
+					t.Fatalf("read the statement_timeout after Pin returned %v: %v", pinErr, err)
+				}
+			}
+			refusal := "its StatementTimeout is " + row.timeout.String() + ": Postgres takes statement_timeout"
+			if row.refused != (pinErr != nil) || (pinErr != nil && (!errors.Is(pinErr, errUnpinnableTimeout) || !strings.Contains(pinErr.Error(), refusal))) {
+				t.Errorf("Pin under a StatementTimeout of %v returned %v, want refused %v, by the refusal %q", row.timeout, pinErr, row.refused, refusal)
+			}
+			if readback.statementTimeout != row.want {
+				t.Errorf("after Pin under a StatementTimeout of %v, statement_timeout is %q, want %q", row.timeout, readback.statementTimeout, row.want)
+			}
+		})
+	}
+}
+
+type statementPinReadback struct {
+	pgx.Tx
+	statementTimeout string
+}
+
+func (r *statementPinReadback) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	for i := 0; i < len(args); i += 2 {
+		if args[i] != "statement_timeout" {
+			continue
+		}
+		rows, err := r.Tx.Query(ctx, sql, args...)
+		if err != nil {
+			return pgconn.CommandTag{}, err
+		}
+		values := make([]string, len(args)/2)
+		dest := make([]any, len(values))
+		for j := range values {
+			dest[j] = &values[j]
+		}
+		return pgx.ForEachRow(rows, dest, func() error {
+			r.statementTimeout = values[i/2]
+			return nil
+		})
+	}
+	return r.Tx.Exec(ctx, sql, args...)
 }

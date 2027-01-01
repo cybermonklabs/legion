@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -24,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -227,7 +230,7 @@ func TestANewGenerationStopsTheEarlierOneFirst(t *testing.T) {
 	}
 }
 
-func TestEveryRolesPrivateVolumesMountInItsContainerAlone(t *testing.T) {
+func TestOnlyTheRolesContainerMountsTheSlotStorageAndCredentialProjection(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
 	opts.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour}
@@ -237,23 +240,17 @@ func TestEveryRolesPrivateVolumesMountInItsContainerAlone(t *testing.T) {
 	}
 	l := launchOf(t, r, rootSpec(t))
 	pod := r.podTemplate(l).Spec
-	containers := append(slices.Clone(pod.InitContainers), pod.Containers...)
-	for _, role := range claim.Roles {
-		for volume, dir := range map[string]string{
-			roleVolume(claim.SlotVolumeLauncher, role): launcher.RoleLauncherDir, roleVolume(claim.SlotVolumePrivate, role): launcher.RolePrivateDir,
-			roleVolume(claim.SlotVolumeState, role): launcher.RoleStateDir, roleVolume(claim.SlotVolumeAgentSecretsKey, role): launcher.RoleAgentSecretsDir,
-			roleVolume(claim.SlotVolumeGH, role): launcher.RoleGHDir,
-		} {
-			var mountedAt []string
-			for _, c := range containers {
-				for _, m := range c.VolumeMounts {
-					if m.Name == volume {
-						mountedAt = append(mountedAt, c.Name+":"+m.MountPath)
-					}
+	for _, c := range append(slices.Clone(pod.InitContainers), pod.Containers...) {
+		for _, mount := range c.VolumeMounts {
+			switch mount.Name {
+			case roleSecretsVolume:
+				if c.Name != workerContainer || mount.MountPath != RolesDir+"/.credentials" || !mount.ReadOnly || mount.SubPath != "" {
+					t.Errorf("credential mount in %s is %+v, want one read-only volume in the roles container", c.Name, mount)
 				}
-			}
-			if want := workerContainer + ":" + roleDir(role) + "/" + dir; len(mountedAt) != 1 || mountedAt[0] != want {
-				t.Errorf("%s is mounted at %v, want %s alone", volume, mountedAt, want)
+			case roleRuntimeVolume:
+				if c.Name != workerContainer || mount.MountPath != RolesDir || mount.ReadOnly {
+					t.Errorf("runtime mount in %s is %+v, want one writable volume in the roles container", c.Name, mount)
+				}
 			}
 		}
 	}
@@ -261,25 +258,24 @@ func TestEveryRolesPrivateVolumesMountInItsContainerAlone(t *testing.T) {
 	for _, v := range pod.Volumes {
 		volumes[v.Name] = v
 	}
-	for _, role := range claim.Roles {
-		token := volumes[roleVolume(claim.SlotVolumeLauncher, role)].Secret
-		if token == nil || len(token.Items) != 1 || token.Items[0].Key != LauncherTokenFile {
-			t.Errorf("%s's launcher volume projects %+v, want only the launcher token", role, token)
-		}
-		gh := volumes[roleVolume(claim.SlotVolumeGH, role)].Secret
-		var want []corev1.KeyToPath
+	projection := volumes[roleSecretsVolume].Projected
+	if projection == nil || projection.DefaultMode == nil || *projection.DefaultMode != 0o440 || len(projection.Sources) != len(claim.Roles) {
+		t.Fatalf("role credential volume is %+v, want one read-only projection of all slot Secrets", projection)
+	}
+	if memory := volumes[roleRuntimeVolume].EmptyDir; memory == nil || memory.Medium != corev1.StorageMediumMemory {
+		t.Fatalf("role runtime volume is %+v, want a memory volume", memory)
+	}
+	for i, role := range claim.Roles {
+		prefix := string(role) + "/gh/"
+		want := []corev1.KeyToPath{{Key: LauncherTokenFile, Path: string(role) + "/launcher/LAUNCHER_TOKEN"}}
 		for _, owner := range staticDirs {
-			want = append(want, corev1.KeyToPath{Key: GitHubHostsKey(owner), Path: owner + "/" + ghconfig.HostsFile},
-				corev1.KeyToPath{Key: GitHubConfigKey(owner), Path: owner + "/" + ghconfig.ConfigFile})
+			want = append(want, corev1.KeyToPath{Key: GitHubHostsKey(owner), Path: prefix + owner + "/" + ghconfig.HostsFile},
+				corev1.KeyToPath{Key: GitHubConfigKey(owner), Path: prefix + owner + "/" + ghconfig.ConfigFile})
 		}
-		want = append(want, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile},
-			corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: ghconfig.PrepushRepositoriesFile})
-		if gh == nil || gh.SecretName != roleSecretName(l.name, role) || !slices.Equal(gh.Items, want) || gh.DefaultMode == nil || *gh.DefaultMode != 0o440 {
-			t.Errorf("%s's gh volume projects %+v, want %s's %+v, read-only", role, gh, roleSecretName(l.name, role), want)
-		}
-		mount := mountHolding(containerNamed(t, pod, workerContainer), roleDir(role)+"/"+launcher.RoleGHDir)
-		if mount == nil || mount.Name != roleVolume(claim.SlotVolumeGH, role) || !mount.ReadOnly {
-			t.Errorf("the container mounts %+v at %s's gh directory, want its gh volume read-only", mount, role)
+		want = append(want, corev1.KeyToPath{Key: GitHubPairsKey, Path: prefix + ghconfig.PairsFile},
+			corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: prefix + ghconfig.PrepushRepositoriesFile})
+		if source := projection.Sources[i].Secret; source == nil || source.Name != roleSecretName(l.name, role) || !slices.Equal(source.Items, want) {
+			t.Errorf("%s's projection is %+v, want %s's items %+v", role, source, roleSecretName(l.name, role), want)
 		}
 	}
 	start := map[string]string{}
@@ -296,7 +292,7 @@ func TestEveryRolesPrivateVolumesMountInItsContainerAlone(t *testing.T) {
 	}
 }
 
-func TestTheGhVolumeProjectsThePrepushListReadOnly(t *testing.T) {
+func TestEachRoleGetsTheTrustedPrepushListFromItsSecret(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
 	opts.PrepushRepositories = []string{"https://github.com/cybermonklabs/legion.git"}
@@ -323,20 +319,22 @@ func TestTheGhVolumeProjectsThePrepushListReadOnly(t *testing.T) {
 			t.Errorf("%s's gh volume projects %+v, want the trusted list right after the pairs file", role, gh.Items)
 		}
 	}
-	issue := r.podTemplate(launchOf(t, r, rootSpec(t))).Spec
-	for _, role := range podKindFor(claim.RoleArchitect).roles(r.issueRoles) {
-		projected(t, issue, role)
-		dir := roleDir(role) + "/" + launcher.RoleGHDir
-		if mount := mountHolding(containerNamed(t, issue, workerContainer), dir+"/"+ghconfig.PrepushRepositoriesFile); mount == nil ||
-			mount.Name != roleVolume(claim.SlotVolumeGH, role) || mount.MountPath != dir || !mount.ReadOnly {
-			t.Errorf("the roles container mounts %+v over %s's list, want its gh volume read-only at %s", mount, role, dir)
+	l := launchOf(t, r, rootSpec(t))
+	issue := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: l.name}, Spec: r.podTemplate(l).Spec}
+	for _, role := range claim.Roles {
+		source := slotSecretProjection(issue, role)
+		want := item
+		want.Path = string(role) + "/gh/" + want.Path
+		if source == nil || len(source.Items) < 2 || source.Items[len(source.Items)-1] != want || source.Items[len(source.Items)-2].Key != GitHubPairsKey {
+			t.Errorf("%s's projection is %+v, want its trusted list last after the pairs file at %s", role, source, want.Path)
 		}
 	}
 	controller := r.podTemplate(launchOf(t, r, controllerSpec(t))).Spec
 	projected(t, controller, claim.RoleController)
-	if mount := mountHolding(containerNamed(t, controller, string(claim.RoleController)), GHConfigDir+"/"+ghconfig.PrepushRepositoriesFile); mount == nil ||
-		mount.Name != roleVolume(claim.SlotVolumeGH, claim.RoleController) || mount.MountPath != GHConfigDir || !mount.ReadOnly {
-		t.Errorf("the controller's container mounts %+v over its list, want its gh volume read-only at %s", mount, GHConfigDir)
+	gh := roleDir(claim.RoleController) + "/" + launcher.RoleGHDir
+	if mount := mountHolding(containerNamed(t, controller, string(claim.RoleController)), gh+"/"+ghconfig.PrepushRepositoriesFile); mount == nil ||
+		mount.Name != roleVolume(claim.SlotVolumeGH, claim.RoleController) || mount.MountPath != gh || !mount.ReadOnly {
+		t.Errorf("the controller's container mounts %+v over its list, want its gh volume read-only at %s", mount, gh)
 	}
 }
 
@@ -370,6 +368,9 @@ func TestAClaudeLaunchCarriesItsMCPDocumentAsALauncherFile(t *testing.T) {
 	}
 	spec := claudeWorkerSpec(t)
 	start := launcherCommand(launchOf(t, r, spec), r)
+	if settings, carried := start.Files[runtime.OMPWorkerSettingsFile]; carried {
+		t.Errorf("the Claude launch carries Oh My Pi's settings: %q", settings)
+	}
 	raw, carried := start.Files[claudeMCPFile]
 	if !carried {
 		t.Fatalf("the start command carries the files %v, want %s among them", slices.Sorted(maps.Keys(start.Files)), claudeMCPFile)
@@ -388,8 +389,8 @@ func TestAClaudeLaunchCarriesItsMCPDocumentAsALauncherFile(t *testing.T) {
 	slot, _ := spec.Claim.Slot()
 	if !named || server.Command != "/usr/local/bin/bun" ||
 		!slices.Equal(server.Args, []string{"/opt/legion/claude-envoy/dist/envoy-channel.js"}) ||
-		server.Env["CLAUDE_PLUGIN_DATA"] != claudeConfigDir(slot)+"/envoy-plugin-data" {
-		t.Errorf("the MCP document is %q, want the image's bun running the claude-envoy server with its data under %s", raw, claudeConfigDir(slot))
+		server.Env["CLAUDE_PLUGIN_DATA"] != rolestart.ClaudeConfigDir(slot)+"/envoy-plugin-data" {
+		t.Errorf("the MCP document is %q, want the image's bun running the claude-envoy server with its data under %s", raw, rolestart.ClaudeConfigDir(slot))
 	}
 	if got := slices.Index(start.Argv, "--mcp-config"); got < 0 || start.Argv[got+1] != generationDir(spec.Generation)+"/"+claudeMCPFile {
 		t.Errorf("the start command's argv %q does not read the document where the launcher writes it", start.Argv)
@@ -402,6 +403,77 @@ func TestAClaudeLaunchCarriesItsMCPDocumentAsALauncherFile(t *testing.T) {
 	omp := launcherCommand(launchOf(t, r, workerSpec(t)), r)
 	if _, carried := omp.Files[claudeMCPFile]; carried {
 		t.Errorf("an Oh My Pi launch carries %s: %v", claudeMCPFile, slices.Sorted(maps.Keys(omp.Files)))
+	}
+}
+
+func TestModelKeyCommandFilesArePrivateToClaudeLaunches(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "LEGION_CLAUDE_MODEL_KEY_COMMAND"
+	command := "cat " + filepath.Join(t.TempDir(), "model-key")
+	for _, tc := range []struct {
+		name        string
+		spec        runtime.SpawnSpec
+		withCommand bool
+	}{
+		{"Claude launch", claudeWorkerSpec(t), true},
+		{"Claude resume without a command", claudeResumeSpec(t), false},
+		{"Claude resume", claudeResumeSpec(t), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.withCommand {
+				tc.spec.Secrets[key] = command
+			}
+			start := launcherCommand(launchOf(t, r, tc.spec), r)
+			env := startEnv(start)
+			file, carriesFile := start.Files[key]
+			pointer, setsPointer := env[key+"_FILE"]
+			if tc.withCommand {
+				if !carriesFile || file != command || !setsPointer {
+					t.Error("the Claude start frame lacks the configured command file or its pointer")
+				}
+			} else if carriesFile || setsPointer {
+				t.Error("the unconfigured Claude resume inherited a command file or pointer")
+			}
+			if !slices.Contains(start.Argv, "claude-bridge") {
+				t.Error("the start frame does not run the Claude bridge")
+			}
+			configs := 0
+			for i, arg := range start.Argv {
+				if arg != "--mcp-config" {
+					continue
+				}
+				configs++
+				if i+1 == len(start.Argv) {
+					t.Fatal("the Claude launch's --mcp-config has no argument")
+				}
+				config := start.Argv[i+1]
+				if !filepath.IsAbs(config) || filepath.Base(config) != claudeMCPFile || start.Files[filepath.Base(config)] == "" {
+					t.Fatal("the Claude launch does not name its staged MCP document")
+				}
+				if tc.withCommand && (filepath.Base(pointer) != key || filepath.Dir(pointer) != filepath.Dir(config)) {
+					t.Error("the command pointer does not name the command file beside the launch's MCP document")
+				}
+			}
+			if configs == 0 {
+				t.Error("the Claude launch does not read an MCP document")
+			}
+			containsCommand := func(value string) bool { return strings.Contains(value, command) }
+			if _, set := env[key]; set || slices.ContainsFunc(start.Env, containsCommand) || slices.ContainsFunc(start.Argv, containsCommand) {
+				t.Error("the command text is carried in the sandbox environment or arguments")
+			}
+			for name, content := range start.Files {
+				if name != key && containsCommand(content) {
+					t.Error("the command text is carried in another sandbox launch file")
+				}
+			}
+			if start.ResumeFile != tc.spec.ResumeSessionFile {
+				t.Error("the start frame did not preserve the requested Claude resume")
+			}
+		})
 	}
 }
 

@@ -13,8 +13,11 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -199,12 +202,12 @@ func (rig *sweepRig) startRelays(t *testing.T, machineID string) *sessionRelays 
 	return relays
 }
 
-func (rig *sweepRig) awaitBindingList(t *testing.T) {
+func (rig *sweepRig) awaitTermList(t *testing.T) {
 	t.Helper()
-	testwait.Eventually(t, "the relays to hand the sweep the list of the binding they gained", func() bool {
+	testwait.Eventually(t, "the relays to hand the sweep the list of the term that started", func() bool {
 		rig.sweep.mu.Lock()
 		defer rig.sweep.mu.Unlock()
-		return !rig.sweep.owed && rig.sweep.bound != nil
+		return !rig.sweep.owed && rig.sweep.termList != nil
 	})
 }
 
@@ -218,9 +221,11 @@ func (rig *sweepRig) startLoop(t *testing.T, clk *clocktest.Fake) *sweepLoop {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	interval := defaultSessionConsumerSweepInterval
-	done := startSessionConsumerSweep(ctx, clk, rig.deps.consumers, rig.deps, rig.sweep, rig.harness.sessions, interval, sweepPhase(rig.inbox, interval))
+	stop := rig.sweep.observeEnds(ctx, rig.harness.sessions)
+	done := startSessionConsumerSweep(ctx, clk, rig.deps.consumers, rig.deps, rig.sweep, interval, sweepPhase(rig.inbox, interval))
 	t.Cleanup(func() {
 		cancel()
+		stop()
 		testwait.Receive(t, "the sweep's loop to return", done)
 	})
 	return &sweepLoop{clock: clk}
@@ -370,7 +375,7 @@ func TestTheSweepListsNoConsumerWhileEverySessionLives(t *testing.T) {
 		relays := rig.startRelays(t, machineID)
 		loop := rig.startLoop(t, clk)
 		relays.setOwned(true)
-		rig.awaitBindingList(t)
+		rig.awaitTermList(t)
 		listeners = append(listeners, listener{rig: rig, loop: loop})
 	}
 	start := newSweepLoopClock().Now()
@@ -411,7 +416,7 @@ func TestTheSweepsFirstPassUsesTheListOfTheDurableBinding(t *testing.T) {
 	before := wire.through(rig.deps.consumers, rig.inbox)
 
 	relays.setOwned(true)
-	rig.awaitBindingList(t)
+	rig.awaitTermList(t)
 	loop.intervals(t, 1)
 
 	if sent := wire.through(rig.deps.consumers, rig.inbox).since(before); sent.lists != 1 || sent.pages != 1 {
@@ -422,6 +427,113 @@ func TestTheSweepsFirstPassUsesTheListOfTheDurableBinding(t *testing.T) {
 	loop.intervals(t, 1)
 	if sent := wire.through(rig.deps.consumers, rig.inbox).since(before); sent.pages != 1 {
 		t.Fatalf("the start and two intervals sent %s, want the start's one list", sent)
+	}
+}
+
+type sweepConsumerListPage struct {
+	Total     int                       `json:"total"`
+	Consumers []*jetstream.ConsumerInfo `json:"consumers"`
+	Missing   []string                  `json:"missing,omitempty"`
+	Offline   map[string]string         `json:"offline,omitempty"`
+}
+
+type sweepConsumerListServer struct {
+	page atomic.Pointer[sweepConsumerListPage]
+	sent atomic.Int32
+}
+
+func newSweepConsumerListServer(t *testing.T) (string, *sweepConsumerListServer) {
+	t.Helper()
+	_, uri := testnats.StartConfig(t, `mappings {
+		"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS": "test.sweep.consumer.list"
+	}`, []string{"-js"}, true)
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	server := &sweepConsumerListServer{}
+	server.page.Store(&sweepConsumerListPage{})
+	if _, err := conn.Subscribe("test.sweep.consumer.list", func(msg *natsgo.Msg) {
+		server.sent.Add(1)
+		data, err := json.Marshal(server.page.Load())
+		if err != nil {
+			t.Errorf("encode the consumer list page: %v", err)
+			return
+		}
+		if err := msg.Respond(data); err != nil {
+			t.Errorf("answer the consumer list: %v", err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	return uri, server
+}
+
+func TestTheSweepKeepsItsCauseAfterIncompleteStartupAndPassLists(t *testing.T) {
+	t.Parallel()
+	uri, server := newSweepConsumerListServer(t)
+	rig := newSweepRigVia(t, uri, uri, time.Hour, heldSweepClock())
+	ctx := testwait.Context(t)
+	const answered, offline = "ses_sweep_partial_answered", "ses_sweep_partial_offline"
+	var infos []*jetstream.ConsumerInfo
+	for _, sessionID := range []string{answered, offline} {
+		rig.register(t, sessionID)
+		info, err := rig.consumers.Info(ctx, sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		infos = append(infos, info)
+		if err := rig.harness.sessions.Delete(ctx, sessionID); err != nil {
+			t.Fatal(err)
+		}
+		rig.requireState(t, sessionID, session.Gone)
+	}
+	server.page.Store(&sweepConsumerListPage{
+		Total: 2, Consumers: infos, Missing: []string{infos[1].Name},
+		Offline: map[string]string{infos[1].Name: "consumer peers offline"},
+	})
+	relays := rig.startRelays(t, "test-machine")
+	relays.setOwned(true)
+	testwait.Eventually(t, "the relays to hand over their partial startup list", func() bool {
+		rig.sweep.mu.Lock()
+		defer rig.sweep.mu.Unlock()
+		return !rig.sweep.owed
+	})
+	rig.sweep.mu.Lock()
+	pending := rig.sweep.pendingLocked()
+	rig.sweep.mu.Unlock()
+	if !pending {
+		t.Fatal("the partial startup list settled the sweep's cause")
+	}
+
+	rig.sweep.pass(ctx)
+	rig.requireNoConsumer(t, answered)
+	rig.requireConsumer(t, offline)
+	rig.sweep.mu.Lock()
+	pending = rig.sweep.pendingLocked()
+	rig.sweep.mu.Unlock()
+	if !pending {
+		t.Fatal("the incomplete pass settled its cause while the offline consumer still stands")
+	}
+
+	server.page.Store(&sweepConsumerListPage{Total: 1, Consumers: infos[1:]})
+	rig.sweep.pass(ctx)
+	rig.requireNoConsumer(t, offline)
+	before := server.sent.Load()
+	rig.sweep.pass(ctx)
+	if got := server.sent.Load(); got != before {
+		t.Fatalf("a pass after complete cleanup sent %d new list requests, want none", got-before)
+	}
+
+	rig.sweep.lapsed("")
+	server.page.Store(&sweepConsumerListPage{})
+	rig.sweep.pass(ctx)
+	rig.sweep.mu.Lock()
+	pending = rig.sweep.pendingLocked()
+	rig.sweep.mu.Unlock()
+	if pending {
+		t.Fatal("a complete empty scan kept the sweep's cause")
 	}
 }
 
@@ -553,8 +665,8 @@ func TestTheSweepKeepsItsCauseUntilAPassFinishes(t *testing.T) {
 				t.Fatalf("seed consumer of %s: %v", sessionID, err)
 			}
 		}
-		if listed, err := rig.consumers.ListSessionConsumers(ctx); err != nil || len(listed) != sessions {
-			t.Fatalf("before the sweep the stream lists %d session consumers, %v; want %d", len(listed), err, sessions)
+		if listed, complete, err := rig.consumers.ListSessionConsumers(ctx); err != nil || !complete || len(listed) != sessions {
+			t.Fatalf("before the sweep the stream lists %d session consumers, complete=%t, err=%v; want all %d", len(listed), complete, err, sessions)
 		}
 		wire := watchConsumerLists(t, testnats.Connect(t, url))
 
@@ -562,14 +674,14 @@ func TestTheSweepKeepsItsCauseUntilAPassFinishes(t *testing.T) {
 			t.Fatalf("the first pass sent %s, want one list across two pages", sent)
 		}
 
-		if listed, err := rig.consumers.ListSessionConsumers(ctx); err != nil || len(listed) != wantRemaining {
-			t.Fatalf("after the first pass the stream lists %d session consumers, %v; want %d", len(listed), err, wantRemaining)
+		if listed, complete, err := rig.consumers.ListSessionConsumers(ctx); err != nil || !complete || len(listed) != wantRemaining {
+			t.Fatalf("after the first pass the stream lists %d session consumers, complete=%t, err=%v; want all %d", len(listed), complete, err, wantRemaining)
 		}
 		if sent := rig.passCounting(t, wire); sent.lists != 1 {
 			t.Fatalf("the pass after hitting the cap sent %s, want one list: the cause still stands", sent)
 		}
-		if listed, err := rig.consumers.ListSessionConsumers(ctx); err != nil || len(listed) != 0 {
-			t.Fatalf("after the second pass the stream lists %d session consumers, %v; want none", len(listed), err)
+		if listed, complete, err := rig.consumers.ListSessionConsumers(ctx); err != nil || !complete || len(listed) != 0 {
+			t.Fatalf("after the second pass the stream lists %d session consumers, complete=%t, err=%v; want a complete list with none", len(listed), complete, err)
 		}
 		if sent := rig.passCounting(t, wire); sent.pages != 0 {
 			t.Fatalf("the pass after the one that finished sent %s, want none: no cause stands", sent)
@@ -620,7 +732,7 @@ func TestTheSweepKeepsItsCauseUntilAPassFinishes(t *testing.T) {
 	t.Run("a grant the server refuses", func(t *testing.T) {
 		t.Parallel()
 		seed, public := testnats.User(t)
-		allow := natsgrant.Listener("test-machine").Publish
+		allow := natsgrant.Listener("test-machine", storeWords).Publish
 		grant := testnats.StartNkeyGranted(t, public, allow...)
 		relay := testnats.StartUnansweredRelayOn(t, grant.URL, list)
 		credentials := []bus.ConnectOption{bus.WithEnvironment(testnats.SeedOnly(seed))}
@@ -659,221 +771,90 @@ func TestTheSweepKeepsItsCauseUntilAPassFinishes(t *testing.T) {
 	})
 }
 
-func TestAFailedConsumerDeleteIsTriedAgainByNameWithNoList(t *testing.T) {
-	t.Parallel()
-	const gone, back = "ses_sweep_retry_gone", "ses_sweep_retry_back"
-	failDeletes := func(t *testing.T, rig *sweepRig, deleter func()) {
-		t.Helper()
-		consumers := rig.deps.consumers.consumers
-		consumers.SetDeleteSendFault(func(string) error { return errors.New("the delete never reached the server") })
-		defer consumers.SetDeleteSendFault(nil)
-		deleter()
-	}
-	reaper := func(t *testing.T, rig *sweepRig, loop *sweepLoop) {
-		loop.intervals(t, 1)
-		rig.now.advance(sweepLapse)
-		failDeletes(t, rig, func() {
-			reaped := rig.harness.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{
-				DeleteConsumer: func(ctx context.Context, sessionID string) {
-					rig.deps.consumers.deleteConsumer(ctx, rig.deps, sessionID, nil)
-				},
-			})
-			if reaped != 2 {
-				t.Fatalf("the reaper deleted %d records, want both sessions'", reaped)
-			}
-		})
-	}
-	cleanStop := func(t *testing.T, rig *sweepRig, loop *sweepLoop) {
-		loop.intervals(t, 1)
-		failDeletes(t, rig, func() {
-			rig.deregister(t, gone, "")
-			rig.deregister(t, back, "")
-		})
-	}
-	sweepPass := func(t *testing.T, rig *sweepRig, loop *sweepLoop) {
-		for _, sessionID := range []string{gone, back} {
-			if err := rig.harness.sessions.Delete(testwait.Context(t), sessionID); err != nil {
-				t.Fatalf("delete %s's record: %v", sessionID, err)
-			}
-		}
-		failDeletes(t, rig, func() { loop.intervals(t, 1) })
-	}
-	refusedElsewhere := func(t *testing.T, rig *sweepRig, loop *sweepLoop) {
-		loop.intervals(t, 1)
-		reaping := newSweepRigVia(t, rig.url, rig.url, time.Hour, heldSweepClock())
-		for _, sessionID := range []string{gone, back} {
-			testwait.Until(t, "the reaping listener's copy to hold the record of "+sessionID, func() (session.State, bool) {
-				_, state := reaping.harness.sessions.Lookup(sessionID)
-				return state, state == session.Live
-			})
-		}
-		ended := make(chan string, 16)
-		stop := rig.harness.sessions.OnChange(func(change session.Change) {
-			if _, state := rig.harness.sessions.Lookup(change.SessionID); state == session.Gone {
-				select {
-				case ended <- change.SessionID:
-				default:
-				}
-			}
-		})
-		defer stop()
-		refused := func(string) error { return fmt.Errorf("the grant leaves the call out: %w", bus.ErrPublishDenied) }
-		reaping.deps.consumers.consumers.SetInfoFault(refused)
-		reaping.deps.consumers.consumers.SetDeleteSendFault(refused)
-		reaping.now.advance(sweepLapse)
-		reaped := reaping.harness.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{
-			DeleteConsumer: func(ctx context.Context, sessionID string) {
-				reaping.deps.consumers.deleteConsumer(ctx, reaping.deps, sessionID, nil)
-			},
-		})
-		if reaped != 2 {
-			t.Fatalf("the reaping listener deleted %d records, want both sessions'", reaped)
-		}
-		if !reaping.deps.consumers.grantRefused() {
-			t.Fatal("the reaping listener's consumer delete started no refusal episode")
-		}
-		for seen := map[string]bool{}; !seen[gone] || !seen[back]; {
-			seen[testwait.Receive(t, "the rig's copy to read the records of "+gone+" and "+back+" gone", ended)] = true
-		}
-	}
-	for _, row := range []struct {
-		name string
-		edge bool
-		fail func(t *testing.T, rig *sweepRig, loop *sweepLoop)
-	}{
-		{"the reaper's, on a shared listener", false, reaper},
-		{"a clean stop's, on a shared listener", false, cleanStop},
-		{"a sweep pass's, on a shared listener", false, sweepPass},
-		{"the reaper's on another listener without the consumer grant, on a shared listener", false, refusedElsewhere},
-		{"the reaper's, on an edge listener", true, reaper},
-		{"a clean stop's, on an edge listener", true, cleanStop},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			url := testnats.URL(t)
-			rig := newSweepRigVia(t, url, url, time.Hour, heldSweepClock())
-			if row.edge {
-				rig.sweep = newSessionConsumerSweep(testEdgeGrant(t, metrics.New()), rig.deps.consumers, rig.harness.sessions, rig.deps, &sessionRelays{}, rig.harness.config.logger)
-			}
-			wire := watchConsumerLists(t, testnats.Connect(t, url))
-			rig.register(t, gone)
-			rig.register(t, back)
-			loop := rig.startLoop(t, newSweepLoopClock())
-
-			row.fail(t, rig, loop)
-
-			rig.requireConsumer(t, gone)
-			rig.requireConsumer(t, back)
-			floor := lastResumeRecord(t, rig.harness.client, gone)
-			rig.register(t, back)
-			before := wire.through(rig.deps.consumers, rig.inbox)
-			loop.intervals(t, 1)
-
-			if sent := wire.through(rig.deps.consumers, rig.inbox).since(before); sent.pages != 0 {
-				t.Fatalf("the interval after the failed deletes sent %s, want none", sent)
-			}
-			rig.requireNoConsumer(t, gone)
-			if after := lastResumeRecord(t, rig.harness.client, gone); after <= floor {
-				t.Fatalf("the retry of %s's delete wrote no resume record (newest at sequence %d, %d before it)", gone, after, floor)
-			}
-			rig.requireConsumer(t, back)
-		})
-	}
-}
-
-func TestAListenerThatNeverHeldTheConsumerGrantKeepsNoObservedDelete(t *testing.T) {
+func TestTheHolderStopsObservingSessionEndsWhenItsTermEnds(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
-	registering := newSweepRigVia(t, url, url, time.Hour, heldSweepClock())
-	observing := newSweepRigVia(t, url, url, time.Hour, heldSweepClock())
-	episodes := clocktest.New(time.Now())
-	observing.deps.consumers.now = episodes.Now
-	var calls atomic.Int32
-	refused := func(string) error {
-		calls.Add(1)
-		return fmt.Errorf("the grant leaves the call out: %w", bus.ErrPublishDenied)
-	}
-	observing.deps.consumers.consumers.SetInfoFault(refused)
-	observing.deps.consumers.consumers.SetDeleteSendFault(refused)
-	t.Cleanup(observing.harness.sessions.OnDelete(observing.deps.consumers.keepObserved))
+	holder := newSweepRigVia(t, url, url, time.Hour, heldSweepClock())
+	writer := newSweepRigVia(t, url, url, time.Hour, heldSweepClock())
+	holder.register(t, "ses_hook_grant")
+	loops := &holderLoops{deps: holder.deps, sweep: holder.sweep}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stop := loops.observeSessionConsumerEnds(ctx)
+	defer stop()
 	ended := make(chan string, 16)
-	t.Cleanup(observing.harness.sessions.OnChange(func(change session.Change) {
-		if _, state := observing.harness.sessions.Lookup(change.SessionID); state == session.Gone {
+	t.Cleanup(holder.harness.sessions.OnChange(func(change session.Change) {
+		if _, state := holder.harness.sessions.Lookup(change.SessionID); state == session.Gone {
 			select {
 			case ended <- change.SessionID:
 			default:
 			}
 		}
 	}))
-	const before, during, after = "ses_sweep_no_grant_before", "ses_sweep_no_grant_during", "ses_sweep_no_grant_after"
-	for _, sessionID := range []string{before, during, after} {
-		registering.register(t, sessionID)
-		testwait.Until(t, "the observing listener's copy to hold the record of "+sessionID, func() (session.State, bool) {
-			_, state := observing.harness.sessions.Lookup(sessionID)
+	remove := func(sessionID string) {
+		t.Helper()
+		writer.register(t, sessionID)
+		testwait.Until(t, "the observing holder to read "+sessionID+" live", func() (session.State, bool) {
+			_, state := holder.harness.sessions.Lookup(sessionID)
 			return state, state == session.Live
 		})
-	}
-	if observing.deps.consumers.consumerGrantHeld() {
-		t.Fatal("precondition: the server answered a session consumer call of the observing listener")
-	}
-	observing.deregister(t, "ses.no.consumer", "")
-	if made := calls.Load(); made != 0 {
-		t.Fatalf("the cleanup of a session that names no consumer made %d consumer calls, want none", made)
-	}
-	if observing.deps.consumers.consumerGrantHeld() {
-		t.Fatal("the cleanup that made no consumer call recorded the session-consumer grant as held")
-	}
-	observe := func(sessionID string) {
-		t.Helper()
-		if err := registering.harness.sessions.Delete(testwait.Context(t), sessionID); err != nil {
-			t.Fatalf("delete %s's record: %v", sessionID, err)
+		if err := writer.harness.sessions.Delete(testwait.Context(t), sessionID); err != nil {
+			t.Fatalf("remove %s's registration on another listener: %v", sessionID, err)
 		}
-		for {
-			if testwait.Receive(t, "the observing listener's copy to read "+sessionID+" gone", ended) == sessionID {
-				return
+		for testwait.Receive(t, "the observing holder to read "+sessionID+" removed", ended) != sessionID {
+		}
+	}
+	remove("ses_hook_active")
+	holder.deps.consumers.retryFailedDeletes(testwait.Context(t), holder.deps)
+	holder.requireNoConsumer(t, "ses_hook_active")
+
+	stop()
+	stop()
+	remove("ses_hook_stopped")
+	holder.deps.consumers.retryFailedDeletes(testwait.Context(t), holder.deps)
+	holder.requireConsumer(t, "ses_hook_stopped")
+}
+
+func TestAFailedReceiveBeginRemovesItsSessionEndHooks(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	holder := newSweepRigVia(t, url, url, time.Hour, heldSweepClock())
+	writer := newSweepRigVia(t, url, url, time.Hour, heldSweepClock())
+	holder.register(t, "ses_failed_begin_grant")
+	loops := &holderLoops{deps: holder.deps, sweep: holder.sweep}
+	receiver := newDurableReceiver(durableReceiverOptions{
+		client:                     holder.harness.client,
+		observeSessionConsumerEnds: loops.observeSessionConsumerEnds,
+		undecided:                  newUndecidedMessages(&firstReadiness{}),
+		logger:                     holder.harness.config.logger,
+		timing:                     testReceiveTiming(),
+	})
+	if err := receiver.begin(testwait.Context(t), "invalid..delivery", 0, 0, nil); err == nil {
+		t.Fatal("a receive begin on an invalid subject succeeded")
+	}
+	const sessionID = "ses_failed_begin_deleted"
+	ended := make(chan struct{}, 1)
+	t.Cleanup(holder.harness.sessions.OnChange(func(change session.Change) {
+		if change.SessionID == sessionID {
+			if _, state := holder.harness.sessions.Lookup(sessionID); state == session.Gone {
+				select {
+				case ended <- struct{}{}:
+				default:
+				}
 			}
 		}
-	}
-	kept := func() []string {
-		failed := &observing.deps.consumers.failed
-		failed.mu.Lock()
-		defer failed.mu.Unlock()
-		var names []string
-		for sessionID := range failed.ids {
-			names = append(names, sessionID)
-		}
-		return names
-	}
-
-	observe(before)
-	observing.deps.consumers.grantRefusal("delete a session consumer", "", bus.ErrPublishDenied)
-	observe(during)
-	episodes.Advance(noGrantBackoff)
-	if observing.deps.consumers.grantRefused() {
-		t.Fatal("the refusal episode stands past noGrantBackoff")
-	}
-	observe(after)
-
-	if names := kept(); len(names) != 0 {
-		t.Fatalf("the listener that never held the grant kept %v for its retry by name, want none", names)
-	}
-	observing.deps.consumers.retryFailedDeletes(testwait.Context(t), observing.deps)
-	if made := calls.Load(); made != 0 {
-		t.Fatalf("the retry by name of the listener that never held the grant made %d consumer calls, want none", made)
-	}
-
-	observing.deps.consumers.consumers.SetInfoFault(nil)
-	observing.deps.consumers.consumers.SetDeleteSendFault(nil)
-	const control = "ses_sweep_no_grant_control"
-	observing.register(t, control)
-	testwait.Until(t, "the registering listener's copy to hold the record of "+control, func() (session.State, bool) {
-		_, state := registering.harness.sessions.Lookup(control)
+	}))
+	writer.register(t, sessionID)
+	testwait.Until(t, "the failed beginner's copy to read the later registration", func() (session.State, bool) {
+		_, state := holder.harness.sessions.Lookup(sessionID)
 		return state, state == session.Live
 	})
-	observe(control)
-	if names := kept(); !slices.Equal(names, []string{control}) {
-		t.Fatalf("once the server answered a session consumer call of its own, the listener kept %v for its retry by name, want %s", names, control)
+	if err := writer.harness.sessions.Delete(testwait.Context(t), sessionID); err != nil {
+		t.Fatalf("delete the later registration: %v", err)
 	}
+	testwait.Receive(t, "the failed beginner's copy to read the later removal", ended)
+	holder.deps.consumers.retryFailedDeletes(testwait.Context(t), holder.deps)
+	holder.requireConsumer(t, sessionID)
 }
 
 func TestAnEdgeListenerRunsNoSweepPass(t *testing.T) {
@@ -1017,10 +998,10 @@ func checkSweepFromNoCause(t *testing.T) {
 			loop.intervals(t, 2)
 			settled := wire.through(rig.deps.consumers, rig.inbox)
 			rig.sweep.mu.Lock()
-			pending, bound := rig.sweep.pendingLocked(), rig.sweep.bound != nil
+			pending, held := rig.sweep.pendingLocked(), rig.sweep.termList != nil
 			rig.sweep.mu.Unlock()
-			if settled.lists != 1 || pending || bound {
-				t.Fatalf("precondition: lists %s, pending %v, binding list held %v; want one list and no cause or binding list", settled, pending, bound)
+			if settled.lists != 1 || pending || held {
+				t.Fatalf("precondition: lists %s, pending %v, term list held %v; want one list and no cause or term list", settled, pending, held)
 			}
 			if err := rig.harness.sessions.Delete(testwait.Context(t), ended); err != nil {
 				t.Fatalf("delete %s's record: %v", ended, err)
@@ -1054,47 +1035,46 @@ func checkSweepFromNoCause(t *testing.T) {
 	}
 }
 
-func TestTheSweepDeletesTheConsumerOfASessionThatAListenerWithoutTheGrantReaped(t *testing.T) {
-	t.Parallel()
-	url := testnats.URL(t)
-	shared := newSweepRigVia(t, url, url, time.Hour, heldSweepClock())
-	reaping := newSweepRigVia(t, url, url, time.Hour, heldSweepClock())
-	const ended = "ses_sweep_reaped_without_the_grant"
-	shared.register(t, ended)
-	loop := shared.startLoop(t, newSweepLoopClock())
-	loop.intervals(t, 2)
-	testwait.Until(t, "the reaping listener's copy to hold the record of "+ended, func() (session.State, bool) {
-		_, state := reaping.harness.sessions.Lookup(ended)
-		return state, state == session.Live
-	})
-	refused := func(string) error { return fmt.Errorf("the grant leaves the call out: %w", bus.ErrPublishDenied) }
-	reaping.deps.consumers.consumers.SetInfoFault(refused)
-	reaping.deps.consumers.consumers.SetDeleteSendFault(refused)
-	reaping.now.advance(sweepLapse)
+type heldLive struct {
+	sweptSessions
+	sessionID string
+	held      *atomic.Bool
+}
 
-	reaped := reaping.harness.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{
-		DeleteConsumer: func(ctx context.Context, sessionID string) {
-			reaping.deps.consumers.deleteConsumer(ctx, reaping.deps, sessionID, nil)
-		},
-	})
-
-	if reaped != 1 {
-		t.Fatalf("the reaping listener deleted %d records, want %s's", reaped, ended)
+func (s heldLive) Lookup(sessionID string) (session.SessionEntry, session.State) {
+	entry, state := s.sweptSessions.Lookup(sessionID)
+	if sessionID == s.sessionID && s.held.Load() {
+		return entry, session.Live
 	}
-	if !reaping.deps.consumers.grantRefused() {
-		t.Fatal("the reaping listener's consumer delete started no refusal episode")
+	return entry, state
+}
+
+func (rig *sessionConsumerRig) dropRecord(t *testing.T, sessionID string) {
+	t.Helper()
+	if err := rig.harness.client.JS().PurgeStream("KV_"+bus.SessionBucket, &natsgo.StreamPurgeRequest{Subject: testnats.KVSubject(bus.SessionBucket, sessionID)}); err != nil {
+		t.Fatalf("remove the record of %s from the bucket: %v", sessionID, err)
 	}
-	testwait.Until(t, "the shared listener's copy to read "+ended+" gone", func() (session.State, bool) {
-		_, state := shared.harness.sessions.Lookup(ended)
-		return state, state == session.Gone
-	})
-	shared.requireConsumer(t, ended)
-	floor := lastResumeRecord(t, shared.harness.client, ended)
+}
 
-	loop.intervals(t, 2)
+func (rig *sweepRig) lapse(t *testing.T, sessionID string) {
+	t.Helper()
+	rig.dropRecord(t, sessionID)
+	t.Cleanup(rig.harness.sessions.OnLapse(rig.sweep.lapsed))
+	armed := rig.sweepArms()
+	rig.now.advance(sweepLapse)
+	rig.harness.sessions.PruneLapsed()
+	testwait.Eventually(t, "the sweep to hear the lapse of "+sessionID, func() bool { return rig.sweepArms() > armed })
+}
 
-	shared.requireNoConsumer(t, ended)
-	if after := lastResumeRecord(t, shared.harness.client, ended); after <= floor {
-		t.Fatalf("no resume record of %s was written by the delete of its consumer (newest at sequence %d, %d before it)", ended, after, floor)
+func (rig *sweepRig) sweepArms() uint64 {
+	rig.sweep.mu.Lock()
+	defer rig.sweep.mu.Unlock()
+	return rig.sweep.arms
+}
+
+func requireLapsedLines(t *testing.T, lines *eventlinetest.Lines, sessionID, what string, want int) {
+	t.Helper()
+	if got := lines.SessionEnds(t, sessionID)[eventline.SessionEndLapsed]; got != want {
+		t.Fatalf("%s the Log holds %d lapsed end lines of %s, want %d", what, got, sessionID, want)
 	}
 }

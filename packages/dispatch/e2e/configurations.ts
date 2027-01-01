@@ -72,13 +72,13 @@ export const stubProjects: Readonly<Record<string, StubProject>> = {
 
 export const stubProjectNames: readonly string[] = Object.keys(stubProjects);
 
-export const chromiumStubProjectNames: readonly string[] = stubProjectNames.filter(
-  (name) => stubProjects[name]?.engine === "chromium"
-);
-
 export const stubSpecs = /\.stub\.e2e\.ts$/;
 
 export const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
+
+export const crossBuildSpec = "cross-build.multiprocess.e2e.ts";
+
+export const sameBuildStoreSuffix = " with both servers from this tree";
 
 export const verifiedGithubSpecNames: readonly string[] = [
   "github-line-snippets",
@@ -125,12 +125,14 @@ export const clockProjectNames: readonly string[] = [
 const clockSpecNames: readonly string[] = [
   "agent-workspace-budget",
   "agent-workspace-timing",
+  "code-highlighting-timing",
   "conversation-large",
   "deep-documents",
   "heavy-bodies",
   "model-aid-latency",
   "nested-directive",
   "textarea-list-newline-timing",
+  "threads-large",
 ];
 
 export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\\.ts$`);

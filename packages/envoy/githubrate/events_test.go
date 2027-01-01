@@ -2,21 +2,16 @@ package githubrate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strconv"
 	"testing"
 	"time"
 )
 
-// The calls a github_rate message carries are taken by caller kind, rate resource and status
-// class: ci_reconcile's three core 200s and two core 304s, which the Counter's own counts and its
-// recorder leave out, ci_workflow_file's GraphQL 502, a call that got no answer, and two calls the
-// program refused under a hold of its own before sending them (Counter.Refused) are rows core/2xx
-// 3, core/304 2, graphql/5xx 1, none/error 1 and core/refused 2, and every other listed caller is
-// there with no calls. A second Take holds no call. The recorder, which feeds the Prometheus
-// series, is told of no 304 and of no refused call.
 func TestTheAccumulatorTakesEachCallByCallerResourceAndStatusClass(t *testing.T) {
 	reset := time.Now().Add(time.Hour).Truncate(time.Second)
 	_, server := newLimitServer(t, byPath(reset))
@@ -52,12 +47,12 @@ func TestTheAccumulatorTakesEachCallByCallerResourceAndStatusClass(t *testing.T)
 	callers, holds := accumulator.Take("7")
 	want := []CallerCalls{
 		{Caller: "ci_reconcile", Calls: []CallCount{
-			{Resource: Core, StatusClass: "2xx", Count: 3},
-			{Resource: Core, StatusClass: Status304, Count: 2},
+			{Resource: Core, Method: http.MethodGet, StatusClass: "2xx", Count: 3},
+			{Resource: Core, Method: http.MethodGet, StatusClass: Status304, Count: 2},
 			{Resource: Core, StatusClass: StatusRefused, Count: 2},
-			{Resource: None, StatusClass: StatusError, Count: 1},
+			{Resource: None, Method: http.MethodGet, StatusClass: StatusError, Count: 1},
 		}},
-		{Caller: "ci_workflow_file", Calls: []CallCount{{Resource: GraphQL, StatusClass: "5xx", Count: 1}}},
+		{Caller: "ci_workflow_file", Calls: []CallCount{{Resource: GraphQL, Method: http.MethodGet, StatusClass: "5xx", Count: 1}}},
 		{Caller: "rate_reading", Calls: []CallCount{}},
 	}
 	if !reflect.DeepEqual(callers, want) {
@@ -82,9 +77,73 @@ func TestTheAccumulatorTakesEachCallByCallerResourceAndStatusClass(t *testing.T)
 	}
 }
 
-// An installation's windows are the Counter's own from GitHub's answers: core and graphql, each with
-// its limit, the largest used count an answer named, what remains, and its reset in UTC, and none
-// once that reset has passed. The App and None hold no window.
+func TestAttributionPreservesOutboundMethodsAndRequestCount(t *testing.T) {
+	wire := make(chan string, 16)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case wire <- r.Method + " " + r.URL.Path:
+		default:
+			t.Error("unexpected extra GitHub request")
+		}
+		w.Header().Set("X-RateLimit-Resource", Core)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	counter := NewCounter()
+	const token = "fixture-installation-token"
+	counter.Register(token, "7")
+	accumulator := NewAccumulator()
+	counter.SetAccumulator(accumulator, false)
+	for _, client := range []*http.Client{server.Client(), {Transport: counter.Transport(server.URL, server.Client().Transport)}} {
+		for _, method := range []string{http.MethodGet, http.MethodPatch} {
+			ctx := WithCaller(t.Context(), "outbox")
+			request, err := http.NewRequestWithContext(ctx, method, server.URL+"/repos/acme/widgets/pulls/1", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("Authorization", "Bearer "+token)
+			response, err := client.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response.Body.Close()
+		}
+		if len(wire) != 2 {
+			t.Fatalf("got %d outbound requests, want 2", len(wire))
+		}
+		if got := <-wire; got != "GET /repos/acme/widgets/pulls/1" {
+			t.Errorf("first outbound request = %s", got)
+		}
+		if got := <-wire; got != "PATCH /repos/acme/widgets/pulls/1" {
+			t.Errorf("second outbound request = %s", got)
+		}
+	}
+
+	callers, _ := accumulator.Take("7")
+	data, err := json.Marshal(callers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report []struct {
+		Caller string
+		Calls  []struct {
+			Method string
+			Count  int
+		}
+	}
+	if err := json.Unmarshal(data, &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report) != 1 || report[0].Caller != "outbox" || len(report[0].Calls) != 2 {
+		t.Fatalf("got %s, want one outbox GET and one outbox PATCH", data)
+	}
+	got := report[0].Calls
+	if got[0].Method != http.MethodGet || got[0].Count != 1 || got[1].Method != http.MethodPatch || got[1].Count != 1 {
+		t.Fatalf("got %s, want one outbox GET and one outbox PATCH", data)
+	}
+}
+
 func TestAnInstallationsWindowsAreTheCountersFromGitHubsAnswers(t *testing.T) {
 	now := time.Date(2026, 12, 19, 3, 42, 0, 0, time.UTC)
 	reset := now.Add(30 * time.Minute)
@@ -112,11 +171,6 @@ func TestAnInstallationsWindowsAreTheCountersFromGitHubsAnswers(t *testing.T) {
 	}
 }
 
-// A secondary limit the Counter notes is a hold its accumulator takes when the program asked for
-// holds (the daemon): installation scope, stops all, cause secondary_limit, set at the
-// refusal and ending when GitHub asked, with GitHub's message and Retry-After as its detail. A
-// second refusal that asks for no later end sets no second hold, and a program that keeps its own
-// ledger of holds (Dispatch) takes none from the Counter.
 func TestASecondaryLimitIsAHoldWithItsCause(t *testing.T) {
 	now := time.Date(2026, 12, 19, 3, 41, 30, 0, time.UTC)
 	limited := refusingServer(t, http.StatusForbidden, http.Header{"Retry-After": {"330"}, "X-Ratelimit-Remaining": {"100"}},
@@ -148,13 +202,6 @@ func TestASecondaryLimitIsAHoldWithItsCause(t *testing.T) {
 	}
 }
 
-// One continuous hold is one hold_id: holds of one scope that stop the same calls for the same
-// cause and overlap, as a burst of refusals each moving the end a little later sets them, are one
-// hold in the message, with the first hold's id and start and the latest end and detail: 50
-// refusals of one live hold, each a millisecond later than the last, are one entry. A hold that
-// extends one an earlier message carried comes again under its id with the later end; one that
-// ends no later than the hold held is no news and is not carried again. A hold that starts after
-// the last one ended is a new hold, and so is one of another cause.
 func TestOneContinuousHoldIsOneHoldID(t *testing.T) {
 	at := time.Date(2026, 12, 19, 3, 41, 0, 0, time.UTC)
 	hold := func(start, end time.Duration, cause Cause, detail string) Hold {

@@ -14,9 +14,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -140,7 +140,7 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 		t.Fatalf("record the deploy of run 9777: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
-		select 'acme/widgets', $1, $2, id from deploys where run_id = 9777`, handlerFinishedNumber, fmt.Sprintf("%040x", handlerFinishedNumber)); err != nil {
+		select 'acme/widgets', $1, $2, id from deploys where run_id = 9777`, handlerFinishedNumber, fmt.Sprintf("abc%d", handlerFinishedNumber)); err != nil {
 		t.Fatalf("attribute acme/widgets#%d: %v", handlerFinishedNumber, err)
 	}
 	deployed := deployedIssue
@@ -149,9 +149,9 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	}
 
 	_, uri := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
 	proxy := testnats.StartProxy(t, uri)
-	holderClient := reconnectTestClient(t, proxy.URL(), bus.WithPromptReconnect())
+	holderClient := reconnectTestClient(t, proxy.URL(), envoybustest.WithPromptReconnect())
 	keeperClient := reconnectTestClient(t, uri)
 
 	holderFetches, releaseHolder, holderGitHub := writingGitHub(t, true)
@@ -294,7 +294,7 @@ func holderBackFromALostHold(t *testing.T, afterTakeOver func(*connectionEventPr
 
 	if info := deliveryConsumerInfo(t, keeperClient); !info.PushBound {
 		t.Errorf("the server reports the durable %s bound to no subscriber: delivered %d, ack floor %d, waiting %d",
-			bus.DispatchDeliveryDurable, info.Delivered.Consumer, info.AckFloor.Consumer, info.NumAckPending)
+			consumernames.DispatchDeliveryDurable, info.Delivered.Consumer, info.AckFloor.Consumer, info.NumAckPending)
 	}
 
 	if !loggedMessage(logs(), intakeHoldLost) {
@@ -314,8 +314,8 @@ type connectionEventProcesses struct {
 	proxy         *testnats.Proxy
 	pool          *store.Pool
 	holderLeases  *cuttableLeases
-	holderClient  *bus.Client
-	keeperClient  *bus.Client
+	holderClient  *envoybustest.Client
+	keeperClient  *envoybustest.Client
 	holder        *Intake
 	keeper        *Intake
 	holderClock   *clocktest.Fake
@@ -338,9 +338,9 @@ func startConnectionEventProcesses(t *testing.T, holderFake holderGitHubFake) *c
 	t.Helper()
 	logs := captureIntakeLogs(t)
 	server, uri := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
 	proxy := testnats.StartProxy(t, uri)
-	holderClient := reconnectTestClient(t, proxy.URL(), bus.WithPromptReconnect())
+	holderClient := reconnectTestClient(t, proxy.URL(), envoybustest.WithPromptReconnect())
 	keeperClient := reconnectTestClient(t, uri)
 
 	pool, ctx := deliveryTestPool(t)
@@ -398,7 +398,7 @@ func (p *connectionEventProcesses) lapseHolderHold(t *testing.T) {
 	lapseCutOffHold(t, p.pool, p.holderClient, p.holderClock, p.holder, p.holderHeld != nil)
 }
 
-func lapseCutOffHold(t *testing.T, pool *store.Pool, holderClient *bus.Client, holdClock *clocktest.Fake, holder *Intake, pastMargin bool) {
+func lapseCutOffHold(t *testing.T, pool *store.Pool, holderClient *envoybustest.Client, holdClock *clocktest.Fake, holder *Intake, pastMargin bool) {
 	t.Helper()
 	waitFor(t, func() bool { return !holderClient.Connected() }, func() string {
 		return "the holder's client still reads connected after its link was cut"
@@ -445,7 +445,7 @@ func heldFetches(held *heldPullRequests, number string) int64 {
 	return fetches
 }
 
-func awaitDurableTakenOver(t *testing.T, holder, keeper *Intake, keeperClient *bus.Client, tries *holdTries) {
+func awaitDurableTakenOver(t *testing.T, holder, keeper *Intake, keeperClient *envoybustest.Client, tries *holdTries) {
 	t.Helper()
 	tries.untilDelivering(t, "the keeper to finish taking the durable over")
 	waitFor(t, func() bool {
@@ -453,7 +453,7 @@ func awaitDurableTakenOver(t *testing.T, holder, keeper *Intake, keeperClient *b
 		if subject == "" {
 			return false
 		}
-		info, err := keeperClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := keeperClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.PushBound && info.Config.DeliverSubject == subject
 	}, func() string {
 		return fmt.Sprintf("the standby process never took the delivery durable over while the holder was cut off: the holder's subscription is live = %t, the standby's subscription subject = %q; the standby's clock stands at %s, with %v armed; %s",
@@ -461,7 +461,7 @@ func awaitDurableTakenOver(t *testing.T, holder, keeper *Intake, keeperClient *b
 	})
 }
 
-func awaitHolderConnectedAgain(t *testing.T, holderClient *bus.Client, hooked <-chan struct{}) {
+func awaitHolderConnectedAgain(t *testing.T, holderClient *envoybustest.Client, hooked <-chan struct{}) {
 	t.Helper()
 	testwait.Receive(t, "the client cut off from NATS to run its reconnect hooks once the link was restored", hooked)
 	waitFor(t, holderClient.Connected, func() string {
@@ -482,12 +482,12 @@ func intakeSubscriptionSubject(intake *Intake) string {
 	return intake.delivering.sub.Subject
 }
 
-func requireHolderHandlesNothingMore(t *testing.T, pool *store.Pool, holder, keeper *Intake, keeperClient *bus.Client) {
+func requireHolderHandlesNothingMore(t *testing.T, pool *store.Pool, holder, keeper *Intake, keeperClient *envoybustest.Client) {
 	t.Helper()
 	testwait.Until(t, "the process that lost the durable to hold no subscription, with the keeper holding the durable's hold and its subscription", func() (string, bool) {
 		var named string
 		if err := pool.QueryRow(t.Context(), "select coalesce((select holder::text from duty_holds where name = $1), '')",
-			intakeHoldName(bus.DispatchDeliveryDurable)).Scan(&named); err != nil {
+			intakeHoldName(consumernames.DispatchDeliveryDurable)).Scan(&named); err != nil {
 			t.Fatalf("read the delivery durable's hold: %v", err)
 		}
 		holderSubscribed, keeperSubscribed := intakeHoldsSubscription(holder), intakeHoldsSubscription(keeper)
@@ -499,13 +499,13 @@ func requireHolderHandlesNothingMore(t *testing.T, pool *store.Pool, holder, kee
 	}
 }
 
-func deliveryDurableBound(natsClient *bus.Client) bool {
-	info, err := natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+func deliveryDurableBound(natsClient *envoybustest.Client) bool {
+	info, err := natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 	return err == nil && info.PushBound
 }
 
-func deliveryAckPending(natsClient *bus.Client) int {
-	info, err := natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+func deliveryAckPending(natsClient *envoybustest.Client) int {
+	info, err := natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 	if err != nil {
 		return -1
 	}
@@ -551,13 +551,13 @@ func countingGitHub(t *testing.T) (*atomic.Int64, *githubapp.Client) {
 	return fetches, fake.newTestClient()
 }
 
-func reconnectTestClient(t *testing.T, uri string, options ...bus.ConnectOption) *bus.Client {
+func reconnectTestClient(t *testing.T, uri string, options ...envoybustest.ConnectOption) *envoybustest.Client {
 	t.Helper()
-	natsClient, err := bus.Connect([]string{uri}, options...)
+	natsClient, err := envoybustest.Connect([]string{uri}, options...)
 	if err != nil {
 		t.Fatalf("connect NATS at %s: %v", uri, err)
 	}
-	t.Cleanup(func() { bustest.Close(t, natsClient) })
+	t.Cleanup(func() { envoybustest.Close(t, natsClient) })
 	return natsClient
 }
 

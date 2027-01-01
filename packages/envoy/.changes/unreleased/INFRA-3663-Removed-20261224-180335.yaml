@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  Dispatch drops the column `ci_event_positions.receipt_coverage_alarmed`, which
+  no build since #13366 reads or writes. Deploy this release only after a release
+  that carries #13366 serves Dispatch.
+time: 2026-12-24T18:03:35Z
+custom:
+  Issue: INFRA-3663

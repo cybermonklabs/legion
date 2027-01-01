@@ -11,12 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, judged bool) {
-	_, ready, judged, _ = b.notReadyAtConclusion(ctx, s, 0)
-	return ready, judged
-}
-
-func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (notReady []StagingLeft, ready, judged, peerWait bool) {
+func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (notReady []StagingLeft, ready, judged, pending bool) {
 	seen, found := b.latest[s.Repo]
 	if !found || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() || seen.evaluation.InputFingerprint == "" {
 		return nil, false, false, false
@@ -31,8 +26,8 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 	bases := mergewindow.BaseHeads(seen.snapshot)
 	wait := false
 	for _, member := range s.Members {
-		leaves := func(issue, fact string) {
-			left := stagingLeft(s, member, LeftNotReady, run, fact)
+		leaves := func(issue, fact string, named []int) {
+			left := stagingLeft(s, member, LeftNotReady, run, fact, named)
 			if issue != "" {
 				left.IssueKey = issue
 			}
@@ -43,12 +38,12 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 			if b.Modes.Of(s.Repo) == ModeStage {
 				continue
 			}
-			leaves("", "absent from the merge window's read")
+			leaves("", "absent from the merge window's read", []int{})
 			continue
 		}
 		pr := seen.snapshot.PullRequests[index]
 		if pr.Head == "" {
-			leaves(pr.Rank.IssueKey, "head not read")
+			leaves(pr.Rank.IssueKey, "head not read", []int{})
 			continue
 		}
 		if pr.Head != member.Head {
@@ -57,42 +52,36 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		if b.Modes.Of(s.Repo) == ModeStage && pr.Queued && pr.QueueHead == member.Head {
 			continue
 		}
-		admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
-		peerRead := (!found || admission.Kind == mergewindow.NotJudged) && peerReadPending(seen.evaluation, member, b.now)
-		gate := &admission
-		if peerRead {
-			gate = nil
-		} else if !found {
-			leaves(pr.Rank.IssueKey, "no merge window admission at this head")
-			continue
-		}
-		if r := readyAtSnapshot(pr, gate, IssueResults{Read: true}, seen.snapshot); !r.Ready {
-			leaves(pr.Rank.IssueKey, readinessFact(r))
-			continue
-		}
-		results, err := b.readIssue(ctx, s.Repo, pr, member.Head, bases[pr.BaseRef])
-		if err != nil {
-			b.log().Warn("dispatch: merge bot: read readiness at staging conclusion", "repo", s.Repo, "number", member.Number, "head", member.Head, "error", err)
-			leaves(pr.Rank.IssueKey, "issue facts unreadable")
-			continue
-		}
-		if r := readyAtSnapshot(pr, gate, results, seen.snapshot); !r.Ready {
-			leaves(pr.Rank.IssueKey, readinessFact(r))
-		} else if peerRead {
+		r, err := b.readStagedMember(ctx, s.Repo, &seen, pr, member, bases)
+		switch {
+		case err == errPeerReadPending:
 			wait = true
+		case err == errNoWindowAdmission:
+			leaves(pr.Rank.IssueKey, err.Error(), []int{})
+		case err != nil:
+			b.log().Warn("dispatch: merge bot: read readiness at staging conclusion", "repo", s.Repo, "number", member.Number, "head", member.Head, "error", err)
+			leaves(pr.Rank.IssueKey, "issue facts unreadable", []int{})
+		case !r.Ready:
+			fact, named := readinessFact(r)
+			leaves(pr.Rank.IssueKey, fact, named)
 		}
 	}
 	return notReady, !wait && len(notReady) == 0, !wait || len(notReady) > 0, wait && len(notReady) == 0
 }
 
-func readinessFact(r Readiness) string {
+func readinessFact(r Readiness) (fact string, named []int) {
 	switch {
 	case r.Check != "":
-		return string(r.Reason) + ": " + r.Check
+		fact = string(r.Reason) + ": " + r.Check
 	case r.Fact != "":
-		return string(r.Reason) + ": " + r.Fact
+		fact = string(r.Reason) + ": " + r.Fact
+	default:
+		fact = string(r.Reason)
 	}
-	return string(r.Reason)
+	if r.Copied {
+		return fact, nil
+	}
+	return fact, []int{}
 }
 
 func memberAdmission(e mergewindow.Evaluation, number int, head string) (mergewindow.Admission, bool) {
@@ -112,17 +101,71 @@ func memberAdmission(e mergewindow.Evaluation, number int, head string) (mergewi
 	return mergewindow.Admission{}, false
 }
 
-func peerReadPending(e mergewindow.Evaluation, member Member, now func() time.Time) bool {
+var errNoWindowAdmission = errors.New("no merge window admission at this head")
+
+func (b *Bot) readStagedMember(ctx context.Context, repo string, seen *evaluated, pr mergewindow.PullRequest, member Member, bases map[string]string) (r Readiness, err error) {
+	admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
+	gate := &admission
+	if (!found || admission.Kind == mergewindow.NotJudged) && windowReadPending(seen.evaluation, member, b.now) {
+		gate = nil
+	} else if !found {
+		return Readiness{}, errNoWindowAdmission
+	}
+	s := &seen.snapshot
+	if r := readyAtSnapshot(pr, gate, IssueResults{Read: true}, *s); !r.Ready {
+		return r, nil
+	}
+	if bases == nil && pr.Rank.HasIssue {
+		bases = mergewindow.BaseHeads(*s)
+	}
+	results, err := b.readIssue(ctx, repo, s.EventCIEvidence, pr, member.Head, bases[pr.BaseRef])
+	if err != nil {
+		return Readiness{}, err
+	}
+	r = readyAtSnapshot(pr, gate, results, *s)
+	if r.Ready && gate == nil {
+		return Readiness{}, errPeerReadPending
+	}
+	return r, nil
+}
+
+func windowReadPending(e mergewindow.Evaluation, member Member, now func() time.Time) bool {
 	for _, h := range e.Heads {
 		if h.Head == member.Head {
 			return slices.ContainsFunc(h.PullRequests, func(v mergewindow.PullRequestVerdict) bool {
-				return v.Number == member.Number && v.Kind == mergewindow.NotJudged && !v.PeerReadUntil.IsZero() && now().Before(v.PeerReadUntil)
+				return v.Number == member.Number && v.Kind == mergewindow.NotJudged &&
+					(v.ConflictReadPending || !v.PeerReadUntil.IsZero() && now().Before(v.PeerReadUntil))
 			})
 		}
 	}
 	return false
 }
-func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
+
+func (b *Bot) readIssue(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
+	results, err := b.readIssueResults(ctx, repo, event, pr, head, base)
+	if err != nil {
+		return results, err
+	}
+	results.CI = b.ownCIFor(ctx, repo, pr, head, results, nil)
+	return results, nil
+}
+
+func (b *Bot) ownCIFor(ctx context.Context, repo string, pr mergewindow.PullRequest, head string, results IssueResults, kept *OwnCI) *OwnCI {
+	if b.OwnCI == nil || !issueReadiness(results).Ready {
+		return nil
+	}
+	if kept != nil {
+		return kept
+	}
+	return b.readOwnCI(ctx, repo, pr, head)
+}
+
+// readOwnCI reads the fact on the pull request's own ci at head, whatever its issue's readiness.
+func (b *Bot) readOwnCI(ctx context.Context, repo string, pr mergewindow.PullRequest, head string) *OwnCI {
+	return new(b.OwnCI(githubrate.WithCaller(ctx, GitHubCaller), repo, pr.Number, head, pr.BaseRef))
+}
+
+func (b *Bot) readIssueResults(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
 	if !pr.Rank.HasIssue {
 		return IssueResults{Read: true}, nil
 	}
@@ -139,7 +182,11 @@ func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullReq
 	if b.Results == nil {
 		return IssueResults{}, errors.New("the bot has no issue results reader")
 	}
-	results, err := b.Results(withLegacySnapshotChecks(githubrate.WithCaller(ctx, GitHubCaller), repo, pr), pr.Rank.IssueKey, head, repo, base, pr.Number)
+	ctx = withWindowCIServing(githubrate.WithCaller(ctx, GitHubCaller), event)
+	if pr.ChecksHead == head && len(pr.FailedChecks) > 0 {
+		ctx = WithWindowCheckFailures(ctx, repo, head, pr.FailedChecks)
+	}
+	results, err := b.Results(ctx, pr.Rank.IssueKey, head, repo, base, pr.Number)
 	if err == nil && (results.StaleHead != nil || len(results.UnreadableCIRepo) > 0) {
 		attrs := []any{"repo", repo, "number", pr.Number, "issue", pr.Rank.IssueKey, "head", head}
 		if results.StaleHead != nil {
@@ -163,6 +210,13 @@ func (b *Bot) designGateReady(ctx context.Context, issue, repo string, number in
 	}
 	if !legion {
 		return true, nil
+	}
+	taskForm, ready, err := b.Stagings.TaskDesignReady(ctx, issue)
+	if err != nil {
+		return false, fmt.Errorf("read the design readiness of %s: %w", issue, err)
+	}
+	if taskForm {
+		return ready, nil
 	}
 	open, published, openPresent, err := b.Stagings.DesignGate(ctx, issue)
 	if err != nil {

@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "specgraph",
     srcs = [
@@ -21,6 +23,7 @@ go_library(
         "modelcode.go",
         "nodes.go",
         "place.go",
+        "problemkinds_testhooks.go",
         "read.go",
         "read_cache.go",
         "results.go",
@@ -88,6 +91,7 @@ go_test(
         "waits_test.go",
         "yamlinput_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/specgraph/specgraph_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/spec-check:files_testdata_all",  # keep
     ],
@@ -99,7 +103,6 @@ go_test(
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/specgraph/specgraphtest",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testexec",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],

@@ -1,14 +1,16 @@
 import { awaitsDecision, signInScopes } from "@legion/contracts/dispatch-api-constants";
+import { Button } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { api, apiErrorMessage } from "../../api/client";
+import { api, apiErrorMessage, credentialDismissalRequest } from "../../api/client";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useListReadBound } from "../../api/read-bound";
 import type { CredentialPendingRow } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
+import { Timestamp } from "../../components/list/age";
 import { LabelPill } from "../../components/Pill";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -17,10 +19,9 @@ import {
   focusVisibleRing,
   linkHoverText,
   linkText,
-  secondaryButtonCompact,
+  pressClearanceAround,
 } from "../../theme/shell-classes";
 import { useAgentStates } from "../refs/agent-registry";
-import { Timestamp } from "../refs/Timestamp";
 import { signInScopesText } from "../settings/dispatch-scope-choices";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -80,8 +81,9 @@ function PendingRowLine({ row }: { row: CredentialPendingRow }): ReactNode {
     return <div className={rowLineClass}>{summary}</div>;
   }
   return (
-    <a className={rowLinkClass} href={page}>
+    <a className={rowLinkClass} href={page} rel="noopener noreferrer" target="_blank">
       {summary}
+      <span className="sr-only">(opens in a new tab)</span>
     </a>
   );
 }
@@ -110,27 +112,29 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
         invalidateWaitingForPaused(queryClient, credentialPendingQuery().queryKey),
         press
       ),
-    method: "POST",
+    request: ({ recordId }) => credentialDismissalRequest(recordId),
+    target: () => undefined,
     write: ({ recordId }, bounds) => api.dismissCredentialRequest(recordId, bounds),
   });
 
   return (
     <>
-      <div className={rowLineClass}>
+      <div className={`${rowLineClass} ${pressClearanceAround}`}>
         <RequestSummary row={row} />
         <LabelPill selected>Expired</LabelPill>
-        <button
+        <Button
           aria-label={dismiss.isPending ? `Dismissing ${request}…` : label}
-          className={secondaryButtonCompact}
-          {...heldPress(dismiss.isPending, () =>
-            submitGuard.guard(() => dismiss.mutate({ label, recordId: row.record_id }))
-          )}
-          type="button"
+          onClick={(event) => {
+            armHeldClick(event);
+            submitGuard.guard(() => dismiss.mutate({ label, recordId: row.record_id }));
+          }}
+          pending={dismiss.isPending}
+          variant="secondary-compact"
         >
           {dismiss.isPending ? "Dismissing…" : "Dismiss"}
-        </button>
+        </Button>
       </div>
-      <p className={`mt-0.5 text-xs ${textMutedOnCanvas}`}>
+      <p className={`mt-1 text-xs ${textMutedOnCanvas}`}>
         {row.expires_at === undefined ? (
           "Its deadline passed"
         ) : (
@@ -139,9 +143,8 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
           </>
         )}
       </p>
-      {}
       {dismiss.isError ? (
-        <p className={`mt-0.5 text-xs ${dangerText}`}>
+        <p className={`mt-1 text-xs ${dangerText}`}>
           {dismiss.error instanceof SendStoppedError
             ? stoppedWriteNote("the dismissal of this request", "made", {
                 anew: "Pressing Dismiss again sends a new dismissal.",
@@ -149,7 +152,6 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
             : apiErrorMessage(dismiss.error, "Could not dismiss this request.")}
         </p>
       ) : null}
-      {}
       {!dismiss.isError && unsettled !== undefined ? (
         <p className={dangerText}>
           {CREDENTIAL_REQUESTS_NOT_LOADED} {unsettled}.
@@ -179,7 +181,7 @@ export function CredentialRequestsSection({
   return (
     <section aria-labelledby="credential-requests-heading" className="mb-6">
       <h2
-        className={`text-base font-semibold ${textMutedOnCanvas}`}
+        className={`text-sm font-semibold ${textMutedOnCanvas}`}
         id="credential-requests-heading"
         key={elementTiming}
         {...{ elementtiming: elementTiming }}
@@ -192,7 +194,7 @@ export function CredentialRequestsSection({
           return (
             <li key={row.record_id}>
               {awaitsDecision(row) ? <PendingRowLine row={row} /> : <ExpiredRowLines row={row} />}
-              <div className="mt-0.5 flex flex-col gap-0.5 text-xs">
+              <div className="mt-1 flex flex-col gap-1 text-xs">
                 {!isSignIn && (
                   <CredentialSessionLines
                     agents={agents}

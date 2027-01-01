@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -280,6 +280,38 @@ func TestASecondProcessMayNotTakeALiveSessionsIdentity(t *testing.T) {
 		t.Fatalf("a second root taking the name later: %+v, want BAD_REQUEST", resp)
 	}
 	r.callerPID.Store(0)
+}
+
+// A name the helper refuses to give a session is quoted in its refusal, which agent-secrets
+// register prints as it came: a name with a newline in it prints on one line that shows the
+// newline, and writes no line of its own.
+func TestARefusedSessionNamePrintsQuoted(t *testing.T) {
+	t.Parallel()
+	r := startRig(t, "")
+	forged := testSessionID + "\nagent-secrets register: enrolled"
+	child := sleeper(t)
+	r.callerPID.Store(int64(child.Process.Pid))
+	if first := r.call(t, Request{Op: "register", SessionID: &forged}); !first.OK {
+		t.Fatalf("register: %+v", first)
+	}
+	other := testSessionID
+	renamed := r.call(t, Request{Op: "register", SessionID: &other})
+	second := sleeper(t)
+	r.callerPID.Store(int64(second.Process.Pid))
+	held := r.call(t, Request{Op: "register", SessionID: &forged})
+	r.callerPID.Store(0)
+	for _, row := range []struct {
+		name string
+		resp Response
+		want string
+	}{
+		{"renaming the session", renamed, fmt.Sprintf("this process is in session %q, which cannot become session %q", forged, other)},
+		{"a second process taking the name", held, fmt.Sprintf("session %q is already registered as pid %d; a second process may not take its broker identity", forged, child.Process.Pid)},
+	} {
+		if row.resp.OK || row.resp.Code != CodeBadRequest || row.resp.Error != row.want {
+			t.Errorf("%s: %+v; want BAD_REQUEST %q", row.name, row.resp, row.want)
+		}
+	}
 }
 
 func TestASessionNamedAfterItStartedEnrolsUnderThatName(t *testing.T) {

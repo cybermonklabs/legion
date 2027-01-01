@@ -14,7 +14,6 @@ import {
   HOUR,
   isReminder,
   OPENED_MS,
-  onActions,
   QUESTION,
   reminderOf,
   skipped,
@@ -30,7 +29,7 @@ const makeDirectory = temporaryDirectories("stale-asks-omp");
 test.skipIf(skipped)(
   "(b) the run-end self-check lists each open ask with its formatted age",
   async () => {
-    const session = await staleSession(binary(), { arm: true });
+    const session = await staleSession(binary(), { nudge: true });
     session.state.asOf = new Date(OPENED_MS + (2 * HOUR + 15 * 60) * 1000).toISOString();
     await session.prompt("First question.");
     const check = await until("the run-end self-check side turn", () => session.selfChecks[0]);
@@ -38,8 +37,6 @@ test.skipIf(skipped)(
 
     const step = session.stepOf(1);
     expect(step.turns.map(isReminder)).toEqual([false]);
-    expect(step.before).toHaveLength(1);
-    expect(step.after).toHaveLength(1);
     expect(newestMessage(check.body)).toContain(`- 2h 15m · ${QUESTION}`);
   }
 );
@@ -74,19 +71,19 @@ export default function yieldTool(pi) {
     session.state.asOf = T;
 
     await session.prompt("Yield now.");
+    await until("the turn-start read to reach the stand-in", () => session.stepOf(1).start[0]);
     const yielded = session.stepOf(1);
-    const passes = (await readFile(stopPasses, "utf8")).split("\n").filter(Boolean).length;
-    expect([0, 1]).toContain(passes);
-    if (onActions) expect(passes).toBe(1);
-    expect(yielded.after).toEqual([]);
+    expect(await readFile(stopPasses, "utf8")).toBe("");
+    expect(yielded.start).toHaveLength(1);
+    expect(yielded.stop).toEqual([]);
     expect(yielded.turns.map(isReminder)).toEqual([false]);
     expect(await stamps(session.sessions)).toEqual([]);
 
     await session.prompt("Settle now.");
     const settledStep = session.stepOf(2);
-    expect(settledStep.between).toHaveLength(2);
-    expect(settledStep.after).toEqual([]);
+    expect(settledStep.stop).toHaveLength(1);
     expect(reminderOf(settledStep.turns)).toContain(`1d 1h · question`);
+    expect(await readFile(stopPasses, "utf8")).toContain("pass\n");
 
     await session.end();
     expect((await stamps(session.sessions)).map(({ data }) => data)).toEqual([
@@ -128,12 +125,11 @@ export default function updateMarker(pi) {
     await session.prompt("Ready for update.");
     const marked = session.stepOf(1);
     expect(marked.turns.map(isReminder)).toEqual([false, false]);
-    expect(marked.after).toEqual([]);
+    expect(marked.stop).toEqual([]);
 
     await session.prompt("Next turn.");
     const next = session.stepOf(2);
-    expect(next.between).toHaveLength(2);
-    expect(next.after).toEqual([]);
+    expect(next.stop).toHaveLength(1);
     expect(reminderOf(next.turns)).toContain("1d 1h · question");
 
     await session.end();
@@ -142,7 +138,7 @@ export default function updateMarker(pi) {
 
 // If this test fails because it is brittle, delete it.
 test.skipIf(skipped)(
-  "(g) a hanging or 503 Dispatch never blocks turn end and leaves the ledger intact",
+  "(g) a turn-start read that hangs or gets a 503 holds no turn end, a stop read that does is cut at its deadline, and neither touches the ledger",
   async () => {
     const session = await staleSession(binary());
     const id = String((await session.command({ type: "get_state" })).sessionId);
@@ -151,29 +147,43 @@ test.skipIf(skipped)(
     await session.prompt("First question.");
     expect(reminderOf(session.stepOf(1).turns)).toContain("1d 1h · question");
 
-    session.state.asOf = at(HOUR);
-    session.state.stopAnswer = "hold";
+    session.state.asOf = at(24 * HOUR);
+    session.state.startAnswer = "hold";
     await session.prompt("Second question.");
     const hung = session.stepOf(2);
     expect(hung.turns.map(isReminder)).toEqual([false]);
-    expect(hung.after).toHaveLength(1);
-    expect(hung.after[0]?.aborted).toBe(true);
+    expect(hung.start.filter((read) => read.aborted)).toEqual([]);
+    const heldStart = await until(
+      "the held turn-start read to reach the stand-in",
+      () => session.stepOf(2).start[0]
+    );
+    await until("the held turn-start read to reach its deadline", () => heldStart.aborted);
+    expect(session.stepOf(2).reads).toEqual([heldStart]);
 
-    session.state.asOf = at(2 * HOUR);
-    session.state.stopAnswer = "unavailable";
+    session.state.startAnswer = "unavailable";
     await session.prompt("Third question.");
     const refused = session.stepOf(3);
     expect(refused.turns.map(isReminder)).toEqual([false]);
-    expect(refused.after).toHaveLength(1);
+    expect(refused.start).toHaveLength(1);
+    expect(refused.stop).toEqual([]);
 
-    session.state.asOf = at(24 * HOUR - 1);
-    session.state.stopAnswer = "snapshot";
+    session.state.startAnswer = "snapshot";
+    session.state.stopAnswer = "hold";
     await session.prompt("Fourth question.");
-    expect(session.stepOf(4).turns.map(isReminder)).toEqual([false]);
+    const stopHung = session.stepOf(4);
+    expect(stopHung.turns.map(isReminder)).toEqual([false]);
+    expect(stopHung.stop).toHaveLength(1);
+    await until("the held stop read to reach its deadline", () => stopHung.stop[0]?.aborted);
 
-    session.state.asOf = at(24 * HOUR);
+    session.state.stopAnswer = "unavailable";
     await session.prompt("Fifth question.");
-    expect(reminderOf(session.stepOf(5).turns)).toContain("2d 1h · question");
+    const stopRefused = session.stepOf(5);
+    expect(stopRefused.turns.map(isReminder)).toEqual([false]);
+    expect(stopRefused.stop).toHaveLength(1);
+
+    session.state.stopAnswer = "snapshot";
+    await session.prompt("Sixth question.");
+    expect(reminderOf(session.stepOf(6).turns)).toContain("2d 1h · question");
 
     await session.end();
     expect((await stamps(session.sessions)).map(({ data }) => data)).toEqual([
@@ -184,7 +194,24 @@ test.skipIf(skipped)(
 );
 
 test.skipIf(skipped)(
-  "(h) ENVOY_STALE_ASK_HOURS=0 makes no stop read and never continues",
+  "(k) an ask answered while the turn runs, which the turn-start read still listed, gives no reminder",
+  async () => {
+    const session = await staleSession(binary());
+    session.state.asOf = T;
+    session.state.stopAnswer = "answered";
+    await session.prompt("First question.");
+    await session.end();
+
+    const step = session.stepOf(1);
+    expect(step.start).toHaveLength(1);
+    expect(step.stop).toHaveLength(1);
+    expect(step.turns.map(isReminder)).toEqual([false]);
+    expect(await stamps(session.sessions)).toEqual([]);
+  }
+);
+
+test.skipIf(skipped)(
+  "(h) ENVOY_STALE_ASK_HOURS=0 makes no open-asks read and never continues",
   async () => {
     const session = await staleSession(binary(), { env: { ENVOY_STALE_ASK_HOURS: "0" } });
     session.state.asOf = T;
@@ -193,7 +220,7 @@ test.skipIf(skipped)(
 
     const step = session.stepOf(1);
     expect(step.turns.map(isReminder)).toEqual([false]);
-    expect(step.after).toEqual([]);
+    expect(step.reads).toEqual([]);
     expect(await stamps(session.sessions)).toEqual([]);
   }
 );

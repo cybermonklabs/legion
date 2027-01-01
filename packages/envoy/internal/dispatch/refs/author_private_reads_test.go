@@ -36,7 +36,7 @@ func reserveForAuthor(t *testing.T, tx pgx.Tx, kind, id string) {
 
 func closureOf(t *testing.T, tx pgx.Tx, who model.Actor) []Member {
 	t.Helper()
-	references, err := Closure(context.Background(), tx, who, "CORE-1", text.Origins{})
+	references, err := Closure(context.Background(), tx, recordedReader(t, tx, who), "CORE-1", text.Origins{})
 	if err != nil {
 		t.Fatalf("read the closure as %s: %v", who.ID, err)
 	}
@@ -70,7 +70,7 @@ func TestTheClosureAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.
 
 func referencesOf(t *testing.T, tx pgx.Tx, who model.Actor) References {
 	t.Helper()
-	references, err := Closure(context.Background(), tx, who, "CORE-1", text.Origins{})
+	references, err := Closure(context.Background(), tx, recordedReader(t, tx, who), "CORE-1", text.Origins{})
 	if err != nil {
 		t.Fatalf("read the references as %s: %v", who.ID, err)
 	}
@@ -295,13 +295,13 @@ func TestResolvePrefixesAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *tes
 		{privateAuthor, map[int]string{1: privateID, 2: privateBlock, 3: privateBlock}, []int{0}},
 	} {
 		who := read.who
-		whole, ambiguous, err := ResolvePrefixes(ctx, tx, &who, Viewer{Projects: everyProject}, ids)
+		whole, ambiguous, err := ResolvePrefixes(ctx, tx, &who, everyProject, ids)
 		if err != nil {
 			t.Fatalf("ResolvePrefixes as %s: %v", who.ID, err)
 		}
 		for index, id := range ids {
 			got, found := whole[id]
-			if want, named := read.named[index]; named != found || got.ID != want {
+			if want, named := read.named[index]; named != found || got != want {
 				t.Errorf("ResolvePrefixes as %s names %#v for the %s prefix %q in %+v; want %q", who.ID, got, id.Kind, id.Prefix, id.Scope, want)
 			}
 			if want := slices.Contains(read.ambiguous, index); ambiguous[id] != want {
@@ -311,7 +311,7 @@ func TestResolvePrefixesAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *tes
 			var many *ErrPrefixAmbiguous
 			switch {
 			case err == nil:
-				if !found || !reflect.DeepEqual(got, single) {
+				if !found || got != single.ID {
 					t.Errorf("as %s, ResolvePrefix names %#v for the %s prefix %q in %+v and ResolvePrefixes %#v", who.ID, single, id.Kind, id.Prefix, id.Scope, got)
 				}
 			case errors.As(err, &many):
@@ -412,7 +412,7 @@ func TestStoredExcerptsAnswerANodeReservedForItsAuthorToThatAuthorAlone(t *testi
 
 	excerpts := func(who model.Actor) []string {
 		t.Helper()
-		stored, err := StoredExcerpts(ctx, tx, who, "issue", "CORE-1")
+		stored, err := StoredExcerptsOf(ctx, tx, who, "issue", "CORE-1", []string{privateDocument, publicDocument})
 		if err != nil {
 			t.Fatalf("read the stored excerpts as %s: %v", who.ID, err)
 		}

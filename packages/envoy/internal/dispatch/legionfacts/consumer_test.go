@@ -14,7 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -59,9 +60,15 @@ func newConsumer(t *testing.T, trees int) *consumer {
 // first one's database (roll_test.go).
 func startConsumer(seeded history, build string, at time.Time) *consumer {
 	run := &consumer{history: seeded, at: at}
-	run.deps = Deps{Pool: seeded.database.Pool, Build: build, Horizon: events.NewHorizon(seeded.database.Pool), kept: newKeptInputs()}
+	run.deps = Deps{Build: build, Horizon: events.NewHorizon(seeded.database.Pool), kept: newKeptInputs()}
+	run.usePool(seeded.database.Pool)
 	run.sched = schedule{page: feedPage, now: func() time.Time { return run.at }, started: at}
 	return run
+}
+
+// usePool makes pool the one the loop's passes read, write and move their changes on.
+func (c *consumer) usePool(pool *store.Pool) {
+	c.deps.Pool, c.deps.Changes = pool, delivery.NewChangeMover(context.Background(), pool)
 }
 
 // restart is the loop's process starting again at the consumer's clock, under the same build:
@@ -76,12 +83,10 @@ func (c *consumer) restart() {
 // pass makes one pass as of the consumer's clock and answers the keys whose stored rows it
 // changed, sorted.
 //
-// It awaits the event log's safe horizon first, so the pass reads every event written before it,
-// as the server's pass reads the event whose commit woke it. A pass reads the horizon once and
-// waits on nothing (pass), so a pass straight after a write can read a horizon that stands below
-// it, and says so for its loop to ask for another soon (events.Horizon.HeldBack, runPass), which
-// the server's loop runs and a rig would have to run itself. With the horizon awaited no event
-// stands above what the pass reads, and attempt holds the pass to saying none did.
+// It awaits the event log's safe horizon first, so the pass leaves the events cursor at the log's
+// head: a pass reads the horizon once and waits on nothing (pass), so a pass straight after a write
+// can read a horizon that stands below it, and then leaves the cursor there. attempt holds the pass
+// to saying it held no input back.
 func (c *consumer) pass(t *testing.T) []string {
 	t.Helper()
 	changed, err := c.attempt(t)
@@ -102,7 +107,7 @@ func (c *consumer) attempt(t *testing.T) ([]string, error) {
 		return nil, err
 	}
 	if heldBack {
-		t.Errorf("a pass that read every event written before it says its safe horizon held one back")
+		t.Errorf("a pass at a moment past every observation says it held an input back")
 	}
 	slices.Sort(changed)
 	return changed, nil
@@ -601,7 +606,7 @@ func (c *consumer) factsChanges(t *testing.T) int {
 // TestAPassDrainsTheChangesItsWriteLeftPending (R7): the triggers of issue_facts and
 // issue_filings record their changes in the outbox (delivery_changes_pending) and take no lock,
 // and the pass moves them into the change log once its transaction has committed
-// (writePass, delivery.DrainPending), with no drain by anyone else. After the first pass, a whole
+// (writePass, Deps.Changes), with no drain by anyone else. After the first pass, a whole
 // read, and after a pass that an event moves, the outbox holds nothing, and the change log holds
 // one issue_facts change for each row the pass changed, naming the project and that row's issue.
 func TestAPassDrainsTheChangesItsWriteLeftPending(t *testing.T) {
@@ -768,7 +773,7 @@ func TestAFailedPassAsksForAnotherARetryOn(t *testing.T) {
 	}
 
 	asked := time.Now()
-	due := runPass(t.Context(), run.deps, run.sched, heldBackoff(), clock.Real())
+	due := runPass(t.Context(), run.deps, run.sched, heldBackoff(PassRetry), clock.Real())
 	answered := time.Now()
 	if due.Before(asked.Add(PassRetry)) || due.After(answered.Add(PassRetry)) {
 		t.Errorf("the loop's pass over a table that refuses every write asks for its next %s after it was asked for, want PassRetry (%s) after it answered",
@@ -785,98 +790,205 @@ func TestAFailedPassAsksForAnotherARetryOn(t *testing.T) {
 		due.Sub(asked).Round(time.Millisecond), len(retried), open)
 }
 
-// TestAPassBelowAnOpenWriteWaitsForNothingAndAsksForAnotherSoon: a pass reads the event log up to
-// the safe horizon it reads once (pass), and an event that committed while a write holding a
-// lower event id is still open stands above it. The pass returns at once rather than wait for the
-// lower write, so the lease it runs under is not held for as long as that write stays open: here
-// a deadline stands in for the lease's other process, and a pass that waited would fail on it.
-// The pass leaves the event unread and its issue's row as it was, and says its horizon held an
-// event back, since the end of the lower write wakes nothing. The pass as the loop runs it
-// (runPass) asks for the next horizonRetry on, and the one after that, still below the open
-// write, twice that on. Once that write commits, the next pass reads the event.
-func TestAPassBelowAnOpenWriteWaitsForNothingAndAsksForAnotherSoon(t *testing.T) {
-	run := newConsumer(t, 2)
-	ctx := t.Context()
-	run.pass(t)
-	// A pass whose horizon has proven nothing yet awaits it (SafeOrAwait), which the open write
-	// below would hold; the first pass proved the seeded events.
-	if run.deps.Horizon.Proven() == 0 {
-		t.Fatal("the first pass proved no event, so the pass below would await the open write rather than read below it")
-	}
-	open := run.fixture.Open[0]
-	before := run.rows(t)[open]
-
-	lower, err := run.database.Pool.Begin(ctx)
+func (c *consumer) openLowerWrite(t *testing.T, issue, role string, at time.Time) (pgx.Tx, int64) {
+	t.Helper()
+	open, err := c.database.Pool.Begin(t.Context())
 	if err != nil {
-		t.Fatalf("begin the lower write: %v", err)
+		t.Fatalf("begin the write that stays open: %v", err)
 	}
-	t.Cleanup(func() { _ = lower.Rollback(context.Background()) })
+	t.Cleanup(func() { _ = open.Rollback(context.Background()) })
 	// The write takes its transaction id before it draws its event id, as Broker.Append does: the
 	// writer invariant events.Horizon's proof rests on.
-	if _, err := lower.Exec(ctx, `select pg_current_xact_id()`); err != nil {
-		t.Fatalf("take the lower write's transaction id: %v", err)
+	if _, err := open.Exec(t.Context(), `select pg_current_xact_id()`); err != nil {
+		t.Fatalf("take the open write's transaction id: %v", err)
 	}
-	var held int64
-	if err := lower.QueryRow(ctx, `
-		insert into events (seq, type, actor, payload, notify)
-		values (0, 'legionfacts.test', '{"kind":"user","id":"alice"}', '{}', false)
-		returning id`).Scan(&held); err != nil {
-		t.Fatalf("draw the lower event id: %v", err)
+	var id int64
+	if err := open.QueryRow(t.Context(), `
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		values ($1, (select coalesce(max(seq), 0) + 1 from events where issue_key = $1),
+		        'issue.updated', $2::jsonb, '{"status":"in_progress"}', false, $3)
+		returning id`, issue, legiontest.SessionActor(role, issue), at).Scan(&id); err != nil {
+		t.Fatalf("write an event of %s in the write that stays open: %v", issue, err)
 	}
-	run.at = run.at.Add(10 * time.Minute)
-	run.writeEvent(t, open, "implementer", "issue.updated", `{"status":"in_progress"}`, run.at.Add(-time.Minute))
-	var event int64
-	if err := run.database.Pool.QueryRow(ctx, `select max(id) from events where issue_key = $1`, open).Scan(&event); err != nil {
-		t.Fatalf("read the event of %s: %v", open, err)
+	return open, id
+}
+
+func (c *consumer) startLoop(t *testing.T) (stop func()) {
+	t.Helper()
+	return c.startLoopWokenBy(t, hubtest.Wakes(t, c.database, events.EventsChannel)[0])
+}
+
+func (c *consumer) startLoopWokenBy(t *testing.T, wake <-chan struct{}) (stop func()) {
+	t.Helper()
+	deps, sched, at := c.deps, c.sched, c.at
+	deps.Leases = storetest.Leases(t, c.database.Pool)
+	deps.Events = wake
+	sched.now = func() time.Time { return at }
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		run(ctx, deps, sched)
+	}()
+	stop = func() {
+		cancel()
+		testwait.Receive(t, "the loop to return once its context ended", stopped)
 	}
-	if event <= held {
-		t.Fatalf("the event of %s drew id %d, not above the open write's %d", open, event, held)
+	t.Cleanup(stop)
+	testwait.Until(t, "the loop's first pass to stamp the events cursor at "+at.String(), func() (time.Time, bool) {
+		stamped := c.cursors(t)[eventsCursor].updatedAt
+		return stamped, stamped.Equal(at)
+	})
+	return stop
+}
+
+const factsActWithin = time.Second
+
+// TestAPassActsOnACommittedEventWhileALowerWriteIsOpen: a write of one issue draws an event id and
+// stays open, which holds the safe horizon below every later id. An event of another issue moves
+// that issue's row within a second all the same, both in a running loop and in one that starts while
+// the write is open, and the stored cursor stays below the open write's id. The loop that starts
+// again reads that event a second time and writes no row for it. Once the write commits, its event
+// moves its row too, and the cursor passes it. The first event after the loop's start, before any
+// write is held open, is held to the same second.
+func TestAPassActsOnACommittedEventWhileALowerWriteIsOpen(t *testing.T) {
+	c := newConsumer(t, 2)
+	c.at = c.at.Add(10 * time.Minute)
+	held, other := c.fixture.Open[0], c.fixture.Open[1]
+	meter := testwait.StartStallMeter(t)
+	movesWithin := func(issue, what string, write func()) {
+		t.Helper()
+		before := c.rows(t)[issue]
+		write()
+		committed := time.Now()
+		testwait.Until(t, what+" to move the row of "+issue, func() (Row, bool) {
+			row := c.rows(t)[issue]
+			return row, !sameRow(row, before)
+		})
+		testwait.OnTimeWithin(t, meter, what, committed, factsActWithin, 0)
 	}
 
-	// Each pass gets a deadline of its own, so a pass that waited for the open write fails on its
-	// own deadline rather than on what the passes before it left of a shared one.
-	bounded := func() (context.Context, context.CancelFunc) { return context.WithTimeout(ctx, 5*time.Second) }
-	first, cancel := bounded()
-	defer cancel()
-	started := time.Now()
-	changed, heldBack, err := pass(first, run.deps, run.sched)
-	took := time.Since(started)
-	if err != nil {
-		t.Fatalf("the pass below the open write failed after %s, so it waited for the write: %v", took.Round(time.Millisecond), err)
-	}
-	if proven := run.deps.Horizon.Proven(); proven >= held {
-		t.Fatalf("the horizon stands at %d while the write holding %d is open", proven, held)
-	}
-	if slices.Contains(changed, open) || !sameRow(run.rows(t)[open], before) {
-		t.Errorf("the pass below the open write changed %v and %s's row, so it read past its safe horizon", changed, open)
-	}
-	if !heldBack {
-		t.Errorf("the pass that left event %d above its safe horizon says its horizon held none back", event)
-	}
-	retry := heldBackoff()
-	waits := []time.Duration{}
-	for i, want := range []time.Duration{horizonRetry, 2 * horizonRetry} {
-		within, cancel := bounded()
-		asked := time.Now()
-		due := runPass(within, run.deps, run.sched, retry, clock.Real())
-		answered := time.Now()
-		cancel()
-		waits = append(waits, due.Sub(answered))
-		if due.Before(asked.Add(want)) || due.After(answered.Add(want)) {
-			t.Errorf("pass %d below the open write, as the loop runs it, asks for its next %s after it answered, want %s",
-				i+1, due.Sub(answered), want)
+	stop := c.startLoop(t)
+	movesWithin(other, "the first event after a quiet start", func() {
+		c.writeEvent(t, other, "implementer", "issue.updated", `{"status":"in_progress"}`, c.at.Add(-2*time.Minute))
+	})
+	open, low := c.openLowerWrite(t, held, "implementer", c.at.Add(-time.Minute))
+	movesWithin(other, "an event above an open write", func() {
+		c.writeEvent(t, other, "implementer", "issue.updated", `{"status":"in_progress"}`, c.at.Add(-time.Minute))
+	})
+	requireBelow := func(when string) {
+		t.Helper()
+		if at := c.cursors(t)[eventsCursor].position; at >= low {
+			t.Fatalf("%s the stored events cursor stands at %d, at or above the open write's event %d", when, at, low)
 		}
 	}
+	requireBelow("after an event above an open write")
+	stop()
 
-	if err := lower.Commit(ctx); err != nil {
-		t.Fatalf("commit the lower write: %v", err)
+	written, rows := c.factsChanges(t), c.rows(t)
+	c.at = c.at.Add(time.Minute)
+	c.restart()
+	c.startLoop(t)
+	requireBelow("after a restart")
+	if again := c.factsChanges(t); again != written {
+		t.Errorf("the loop that started again and read the event a second time wrote %d changes of rows, want none", again-written)
 	}
-	after := run.pass(t)
-	if !slices.Contains(after, open) {
-		t.Errorf("the pass after the lower write committed changed %v, which does not hold %s", after, open)
+	if !maps.EqualFunc(c.rows(t), rows, sameRow) {
+		t.Errorf("the loop that started again and read the event a second time left other rows than it found")
 	}
-	t.Logf("the pass below the open write (id %d) returned in %s and left event %d unread; the loop asked for the next %v on; the pass after the commit changed %d rows, %s among them",
-		held, took.Round(time.Millisecond), event, waits, len(after), open)
+	movesWithin(other, "an event above an open write, in a loop that started while it was open", func() {
+		c.writeEvent(t, other, "tester", "issue.updated", `{"status":"testing"}`, c.at.Add(-time.Second))
+	})
+	requireBelow("after an event above an open write in the second loop")
+
+	movesWithin(held, "the event of the write that was open", func() {
+		if err := open.Commit(t.Context()); err != nil {
+			t.Fatalf("commit the write that stayed open: %v", err)
+		}
+	})
+	head := c.head(t, `select max(id) from events`)
+	testwait.Until(t, fmt.Sprintf("the stored events cursor to reach the log's head %d", head), func() (int64, bool) {
+		at := c.cursors(t)[eventsCursor].position
+		return at, at == head
+	})
+}
+
+// TestTheEventsCursorPassesAnEventOnceTheWriteBelowItRollsBackWithNoWake: one wake brings the pass
+// that acts on an event while a write below it is open, so the stored cursor stays below that
+// write's id. That pass asks for another, which reads the change rows the first one wrote and asks
+// again. The one after it finds nothing to read, is idle, stands below the event as well and asks
+// too. The write then rolls back. It leaves no event, so nothing wakes the loop, and the cursor
+// reaches the event all the same.
+func TestTheEventsCursorPassesAnEventOnceTheWriteBelowItRollsBackWithNoWake(t *testing.T) {
+	seeded := seed(t, 2)
+	c := startConsumer(seeded, stampedTestBuild, seeded.now)
+	c.at = c.at.Add(10 * time.Minute)
+	held, other := c.fixture.Open[0], c.fixture.Open[1]
+	recorder := &logtest.Recorder{}
+	logtest.SetDefault(t, recorder)
+	wake := make(chan struct{}, 1)
+	c.startLoopWokenBy(t, wake)
+
+	open, low := c.openLowerWrite(t, held, "implementer", c.at.Add(-time.Minute))
+	before := c.rows(t)[other]
+	c.writeEvent(t, other, "implementer", "issue.updated", `{"status":"in_progress"}`, c.at.Add(-time.Minute))
+	event := c.head(t, `select max(id) from events`)
+	wake <- struct{}{}
+	testwait.Until(t, "the event above the open write to move the row of "+other, func() (Row, bool) {
+		row := c.rows(t)[other]
+		return row, !sameRow(row, before)
+	})
+	moved := len(recorder.Records())
+	testwait.Until(t, "an idle pass below the open write, which the pass that took the event asked for", func() (int, bool) {
+		logged := recorder.Records()[moved:]
+		return len(logged), slices.ContainsFunc(logged, func(record slog.Record) bool {
+			return record.Message == passEndLine && lineAttrs(record)["idle"].Bool()
+		})
+	})
+	if at := c.cursors(t)[eventsCursor].position; at >= low {
+		t.Fatalf("while the write is open the stored events cursor stands at %d, at or above its event %d", at, low)
+	}
+	if err := open.Rollback(t.Context()); err != nil {
+		t.Fatalf("roll back the write that stayed open: %v", err)
+	}
+	testwait.Until(t, fmt.Sprintf("the stored events cursor to reach the event %d with no wake", event), func() (int64, bool) {
+		at := c.cursors(t)[eventsCursor].position
+		return at, at == event
+	})
+}
+
+// TestAProcessKeepsTheEventsItTookWhileAnotherMovesTheCursors: two processes of one release are both
+// woken for as long as an open write holds the safe horizon. Each reads an event above the horizon
+// once: the first does not read it again after the second has read it and stamped the cursors.
+func TestAProcessKeepsTheEventsItTookWhileAnotherMovesTheCursors(t *testing.T) {
+	seeded := seed(t, 2)
+	first, second := startConsumer(seeded, testBuild, seeded.now), startConsumer(seeded, testBuild, seeded.now)
+	first.pass(t)
+	second.pass(t)
+	at := seeded.now.Add(10 * time.Minute)
+	first.openLowerWrite(t, seeded.fixture.Open[0], "implementer", at.Add(-time.Minute))
+	first.writeEvent(t, seeded.fixture.Open[1], "implementer", "issue.updated", `{"status":"in_progress"}`, at.Add(-time.Minute))
+	for i, step := range []struct {
+		what   string
+		run    *consumer
+		events int64
+	}{
+		{"the first process's pass over the event", first, 1},
+		{"the second process's pass over the event", second, 1},
+		{"the first process's next pass", first, 0},
+		{"the second process's next pass", second, 0},
+	} {
+		step.run.at = at.Add(time.Duration(i) * time.Second)
+		recorder := &logtest.Recorder{}
+		deps := step.run.deps
+		deps.Logger = slog.New(recorder)
+		if _, _, err := pass(t.Context(), deps, step.run.sched); err != nil {
+			t.Fatalf("%s: %v", step.what, err)
+		}
+		if _, end := passLines(t, step.what, recorder.Records(), false); end.events != step.events {
+			t.Errorf("%s read %d events, want %d", step.what, end.events, step.events)
+		}
+	}
 }
 
 // TestTheSetOfRowsOneChangeTouches: the set a change touches (rowsTouchedBy) is the issues named,
@@ -914,10 +1026,9 @@ func TestTheSetOfRowsOneChangeTouches(t *testing.T) {
 	}
 }
 
-// TestCursorAgeAnswersTheOldestCursor: the board's header reads how fresh the served facts are
-// from the cursors, and a database no pass has committed on has no cursor row at all. The three
-// cursors are stamped at three moments, the observations' the oldest, so the age read is the
-// oldest of them and neither the newest nor the change cursor's.
+// TestCursorAgeAnswersTheOldestCursor: a database no pass has committed on has no cursor row at
+// all. The three cursors are stamped at three moments, the observations' the oldest, so the age
+// read is the oldest of them and neither the newest nor the change cursor's.
 func TestCursorAgeAnswersTheOldestCursor(t *testing.T) {
 	run := newConsumer(t, 1)
 
@@ -1075,7 +1186,7 @@ func TestAPassHoldsTheFreshnessRequirement(t *testing.T) {
 				t.Fatalf("the pass after an event on %s failed: %v", open, err)
 			}
 			if heldBack {
-				t.Errorf("a pass that read every event written before it says its safe horizon held one back")
+				t.Errorf("a pass at a moment past every observation says it held an input back")
 			}
 			if !slices.Contains(changed, open) {
 				t.Errorf("the pass after an event on %s changed %v, which does not hold it", open, changed)
@@ -1144,9 +1255,9 @@ var (
 func tracedPass(t *testing.T, run *consumer) ([]timedStatement, []string) {
 	t.Helper()
 	tracer := &timedTracer{}
-	run.deps.Pool = storetest.Traced(t, run.database.Pool, tracer, nil)
+	run.usePool(storetest.Traced(t, run.database.Pool, tracer, nil))
 	changed := run.pass(t)
-	run.deps.Pool = run.database.Pool
+	run.usePool(run.database.Pool)
 	return tracer.Statements(), changed
 }
 
@@ -1396,7 +1507,7 @@ func TestAPassWithEveryFeedAtItsHeadReadsNoProject(t *testing.T) {
 	requireNotIdle(t, run, "after the other build's process left")
 	requireIdle(t, run, "after the roll")
 
-	run.deps.Workflow = &WorkflowSignals{keys: map[string]bool{}, wake: make(chan struct{}, 1)}
+	run.deps.Workflow = &WorkflowSignals{signals: map[string]bool{}, wake: make(chan struct{}, 1)}
 	requireIdle(t, run, "with a workflow feed that holds nothing")
 	run.deps.Workflow.signalled(open)
 	requireNotIdle(t, run, "after a workflow write")
@@ -1528,7 +1639,7 @@ func TestEachProbeOfAnIdlePassBringsBackAPage(t *testing.T) {
 	requireNotIdle(t, run, "after a Legion setting moved to another project")
 	untilIdle(t, run, "after the setting moved")
 
-	run.deps.Workflow = &WorkflowSignals{keys: map[string]bool{}, wake: make(chan struct{}, 1)}
+	run.deps.Workflow = &WorkflowSignals{signals: map[string]bool{}, wake: make(chan struct{}, 1)}
 	run.deps.Workflow.connected()
 	requireNotIdle(t, run, "with the compare a new listener connection owes")
 	untilIdle(t, run, "after the compare")

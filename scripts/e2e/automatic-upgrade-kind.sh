@@ -24,9 +24,15 @@ test_name=TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive
 
 declare -A control_step=(
   [controller-minute]=part1-the-controller-agrees-the-upgrade-minute
-  [replace-unsafe]=part1-the-unsafe-release-is-refused-and-the-pod-kept
-  [discard-task]=part1-the-task-resumes-in-its-session
-  [discard-work]=part1-the-work-is-recovered-after-the-release
+  [replace-unsafe]=the-task-stays-in-its-pod-on-the-first-image
+  [discard-task]=the-task-resumes-in-its-session-with-its-unpushed-work
+  [discard-work]=the-task-resumes-in-its-session-with-its-unpushed-work
+)
+declare -A control_reason=(
+  [controller-minute]="a turn of the project's controller agreeing the upgrade's minute did not happen"
+  [replace-unsafe]="the original issue pod is absent or changed:"
+  [discard-task]="the daemon lists a different session after the upgrade:"
+  [discard-work]="the resumed task's workspace does not hold unpushed work "
 )
 usage() { echo "usage: $0 [--positive | --control <$(printf '%s|' "${!control_step[@]}" | sed 's/|$//')>]" >&2; }
 runs=(positive controller-minute replace-unsafe discard-task discard-work)
@@ -61,12 +67,32 @@ pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 cleanup() {
-  local status=$?
-  docker rm -f -v "$pg" ${driver:+"$driver"} >/dev/null 2>&1 || true
+  local status=$? ended name
+  trap '' INT TERM
+  ended=$(run_status "$status")
+  for name in "$pg" ${driver:+"$driver"}; do
+    if ! kind_sandbox_remove_container "$name" && run_passed "$status"; then
+      check="the removal of container $name"
+      status=1
+    fi
+  done
   kind_broker_logs "$evidence/fake-broker.log"
-  kind_sandbox_teardown "$(run_status "$status")" "$evidence"
-  docker rmi "$new_tag" >/dev/null 2>&1 || true
-  rm -rf "$work"
+  if ! kind_sandbox_teardown "$ended" "$evidence" && run_passed "$status"; then
+    check="the teardown of kind cluster $kind_cluster"
+    status=1
+  fi
+  kind_sandbox_deadline 120 docker rmi "$new_tag" >/dev/null 2>&1 || true
+  if ! kind_sandbox_capture 60 docker image ls -q "$new_tag" || [ -n "$kind_sandbox_captured" ]; then
+    echo "image $new_tag may remain; remove it with: docker rmi $new_tag" >&2
+    if run_passed "$status"; then
+      check="the removal of image $new_tag"
+      status=1
+    fi
+  fi
+  if ! rm -rf -- "$work" && run_passed "$status"; then
+    check="the removal of the work directory $work"
+    status=1
+  fi
   run_verdict "$status" \
     "automatic upgrade kind e2e (${runs[*]}): PASS in $((SECONDS - started))s (evidence: $evidence)" \
     "automatic upgrade kind e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
@@ -88,8 +114,9 @@ note "kind $("$kind_bin" version)${kind_node_image:+, node image $kind_node_imag
 head=$(git -C "$root" rev-parse HEAD) || fail "git rev-parse HEAD failed in $root"
 image=${LEGION_E2E_IMAGE:-}
 if [ -z "$image" ]; then
-  image=$(kind_sandbox_worker_image "$head") ||
-    fail "ghcr.io/cybermonklabs/legion-worker has no sha-${head:0:12}, the worker image of $head; run worker-image.yaml at that commit first (gh workflow run worker-image.yaml --repo cybermonklabs/legion --ref <branch>), or name an image in LEGION_E2E_IMAGE"
+  kind_sandbox_worker_image "$head" >/dev/null ||
+    fail "No worker image for $head. Run gh workflow run release.yaml --ref main -f source_commit=$head and wait for its test image publisher, or set LEGION_E2E_IMAGE to its image by digest."
+  image=$kind_sandbox_image
 fi
 [[ $image == *@sha256:* ]] || fail "LEGION_E2E_IMAGE must name the worker image by digest (<image>@sha256:<64 hex>), got $image"
 note "checkout $head; the image the run starts from is $image; runs: ${runs[*]}"
@@ -97,11 +124,13 @@ pass
 
 begin build
 mkdir -p "$work/bin" "$work/tmp"
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/automatic-upgrade.test" ./internal/daemon ||
+nats_stamp=$("$root/packages/envoy/scripts/nats-server-stamp.sh") || fail "could not read the NATS build stamp"
+mapfile -t nats_flags <<< "$nats_stamp"
+CGO_ENABLED=0 go -C "$root/packages/daemon" test -c "${nats_flags[@]}" -tags e2e -o "$work/automatic-upgrade.test" ./internal/daemon ||
   fail "the driver did not build"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
   fail "the Envoy listener did not build"
-CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+CGO_ENABLED=0 go -C "$root/packages/envoy" build "${nats_flags[@]}" -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
   fail "fixturebuckets did not build"
 CGO_ENABLED=0 build_nats_server "$root/packages/envoy" "$nats_version" "$work/bin/nats-server" ||
   fail "could not build nats-server $nats_version"
@@ -110,6 +139,8 @@ pass
 
 begin cluster
 kind_sandbox_create "$cluster" "$work"
+pod_range=$(kind_k get node "$kind_node" -o jsonpath='{.spec.podCIDR}')
+[ -n "$pod_range" ] || fail "the node $kind_node names no range of pod addresses"
 pass
 
 begin agent-sandbox
@@ -165,6 +196,7 @@ pass
 
 run_driver() {
   local name=$1 control='' out status host
+  local -a proof_status
   [ "$name" = positive ] || control=$name
   out=$evidence/$name
   mkdir -p "$out"
@@ -176,6 +208,9 @@ run_driver() {
     --entrypoint sleep "$image" infinity >/dev/null || fail "could not start the driver's container"
   host=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$driver")
   [ -n "$host" ] || fail "docker names no address of $driver on the kind network"
+  docker run --rm --cpus 0.1 --memory 64m --user 0:0 --network "container:$driver" --cap-add NET_ADMIN "$kind_busybox" \
+    ip route add "$pod_range" via "$kind_broker_node_ip" ||
+    fail "could not give $driver a route to the pods' addresses, $pod_range, through $kind_node"
   (umask 077 && printf 'LEGION_E2E_SESSION_DSN=postgres://postgres:p@%s:5432/sessions?sslmode=disable\nLEGION_TEST_PG_DSN=postgres://postgres:p@%s:5432/postgres?sslmode=disable\n' "$pg_ip" "$pg" >"$work/driver.env")
   set +e
   docker exec -e LEGION_E2E_HOST="$host" -e LEGION_E2E_UPGRADE_CONTROL="$control" \
@@ -188,10 +223,12 @@ run_driver() {
     -e LEGION_E2E_PREBUILT_ENVOY="$work/bin" \
     "$driver" "$work/automatic-upgrade.test" -test.count=1 -test.timeout=150m -test.v -test.run "^$test_name\$" 2>&1 |
     tee "$out/proof.log"
-  status=${PIPESTATUS[0]}
+  proof_status=("${PIPESTATUS[@]}")
   set -e
   docker rm -f -v "$driver" >/dev/null 2>&1 || true
   driver=
+  [ "${proof_status[1]}" -eq 0 ] || fail "could not write this run's driver output to $out/proof.log"
+  status=${proof_status[0]}
   if [ -z "$control" ]; then
     [ "$status" -eq 0 ] || fail "the driver failed (exit $status); its FAIL line is in $out/proof.log, its report in $out/report.json"
     missing=$(go_tests_passed "$out/proof.log" "$test_name") ||
@@ -199,11 +236,26 @@ run_driver() {
     note "the proof passed: $out/report.json"
     return
   fi
-  local want=${control_step[$control]} got
-  got=$(sed -n 's/^FAIL \([a-z0-9-]*\): .*/\1/p' "$out/proof.log" | head -n 1)
+  local want=${control_step[$control]} reason=${control_reason[$control]} got
+  got=$(awk '/^FAIL / { print; exit }' "$out/proof.log")
   [ "$status" -ne 0 ] || fail "the control $control ran to a pass, where it must fail at $want"
-  [ "$got" = "$want" ] || fail "the control $control failed at ${got:-none of the driver steps}, where it must fail at $want; see $out/proof.log"
-  note "the control $control failed at $want, where it must"
+  [[ "$got" == "FAIL $want: $reason"* ]] ||
+    fail "the control $control failed with ${got:-no driver failure line}, where it must fail at $want with \"$reason\"; see $out/proof.log"
+  case "$control" in
+    replace-unsafe)
+      grep -q '^   the control deleted the draining pod ' "$out/proof.log" ||
+        fail "the replace-unsafe control did not delete the original pod; see $out/proof.log"
+      ;;
+    discard-task)
+      grep -q '^   the operator asked for a fresh session, leaving session ' "$out/proof.log" ||
+        fail "the discard-task control did not observe a fresh session; see $out/proof.log"
+      ;;
+    discard-work)
+      grep -q '^   the control abandoned the local commit ' "$out/proof.log" ||
+        fail "the discard-work control did not abandon the commit; see $out/proof.log"
+      ;;
+  esac
+  note "the control $control failed as expected: $got"
 }
 
 for name in "${runs[@]}"; do
@@ -213,7 +265,9 @@ for name in "${runs[@]}"; do
 done
 
 begin broker-registrations
-registrations=$(kind_broker_registrations)
+kind_broker_registrations ||
+  fail "the broker's log could not be read, so its registrations are not counted; its log is $evidence/fake-broker.log"
+registrations=$kind_broker_registration_count
 [ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/fake-broker.log"
 note "the broker wrote $registrations registrations of pods' sessions"
 pass

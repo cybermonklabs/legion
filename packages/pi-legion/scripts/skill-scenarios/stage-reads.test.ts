@@ -15,13 +15,14 @@ import { caseWorldReads } from "./planning-capture";
 import { rebuild } from "./rebuild";
 import { RebuildCase, StagedCase } from "./rebuild-case";
 import { ReplayWrites } from "./replay-writes";
-import { PARSER_BUILD, rowWithLimit } from "./test-limit";
+import { onScenarioClock, PARSER_BUILD } from "./test-limit";
 
 let parser: DispatchBlocks;
 beforeAll(
-  ...rowWithLimit(() => {
+  onScenarioClock(() => {
     parser = repositoryParser();
-  }, PARSER_BUILD)
+  }, PARSER_BUILD),
+  965_000
 );
 
 const fresh = temporaryDirectories("skill-stage-reads");
@@ -111,8 +112,8 @@ async function stage(dispatchReads: string[] = []) {
       url.searchParams.delete("as_of");
       const route = `${url.pathname}${url.search}`;
       requested.push({ route, at: cut, asks: request.headers.get(DISPATCH_ASKS_HEADER) });
-      if (url.pathname === "/api/v1/projects/DEMO/plans") {
-        return Response.json({ issues: [], total: 0 });
+      if (url.pathname === "/api/v2/projects/DEMO/plans") {
+        return Response.json({ items: [], total: 0, limit: 20, offset: 0 });
       }
       return Response.json(answers.get(route) ?? [], {
         headers: cut === null ? {} : { [DISPATCH_AS_OF_HEADER]: cut },

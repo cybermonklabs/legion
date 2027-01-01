@@ -56,15 +56,11 @@ type pauseHarness struct {
 	statuses *statusRecorder
 }
 
-func pauseCapable() config.Config {
-	return config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}}}
-}
-
-func newPauseHarness(t *testing.T, cfg config.Config) *pauseHarness {
+func newPauseHarness(t *testing.T) *pauseHarness {
 	t.Helper()
 	h := &pauseHarness{harness: newHarness(t), clock: &pauseClock{at: pauseStartsAt}, logs: &testlog.Buffer{},
 		statuses: &statusRecorder{issues: map[string]dispatch.Issue{}}}
-	svc, err := pause.New(pause.Options{Store: h.store, Records: record.NewStore(), Project: testDispatchProject, Config: cfg,
+	svc, err := pause.New(pause.Options{Store: h.store, Records: record.NewStore(), Project: testDispatchProject,
 		Log: slog.New(slog.NewJSONHandler(h.logs, nil)), Now: h.clock.Now})
 	if err != nil {
 		t.Fatalf("build the pause service: %v", err)
@@ -158,31 +154,12 @@ func (h *pauseHarness) pauseCount() int {
 	return n
 }
 
-func (h *pauseHarness) pauseNotices() []record.ControllerNotice {
+func (h *pauseHarness) controllerNotices() int {
 	h.t.Helper()
-	rows, err := h.store.Pool().Query(context.Background(), `select issue, payload from outbox where kind = $1 order by id`,
-		string(record.OutboxKindControllerNotice))
-	if err != nil {
-		h.t.Fatalf("read the controller notices: %v", err)
-	}
-	defer rows.Close()
-	var notices []record.ControllerNotice
-	for rows.Next() {
-		row := record.OutboxRow{Kind: record.OutboxKindControllerNotice}
-		if err := rows.Scan(&row.Issue, &row.Payload); err != nil {
-			h.t.Fatal(err)
-		}
-		payload, err := record.DecodeOutboxPayload(row)
-		if err != nil {
-			h.t.Fatalf("decode the notice %s: %v", row.Payload, err)
-		}
-		notice := payload.(record.ControllerNotice)
-		if notice.Kind == record.ProjectPausedNotice || notice.Kind == record.ProjectResumedNotice {
-			notices = append(notices, notice)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		h.t.Fatal(err)
+	var notices int
+	if err := h.store.Pool().QueryRow(context.Background(), `select count(*) from outbox where kind = $1`,
+		string(record.OutboxKindControllerNotice)).Scan(&notices); err != nil {
+		h.t.Fatalf("count the controller notices: %v", err)
 	}
 	return notices
 }
@@ -234,7 +211,7 @@ func TestPauseRoutes(t *testing.T) {
 	operator := PauseActorView{Kind: "operator"}
 
 	t.Run("the controller's grant pauses and resumes, naming its session", func(t *testing.T) {
-		h := newPauseHarness(t, pauseCapable())
+		h := newPauseHarness(t)
 		grant := h.controllerSession()
 
 		named := h.request(http.MethodPost, controllerPauseRoute, `{"grantId":"`+grant+`","reason":"an outage","project":"LEGION"}`, nil)
@@ -260,14 +237,14 @@ func TestPauseRoutes(t *testing.T) {
 		if _, open := h.svc.Paused(); open {
 			t.Fatal("the flag still reads a pause after the resume")
 		}
-		if notices := h.pauseNotices(); len(notices) != 0 {
-			t.Fatalf("the controller's own pause and resume queued %+v, want no notice", notices)
+		if notices := h.controllerNotices(); notices != 0 {
+			t.Fatalf("the controller's own pause and resume queued %d controller notices, want none", notices)
 		}
 		h.wantActs(1, 1, "controller", "ses_controller")
 	})
 
-	t.Run("the operator's routes record the operator and tell the controller", func(t *testing.T) {
-		h := newPauseHarness(t, pauseCapable())
+	t.Run("the operator's routes record the operator", func(t *testing.T) {
+		h := newPauseHarness(t)
 		h.controllerSession()
 
 		const reason = "a provider outage"
@@ -282,18 +259,8 @@ func TestPauseRoutes(t *testing.T) {
 			t.Fatalf("the operator's resume answered %+v, want pause %d ended by the operator", resumed.Pause, began.ID)
 		}
 
-		notices := h.pauseNotices()
-		if len(notices) != 2 {
-			t.Fatalf("the operator's pause and resume queued %d notices, want one each: %+v", len(notices), notices)
-		}
-		pausedNotice, resumedNotice := notices[0], notices[1]
-		if pausedNotice.Kind != record.ProjectPausedNotice || pausedNotice.Pause == nil || pausedNotice.Pause.ID != began.ID ||
-			pausedNotice.Pause.By.Kind != record.PauseByOperator || !pausedNotice.Pause.At.Equal(pauseStartsAt) || pausedNotice.Pause.Reason != reason {
-			t.Fatalf("the pause's notice = %+v, want project-paused naming the operator, %s and %q", pausedNotice, pauseStartsAt, reason)
-		}
-		if resumedNotice.Kind != record.ProjectResumedNotice || resumedNotice.Pause == nil || resumedNotice.Pause.ID != began.ID ||
-			resumedNotice.Pause.By.Kind != record.PauseByOperator || !resumedNotice.Pause.At.Equal(pauseStartsAt.Add(5*time.Minute)) {
-			t.Fatalf("the resume's notice = %+v, want project-resumed naming the operator and when", resumedNotice)
+		if notices := h.controllerNotices(); notices != 0 {
+			t.Fatalf("the operator's pause and resume queued %d controller notices, want none", notices)
 		}
 		h.wantActs(1, 1, "operator", "")
 
@@ -303,7 +270,7 @@ func TestPauseRoutes(t *testing.T) {
 	})
 
 	t.Run("a grant the operator's token minted records the operator", func(t *testing.T) {
-		h := newPauseHarness(t, pauseCapable())
+		h := newPauseHarness(t)
 		h.controllerSession()
 		grant := controllerGrant(t, h.harness).GrantID
 
@@ -316,14 +283,14 @@ func TestPauseRoutes(t *testing.T) {
 		if resumed.Pause.EndedBy == nil || *resumed.Pause.EndedBy != operator {
 			t.Fatalf("a resume through the operator's grant = %+v, want it the operator's", resumed.Pause)
 		}
-		if notices := h.pauseNotices(); len(notices) != 2 {
-			t.Fatalf("the pause and resume through the operator's grant queued %d notices, want one each: %+v", len(notices), notices)
+		if notices := h.controllerNotices(); notices != 0 {
+			t.Fatalf("the pause and resume through the operator's grant queued %d controller notices, want none", notices)
 		}
 		h.wantActs(1, 1, "operator", "")
 	})
 
 	t.Run("a caller that is not the controller or the operator is refused", func(t *testing.T) {
-		h := newPauseHarness(t, pauseCapable())
+		h := newPauseHarness(t)
 		for _, target := range []string{operatorPauseRoute, operatorResumeRoute} {
 			for _, header := range []http.Header{nil, {"Authorization": {"Bearer not-the-operator"}}} {
 				wantRefusal(t, h.request(http.MethodPost, target, OperatorPauseRequest{Reason: "x"}, header), http.StatusForbidden, invalidOperatorToken)
@@ -342,7 +309,7 @@ func TestPauseRoutes(t *testing.T) {
 	})
 
 	t.Run("the refusals of a pause and a resume", func(t *testing.T) {
-		h := newPauseHarness(t, pauseCapable())
+		h := newPauseHarness(t)
 		grant := h.controllerSession()
 
 		h.pauseRefused(controllerPauseRoute, ProjectPauseRequest{GrantID: grant, Reason: "  "}, nil, http.StatusBadRequest, pause.CodeReasonRequired)
@@ -379,12 +346,12 @@ func TestPauseRoutes(t *testing.T) {
 	})
 
 	t.Run("a pause while a project release runs answers PROJECT_RELEASING and is taken once it finished", func(t *testing.T) {
-		h := newPauseHarness(t, pauseCapable())
+		h := newPauseHarness(t)
 		grant := h.controllerSession()
 		implementer, _ := h.launch("LEGION-208", claim.RoleImplementer)
 		h.ready(implementer, "ses_implementer", 1)
 		started := pauseStartsAt.Add(-5 * time.Minute)
-		release, _, _, err := h.store.StartProjectRelease(h.ctx, testDispatchProject, func() time.Time { return started }, 30*time.Minute)
+		release, _, err := h.store.StartProjectRelease(h.ctx, testDispatchProject, func() time.Time { return started }, 30*time.Minute)
 		if err != nil {
 			t.Fatalf("record the release: %v", err)
 		}
@@ -401,7 +368,7 @@ func TestPauseRoutes(t *testing.T) {
 			{operatorPauseRoute, OperatorPauseRequest{Reason: "the operator's outage"}, bearer},
 		} {
 			refused := h.pauseRefused(door.target, door.body, door.header, http.StatusConflict, pause.CodeReleasing)
-			if !strings.Contains(refused.Error, fmt.Sprintf("project release %d runs", release.ID)) || refused.Pause != nil || len(refused.HeldPods) != 0 {
+			if !strings.Contains(refused.Error, fmt.Sprintf("project release %d runs", release.ID)) || refused.Pause != nil {
 				t.Fatalf("POST %s refused %+v, want it to name release %d and nothing beside its sentence", door.target, refused, release.ID)
 			}
 		}
@@ -437,17 +404,12 @@ func TestPauseRoutes(t *testing.T) {
 	})
 
 	t.Run("while paused no turn starts but the controller's, and the rest still works", func(t *testing.T) {
-		h := newPauseHarness(t, pauseCapable())
+		h := newPauseHarness(t)
 		grant := h.controllerSession()
 		implementer, _ := h.launch("LEGION-208", claim.RoleImplementer)
 		h.ready(implementer, "ses_implementer", 1)
-		tester, _ := h.launch("LEGION-209", claim.RoleTester)
-		h.ready(tester, "ses_tester", 1)
 		route := func(token claim.Token, action string) string {
 			return "/legion/v1/operator/claims/" + string(token) + "/" + action
-		}
-		if recorder := h.operator(http.MethodPost, route(tester, "suspend"), nil); recorder.Code != http.StatusOK {
-			t.Fatalf("suspend the tester before the pause = %d; body %s", recorder.Code, recorder.Body)
 		}
 		reviewer, _ := h.launch("LEGION-210", claim.RoleReviewer)
 		h.ready(reviewer, "ses_reviewer", 1)
@@ -472,7 +434,6 @@ func TestPauseRoutes(t *testing.T) {
 		}{
 			{"the controller's compact", "/legion/v1/claims/compact", ClaimRequest{GrantID: grant, Issue: "LEGION-208", Role: string(claim.RoleImplementer)}, nil},
 			{"the controller's fresh_session", "/legion/v1/claims/fresh-session", ClaimRequest{GrantID: grant, Issue: "LEGION-208", Role: string(claim.RoleImplementer)}, nil},
-			{"legion claims resume", route(tester, "resume"), nil, bearer},
 			{"legion claims retry", route(implementer, "retry"), nil, bearer},
 			{"legion claims compact", route(implementer, "compact"), nil, bearer},
 			{"legion claims spawn", "/legion/v1/operator/claims", SpawnRequest{Tree: "LEGION-212", Issue: "LEGION-212", Role: claim.RoleArchitect, Task: "Plan it."}, bearer},
@@ -508,7 +469,7 @@ func TestPauseRoutes(t *testing.T) {
 			token  claim.Token
 			action string
 			want   supervise.ClaimState
-		}{{implementer, "suspend", supervise.StateSuspended}, {reviewer, "stop", supervise.StateRetired}} {
+		}{{reviewer, "stop", supervise.StateQueued}} {
 			recorder := h.operator(http.MethodPost, route(step.token, step.action), nil)
 			if recorder.Code != http.StatusOK {
 				t.Fatalf("%s %s while paused = %d, want 200; body %s", step.action, step.token, recorder.Code, recorder.Body)
@@ -519,17 +480,6 @@ func TestPauseRoutes(t *testing.T) {
 				t.Fatalf("%s while paused left %s %s, want %s", step.action, step.token, got.State, step.want)
 			}
 		}
-		h.statuses.issues["LEGION-213"] = dispatch.Issue{Key: "LEGION-213", LastSeq: 5}
-		for _, grantID := range []string{grant, controllerGrant(t, h.harness).GrantID} {
-			reading := h.statuses.issues["LEGION-213"]
-			recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grantID, Issue: "LEGION-213", Status: "backlog", ExpectedSequence: reading.LastSeq}, nil)
-			if recorder.Code != http.StatusOK {
-				t.Fatalf("set_status while paused = %d, want 200; body %s", recorder.Code, recorder.Body)
-			}
-		}
-		if len(h.statuses.writes) != 2 {
-			t.Fatalf("Dispatch took %d status writes while paused, want 2: %+v", len(h.statuses.writes), h.statuses.writes)
-		}
 		if recorder := h.request(http.MethodGet, "/healthz", nil, nil); recorder.Code != http.StatusOK {
 			t.Fatalf("healthz while paused = %d; body %s", recorder.Code, recorder.Body)
 		}
@@ -539,17 +489,12 @@ func TestPauseRoutes(t *testing.T) {
 	})
 
 	t.Run("a claim of another project's issue is refused as every other claim is", func(t *testing.T) {
-		h := newPauseHarness(t, pauseCapable())
+		h := newPauseHarness(t)
 		grant := h.controllerSession()
 		architect, _ := h.launch("OTHER-5", claim.RoleArchitect)
 		h.ready(architect, "ses_other_architect", 1)
-		tester, _ := h.launch("OTHER-6", claim.RoleTester)
-		h.ready(tester, "ses_other_tester", 1)
 		route := func(token claim.Token, action string) string {
 			return "/legion/v1/operator/claims/" + string(token) + "/" + action
-		}
-		if recorder := h.operator(http.MethodPost, route(tester, "suspend"), nil); recorder.Code != http.StatusOK {
-			t.Fatalf("suspend the tester of OTHER-6 before the pause = %d; body %s", recorder.Code, recorder.Body)
 		}
 
 		began := beganPause(t, h.pauseOK(operatorPauseRoute, OperatorPauseRequest{Reason: "a provider outage"}, bearer))
@@ -566,7 +511,6 @@ func TestPauseRoutes(t *testing.T) {
 		}{
 			{"the controller's compact", "/legion/v1/claims/compact", ClaimRequest{GrantID: grant, Issue: "OTHER-5", Role: string(claim.RoleArchitect)}, nil},
 			{"the controller's fresh_session", "/legion/v1/claims/fresh-session", ClaimRequest{GrantID: grant, Issue: "OTHER-5", Role: string(claim.RoleArchitect)}, nil},
-			{"legion claims resume", route(tester, "resume"), nil, bearer},
 			{"legion claims retry", route(architect, "retry"), nil, bearer},
 			{"legion claims compact", route(architect, "compact"), nil, bearer},
 			{"legion claims spawn", "/legion/v1/operator/claims", SpawnRequest{Tree: "OTHER-7", Issue: "OTHER-7", Role: claim.RoleArchitect, Task: "Plan it."}, bearer},
@@ -589,51 +533,26 @@ func TestPauseRoutes(t *testing.T) {
 		}
 	})
 
-	t.Run("a daemon that cannot hold a pause says which setting", func(t *testing.T) {
-		offIdle := pauseCapable()
-		offIdle.Runtime.Kubernetes.IdleRelease.IdleMinutes = 0
-		for _, tc := range []struct {
-			name    string
-			cfg     config.Config
-			setting pause.Setting
-		}{
-			{"runtime: tmux", config.Config{Runtime: config.Runtime{Name: "tmux"}, WorkerWakesPerMinute: 8}, pause.SettingTmux},
-			{"idle_minutes: 0", offIdle, pause.SettingIdleReleaseOff},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				h := newPauseHarness(t, tc.cfg)
-				grant := h.controllerSession()
-				for _, refused := range []PauseFailure{
-					h.pauseRefused(operatorPauseRoute, OperatorPauseRequest{Reason: "an outage"}, bearer, http.StatusConflict, pause.CodeUnavailable),
-					h.pauseRefused(controllerPauseRoute, ProjectPauseRequest{GrantID: grant, Reason: "an outage"}, nil, http.StatusConflict, pause.CodeUnavailable),
-				} {
-					if refused.Setting != string(tc.setting) || !strings.Contains(refused.Error, string(tc.setting)) {
-						t.Fatalf("the refusal %+v names %q, want the setting %q", refused, refused.Setting, tc.setting)
-					}
-				}
-				if n := h.pauseCount(); n != 0 {
-					t.Fatalf("a daemon that cannot hold a pause recorded %d", n)
-				}
-			})
-		}
-		t.Run("no workflow", func(t *testing.T) {
-			h := newPauseHarness(t, pauseCapable())
-			h.serveWith(nil)
-			for target, body := range map[string]any{operatorPauseRoute: OperatorPauseRequest{Reason: "an outage"}, operatorResumeRoute: nil} {
-				refused := h.pauseRefused(target, body, bearer, http.StatusConflict, pause.CodeUnavailable)
-				if refused.Setting != "" || !strings.Contains(refused.Error, "no workflow") {
-					t.Fatalf("a daemon with no workflow refused %+v, want the reason without a setting", refused)
-				}
+	t.Run("a daemon with no workflow cannot hold a pause", func(t *testing.T) {
+		h := newPauseHarness(t)
+		h.serveWith(nil)
+		for target, body := range map[string]any{operatorPauseRoute: OperatorPauseRequest{Reason: "an outage"}, operatorResumeRoute: nil} {
+			refused := h.pauseRefused(target, body, bearer, http.StatusConflict, pause.CodeUnavailable)
+			if !strings.Contains(refused.Error, "no workflow") {
+				t.Fatalf("a daemon with no workflow refused %+v, want the reason", refused)
 			}
-		})
+		}
+		if n := h.pauseCount(); n != 0 {
+			t.Fatalf("a daemon with no workflow recorded %d pauses", n)
+		}
 	})
 }
 
 func TestPauseStateTxReadsThePauseThroughTheStatesSnapshot(t *testing.T) {
 	t.Parallel()
-	h := newPauseHarness(t, pauseCapable())
+	h := newPauseHarness(t)
 	ctx := context.Background()
-	if err := h.store.PutClaim(ctx, supervise.Claim{Token: "legion-legion-legion-208-implementer", Project: testProject,
+	if _, err := h.store.PutClaim(ctx, supervise.Claim{Token: "legion-legion-legion-208-implementer", Project: testProject,
 		Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle}); err != nil {
 		t.Fatal(err)
 	}

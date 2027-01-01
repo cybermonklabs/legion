@@ -1,13 +1,17 @@
 """Read and validate the frozen search-quality query sets."""
 
+import argparse
 import gzip
 import hashlib
 import io
 import json
 import re
+import sys
 import zlib
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+
+from quality_output import OutputRefused, PublicOutput, choice, fingerprint, join, message, phrase, token
 
 
 REFERENCE_SET_ISSUE = "INFRA-4896"
@@ -118,10 +122,256 @@ def held_out(query_id):
     return hashlib.sha256((_HELD_OUT_SALT + query_id).encode()).digest()[-1] % 2 == 0
 
 
+def diagnostic_id(query_id, *, blind_gate, query_ids=()):
+    """Legacy callers can display raw IDs. Blind rendering needs set membership."""
+    return _visible_query_id(query_id, query_ids=query_ids) if blind_gate else query_id
+
+
+_DIAGNOSTIC_SOURCES = frozenset((
+    "aim", "gate", "gate-check", "gate history", "gate history aimed_classes",
+    "gate step", "judgments", "local set", "models", "outcome", "production",
+    "read-set", "run", "sample", "saved run", "score", "search", "search quality", "set", "set artifacts",
+    "judge_prompt", "set judge", "stored second judge",
+    "--bearer-file", "--commit", "--file", "--gateway-token-file", "--judge-model", "--judge-prompt",
+    "--leave-out-cases", "--model-under-test", "--read-pace", "--second-judge", "--show-prompt",
+    "DISPATCH_TOKEN_FILE", "INFRA-8556/ruling-search-cases.json@1",
+))
+_DIAGNOSTIC_SOURCE_SHAPE = re.compile(
+    r"(?:whole change|step [1-9][0-9]*) (?:main|change)|"
+    r"whole change (?:full|keywords_only)|"
+    r"leave-out cases file [1-9][0-9]*|set-v[1-9][0-9]*\.jsonl\.gz"
+)
+_DIAGNOSTIC_PROBLEMS = frozenset("""
+answer not in the set
+bearer file is empty
+cannot read bearer file
+cannot read local set
+cannot read saved run
+cannot show a held-out prompt
+could not list artifacts
+could not read frozen set
+do not combine --model-under-test none with a model name
+duplicate judgment
+duplicate sample pair
+duplicate step
+expected a 12-hex prompt hash
+expected a 40-hex SHA
+expected a JSON object
+expected a frozen set
+expected a Markdown document basename
+expected a known judge model
+expected a query id and item key in pair
+expected a saved run header with mode and set_version
+expected a unique nonempty case ID and at least one wording
+expected a unique query id
+expected an integer score from 0 to 3
+expected an object with a cases list
+expected ISSUE/FILE@VERSION
+expected one or two requests with statuses
+expected results in rank order
+expected the same second judge model for every pair
+header version must be an integer
+id and a queries list required
+invalid control, expected positive or negative
+invalid first search-gate-record.json
+invalid frozen set
+invalid gzipped JSON Lines
+invalid header
+invalid bearer file contents
+invalid HTTP status
+invalid JSON
+invalid judgment
+invalid or reserved step name
+invalid query row
+invalid response
+invalid saved run
+judge model or prompt hash does not match
+judge shares a family with a model under test
+missing answer
+missing saved run
+name at least one aimed class with --aim
+production --pace must be at least 1 second and finite
+query ID not in the set
+query not in the set
+request failed
+required cases file
+required frozen set
+results without a 200 answer
+saved change commit must match --commit
+specify --model-under-test at least once. Use --model-under-test none if testing no model.
+supply a saved run for each required mode
+transport error
+unknown aimed class
+unknown model or route
+a mode has no --mark and the gate has no --no-mark
+a search of the main side shows the mark at work
+a run lacks the reads of run --commit
+an item may have lacked a current vector since before the first search
+cannot read /healthz
+cannot read the search coverage
+Dispatch answers the search coverage only to a credential that sees every project, and this credential does not: give one that does
+cannot read the search records
+expected a plain request header
+expected another file than --out
+expected finite nonnegative seconds
+expected MODE:shape-ends=VALUE or MODE:step=NAME
+expected a --no-mark reason in plain words
+no search of the change's side shows the mark at work
+production requires DISPATCH_URL
+searches carry more than one pipeline_version
+--paired-header and --mark need --commit
+the paired header needs --paired-label and --paired-out
+the gate mixes paired and separate runs
+the search coverage names no total
+the two sides of a paired run do not match
+/healthz names another commit than --commit
+a mode without a mark needs two sides with different pipeline versions
+an answered search has no search record 30 s after the last search; no file was written: run this mode again, and keep the other mode's files while /healthz names the same commit
+the modes of a paired gate send different headers
+without --bearer-file the searches go through dispatch proxy to DISPATCH_URL
+without DISPATCH_TOKEN_FILE the searches go through dispatch proxy to DISPATCH_URL
+""".splitlines()) - {""}
+_DIAGNOSTIC_PROBLEM_SHAPE = re.compile(
+    r"expected [0-9]+ scored wordings, found [0-9]+|"
+    r"wording [1-9][0-9]* field q must be (?:text|nonempty after folding)|"
+    r"(?:required cases file|required frozen set) \((?:missing or invalid|no response)\)|"
+    r"header declares set version -?[0-9]+|expected mode (?:full|keywords_only)|HTTP status [1-5][0-9]{2}|"
+    r"part \(a\) requires 300 queries, found [0-9]+|Ungraded items \([0-9]+\)|"
+    r"the leave-out list leaves no held-out query of set version [0-9]+ to score|"
+    r"set version [0-9]+ requires a held-out query from people to score|"
+    r"dispatch proxy answered PROXY_[A-Z_]{1,60}"
+)
+
+
+def _diagnostic_text(value, names, pattern, *, field):
+    if not isinstance(value, str) or (value not in names and pattern.fullmatch(value) is None):
+        raise OutputRefused(f"unrecognized diagnostic {field}")
+    return choice(value, (value,), field)
+
+
+@dataclass(frozen=True)
+class Diagnostic:
+    """Render program-supplied source names and descriptions, with typed locations.
+
+    Parsed wording and free-form values belong in the legacy exception only.
+    Only a validated set's query IDs can be rendered as tuning IDs.
+    """
+
+    source: str
+    problem: str
+    row: int | None = None
+    query_id: str | None = None
+    http_status: int | None = None
+
+    def render(self, *, query_ids=()):
+        location = _diagnostic_text(self.source, _DIAGNOSTIC_SOURCES, _DIAGNOSTIC_SOURCE_SHAPE, field="source")
+        problem = _diagnostic_text(self.problem, _DIAGNOSTIC_PROBLEMS, _DIAGNOSTIC_PROBLEM_SHAPE, field="description")
+        if self.row is not None:
+            if type(self.row) is not int or self.row < 1:
+                raise OutputRefused("invalid diagnostic row")
+            location = message("{} row {}", location, self.row)
+        if self.query_id is not None:
+            location = message("{} query {}", location, _visible_query_id(self.query_id, query_ids=query_ids))
+        if self.http_status is not None:
+            if type(self.http_status) is not int or not 100 <= self.http_status <= 599:
+                raise OutputRefused("invalid diagnostic HTTP status")
+            problem = message("{} (HTTP {})", problem, self.http_status)
+        return message("{}: {}", location, problem)
+
+
+def _visible_query_id(query_id, *, query_ids=()):
+    markers = ("<held-out>", "<tuning>", "<unknown query ID>", "<invalid query ID>")
+    if query_id in markers:
+        return choice(query_id, markers, "query marker")
+    if not isinstance(query_id, str) or query_id not in query_ids:
+        return phrase("<unknown query ID>")
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", query_id):
+        return phrase("<invalid query ID>")
+    return phrase("<held-out>") if held_out(query_id) else token(query_id, "query ID", "query_id")
+
+
+def worker_query_marker(query_id):
+    """For a row the search worker is executing, carry its split without its ID."""
+    marker = _visible_query_id(query_id, query_ids={query_id})
+    return phrase("<tuning>") if marker == query_id else marker
+
+
+def with_diagnostics(error, *details, blind=False):
+    """Attach trusted fields without changing the exception seen by older callers."""
+    error.safe_diagnostics = details
+    error.blind_diagnostic = blind
+    return error
+
+
+def format_diagnostic(error, *, blind=False, source="search quality", query_ids=()):
+    """At a blind sink, render only diagnostic fields supplied by the producing code."""
+    if not blind and not getattr(error, "blind_diagnostic", False):
+        return str(error)
+    details = getattr(error, "safe_diagnostics", ())
+    if details:
+        try:
+            return join((detail.render(query_ids=query_ids) for detail in details), sep="\n")
+        except OutputRefused:
+            pass
+    try:
+        label = _diagnostic_text(source, _DIAGNOSTIC_SOURCES, _DIAGNOSTIC_SOURCE_SHAPE, field="source")
+    except OutputRefused:
+        label = phrase("search quality")
+    return message("{}: operation failed", label)
+
+
+class PrivateArgumentParser(argparse.ArgumentParser):
+    """Discard caller-controlled values in usage errors before inputs load."""
+
+    def __init__(self, *args, private_errors=False, **kwargs):
+        self.private_errors = private_errors
+        super().__init__(*args, exit_on_error=not private_errors, **kwargs)
+
+    def error(self, text):
+        if not self.private_errors:
+            super().error(text)
+        output = PublicOutput(lambda line: print(line, file=sys.stderr))
+        required = re.fullmatch(r"the following arguments are required: (--[a-z0-9-]+(?:, --[a-z0-9-]+)*)", text)
+        if required is None:
+            output.line(phrase("invalid or missing arguments"))
+        else:
+            names = join(token(name, "argument", "argument") for name in required[1].split(", "))
+            output.line(message("required arguments: {}", names))
+        self.exit(2)
+
+    def parse_args(self, args=None, namespace=None):
+        try:
+            return super().parse_args(args, namespace)
+        except argparse.ArgumentError as error:
+            # The name comes from the parser's registered action, not its value.
+            if error.argument_name is None:
+                self.error(error.message)
+            name = token(error.argument_name, "argument", "argument")
+            PublicOutput(lambda line: print(line, file=sys.stderr)).line(
+                message("{}: invalid or missing argument value", name))
+            self.exit(2)
+
+
 def item_key(kind, item_id):
     """Return the pool key for a search result's kind and id."""
     prefix = "doc" if kind == "document" else kind
     return f"{prefix}:{item_id}"
+
+
+def checked_item_key(key):
+    if not _ITEM_KEY.fullmatch(key):
+        raise OutputRefused("expected an item key")
+    kind, identifier = key.split(":", 1)
+    normalized = identifier.upper() if kind.lower() == "issue" else identifier.lower()
+    return token(f"{kind.lower()}:{normalized}", "item", "item")
+
+
+def diagnostic_item_key(key):
+    """Name canonical item keys. Refer to an unrecognizable key by fingerprint."""
+    try:
+        return checked_item_key(key)
+    except OutputRefused:
+        return message("item-{}", fingerprint(key, "item key"))
 
 
 def item_owner(key, lookup):
@@ -212,9 +462,15 @@ def _json_object(line, label, refused):
     return row
 
 
-def jsonl_object_lines(lines, label, refused):
+def jsonl_object_lines(lines, label, refused, *, source=None):
     for number, line in enumerate(lines, 1):
-        yield number, _json_object(line, f"{label} line {number}", refused)
+        try:
+            row = _json_object(line, f"{label} line {number}", refused)
+        except refused as error:
+            if source is None:
+                raise
+            raise with_diagnostics(error, Diagnostic(source, "expected a JSON object", row=number)) from None
+        yield number, row
 
 
 def _object(line, label, faults):
@@ -287,12 +543,15 @@ def read_set(data: bytes, issue: str) -> QuerySet:
     if "held_out_rule" in meta and meta["held_out_rule"] != _HELD_OUT_RULE:
         faults.append(f"header held_out_rule: expected {_HELD_OUT_RULE}")
 
+    diagnostics = [Diagnostic("set", "invalid header", row=1)] if faults else []
     rows = []
     seen = set()
     part_a = 0
     for line_number, line in enumerate(lines, 2):
+        before = len(faults)
         row = _object(line, f"line {line_number}", faults)
         if row is None:
+            diagnostics.append(Diagnostic("set", "expected a JSON object", row=line_number))
             continue
         qid = row.get("id")
         label = repr(qid) if isinstance(qid, str) else f"line {line_number}"
@@ -304,11 +563,14 @@ def read_set(data: bytes, issue: str) -> QuerySet:
         if part == "a":
             part_a += 1
         _check_row(row, label, rule, has_context, sourced, faults)
+        if len(faults) != before:
+            diagnostics.append(Diagnostic("set", "invalid query row", row=line_number))
         rows.append(row)
     if issue == REFERENCE_SET_ISSUE and "frozen_at" in meta and part_a < 300:
         faults.append(f"part (a): {part_a} queries, fewer than the required 300 for a frozen reference set")
+        diagnostics.append(Diagnostic("set", f"part (a) requires 300 queries, found {part_a}"))
     if faults:
-        raise SetRefused("\n".join(faults))
+        raise with_diagnostics(SetRefused("\n".join(faults)), *diagnostics)
     queries = [Query(
         id=row["id"], part=row["part"], text=row["text"], cut=row["cut"], query_class=row["class"],
         filters=row["filters"], caller=row["caller"], held_out=row["held_out"], unreadable=row["unreadable"],

@@ -23,7 +23,8 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -320,9 +321,10 @@ func TestStaticHandlerLogsARetainedAssetStoreFailure(t *testing.T) {
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
 
+	const storeText = "object store unavailable"
 	handler, context := newTestRouter(t)
 	context.WebDistDir = t.TempDir()
-	context.AssetStore = &fakeAssetStore{err: errors.New("object store unavailable")}
+	context.AssetStore = &fakeAssetStore{err: errors.New(storeText)}
 
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/assets/previous-build.js", nil))
@@ -330,20 +332,29 @@ func TestStaticHandlerLogsARetainedAssetStoreFailure(t *testing.T) {
 	if recorder.Code != http.StatusBadGateway {
 		t.Fatalf("store failure: status %d, want 502", recorder.Code)
 	}
+	if strings.Contains(recorder.Body.String(), storeText) {
+		t.Fatalf("store failure: the answer %q holds the store's error text", recorder.Body.String())
+	}
+	if strings.Contains(logs.String(), storeText) {
+		t.Fatalf("store failure: the log holds the store's error text: %q", logs.String())
+	}
 	var failures int
 	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
 		var record struct {
-			Level string `json:"level"`
-			Key   string `json:"key"`
-			Error string `json:"error"`
+			Level      string   `json:"level"`
+			Key        string   `json:"key"`
+			ErrorTypes []string `json:"error_types"`
+			Site       string   `json:"site"`
 		}
 		if json.Unmarshal([]byte(line), &record) == nil && record.Level == "ERROR" &&
-			record.Key == "assets/previous-build.js" && strings.Contains(record.Error, "object store unavailable") {
+			record.Key == "assets/previous-build.js" &&
+			slices.Equal(record.ErrorTypes, []string{"*errors.errorString"}) &&
+			strings.Contains(record.Site, "router.go:") {
 			failures++
 		}
 	}
 	if failures != 1 {
-		t.Fatalf("store failure: %d ERROR records naming the key and the error, want 1; log %q", failures, logs.String())
+		t.Fatalf("store failure: %d ERROR records naming the key, the error type and the site, want 1; log %q", failures, logs.String())
 	}
 }
 
@@ -624,24 +635,8 @@ func TestStaticHandlerAnswers503WhenTheFetchRunsOutOfTheSharedBound(t *testing.T
 	})
 }
 
-type neverWrittenResponseWriter struct {
-	t      *testing.T
-	header http.Header
-}
-
-func (w *neverWrittenResponseWriter) Header() http.Header { return w.header }
-
-func (w *neverWrittenResponseWriter) WriteHeader(status int) {
-	w.t.Fatalf("client gone while queued: WriteHeader(%d) called, want no response", status)
-}
-
-func (w *neverWrittenResponseWriter) Write(p []byte) (int, error) {
-	w.t.Fatalf("client gone while queued: Write(%q) called, want no response", p)
-	return 0, nil
-}
-
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
-func TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileQueuedForTheMemoryCap(t *testing.T) {
+func TestStaticHandlerRefusesWithNoWarningWhenTheClientCancelsWhileQueuedForTheMemoryCap(t *testing.T) {
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -653,7 +648,9 @@ func TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileQueuedForTheMemor
 	appContext.AssetStore = &fakeAssetStore{}
 
 	req := httptest.NewRequest(http.MethodGet, "/assets/aborted.js", nil).WithContext(canceled)
-	handler.ServeHTTP(&neverWrittenResponseWriter{t: t, header: http.Header{}}, req)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, req)
+	requireCodedRefusal(t, "client gone while queued", response, http.StatusServiceUnavailable, apicode.AssetStoreBusy.ServerName())
 
 	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
 		if line == "" {
@@ -669,7 +666,7 @@ func TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileQueuedForTheMemor
 }
 
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
-func TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileTheStoreReads(t *testing.T) {
+func TestStaticHandlerRefusesWithNoErrorWhenTheClientCancelsWhileTheStoreReads(t *testing.T) {
 	testwait.Bubble(t, func(t testing.TB) {
 		var logs logtest.Buffer
 		logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
@@ -684,7 +681,7 @@ func TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileTheStoreReads(t *
 		navigatedAway, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		answered := &httptest.ResponseRecorder{Body: new(bytes.Buffer)}
+		answered := httptest.NewRecorder()
 		served := make(chan struct{})
 		go func() {
 			defer close(served)
@@ -693,8 +690,8 @@ func TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileTheStoreReads(t *
 		testwait.Receive(t, "the store to begin reading the chunk", store.reading)
 		cancel()
 		testwait.Receive(t, "the canceled request to return while the store still reads", served)
-		if answered.Code != 0 || answered.Body.Len() != 0 {
-			t.Fatalf("client gone while the store read: status %d and body %q written, want no response", answered.Code, answered.Body.String())
+		if answered.Code != http.StatusBadGateway || !strings.Contains(answered.Body.String(), apicode.AssetStoreUnavailable.ServerName()) {
+			t.Fatalf("client gone while the store read: status %d and body %q, want 502 %s", answered.Code, answered.Body.String(), apicode.AssetStoreUnavailable.ServerName())
 		}
 
 		for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {

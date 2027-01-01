@@ -1,17 +1,22 @@
+//go:build testhooks
+
 package mergewindow_test
 
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -919,5 +924,126 @@ func TestACutOffNamedCreateLeavesItsHold(t *testing.T) {
 	}
 	if id, _, _, _, confirmed := f.row(post.Head); !confirmed || id != writes[0].ID {
 		t.Fatalf("journal did not confirm the original run %d: run=%d confirmed=%t", writes[0].ID, id, confirmed)
+	}
+}
+
+// The publisher's reads and writes can outlast its check token, so it renews a token in its last
+// minute before each write. Here the token enters its last minute while the publisher creates the
+// first of two runs, so the second carries a new one. Where GitHub refuses the new one, the second
+// is not sent and leaves no attempt, and the publisher answers the mint's error and retry time, as
+// at its start, and mints nothing more until that time.
+func TestThePublisherRenewsItsTokenBeforeEachWrite(t *testing.T) {
+	t.Parallel()
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refused %t", refused), func(t *testing.T) {
+			t.Parallel()
+			f := newPublisher(t)
+			f.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
+			f.publisher.Clock = f.Clock
+			f.DateTokensOn(f.Clock.Now)
+			start := f.Clock.Now()
+			f.publish(f.post("failure"))
+			old := f.Posted()[0].Token
+			first, second := f.post("failure"), f.post("failure")
+			first.Head, second.Head = strings.Repeat("2", 40), strings.Repeat("3", 40)
+			f.Clock.Set(start.Add(58*time.Minute + 55*time.Second))
+			f.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: first.Head, Conclusion: first.Conclusion, After: func() {
+				f.Clock.Advance(10 * time.Second)
+				if refused {
+					f.RefuseCheckMints(mergewindowtest.Repo, http.StatusBadGateway, 1)
+				}
+			}})
+			out, err := f.tryPublish(first, second)
+			writes := f.Posted()
+			if !refused {
+				if err != nil || out.Created != 2 || len(writes) != 3 {
+					t.Fatalf("two creates: %+v, writes=%d, err=%v", out, len(writes), err)
+				}
+				if writes[1].Token != old || writes[2].Token == old || !f.Minted(writes[2].Token) {
+					t.Fatalf("the creates carried the token of the first call, which ends within the minute: %t and %t, want it on the first alone and a token the fake minted on the second",
+						writes[1].Token == old, writes[2].Token == old)
+				}
+				return
+			}
+			if err == nil || out.Created != 1 || out.Complete || !out.RetryAt.After(f.Clock.Now()) || len(writes) != 2 {
+				t.Fatalf("a refused renewal before the second create: %+v, writes=%d, err=%v; want one create, the mint's error and a later retry time", out, len(writes), err)
+			}
+			var attempts int
+			if err := f.Store.Pool.QueryRow(t.Context(), `select count(*) from check_run_post_attempts where head_sha = $1`, second.Head).Scan(&attempts); err != nil || attempts != 0 {
+				t.Fatalf("the refused renewal left %d attempts at the second head (%v), want none", attempts, err)
+			}
+			again, err := f.tryPublish(second)
+			if err == nil || !again.RetryAt.Equal(out.RetryAt) || f.CheckMints(mergewindowtest.Repo) != 2 || len(f.Posted()) != 2 {
+				t.Fatalf("a call inside the mint backoff: %+v, err=%v, mints=%d, writes=%d", again, err, f.CheckMints(mergewindowtest.Repo), len(f.Posted()))
+			}
+		})
+	}
+}
+
+// The publisher answers a refused renewal of its token before it reads back a write with the
+// mint's error and retry time at once, as it answers a refused renewal before a write, so no later
+// step of the call can answer in their place. Here the token the call mints at its start enters its
+// last minute at once, GitHub refuses the renewal before the read-back of a create that got no
+// clear answer, and the decision check of a kept success would end the call's context, as a later
+// database error would end the call. Negative control: planning on after the refused renewal, as
+// before, answers only the error of the ended context, with no retry time, and the test fails.
+func TestThePublisherStopsAtARefusedRenewalBeforeAReadBack(t *testing.T) {
+	t.Parallel()
+	c := clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
+	var armed atomic.Bool
+	var github *mergewindowtest.GitHub
+	github, client := mergewindowtest.NewPublicationGitHub(t, githubapp.WithHTTPClient(&http.Client{Transport: &afterFirst{
+		next: http.DefaultTransport,
+		match: func(r *http.Request) bool {
+			return armed.Load() && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/access_tokens")
+		},
+		then: func() {
+			c.Advance(59*time.Minute + 30*time.Second)
+			github.RefuseCheckMints(mergewindowtest.Repo, http.StatusBadGateway, 1)
+		},
+	}}))
+	db := storetest.Open(t)
+	f := publisherFixture{GitHub: github, Store: db, Clock: c, t: t, publisher: &mergewindow.CheckPublisher{
+		Pool: db.Pool, GitHub: client, CheckName: publisherCheck, Tables: mergewindow.CheckRunTables, Clock: c,
+	}}
+	f.DateTokensOn(c.Now)
+	start := c.Now()
+	kept := f.post("success")
+	f.publish(kept)
+	unclear := f.post("failure")
+	unclear.Head = strings.Repeat("2", 40)
+	f.RefuseWrites(http.MethodPost, http.StatusBadGateway, 1)
+	if out, _ := f.tryPublish(unclear); out.Created != 0 {
+		t.Fatalf("the create GitHub answered with a 502: %+v, want none created", out)
+	}
+	var attempts int
+	if err := db.Pool.QueryRow(t.Context(), `select count(*) from check_run_post_attempts where head_sha = $1 and unresolved`, unclear.Head).Scan(&attempts); err != nil || attempts != 1 {
+		t.Fatalf("the create GitHub answered with a 502 left %d unresolved attempts (%v), want one", attempts, err)
+	}
+	c.Set(start.Add(59*time.Minute + 30*time.Second))
+	armed.Store(true)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	consulted := false
+	kept.Revision++
+	kept.Current = func(context.Context, store.Queryer) (bool, error) {
+		consulted = true
+		cancel()
+		return true, nil
+	}
+	lease, err := db.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	mints, writes := f.CheckMints(mergewindowtest.Repo), f.Attempts()
+	out, err := f.publisher.Publish(ctx, lease, mergewindowtest.Repo, []mergewindow.HeadPost{kept, unclear})
+	var status *githubapp.StatusError
+	if !errors.As(err, &status) || status.Status != http.StatusBadGateway || !out.RetryAt.After(c.Now()) || out.Created != 0 || out.Complete {
+		t.Fatalf("a refused renewal before the read-back: %+v, err=%v; want the mint's 502 and a retry time after %s", out, err, c.Now().Format(time.RFC3339Nano))
+	}
+	if consulted || f.Attempts() != writes || f.CheckMints(mergewindowtest.Repo) != mints+2 {
+		t.Fatalf("after the refused renewal the call consulted the decision check (%t), sent %d writes, want none, and made %d mints, want the one at its start and the refused one",
+			consulted, f.Attempts()-writes, f.CheckMints(mergewindowtest.Repo)-mints)
 	}
 }

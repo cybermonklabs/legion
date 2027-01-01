@@ -1,16 +1,20 @@
 import { afterEach, beforeAll, expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
-import type { Agent, IssueDetails, UserAgentState } from "../api/types";
+import type { Agent, InboxRow, IssueDetails, UserAgentState, UserAgentStates } from "../api/types";
 import { AuthGate } from "../app";
 import { CONTROL } from "../components/control-names";
+import { armHeldControl, pressArmed, pressOfWrite, pressWriteOut } from "../components/focus-place";
 import { controlBar } from "./chips-line";
-import { jump, onFakeClock } from "./fake-clock";
+import { commentThreadPage } from "./comment-fixture";
+import { jump, onFakeClock, onRealTurns } from "./fake-clock";
 import { nextFrame } from "./frames";
+import { tabComesBackTo } from "./held-press";
+import { answerMyInbox } from "./network";
 import { statesOf } from "./registry-states";
 import { installResizeObserver } from "./scroll-box";
 import { answerAgentStates } from "./send-answers";
@@ -20,9 +24,12 @@ import "../features/agent-view/AgentConversationPage";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
+import { conversationPage, IDS, treeNode } from "../features/conversation-tree/tree-fixtures";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
-import { COMPACT_VIEWPORT_QUERY } from "../features/shell/useDialog";
+import { treeRowPath } from "../features/refs/page-routes";
+import { userPreferenceStorageKey } from "../features/shell/userPreference";
+import { FIRST_BACKOFF_MS } from "../features/writes/keyed-write";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -77,7 +84,7 @@ const issue: IssueDetails = {
   primary_artifact_id: "artifact-1",
   verification_artifact_id: "",
   project: "CORE",
-  referenced_by_count: 0,
+  referenced_by_count: null,
   route: null,
   repo: null,
   resolved_repo: null,
@@ -91,18 +98,20 @@ const issue: IssueDetails = {
 };
 
 const originalApi = {
-  getAsksWaitingCount: api.getAsksWaitingCount,
+  getInbox: api.getInbox,
   getCredentialPending: api.getCredentialPending,
   getIssue: api.getIssue,
   getIssueReferences: api.getIssueReferences,
   getIssueSubscribers: api.getIssueSubscribers,
   getMyAgentState: api.getMyAgentState,
+  getMyInbox: api.getMyInbox,
   getMyState: api.getMyState,
   listAgentMessages: api.listAgentMessages,
   listAgentStates: api.listAgentStates,
   listAgents: api.listAgents,
   listArtifacts: api.listArtifacts,
   listComments: api.listComments,
+  listCommentThreads: api.listCommentThreads,
   listIssueAsks: api.listIssueAsks,
   listIssues: api.listIssues,
   listMyReplies: api.listMyReplies,
@@ -110,20 +119,13 @@ const originalApi = {
   listProjects: api.listProjects,
   whoAmI: api.whoAmI,
 };
-const originalMatchMedia = window.matchMedia;
-
+const { happyDOM, innerWidth } = window as unknown as {
+  happyDOM: { setViewport(size: { width: number }): void };
+  innerWidth: number;
+};
 function setViewport(width: number): void {
-  window.matchMedia = ((query: string) =>
-    ({
-      addEventListener: () => {},
-      addListener: () => {},
-      dispatchEvent: () => true,
-      matches: query === COMPACT_VIEWPORT_QUERY && width < 1280,
-      media: query,
-      onchange: null,
-      removeEventListener: () => {},
-      removeListener: () => {},
-    }) as MediaQueryList) as typeof window.matchMedia;
+  window.dispatchEvent(new Event("resize"));
+  happyDOM.setViewport({ width });
 }
 
 function renderShellAt(
@@ -183,7 +185,7 @@ function renderShellAt(
     "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
   });
   api.getIssue = readIssue;
-  api.getAsksWaitingCount = async () => ({ count: waiting });
+  api.getMyInbox = (query) => answerMyInbox(query, waiting);
   api.listProjects = async () => [
     {
       created_at: "2026-09-10T00:00:00Z",
@@ -196,6 +198,7 @@ function renderShellAt(
   ];
   api.listIssueAsks = async () => [];
   api.listComments = async () => [];
+  api.listCommentThreads = async () => commentThreadPage([]);
   api.listAgents = async () => listedAgents;
   api.listAgentStates = statesOf(() => listedAgents);
   api.getIssueSubscribers = async () => [];
@@ -217,8 +220,9 @@ function renderShellAt(
 afterEach(() => {
   cleanup();
   Object.assign(api, originalApi);
-  window.matchMedia = originalMatchMedia;
+  setViewport(innerWidth);
   window.sessionStorage.removeItem("dispatch.agents.open:alice");
+  window.localStorage.removeItem("dispatch.shell.sidebar:alice");
 });
 
 test("tablet uses the drawer and bottom-sheet controls instead of hidden desktop landmarks", async () => {
@@ -247,20 +251,47 @@ test("desktop exposes the persistent sidebar navigation and review margin", asyn
   expect(screen.queryByRole("button", { name: /Open review panel/ })).not.toBeInTheDocument();
 });
 
+test("with the new page stored, a link to a row of the tree draws today's page with the tree, no frame of the new page and no margin", async () => {
+  const pageKey = userPreferenceStorageKey("alice", "issue.page");
+  window.localStorage.setItem(pageKey, "outline");
+  const post = treeNode({ id: IDS.post, kind: "comment", text: "An invented post." });
+  const row = `comment/${IDS.post}`;
+  const get = spyOn(api, "get").mockImplementation((async (path: string) => {
+    if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
+    return conversationPage([post]);
+  }) as never);
+  api.getInbox = async () => [];
+  try {
+    renderShellAt(1280, 0, 0, [], treeRowPath(issue.key, row));
+
+    await waitFor(() =>
+      expect(document.querySelector(`[data-issue-page], [data-tree-row="${row}"]`)).not.toBeNull()
+    );
+    expect(document.querySelector("[data-issue-page]")).toBeNull();
+    expect(document.querySelector("[data-shell-layout]")).toHaveAttribute(
+      "data-shell-layout",
+      "standard"
+    );
+    expect(screen.queryByRole("complementary", { name: "Review margin" })).not.toBeInTheDocument();
+  } finally {
+    get.mockRestore();
+    window.localStorage.removeItem(pageKey);
+  }
+});
+
 test("compact top bar draws the count read's number", async () => {
   renderShellAt(800, 1);
 
   expect(await screen.findByText("Inbox 1")).not.toBeNull();
 });
 
-test("the compact header's one Inbox link counts the unread threads too and opens the Inbox", async () => {
+test("the compact header's one Inbox link counts the unread threads too, opens the Inbox, and stands alone", async () => {
   api.getMyAgentState = async () => ({ planner: { unread_replies: 1 } });
   renderShellAt(800, 0, 2);
 
   const inbox = await screen.findByRole("link", { name: "Inbox 2" });
   expect(inbox).toHaveAttribute("href", "/");
-  const agents = screen.getByRole("link", { name: "New reply 1" });
-  expect(inbox.nextElementSibling).toBe(agents);
+  expect(screen.queryByRole("link", { name: "New reply 1" })).toBeNull();
 });
 
 test("the compact header's Inbox link is plain while nothing waits and nothing is unread", async () => {
@@ -352,6 +383,161 @@ test("a pin write Dispatch refuses leaves the browser's old key as it was", asyn
   }
 });
 
+test("the shell leaves out an old pin whose id cannot be marked, says nothing of it, and moves the others once", async () => {
+  const user = userEvent.setup();
+  const states: UserAgentStates = {};
+  const putAgentState = answerAgentStates().mockImplementation(async (session, { pinned }) => {
+    if (session === "hidden-session" || pinned !== true) {
+      throw new ApiError(400, { code: "INVALID_STATE", error: "this id cannot be marked" });
+    }
+    const state = { pinned_at: "2026-09-14T12:00:01Z", unread_replies: 0 };
+    states[session] = state;
+    return state;
+  });
+  const old = ["planner-session", "hidden-session", "reviewer-session"];
+  window.localStorage.setItem(PINS_KEY, JSON.stringify(old));
+  api.getMyAgentState = async () => ({ ...states });
+
+  try {
+    renderShellAt(1280);
+    await waitFor(() => expect(window.localStorage.getItem(PINS_KEY)).toBeNull());
+    expect(putAgentState.mock.calls.map(([session]) => session)).toEqual(old);
+    expect(Object.keys(states)).toEqual(["planner-session", "reviewer-session"]);
+    expect(screen.queryByText(/^Not saved: /)).toBeNull();
+
+    cleanup();
+    renderShellAt(1280, 0, 0, [agent("planner-session", "Planner")]);
+    const unpin = await screen.findByRole("button", { name: "Unpin Planner from the sidebar" });
+    expect(putAgentState).toHaveBeenCalledTimes(3);
+
+    await user.click(unpin);
+    expect(await screen.findByText(/^Not saved: Unpin Planner — /)).toBeTruthy();
+  } finally {
+    window.localStorage.removeItem(PINS_KEY);
+    putAgentState.mockRestore();
+  }
+});
+
+test("an old pin that Dispatch cannot judge now holds the later ones back until its retry lands", async () => {
+  const asked: string[] = [];
+  let silent = true;
+  const putAgentState = answerAgentStates().mockImplementation(async (session) => {
+    asked.push(session);
+    if (session === "waiting-session" && silent) {
+      throw new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "the listener is silent" });
+    }
+    return { pinned_at: "2026-09-14T12:00:01Z", unread_replies: 0 };
+  });
+  window.localStorage.setItem(
+    PINS_KEY,
+    JSON.stringify(["planner-session", "waiting-session", "reviewer-session"])
+  );
+  api.getMyAgentState = async () => ({});
+
+  try {
+    await onFakeClock(async () => {
+      renderShellAt(1280);
+      await onRealTurns(() => asked.includes("waiting-session"), "the second old pin is sent");
+      await jump(FIRST_BACKOFF_MS / 2);
+      expect(asked).toEqual(["planner-session", "waiting-session"]);
+      expect(window.localStorage.getItem(PINS_KEY)).toBe(
+        JSON.stringify(["waiting-session", "reviewer-session"])
+      );
+
+      silent = false;
+      await jump(FIRST_BACKOFF_MS);
+      await onRealTurns(
+        () => window.localStorage.getItem(PINS_KEY) === null,
+        "every old pin lands"
+      );
+      expect(asked).toEqual([
+        "planner-session",
+        "waiting-session",
+        "waiting-session",
+        "reviewer-session",
+      ]);
+    });
+  } finally {
+    window.localStorage.removeItem(PINS_KEY);
+    putAgentState.mockRestore();
+  }
+});
+
+test("an old pin refused for good after one landed stays in the browser's old key with the later ones", async () => {
+  const putAgentState = answerAgentStates().mockImplementation(async (session) => {
+    if (session === "refused-session") {
+      throw new ApiError(403, { code: "FORBIDDEN", error: "Dispatch refused it" });
+    }
+    return { pinned_at: "2026-09-14T12:00:01Z", unread_replies: 0 };
+  });
+  window.localStorage.setItem(
+    PINS_KEY,
+    JSON.stringify(["planner-session", "refused-session", "reviewer-session"])
+  );
+  api.getMyAgentState = async () => ({});
+
+  try {
+    renderShellAt(1280);
+    expect(await screen.findByText(/^Not saved: Pin .* — Dispatch refused it/)).toBeTruthy();
+    await onFakeClock(() => jump(50));
+    expect(putAgentState.mock.calls.map(([session]) => session)).toEqual([
+      "planner-session",
+      "refused-session",
+    ]);
+    expect(window.localStorage.getItem(PINS_KEY)).toBe(
+      JSON.stringify(["refused-session", "reviewer-session"])
+    );
+  } finally {
+    window.localStorage.removeItem(PINS_KEY);
+    putAgentState.mockRestore();
+  }
+});
+
+for (const [name, left, asked] of [
+  [
+    "the shell moves no old pin that another tab moved meanwhile",
+    JSON.stringify(["reviewer-session"]),
+    ["planner-session", "reviewer-session"],
+  ],
+  [
+    "the shell stops moving old pins where another tab removed the browser's old key",
+    null,
+    ["planner-session"],
+  ],
+] as const) {
+  test(name, async () => {
+    const planner = Promise.withResolvers<UserAgentState>();
+    const putAgentState = answerAgentStates().mockImplementation(async (session) =>
+      session === "planner-session"
+        ? planner.promise
+        : { pinned_at: "2026-09-14T12:00:01Z", unread_replies: 0 }
+    );
+    window.localStorage.setItem(
+      PINS_KEY,
+      JSON.stringify(["planner-session", "tester-session", "reviewer-session"])
+    );
+    api.getMyAgentState = async () => ({});
+
+    try {
+      renderShellAt(1280);
+      await waitFor(() => expect(putAgentState).toHaveBeenCalledTimes(1));
+      if (left === null) window.localStorage.removeItem(PINS_KEY);
+      else window.localStorage.setItem(PINS_KEY, left);
+
+      await act(async () => {
+        planner.resolve({ pinned_at: "2026-09-14T12:00:00Z", unread_replies: 0 });
+        await planner.promise;
+      });
+      await onFakeClock(() => jump(50));
+      await waitFor(() => expect(window.localStorage.getItem(PINS_KEY)).toBeNull());
+      expect(putAgentState.mock.calls.map(([session]) => session)).toEqual([...asked]);
+    } finally {
+      window.localStorage.removeItem(PINS_KEY);
+      putAgentState.mockRestore();
+    }
+  });
+}
+
 test("a phone finds the pinned agents in the sidebar sheet", async () => {
   const user = userEvent.setup();
   api.getMyAgentState = async () => ({
@@ -361,10 +547,131 @@ test("a phone finds the pinned agents in the sidebar sheet", async () => {
 
   await user.click(await screen.findByRole("button", { name: "Open navigation" }));
   const sheet = await screen.findByRole("dialog", { name: "Navigation" });
-  await within(sheet).findByRole("link", { name: "Planner" });
+  await within(sheet).findByRole("link", { name: "Running Planner" });
   expect(
     within(sheet).getByRole("button", { name: "Unpin Planner from the sidebar" })
   ).toBeTruthy();
+});
+
+function stubOutlineReads(): { mockRestore(): void }[] {
+  return [
+    ...stubReads(),
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+    spyOn(api, "getIssueCollaborators").mockResolvedValue({
+      agents: [],
+      issue_key: issue.key,
+      legion_registry: "ok",
+      people: [],
+    }),
+  ];
+}
+
+function openMenuBeforeInbox(): { bar: () => HTMLElement | null; read: () => Promise<void> } {
+  const inbox = Promise.withResolvers<InboxRow[]>();
+  api.getInbox = () => inbox.promise;
+  renderShellAt(390, 0, 0, [], "/");
+  const bar = () =>
+    document.querySelector<HTMLElement>("[data-inbox-phone-bar] [aria-label='Open navigation']");
+  return {
+    bar,
+    read: async () => {
+      inbox.resolve([]);
+      await waitFor(() => expect(bar()).not.toBeNull());
+    },
+  };
+}
+
+async function opensDrawerAsSafari(user: UserEvent, opener: HTMLElement): Promise<void> {
+  opener.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
+  await user.click(opener);
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Close navigation" })).toHaveFocus()
+  );
+}
+
+async function pressMenuAsSafari(user: UserEvent): Promise<void> {
+  await opensDrawerAsSafari(user, await screen.findByRole("button", { name: "Open navigation" }));
+  expect(document.querySelector("[data-inbox-phone-bar]")).toBeNull();
+}
+
+test.each([
+  { at: "/", bar: "[data-inbox-phone-bar]", on: "the Inbox" },
+  {
+    at: "/issues/CORE-1/conversation?issue_page=new",
+    bar: "[data-issue-header]",
+    on: "the new issue page",
+  },
+])(
+  "Open navigation on $on, pressed as Safari presses it, gets the focus back when Escape closes the drawer",
+  async ({ at, bar }) => {
+    const user = userEvent.setup();
+    api.getInbox = async () => [];
+    const reads = stubOutlineReads();
+    const opener = () =>
+      document.querySelector<HTMLElement>(`${bar} [aria-label='Open navigation']`);
+    try {
+      renderShellAt(390, 0, 0, [], at);
+      await waitFor(() => expect(opener()).not.toBeNull());
+      await opensDrawerAsSafari(user, opener() as HTMLElement);
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("button", { name: "Close navigation" })).toBeNull();
+      expect(opener()).toHaveFocus();
+    } finally {
+      cleanup();
+      for (const read of reads) read.mockRestore();
+    }
+  }
+);
+
+test.each(["while the drawer is open", "once Escape has closed it"])(
+  "Menu, pressed as Safari presses it before the Inbox is read, gives the focus to the Inbox bar's Open navigation when the Inbox comes %s",
+  async (came) => {
+    const user = userEvent.setup();
+    const { bar, read } = openMenuBeforeInbox();
+    await pressMenuAsSafari(user);
+    if (came === "while the drawer is open") await read();
+    await user.keyboard("{Escape}");
+    await read();
+    expect(bar()).toHaveFocus();
+  }
+);
+
+test.each([1100, 390])(
+  "the drawer that a window of %i px opens again gives the focus back to the control that had it, not to the button of an earlier press",
+  async (width) => {
+    const user = userEvent.setup();
+    const { read } = openMenuBeforeInbox();
+    await pressMenuAsSafari(user);
+    await read();
+    act(() => setViewport(1300));
+    const skip = await screen.findByRole("link", { name: "Skip to content" });
+    act(() => skip.focus());
+    act(() => setViewport(width));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Close navigation" })).toHaveFocus()
+    );
+    await user.keyboard("{Escape}");
+    expect(skip).toHaveFocus();
+  }
+);
+
+test("Open navigation in the new issue page's rail, pressed as Safari presses it, gets the focus back when Escape closes the drawer", async () => {
+  const user = userEvent.setup();
+  const reads = stubOutlineReads();
+  try {
+    renderShellAt(1440, 0, 0, [], "/issues/CORE-1/conversation?issue_page=new");
+    const opener = within(await screen.findByTestId("icon-rail")).getByRole("button", {
+      name: "Open navigation",
+    });
+    await opensDrawerAsSafari(user, opener);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("button", { name: "Close navigation" })).toBeNull();
+    expect(opener).toHaveFocus();
+  } finally {
+    cleanup();
+    for (const read of reads) read.mockRestore();
+  }
 });
 
 test("a phone gives open agents their own sheet and sleeps a linked second pane", async () => {
@@ -407,6 +714,167 @@ test("a phone gives open agents their own sheet and sleeps a linked second pane"
       name: "Unpin Planner from the sidebar",
     })
   ).toBeInTheDocument();
+});
+
+function expectRailControls(bar: HTMLElement, names: readonly string[]) {
+  for (const name of names) within(bar).getByRole("button", { name });
+  for (const button of within(bar).getAllByRole("button")) {
+    const name = button.getAttribute("aria-label") ?? button.textContent;
+    expect(button, `${name} is not the shared control`).toHaveAttribute("data-design-focus");
+    expect(button, `${name} is not on the rail palette`).toHaveAttribute("data-palette", "rail");
+  }
+}
+
+test("the phone header and its drawer draw their buttons with the shared controls in the rail's colours", async () => {
+  const user = userEvent.setup();
+  renderShellAt(390);
+  const opener = await screen.findByRole("button", { name: "Open navigation" });
+  const header = opener.closest("header");
+  if (header === null) throw new Error("Open navigation stands in no header");
+  expectRailControls(header, ["Peek at the inbox without leaving this page", "Open navigation"]);
+  await user.click(opener);
+  const drawer = screen.getByRole("dialog", { name: "Navigation" });
+  await within(drawer).findByRole("link", { name: "Core" });
+  expectRailControls(drawer, ["Close navigation", "Hide projects", "Search", "New issue"]);
+  expect(
+    within(drawer).getByRole("navigation", { name: "Navigation" }).closest("[data-palette]"),
+    "the drawer's own markup reads no palette"
+  ).toHaveAttribute("data-palette", "rail");
+});
+
+test("the column and the narrow rail draw their buttons with the shared controls in the rail's colours", async () => {
+  const user = userEvent.setup();
+  renderShellAt(1440);
+  const hide = await screen.findByRole("button", { name: "Hide sidebar" });
+  const column = hide.closest("aside");
+  if (column === null) throw new Error("Hide sidebar stands in no column");
+  expectRailControls(column, ["Dispatch", "Hide projects", "Hide sidebar"]);
+  expect(
+    within(column).getByRole("navigation", { name: "Navigation" }).closest("[data-palette]"),
+    "the column's own markup reads no palette"
+  ).toHaveAttribute("data-palette", "rail");
+  await user.click(hide);
+  expectRailControls(screen.getByTestId("sidebar-rail"), ["Show sidebar"]);
+});
+
+test("the Open agents button, an open agent's grip and open beside, and a pane's open beside draw their signs as shapes", async () => {
+  const drawn = (control: HTMLElement) => ({
+    shape: control.querySelector("svg")?.getAttribute("data-icon"),
+    text: control.textContent,
+  });
+  api.getMyAgentState = async () => ({});
+  api.listAgentMessages = async () => [];
+  renderShellAt(1440, 0, 0, [agent("planner-session", "Planner")], "/agents/planner-session/live");
+  const column = await screen.findByTestId("open-agents-column");
+  const button = (name: string) => within(column).findByRole("button", { name });
+  expect(drawn(await button("Drag to reorder Planner"))).toEqual({ shape: "grip", text: "" });
+  expect(drawn(await button("Open Planner to the side"))).toEqual({
+    shape: "square-plus",
+    text: "",
+  });
+  expect(drawn(await screen.findByRole("button", { name: "Open next agent to the side" }))).toEqual(
+    { shape: "square-plus", text: "" }
+  );
+
+  cleanup();
+  renderShellAt(1024, 0, 0, [agent("planner-session", "Planner")], "/agents/planner-session/live");
+  expect(drawn(await screen.findByRole("button", { name: "Open agents" }))).toEqual({
+    shape: "rows",
+    text: "",
+  });
+});
+
+test.each([
+  ["with no other agent open, takes the focus, says why and opens nothing", ["planner-session"]],
+  ["with another agent open, opens it in the right pane", ["planner-session", "reviewer-session"]],
+] as const)("Open next agent to the side, %s", async (_, open) => {
+  const user = userEvent.setup();
+  api.getMyAgentState = async () => ({});
+  api.listAgentMessages = async () => [];
+  window.sessionStorage.setItem("dispatch.agents.open:alice", JSON.stringify(open));
+  const rect = Element.prototype.getBoundingClientRect;
+  const wide = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this.getAttribute("data-testid") === "agent-pane-area"
+      ? new DOMRect(0, 0, 1000, 900)
+      : rect.call(this);
+  });
+  try {
+    renderShellAt(
+      1440,
+      0,
+      0,
+      [agent("planner-session", "Planner"), agent("reviewer-session", "Reviewer")],
+      "/agents/planner-session/live"
+    );
+    const beside = await screen.findByRole("button", { name: "Open next agent to the side" });
+    const reason = open.length === 1 ? "Open another agent first." : "";
+    expect(beside).toHaveAccessibleDescription(reason);
+    expect(beside.title).toBe(reason);
+    expect(beside.getAttribute("aria-disabled")).toBe(open.length === 1 ? "true" : null);
+    expect(await tabComesBackTo(user, beside)).toBe(open.length === 2);
+    act(() => beside.focus());
+    expect(beside).toHaveFocus();
+    await user.keyboard("{Enter}");
+    if (open.length === 1) {
+      expect(screen.queryByRole("region", { name: "Right pane" })).not.toBeInTheDocument();
+      expect(beside).toHaveFocus();
+    } else {
+      expect(await screen.findByRole("region", { name: "Right pane" })).toHaveAttribute(
+        "data-session-id",
+        "reviewer-session"
+      );
+    }
+  } finally {
+    wide.mockRestore();
+  }
+});
+
+test("Open next agent to the side keeps the focus and says why when, on a wide window, the room for the panes becomes too narrow for two", async () => {
+  api.getMyAgentState = async () => ({});
+  api.listAgentMessages = async () => [];
+  window.sessionStorage.setItem(
+    "dispatch.agents.open:alice",
+    JSON.stringify(["planner-session", "reviewer-session"])
+  );
+  const sizes = installResizeObserver();
+  let areaWidth = 1000;
+  const rect = Element.prototype.getBoundingClientRect;
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this.getAttribute("data-testid") === "agent-pane-area"
+      ? new DOMRect(0, 0, areaWidth, 900)
+      : rect.call(this);
+  });
+  try {
+    renderShellAt(
+      1440,
+      0,
+      0,
+      [agent("planner-session", "Planner"), agent("reviewer-session", "Reviewer")],
+      "/agents/planner-session/live"
+    );
+    const beside = await screen.findByRole("button", { name: "Open next agent to the side" });
+    expect(beside).toHaveAccessibleDescription("");
+    act(() => beside.focus());
+    expect(beside).toHaveFocus();
+
+    areaWidth = 700;
+    act(() => {
+      setViewport(1300);
+      sizes.resize();
+    });
+    await waitFor(() =>
+      expect(beside).toHaveAccessibleDescription("The window is too narrow for two views.")
+    );
+    await act(() => nextFrame());
+    expect(beside).toHaveFocus();
+  } finally {
+    boxes.mockRestore();
+    sizes.restore();
+  }
 });
 
 // If this test fails because it is brittle, delete it.
@@ -475,18 +943,7 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
       return answer.promise;
     }
   );
-  const outlineReads = [
-    ...stubReads(),
-    spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
-    spyOn(api, "listHandoffs").mockResolvedValue([]),
-  ];
-  const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
-    agents: [],
-    issue_key: issue.key,
-    legion_registry: "ok",
-    people: [],
-  });
+  const outlineReads = stubOutlineReads();
   try {
     await screen.findByText("Loading issue…");
     await waitFor(() => expect(reads, "the issue read was not held").toBeGreaterThan(0));
@@ -516,7 +973,66 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
   } finally {
     cleanup();
     client.clear();
-    collaborators.mockRestore();
     for (const read of outlineReads) read.mockRestore();
   }
 });
+
+function answerInboxAndSettings(): void {
+  api.getInbox = async () => [];
+  api.getCredentialCapabilities = async () => ({
+    dispatch_sign_in: false,
+    machine_code_page: false,
+  });
+  api.getDeliverySettings = async () => null;
+  api.getLegionDaemon = async () => null;
+  api.getPushPublicKey = async () => ({ public_key: null });
+  api.getSignIns = async () => [];
+  api.listAgentTokens = async () => [];
+  api.listProjectArchitectureSources = async () => [];
+  api.listProjectDefaultAssignees = async () => [];
+}
+
+const GO_TO = [
+  { at: "/", keys: "gi", page: "Inbox", stays: true },
+  { at: "/settings", keys: "gs", page: "Settings", stays: true },
+  { at: "/", keys: "gs", page: "Inbox", stays: false },
+] as const;
+
+for (const { at, keys, page, stays } of GO_TO) {
+  test(`${keys} at ${at}, pressed while a write is out, ${stays ? "leaves the focus to be handed on when the landing takes its control away" : "ends the press before the next page is drawn"}`, async () => {
+    const user = userEvent.setup();
+    answerInboxAndSettings();
+    const client = renderShellAt(1440, 0, 0, [], at);
+    try {
+      await screen.findByRole("heading", { level: 1, name: page });
+      const main = screen.getByRole("main");
+      const line = document.createElement("div");
+      for (const label of ["One", "Two", "Three"]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = label;
+        line.append(button);
+      }
+      main.append(line);
+      const pressed = within(line).getByRole("button", { name: "Two" });
+      act(() => pressed.focus());
+      expect(pressed).toHaveFocus();
+      armHeldControl(pressed);
+      const landed = pressWriteOut(pressOfWrite());
+
+      await user.keyboard(keys);
+      expect(pressArmed()).toBe(stays);
+
+      await act(async () => {
+        pressed.remove();
+        landed();
+        await nextFrame();
+      });
+      expect(document.activeElement?.textContent === "Three").toBe(stays);
+      line.remove();
+    } finally {
+      cleanup();
+      client.clear();
+    }
+  });
+}

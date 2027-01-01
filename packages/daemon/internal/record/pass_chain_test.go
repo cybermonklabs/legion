@@ -32,10 +32,10 @@ func TestOnePassWalksOneChain(t *testing.T) {
 			slices.Sorted(maps.Keys(chain)), slices.Sorted(maps.Keys(want)))
 	}
 	descendant := DispatchIssueRow{Key: "LEGION-904", Blockers: []string{merging.Key}}
-	if blocker := cycleAncestor(descendant, child, chain, nil); blocker != merging.Key {
+	if blocker := cycleAncestor(descendant, child, chain); blocker != merging.Key {
 		t.Fatalf("the cycle through %s names %s, want %s past the done parent %s", child.Key, blocker, merging.Key, doneParent.Key)
 	}
-	if blocker := cycleAncestor(descendant, child, byKey(issues), nil); blocker != "" {
+	if blocker := cycleAncestor(descendant, child, byKey(issues)); blocker != "" {
 		t.Fatalf("the cycle with no record of %s names %s, want none", doneParent.Key, blocker)
 	}
 }
@@ -57,8 +57,8 @@ func allocated(do func()) uint64 {
 	return after.TotalAlloc - before.TotalAlloc
 }
 
+//nolint:paralleltest // The read and the pass use process-wide allocation counters.
 func TestAPassBuildsItsParentChainOnce(t *testing.T) {
-	t.Parallel()
 	const (
 		started      = "LEGION-960"
 		held         = "LEGION-961"

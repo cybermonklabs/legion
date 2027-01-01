@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { hashedId, pullRequestIdOf } from "./fake-github-ids";
 import {
   accessToken,
   addHold,
@@ -50,6 +51,7 @@ interface FakePull {
   readonly head_repo?: string;
   readonly base_repo?: string;
   readonly base_ref?: string;
+  readonly base_sha?: string;
   readonly updated_at?: string;
   readonly merge_commit_sha?: string;
   readonly merged_at?: string;
@@ -95,15 +97,20 @@ function listedPulls(
     base: {
       ref: "main",
       repo: {
+        id: repositoryIdOf(baseName),
         name: baseName.split("/")[1] ?? baseName,
         url: `https://api.github.com/repos/${baseName}`,
       },
     },
     head: {
       ref: `topic-${number}`,
-      repo: { name: own.split("/")[1] ?? own, url: `https://api.github.com/repos/${own}` },
+      repo: {
+        id: repositoryIdOf(own),
+        name: own.split("/")[1] ?? own,
+        url: `https://api.github.com/repos/${own}`,
+      },
     },
-    id: number,
+    id: pullIdOf(baseName, number),
     number,
     url: `https://api.github.com/repos/${baseName}/pulls/${number}`,
   }));
@@ -125,19 +132,23 @@ function pageOf<T>(items: readonly T[], url: URL): T[] {
 }
 
 function pullResponse(fullName: string, number: number, pull: FakePull) {
+  const baseName = pull.base_repo ?? fullName;
+  const headName = pull.head_repo ?? fullName;
   return {
     base: {
       ref: pull.base_ref ?? "main",
-      repo: { archived: false, full_name: pull.base_repo ?? fullName },
+      repo: { archived: false, full_name: baseName, id: repositoryIdOf(baseName) },
+      sha: pull.base_sha,
     },
     body: pull.body ?? "",
     created_at: pull.created_at ?? "2026-01-01T00:00:00Z",
     head: {
       ref: pull.head_ref ?? `branch-${number}`,
-      repo: { full_name: pull.head_repo ?? fullName },
+      repo: { full_name: headName, id: repositoryIdOf(headName) },
       sha: pull.head_sha,
     },
     html_url: `https://github.com/${fullName}/pull/${number}`,
+    id: pullIdOf(baseName, number),
     labels: (pull.labels ?? []).map((name) => ({ name })),
     merged: pull.merged ?? false,
     merge_commit_sha: pull.merge_commit_sha ?? null,
@@ -148,6 +159,20 @@ function pullResponse(fullName: string, number: number, pull: FakePull) {
     updated_at: pull.updated_at ?? "2026-01-01T00:00:00Z",
     user: { login: pull.author ?? "octocat" },
   };
+}
+
+function pullCommitsOf(number: string, pull: FakePull) {
+  const messages = pull.messages ?? [];
+  return messages.map((message, index) => ({
+    commit: {
+      author: { date: pull.created_at ?? "2026-01-01T00:00:00Z" },
+      message,
+    },
+    sha:
+      index === messages.length - 1
+        ? pull.head_sha
+        : `${Number(number).toString(16).padStart(32, "0")}${(index + 1).toString(16).padStart(8, "0")}`,
+  }));
 }
 
 type CommitPull = number | string;
@@ -191,10 +216,73 @@ interface FakeRepo {
   readonly parent?: string;
 }
 
-function databaseIdOf(fullName: string, repo: FakeRepo): number {
-  if (repo.database_id !== undefined) return repo.database_id;
-  const digest = createHash("sha256").update(fullName).digest();
-  return 100_000_000 + (digest.readUInt32BE(0) % 900_000_000);
+function databaseIdOf(fullName: string, repo: FakeRepo | undefined): number {
+  const renamed = repo === undefined ? renamedTo.get(fullName) : undefined;
+  if (renamed !== undefined) return databaseIdOf(renamed, repos.get(renamed));
+  return repo?.database_id ?? hashedId(fullName);
+}
+
+function repositoryIdOf(fullName: string): number {
+  return databaseIdOf(fullName, repos.get(fullName));
+}
+
+function pullIdOf(baseName: string, number: number): number {
+  return pullRequestIdOf(repositoryIdOf(baseName), number);
+}
+
+function currentName(fullName: string): string {
+  return repos.has(fullName) ? fullName : (renamedTo.get(fullName) ?? fullName);
+}
+
+function answeredPulls(): (readonly [string, number])[] {
+  const answered: (readonly [string, number])[] = [];
+  for (const [fullName, repo] of repos) {
+    for (const [number, pull] of Object.entries(repo.pulls ?? {})) {
+      answered.push([pull.base_repo ?? fullName, Number(number)]);
+    }
+    const checks = [
+      ...Object.values(repo.check_runs ?? {}),
+      ...Object.values(repo.check_suites ?? {}),
+    ].flat();
+    for (const check of checks) {
+      for (const number of check.pull_requests ?? []) {
+        answered.push([check.pull_requests_base ?? fullName, number]);
+      }
+    }
+  }
+  return answered;
+}
+
+function pullIdFault(): string | undefined {
+  const holders = new Map<number, string>();
+  for (const [baseName, number] of answeredPulls()) {
+    const holder = `${currentName(baseName)}#${number}`;
+    const id = pullIdOf(baseName, number);
+    const held = holders.get(id);
+    if (held !== undefined && held !== holder) {
+      return `pulls ${held} and ${holder} would both answer the GitHub id ${id}`;
+    }
+    holders.set(id, holder);
+  }
+  return undefined;
+}
+
+function changeRepos(change: () => void): Response {
+  const before = { renamedTo, repos };
+  repos = new Map(repos);
+  renamedTo = new Map(renamedTo);
+  let refusal: Response | undefined;
+  try {
+    change();
+    const fault = pullIdFault();
+    if (fault !== undefined) refusal = Response.json({ error: fault }, { status: 409 });
+  } catch (error) {
+    refusal = Response.json({ error: String(error) }, { status: 400 });
+  }
+  if (refusal === undefined) return Response.json({ ok: true });
+  repos = before.repos;
+  renamedTo = before.renamedTo;
+  return refusal;
 }
 
 function nodeIdOf(fullName: string, repo: FakeRepo): string {
@@ -241,6 +329,7 @@ function hiddenFromInstallation(repo: FakeRepo | undefined, request: Request): b
 }
 
 let repos = new Map<string, FakeRepo>();
+let renamedTo = new Map<string, string>();
 
 let checkRunReads = new Map<string, Map<string, number>>();
 let pathReads: Record<string, number> = {};
@@ -797,21 +886,27 @@ const fake = {
     const url = new URL(request.url);
     if (request.method === "PUT" && url.pathname === "/__fixture/repos") {
       const seeded = (await request.json()) as Record<string, FakeRepo>;
-      repos = new Map(Object.entries(seeded));
-      forgetRequests();
-      return Response.json({ ok: true });
+      const answer = changeRepos(() => {
+        repos = new Map(Object.entries(seeded));
+        renamedTo = new Map();
+      });
+      if (answer.ok) forgetRequests();
+      return answer;
     }
 
     const changed = url.pathname.match(/^\/__fixture\/repos\/([^/]+)\/([^/]+)$/);
     if ((request.method === "PATCH" || request.method === "DELETE") && changed !== null) {
       const fullName = `${changed[1]}/${changed[2]}`;
+      const patch =
+        request.method === "PATCH" ? ((await request.json()) as Partial<FakeRepo>) : undefined;
       const repo = repos.get(fullName);
       if (repo === undefined) {
         return Response.json({ error: `no seeded repository ${fullName}` }, { status: 404 });
       }
-      if (request.method === "DELETE") repos.delete(fullName);
-      else repos.set(fullName, { ...repo, ...((await request.json()) as Partial<FakeRepo>) });
-      return Response.json({ ok: true });
+      return changeRepos(() => {
+        if (patch === undefined) repos.delete(fullName);
+        else repos.set(fullName, { ...repo, ...patch });
+      });
     }
 
     if (request.method === "POST" && url.pathname === "/__fixture/repos/rename") {
@@ -819,13 +914,17 @@ const fake = {
       const repo = repos.get(from);
       if (repo === undefined)
         return Response.json({ error: `no seeded repository ${from}` }, { status: 404 });
-      repos.delete(from);
-      repos.set(to, {
-        ...repo,
-        database_id: databaseIdOf(from, repo),
-        node_id: nodeIdOf(from, repo),
+      return changeRepos(() => {
+        repos.delete(from);
+        repos.set(to, {
+          ...repo,
+          database_id: databaseIdOf(from, repo),
+          node_id: nodeIdOf(from, repo),
+        });
+        for (const [old, current] of renamedTo) if (current === from) renamedTo.set(old, to);
+        renamedTo.set(from, to);
+        renamedTo.delete(to);
       });
-      return Response.json({ ok: true });
     }
 
     if (request.method === "GET" && url.pathname === "/__fixture/requests") {
@@ -836,7 +935,11 @@ const fake = {
         repositories: Object.fromEntries(
           [...repos].map(([fullName, repo]) => [
             fullName,
-            { database_id: databaseIdOf(fullName, repo), node_id: nodeIdOf(fullName, repo) },
+            {
+              app_readable: repo.installation_missing !== true,
+              database_id: databaseIdOf(fullName, repo),
+              node_id: nodeIdOf(fullName, repo),
+            },
           ])
         ),
         snippets: readsOf(snippetReads),
@@ -984,7 +1087,11 @@ const fake = {
       return Response.json({
         repositories: [...repos]
           .filter(([, repo]) => repo.installation_id === installationId)
-          .map(([fullName]) => ({ full_name: fullName })),
+          .map(([fullName, repo]) => ({
+            full_name: fullName,
+            id: databaseIdOf(fullName, repo),
+            node_id: nodeIdOf(fullName, repo),
+          })),
       });
     }
 
@@ -1065,18 +1172,7 @@ const fake = {
       if (seeded === undefined) {
         return Response.json({ message: "Not Found" }, { status: 404 });
       }
-      return Response.json(
-        pageOf(
-          (seeded.messages ?? []).map((message, index) => ({
-            commit: {
-              author: { date: seeded.created_at ?? "2026-01-01T00:00:00Z" },
-              message,
-            },
-            sha: `${Number(pullCommits[3]).toString(16).padStart(32, "0")}${(index + 1).toString(16).padStart(8, "0")}`,
-          })),
-          url
-        )
-      );
+      return Response.json(pageOf(pullCommitsOf(pullCommits[3] ?? "", seeded), url));
     }
 
     const issue = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)$/);
@@ -1218,8 +1314,15 @@ const fake = {
       }
       const commits = repo.branch_commits?.[base] ?? [];
       const held = commits.indexOf(head);
+      const compared =
+        held === -1
+          ? Object.entries(repo.pulls ?? {}).find(([, pull]) => pull.head_sha === head)
+          : undefined;
+      const ahead = compared === undefined ? [] : pullCommitsOf(...compared);
       return Response.json({
+        commits: pageOf(ahead, url),
         status: held === -1 ? "diverged" : held === commits.length - 1 ? "identical" : "behind",
+        total_commits: ahead.length,
       });
     }
 

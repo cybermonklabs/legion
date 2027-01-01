@@ -9,9 +9,15 @@ import { targetedListeners } from "./harness-listeners";
 import { harnessPorts, stackValue, withoutHarnessPort } from "./harness-ports";
 import { webDistOf } from "./harness-processes";
 import { type Harness, startHarness } from "./harness-start";
-import { Supervisor, startCheck, startRefusal, watchOutput } from "./local-instance-support";
+import {
+  announceWait,
+  Supervisor,
+  startCheck,
+  startRefusal,
+  watchOutput,
+} from "./local-instance-support";
 import { withDatabase } from "./pg-url";
-import { dropDatabase, openPsql, type PsqlConnection, sqlAt } from "./psql";
+import { createServerDatabase, dropDatabase, openPsql, type PsqlConnection, sqlAt } from "./psql";
 
 const here = fileURLToPath(new URL("..", import.meta.url));
 const fake = fileURLToPath(new URL("./fake-push.ts", import.meta.url));
@@ -116,7 +122,7 @@ export const pushTest = test.extend<{ rig: PushRig; requireSessionCookie: boolea
       let standby: Harness | undefined;
       let cookieGate: CookieGate | undefined;
       let queries: PsqlConnection | undefined;
-      await sqlAt(stack, [`create database ${name}`]);
+      await createServerDatabase(stack, name);
       try {
         if (requireSessionCookie) cookieGate = await startCookieGate();
         await mkdir(info.outputDir, { recursive: true });
@@ -128,11 +134,17 @@ export const pushTest = test.extend<{ rig: PushRig; requireSessionCookie: boolea
             pushPort ??= /^fake push listening on 127\.0\.0\.1:(\d+)$/.exec(line)?.[1];
           }
         );
-        const check = startCheck(watched, supervisor, 30_000, (reason) =>
+        const check = startCheck(watched, supervisor, "the fake push service", (reason) =>
           startRefusal(watched, `the fake push service ${reason}`)
         );
-        while (pushPort === undefined)
-          await check("before it reported its port", "report its port");
+        if (pushPort === undefined) {
+          const waited = announceWait("e2e/push-rig.ts", "the fake push service reports its port");
+          try {
+            while (pushPort === undefined) await check("reported its port");
+          } finally {
+            waited();
+          }
+        }
         const push = `http://127.0.0.1:${pushPort}`;
         const vapid = createECDH("prime256v1");
         const publicKey = vapid.generateKeys();
@@ -166,6 +178,13 @@ export const pushTest = test.extend<{ rig: PushRig; requireSessionCookie: boolea
         queries = openPsql(database);
         if ((await queries.query("select current_database()")) !== name) {
           throw new Error(`The push fixture did not connect to ${name}`);
+        }
+        const limits = ["show statement_timeout"];
+        const [own, stacks] = [await queries.query(...limits), await sqlAt(stack, limits)];
+        if (own !== stacks) {
+          throw new Error(
+            `${name} has the statement_timeout ${own}, and the stack's database ${stacks}`
+          );
         }
         const port = server.env.DISPATCH_E2E_PORT;
         cookieGate?.forwardTo(port);

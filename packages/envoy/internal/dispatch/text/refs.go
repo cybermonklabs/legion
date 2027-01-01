@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 )
 
 // referenceEnd is every character that ends a reference: whitespace (the Unicode space separators
@@ -23,32 +25,59 @@ import (
 // tested against.
 const referenceEnd = `\t\n\f\r \p{Z}<>"'` + "`" + `\[\]|`
 
-// referencePattern is a reference span. The one bracket a span may hold is a bracketed IPv6 host
-// right after `http(s)://`, so a server at an IPv6 literal keeps its dashboard URLs as references.
 var referencePattern = regexp.MustCompile(`(?:dispatch://|https?://(?:\[[0-9A-Fa-f:.]+\])?)[^` + referenceEnd + `]+`)
 
-// ReferenceSpans is the byte span, [start, end), of each reference candidate in body, in order:
-// referencePattern's matches. A package outside text reads the pattern through it, so it cannot
-// reassign the pattern.
-func ReferenceSpans(body string) [][]int { return referencePattern.FindAllStringIndex(body, -1) }
+// ReferenceSpans returns the byte spans [start, end) of reference candidates in body, in order.
+func ReferenceSpans(body string) [][]int {
+	var spans [][]int
+	for from := 0; from < len(body); {
+		scheme := strings.Index(body[from:], "://")
+		if scheme < 0 {
+			break
+		}
+		scheme += from
+		before := body[from:scheme]
+		start := scheme
+		from = scheme + len("://")
+		switch {
+		case strings.HasSuffix(before, "dispatch"):
+			start -= len("dispatch")
+		case strings.HasSuffix(before, "https"):
+			start -= len("https")
+		case strings.HasSuffix(before, "http"):
+			start -= len("http")
+		default:
+			continue
+		}
+		span := referencePattern.FindStringIndex(body[start:])
+		if span == nil {
+			break
+		}
+		span[0] += start
+		span[1] += start
+		spans = append(spans, span)
+		from = span[1]
+	}
+	return spans
+}
 
-// IssueNumberShape is an issue key's number: from 1 up, with no leading zero, as Dispatch numbers
-// its issues.
-const IssueNumberShape = `[1-9][0-9]*`
+// IssueKeyShape matches an issue key without anchors.
+const IssueKeyShape = keyshape.IssueKeyShape
 
-// IssueKeyShape is an issue's key as Dispatch writes one, unanchored: a project key of two to ten
-// capital letters and digits, a letter first, a hyphen and its number (IssueNumberShape). Go's
-// regular expressions and Postgres's read it alike, so a Postgres pattern takes it as it is
-// (api's duplicateTitleKeyPattern); and lower-casing its text changes its letters alone, so the
-// lower-cased text matches a key lower-cased (api's duplicateIssueKeyLexeme).
-const IssueKeyShape = `[A-Z][A-Z0-9]{1,9}-` + IssueNumberShape
+var issueKeyPattern = regexp.MustCompile(`^` + keyshape.IssueKeyShape + `$`)
+var issueKeyPrefixPattern = regexp.MustCompile(`^` + keyshape.IssueKeyShape)
 
-var issueKeyPattern = regexp.MustCompile(`^` + IssueKeyShape + `$`)
-
-// IsIssueKey reports whether key is a whole issue key as Dispatch writes one (IssueKeyShape).
+// IsIssueKey reports whether key is a whole issue key as Dispatch writes one.
 func IsIssueKey(key string) bool { return issueKeyPattern.MatchString(key) }
 
-var projectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
+func IssueKeyPrefix(s string) int {
+	return len(issueKeyPrefixPattern.FindString(s))
+}
+
+var projectKeyPattern = regexp.MustCompile(keyshape.ProjectKeyPattern)
+
+func IsProjectKey(key string) bool { return projectKeyPattern.MatchString(key) }
+
 var artifactSlugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 // versionPattern is a document version as a reference writes one: a positive decimal, with no sign
@@ -229,7 +258,7 @@ func ExtractAt(body string, origins Origins) []Located {
 // ExtractAtWithReferenceImages extracts references as ExtractAt does, with the positions of
 // drawn reference images supplied by the renderer when a picker link might be in image alt text.
 func ExtractAtWithReferenceImages(body string, origins Origins, drawnImages func(string) map[int]struct{}) []Located {
-	located, _ := extractSpans(body, origins, referencePattern.FindAllStringIndex(body, -1), true, drawnImages)
+	located, _ := extractSpans(body, origins, ReferenceSpans(body), true, drawnImages)
 	return located
 }
 
@@ -253,7 +282,7 @@ func ParseRef(value string, origins Origins) (Ref, bool) {
 // extractAt is ExtractAt, holding what each reference names to the bounds the index keys when
 // bounded (Extract's reading of text, InBound) and not when not (ParseRef's of a request).
 func extractAt(body string, origins Origins, bounded bool) []Located {
-	located, _ := ExtractSpans(body, origins, referencePattern.FindAllStringIndex(body, -1), bounded)
+	located, _ := ExtractSpans(body, origins, ReferenceSpans(body), bounded)
 	return located
 }
 
@@ -606,15 +635,7 @@ func countIn(s, substr string) int {
 	return strings.Count(s, substr)
 }
 
-// trimmedBytes counts what trimWork answers.
 var trimmedBytes atomic.Uint64
-
-// trimWork is how many bytes trimReference has read, in all, since the process started: each
-// span once for each parenthesis count it makes, and every byte its walk back steps over. It is
-// what holds the trim to one pass over a closing run (TestExtractTrimsALongClosingRunInLinearTime),
-// where a trim that counted the parentheses again for every byte it dropped read a 1 MiB run in 13
-// to 26 seconds.
-func trimWork() uint64 { return trimmedBytes.Load() }
 
 // ReferenceAt is the reference that starts at offset of body, cut as Extract cuts one: the span of
 // the reference grammar there (referencePattern), cut where a link's address ends and less what
@@ -639,7 +660,7 @@ func DispatchSpans(value string) [][2]int {
 		return nil
 	}
 	var spans [][2]int
-	for _, span := range referencePattern.FindAllStringIndex(value, -1) {
+	for _, span := range ReferenceSpans(value) {
 		if strings.HasPrefix(value[span[0]:span[1]], "dispatch://") {
 			spans = append(spans, [2]int{span[0], span[0] + len(SpanReference(value, span[0], span[1]))})
 		}

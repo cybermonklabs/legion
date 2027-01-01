@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -76,8 +75,12 @@ type copiesRig struct {
 
 func newCopiesRig(t *testing.T) *copiesRig {
 	t.Helper()
-	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
+	return newCopiesRigOn(t, testnats.URL(t))
+}
+
+func newCopiesRigOn(t *testing.T, url string, options ...bus.ConnectOption) *copiesRig {
+	t.Helper()
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -160,8 +163,7 @@ func (rig *copiesRig) publish(t *testing.T, role, sender, message, holder string
 	if err != nil {
 		t.Fatal(err)
 	}
-	recorder := httptest.NewRecorder()
-	rig.mux.ServeHTTP(recorder, postJSON("/v1/messages/publish", string(body)))
+	recorder := answeredByTheGiveUp(t, rig.mux, postJSON("/v1/messages/publish", string(body)))
 	var answer struct {
 		EventID string `json:"event_id"`
 		Holder  string `json:"holder"`
@@ -578,7 +580,7 @@ func TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages(t *testing
 		})
 	})
 
-	t.Run("8 role messages a strict read refuses or misreads, and messages whose role no read can tell, all unread by the holder", func(t *testing.T) {
+	t.Run("7 role messages a strict read refuses or misreads, and messages whose role no read can tell, all unread by the holder", func(t *testing.T) {
 		t.Parallel()
 		rig := newCopiesRig(t)
 		setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayCopy: copiesRelayCopyHeld(copiesRole)})

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -95,7 +96,7 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 				t.Fatalf("begin edit transaction: %v", err)
 			}
 			defer conditionalTx.Rollback(context.Background())
-			editBackend := conditionalTx.Conn().PgConn().PID()
+			editBackend := store.BackendPID(conditionalTx)
 			joined, ledger := service.Join(context.Background(), conditionalTx)
 			defer ledger.Discard()
 			result := make(chan error, 1)
@@ -142,7 +143,7 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 				if err != nil {
 					t.Fatalf("unconditional edit: %v", err)
 				}
-				if err := ledger.commit(context.Background()); err != nil {
+				if err := ledger.writes.Commit(context.Background()); err != nil {
 					t.Fatalf("commit unconditional edit: %v", err)
 				}
 				ledger.publish()

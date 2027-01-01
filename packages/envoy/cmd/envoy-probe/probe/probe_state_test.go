@@ -16,9 +16,9 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/metrics/metricstest"
@@ -238,7 +238,13 @@ type stateRig struct {
 
 func newStateRig(t *testing.T) *stateRig {
 	t.Helper()
-	stub := newStubListener(t)
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	return newStateRigOn(t, newStubListener(t), transport)
+}
+
+func newStateRigOn(t *testing.T, stub *stubListener, transport http.RoundTripper) *stateRig {
+	t.Helper()
 	token := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(token, []byte("a bearer the stub reads not\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -252,8 +258,6 @@ func newStateRig(t *testing.T) *stateRig {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	transport := &http.Transport{}
-	t.Cleanup(transport.CloseIdleConnections)
 	presenting := p.holderHTTP.Transport.(bearer)
 	presenting.base = transport
 	p.holderHTTP.Transport = presenting
@@ -936,13 +940,17 @@ func TestReceivedNumbersAreKeptAsJoinedRanges(t *testing.T) {
 	}
 }
 
-// Every series the probe serves takes each of its labels from a fixed list that holds other, and
-// those are all the series it serves.
+// Every series of a probe with a session on the native path takes each of its labels from a fixed list
+// that holds other, and those are all the series that it serves.
 func TestEveryProbeSeriesTakesItsLabelsFromAFixedList(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
 	newSeries(registry, clock.Real())
-	names := []string{LastSendMetric, OldestUnreceivedMetric, OverdueTotalMetric, OverdueMetric, SendToReceiptMetric, SendToReceiptMetric + "_max", SendsMetric, DuplicatesMetric}
+	newNativeSeries(registry, func() (int64, bool) { return 0, false })
+	names := []string{
+		LastSendMetric, OldestUnreceivedMetric, OverdueTotalMetric, OverdueMetric, SendToReceiptMetric, SendToReceiptMetric + "_max", SendsMetric, DuplicatesMetric,
+		NativeChangesMetric, NativeMissingSinceMetric, NativeHeartbeatsMetric,
+	}
 	rows := make([]metricstest.Row, 0, len(names))
 	for _, name := range names {
 		rows = append(rows, metricstest.Row{Name: name})

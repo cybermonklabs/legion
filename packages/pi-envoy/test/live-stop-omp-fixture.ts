@@ -18,6 +18,7 @@ import {
   deleteRelayCapturingStreams,
   deliveryFor,
   messageStream,
+  natsConnection,
   type OmpNatsGuard,
   ompNatsGuard,
   ompRoot,
@@ -30,9 +31,13 @@ import {
 } from "@legion/pi-shared/test/omp-harness";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import {
+  type TemporaryDirectoryMaker,
+  temporaryDirectories,
+} from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
-import { connect, headers, StringCodec } from "nats";
+import { headers } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
 
 export const stopped = {
@@ -55,13 +60,9 @@ export const UserEntry = z.object({
   }),
 });
 
-export function createLiveStopFixture() {
+export function liveStopFixture(extensionDirectory: TemporaryDirectoryMaker) {
   const { skip, setup } = ompNatsGuard();
   const cleanup: Cleanup = [];
-  const extensionDirectory = temporaryDirectories("live-stop-omp", { root: bunModuleRoot() });
-  afterEach(async () => {
-    for (const step of cleanup.splice(0).reverse()) await step();
-  });
   return {
     skip,
     cleanup,
@@ -70,7 +71,29 @@ export function createLiveStopFixture() {
       openSession(setup, cleanup, extensions, launch),
     startSession: (options?: { readonly extensions?: readonly string[] }) =>
       startSession(setup, cleanup, options),
+    close: async () => {
+      const failures: unknown[] = [];
+      for (const step of cleanup.splice(0).reverse()) {
+        try {
+          await step();
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+      if (failures.length === 1) throw failures[0];
+      if (failures.length > 1) {
+        throw new AggregateError(failures, `${failures.length} cleanup steps failed`, {
+          cause: failures[0],
+        });
+      }
+    },
   };
+}
+
+export function createLiveStopFixture() {
+  const fixture = liveStopFixture(temporaryDirectories("live-stop-omp", { root: bunModuleRoot() }));
+  afterEach(fixture.close);
+  return fixture;
 }
 
 const RpcState = z.object({
@@ -183,6 +206,10 @@ async function openSession<H>(
   const written: SessionAnswer[] = [];
   const sentAt = new Map<string, number>();
   const accepted = new Map<string, number>();
+  const pluginAccept = new Map<string, number>();
+  let heldAccept:
+    | { asked: PromiseWithResolvers<string>; released: PromiseWithResolvers<void> }
+    | undefined;
   const { requests, base } = serveStandin(cleanup, async (url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const id = `msg_${modelRequests++}`;
@@ -218,13 +245,33 @@ async function openSession<H>(
     if (accept?.[1] !== undefined) {
       const message = stored.get(accept[1]);
       if (message === undefined) return Response.json({ code: "NOT_FOUND" }, { status: 404 });
-      if (!accepted.has(accept[1])) accepted.set(accept[1], performance.now());
+      const held = heldAccept;
+      heldAccept = undefined;
+      held?.asked.resolve(accept[1]);
+      await held?.released.promise;
+      if (!accepted.has(accept[1])) {
+        accepted.set(accept[1], performance.now());
+        const receiptToAccept = Number(body.plugin_receipt_to_accept_ms);
+        if (Number.isFinite(receiptToAccept)) pluginAccept.set(accept[1], receiptToAccept);
+      }
       return Response.json({
         message_id: accept[1],
         body: message,
         delivery: "steer",
         accepted_as: "user_turn",
         attempt: Number(accept[2]),
+      });
+    }
+    const take = /^\/api\/v2\/comments\/([^/]+)\/deliveries\/(\d+)\/state$/.exec(url.pathname);
+    if (take?.[1] !== undefined) {
+      const post = stored.get(take[1]);
+      if (post === undefined) return Response.json({ code: "DELIVERY_NOT_FOUND" }, { status: 404 });
+      return Response.json({
+        comment_id: take[1],
+        body: post,
+        delivery: "steer",
+        accepted_as: "user_turn",
+        attempt: Number(take[2]),
       });
     }
     const sid = typeof body.session_id === "string" ? body.session_id : "";
@@ -271,10 +318,10 @@ async function openSession<H>(
       .session_id;
     return typeof id === "string" && id !== "" ? id : undefined;
   });
-  const connection = await connect({ servers: nats });
+  const connection = await natsConnection(connect, nats, "the session's stream");
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
-  const codec = StringCodec();
+  const encoder = new TextEncoder();
   const control = agentStreamControlSubject(sid);
   const subject = legacyAgentSubject(sid);
   const frames: AgentStreamTurnFrame[] = [];
@@ -285,7 +332,7 @@ async function openSession<H>(
         invalidFrame = error;
         return;
       }
-      const frame: unknown = JSON.parse(codec.decode(message.data));
+      const frame: unknown = message.json();
       if (
         typeof frame !== "object" ||
         frame === null ||
@@ -299,16 +346,11 @@ async function openSession<H>(
     },
   });
   await connection.flush();
-  await connection.request(
-    control,
-    codec.encode(JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL })),
-    { timeout: Math.floor(timeLeft()) }
-  );
+  await connection.request(control, JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }), {
+    timeout: Math.floor(timeLeft()),
+  });
   const ping = setInterval(() => {
-    connection.publish(
-      control,
-      codec.encode(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }))
-    );
+    connection.publish(control, JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
   }, 5_000);
   cleanup.push(async () => {
     clearInterval(ping);
@@ -323,7 +365,7 @@ async function openSession<H>(
       newHeaders: headers,
       sessionID: sid,
       subject,
-      payload: codec.encode(payload),
+      payload: encoder.encode(payload),
       seq,
       stopped: closed,
     });
@@ -333,6 +375,7 @@ async function openSession<H>(
     accepted,
     frames,
     host,
+    pluginAccept,
     requests,
     observe,
     root,
@@ -341,6 +384,15 @@ async function openSession<H>(
     sid,
     answerModels(answer: (request: Request) => ModelAnswer) {
       answerModel = answer;
+    },
+    holdNextAccept() {
+      const held = {
+        asked: Promise.withResolvers<string>(),
+        released: Promise.withResolvers<void>(),
+      };
+      heldAccept = held;
+      cleanup.push(async () => held.released.resolve());
+      return { asked: held.asked.promise, release: () => held.released.resolve() };
     },
     async card(text: string) {
       await relay(roleLaneEnvelope("notifications.role.live-stop", text, randomUUID()));
@@ -395,6 +447,60 @@ async function openSession<H>(
       await relay(JSON.stringify(envelope));
       return id;
     },
+    async post(body: string) {
+      const id = randomUUID();
+      const label = `post-${id.slice(0, 8)}`;
+      stored.set(id, body);
+      const actor = { id: "alice", kind: "user" };
+      const target = `session:${sid}`;
+      const createdAt = new Date().toISOString();
+      const envelope = {
+        dedupe_key: label,
+        event_id: `dispatch-${label}`,
+        issued_at: Date.now(),
+        payload: JSON.stringify({
+          event: {
+            id: 0,
+            seq: 0,
+            type: "comment.created",
+            issue_key: null,
+            artifact_id: null,
+            project: "",
+            actor,
+            notify: false,
+            created_at: createdAt,
+            payload: {
+              id,
+              issue_key: null,
+              artifact_id: null,
+              artifact_name: "",
+              direct_session_id: sid,
+              broadcast_id: null,
+              author: actor,
+              body,
+              reply_to: null,
+              answers: null,
+              ask_id: null,
+              created_at: createdAt,
+              edited_at: null,
+              deleted_at: null,
+              deleted_by: null,
+              mentions: [{ target, delivery: "steer", session_id: sid }],
+              deliveries: [],
+              reply_block: null,
+            },
+          },
+          delivery: { attempt: 1, mode: "steer", comment_id: id, target },
+        }),
+        payload_summary: body,
+        source: "dispatch",
+        source_event_id: "1",
+        topic: subject,
+        trace_id: label,
+      };
+      await relay(JSON.stringify(envelope));
+      return id;
+    },
     async nextModel(what: string) {
       const turn = await observe(what, () => modelTurns[modelIndex]);
       modelIndex += 1;
@@ -413,12 +519,10 @@ async function openSession<H>(
       });
     },
     async interrupt(turnId: string, limitMs = Math.floor(timeLeft())) {
-      const data = codec.encode(
-        JSON.stringify({ type: "interrupt", turnId, v: AGENT_STREAM_PROTOCOL })
-      );
+      const data = JSON.stringify({ type: "interrupt", turnId, v: AGENT_STREAM_PROTOCOL });
       const answer = await connection.request(control, data, { timeout: limitMs });
-      const parsed = parseAgentStreamInterruptAnswer(JSON.parse(codec.decode(answer.data)));
-      if (parsed === null) throw new Error(`Invalid stop answer: ${codec.decode(answer.data)}`);
+      const parsed = parseAgentStreamInterruptAnswer(answer.json());
+      if (parsed === null) throw new Error(`Invalid stop answer: ${answer.string()}`);
       return parsed;
     },
   };

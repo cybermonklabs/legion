@@ -1,4 +1,3 @@
-import { spyOn } from "bun:test";
 import { createHash } from "node:crypto";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
@@ -103,32 +102,20 @@ export async function bootConsumer(
     readonly entries?: readonly unknown[];
     readonly turn?: "idle" | "streaming";
     readonly runEphemeralTurn?: HostContextMembers["runEphemeralTurn"];
-    readonly pendingWork?: () => {
-      readonly turnRunning: boolean;
-      readonly backgroundJobs: number;
-      readonly earliestWakeup: string | null;
-    };
-    readonly mode?: HostSessionContext["mode"];
-    readonly setTimeout?: SessionContext["setTimeout"];
-    readonly sendResult?: (message: SentCard) => void | Promise<void>;
-    readonly hostManagedInterval?: (delayMs: number) => void;
-    readonly listAgents?: false | NonNullable<PiApi["agents"]>["list"];
-    readonly directReplies?: {
-      readonly sessionFile: string;
-      readonly agents: NonNullable<PiApi["agents"]>;
-    };
-    readonly registrationReply?: (
-      registration: Registration
-    ) => Response | undefined | Promise<Response | undefined>;
+    readonly sendUserInput?: PiApi["sendUserInput"];
     readonly listenerClock?: () => number;
     readonly withoutRelay?: boolean;
-    readonly dispatch?: (url: URL) => Response | undefined | Promise<Response | undefined>;
+    readonly dispatch?: (
+      url: URL,
+      init?: RequestInit
+    ) => Response | undefined | Promise<Response | undefined>;
     readonly hostSessionID?: () => string;
     readonly refuseCard?: (message: SentCard) => boolean;
+    readonly losesRow?: (message: SentCard) => boolean;
     readonly unsubscribe?: () => Response;
     readonly clock?: PassClock;
     readonly registry?: InterestEntry;
-    readonly refuseEntry?: (customType: string) => boolean;
+    readonly refuseEntry?: (customType: string, data: unknown) => boolean;
   } = {}
 ) {
   const ownRow = rowCheck();
@@ -144,6 +131,8 @@ export async function bootConsumer(
     const url = new URL(input.toString());
     if (url.pathname.endsWith("/reply")) {
       dispatchReplies.push(url.pathname);
+      const answered = await options.dispatch?.(url, init);
+      if (answered !== undefined) return answered;
       return response({});
     }
     if (url.pathname === "/v1/interests/subscribe") {
@@ -152,16 +141,11 @@ export async function bootConsumer(
         readonly topics: readonly string[];
         readonly delivery?: Registration["delivery"];
       };
-      const registration: Registration = {
+      registrations.push({
         topics: body.topics,
         ...(body.delivery === undefined ? {} : { delivery: body.delivery }),
         relaySubscribed: natsState.controls.get(RELAY)?.active() === true,
-      };
-      registrations.push(registration);
-      if (options.registrationReply !== undefined) {
-        const override = await options.registrationReply(registration);
-        if (override !== undefined) return override;
-      }
+      });
       const held = holding;
       if (held !== undefined) await held.promise;
       if (refusing !== undefined) {
@@ -179,7 +163,6 @@ export async function bootConsumer(
         machine_id: "test",
         dir: body.dir,
         topics: body.topics,
-        ...(options.directReplies === undefined ? {} : { subagent_direct: true }),
         delivery: consumerDelivery(SESSION, {
           streamID: STREAM,
           gap: options.gap === true && registrations.length === 1,
@@ -208,7 +191,7 @@ export async function bootConsumer(
         topics: [...(options.registry?.topics ?? [])],
       });
     }
-    const read = await options.dispatch?.(url);
+    const read = await options.dispatch?.(url, init);
     if (read !== undefined) return read;
     return response({});
   }) as typeof fetch;
@@ -246,33 +229,18 @@ export async function bootConsumer(
       context
     );
   };
-  const agents =
-    options.directReplies?.agents ??
-    (process.env.AGENT_ADMISSION_SOCKET !== undefined && options.listAgents !== false
-      ? {
-          list: options.listAgents ?? (() => []),
-          get: () => undefined,
-          ensureLive: async () => {
-            throw new Error("this host has no parked agent to resume");
-          },
-          prompt: async () => {
-            throw new Error("this host cannot prompt an agent");
-          },
-        }
-      : undefined);
   await envoyExtension({
     ...fixture.pi,
-    ...(agents === undefined ? {} : { agents }),
+    ...(options.sendUserInput !== undefined && { sendUserInput: options.sendUserInput }),
     sendMessage: (message: SentCard, sendOptions: unknown) => {
       if (options.refuseCard?.(message) === true) throw new Error("the host refused the card");
       fixture.pi.sendMessage(message, sendOptions);
       events.push(`handed ${message.details?.event_id ?? message.content}`);
-      if (turn === "idle") void write(message);
-      else held.push(message);
-      return options.sendResult?.(message);
+      if (turn !== "idle") held.push(message);
+      else if (options.losesRow?.(message) !== true) void write(message);
     },
     appendEntry: (customType: string, data: unknown) => {
-      if (options.refuseEntry?.(customType) === true) {
+      if (options.refuseEntry?.(customType, data) === true) {
         throw new Error("the session file could not be written");
       }
       fixture.pi.appendEntry(customType, data);
@@ -283,49 +251,26 @@ export async function bootConsumer(
   const notifications: string[] = [];
   const context: SessionContext & HostContextMembers = {
     ...base,
-    ...(options.mode === undefined ? {} : { mode: options.mode }),
-    ...(options.setTimeout === undefined ? {} : { setTimeout: options.setTimeout }),
     sessionManager: {
       ...base.sessionManager,
       getBranch: () => [...prior, ...fixture.entries, ...written],
-      ...(options.directReplies === undefined
-        ? {}
-        : { getSessionFile: () => options.directReplies?.sessionFile }),
       getEntries: () => [...prior, ...fixture.entries, ...written],
       ...(options.hostSessionID !== undefined && { getSessionId: options.hostSessionID }),
     },
-    setInterval: (callback, delayMs) => {
-      options.hostManagedInterval?.(delayMs);
+    setInterval: (callback) => {
       intervals.push(callback);
     },
     isIdle: () => turn === "idle",
     hasPendingMessages: () => held.length > 0,
     ui: { ...base.ui, notify: (message) => notifications.push(message) },
     ...(options.runEphemeralTurn !== undefined && { runEphemeralTurn: options.runEphemeralTurn }),
-    ...(options.pendingWork !== undefined && { pendingWork: options.pendingWork }),
   };
   const untilFact = (what: string, fact: () => boolean, clock: PassClock | undefined) =>
     clock === undefined ? until(what, rowProbe(fact)) : clock.hold(what, fact);
   const stop = rowSessionShutdown(fixture, context);
-  const startInterval = globalThis.setInterval;
-  const housekeeping =
-    process.env.AGENT_ADMISSION_SOCKET === undefined
-      ? undefined
-      : spyOn(globalThis, "setInterval").mockImplementation(((
-          callback: (...args: unknown[]) => void,
-          delay?: number,
-          ...args: unknown[]
-        ) => {
-          intervals.push(() => callback(...args));
-          return startInterval(callback, delay, ...args);
-        }) as typeof setInterval);
-  try {
-    const started = fixture.handlers.get("session_start")?.({}, context);
-    if (options.clock === undefined) await started;
-    else await options.clock.stepping("the boot", started, 1_000);
-  } finally {
-    housekeeping?.mockRestore();
-  }
+  const started = fixture.handlers.get("session_start")?.({}, context);
+  if (options.clock === undefined) await started;
+  else await options.clock.stepping("the boot", started, 1_000);
   if (options.withoutRelay !== true) {
     await untilFact("the first registration", () => registrations.length > 0, options.clock);
   }
@@ -333,7 +278,6 @@ export async function bootConsumer(
   let inboxes = 0;
   const session = {
     fixture,
-    context,
     events,
     registrations,
     dispatchReplies,
@@ -373,6 +317,7 @@ export async function bootConsumer(
         readonly subject?: string;
         readonly delivered?: number;
         readonly storedAt?: Date;
+        readonly streamID?: string;
       } = {}
     ): string => {
       stillOn(ownRow, `relaying stored message ${seq}`);
@@ -383,7 +328,7 @@ export async function bootConsumer(
       controls.push(data, inbox, {
         [RelayHeader.subject]: frame.subject ?? AGENT,
         [RelayHeader.streamSeq]: String(seq),
-        [RelayHeader.streamID]: STREAM,
+        [RelayHeader.streamID]: frame.streamID ?? STREAM,
         [RelayHeader.delivered]: String(frame.delivered ?? 1),
         [RelayHeader.storedAt]: (frame.storedAt ?? new Date()).toISOString(),
       });
@@ -437,6 +382,23 @@ export async function bootConsumer(
       turn = "idle";
       await fixture.handlers.get("agent_end")?.(
         { messages: [{ role: "assistant", stopReason: "aborted", content: [] }] },
+        context
+      );
+      await settle();
+    },
+    input: (text: string) => {
+      stillOn(ownRow, "sending the session a prompt");
+      return fixture.handlers.get("input")?.({ text, source: "rpc" }, context);
+    },
+    endTurn: async (options: { readonly willContinue?: true } = {}) => {
+      stillOn(ownRow, "ending the streaming turn");
+      if (options.willContinue !== true) {
+        setImmediate(() => {
+          turn = "idle";
+        });
+      }
+      await fixture.handlers.get("agent_end")?.(
+        { ...options, messages: [{ role: "assistant", stopReason: "stop", content: [] }] },
         context
       );
       await settle();

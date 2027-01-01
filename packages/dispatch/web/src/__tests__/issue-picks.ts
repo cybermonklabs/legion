@@ -1,5 +1,6 @@
+import { expect } from "bun:test";
 import type { QueryKey } from "@tanstack/react-query";
-import { within } from "@testing-library/react";
+import { waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 
 import { DispatchQueryClient } from "../api/query-client";
@@ -54,7 +55,7 @@ export const details: IssueDetails = {
   design_gates: [],
   open_asks: [],
   progress: { tasks: null, children: null },
-  referenced_by_count: 0,
+  referenced_by_count: null,
 };
 
 export function signedInHolding(
@@ -92,6 +93,12 @@ export async function pickIn(
 ): Promise<void> {
   if (trigger().getAttribute("aria-expanded") !== "true") await user.click(trigger());
   await user.click(await within(panelOf(trigger())).findByRole("option", { name }));
+}
+
+export async function openChoices(user: UserEvent, trigger: HTMLElement): Promise<HTMLElement> {
+  if (trigger.getAttribute("aria-expanded") !== "true") await user.click(trigger);
+  await waitFor(() => expect(trigger).toHaveAttribute("aria-expanded", "true"));
+  return panelOf(trigger);
 }
 
 export async function pickRepo(

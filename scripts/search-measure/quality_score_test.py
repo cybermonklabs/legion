@@ -1,4 +1,4 @@
-"""Shared search-result fixtures and Dispatch credential refusal coverage."""
+"""Shared search-result fixtures, Dispatch credential refusal and the bootstrap interval."""
 
 import io
 import os
@@ -8,7 +8,7 @@ from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
-from dispatch_read import DispatchRefused
+from quality_score import boot_ci
 from quality_set_test import agent, data
 from score_set import main
 
@@ -31,21 +31,6 @@ def answer(qid, *keys, requests=None):
                         for rank, key in enumerate(keys, 1)]}
 
 
-class FixtureReads:
-    base = "https://example.invalid"
-
-    def __init__(self, routes):
-        self.routes = routes
-
-    def get(self, path):
-        if path not in self.routes:
-            raise DispatchRefused(404, "not found")
-        return self.routes[path]
-
-    def get_bytes(self, path):
-        return self.get(path)
-
-
 class ScoreCommandTest(unittest.TestCase):
     def test_missing_dispatch_settings_are_named_on_stderr(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -64,3 +49,10 @@ class ScoreCommandTest(unittest.TestCase):
                                            "--show-prompt", "A001"]), 1)
                 self.assertRegex(stderr.getvalue(), rf"^{missing}\b[^\n]*\n$")
 
+
+class BootstrapIntervalTest(unittest.TestCase):
+    def test_the_interval_spans_the_resampled_means(self):
+        mean, low, high = boot_ci([0.0] * 10 + [1.0] * 10)
+        self.assertEqual(mean, 0.5)
+        self.assertTrue(0.2 < low < 0.4 < 0.6 < high < 0.8, (low, high))
+        self.assertEqual(boot_ci([0.5] * 20), (0.5, 0.5, 0.5))

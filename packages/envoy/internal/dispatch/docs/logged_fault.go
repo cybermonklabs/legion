@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -21,8 +22,7 @@ var faultSentinels = [...]error{
 	ErrDocumentTooLarge,
 	pmdoc.ErrTooManyElements,
 	ErrIssueClosed,
-	ErrQueueSealed,
-	ErrPreconditionBusy,
+	writequeue.ErrSealed,
 	pmdoc.ErrPanic,
 	context.Canceled,
 	context.DeadlineExceeded,

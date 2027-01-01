@@ -14,7 +14,9 @@ go_library(
     srcs = ["plainwords.go"],
     embedsrcs = [
         "skill/SKILL.md",
+        "skill/references/editing.md",
         "skill/references/patterns.md",
+        "skill/references/presentation.md",
         "skill/references/terminology.md",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/writingcheck/plainwords",
@@ -24,5 +26,6 @@ go_library(
 go_test(
     name = "plainwords_test",
     srcs = ["plainwords_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/writingcheck/plainwords/plainwords_test.tsv",
     embed = [":plainwords"],
 )

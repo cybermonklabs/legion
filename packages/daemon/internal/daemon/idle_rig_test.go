@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +21,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"k8s.io/client-go/util/flowcontrol"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -46,11 +47,6 @@ import (
 
 const idleRigImage = "ghcr.io/example/worker@sha256:" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
-const (
-	idleRigIdleMinutes     = 5
-	idleRigBackstopMinutes = 10
-)
-
 const idleRigTick = 250 * time.Millisecond
 
 const idleRigLinger = 72 * time.Hour
@@ -69,6 +65,7 @@ type idleWakeRig struct {
 	natsURL      string
 	js           jetstream.JetStream
 	board        *liveDispatch
+	tasks        *idleRigTaskWork
 	kube         *issueSandboxAPI
 	second       *issueSandboxAPI
 	kubeconfigs  map[*issueSandboxAPI]string
@@ -85,7 +82,6 @@ type idleWakeRig struct {
 	work         *idleRigWorkspaces
 	issues       []idleRigIssue
 	daemonLog    *os.File
-	baseline     map[string]int
 	toolsPath    string
 	streamSocket *os.File
 	apiSocket    *os.File
@@ -106,46 +102,42 @@ type idleRigIssue struct {
 }
 
 type idleRigOptions struct {
-	holdAPIPort              bool
+	idleTick                 time.Duration
+	storeTracer              pgx.QueryTracer
 	orphanSweep              time.Duration
-	entrySweep               time.Duration
 	outboxSweep              time.Duration
 	podLoadSettle            time.Duration
 	noWakeJitter             bool
 	wakePaceClock            supervise.Clock
+	refreshClock             *clocktest.Fake
 	releaseTiming            projectReleaseTiming
-	parallelStarts           bool
 	projectSecretsOnWrite    bool
 	seededLaunchersOnly      bool
 	unpacedKubeRequests      bool
 	workspaces               bool
 	secondCluster, aimSecond bool
+	natsURL                  string
+	listenerName             string
+	daemonHooks              func(*overrides)
 	configure                func(*config.Config)
 	controllerPlan           *idleRigPlan
+	launchTools              func(*sandbox.Options)
+	wrapRuntime              func(*sandbox.Runtime) legionruntime.Runtime
 	ListenerEnv              []string
 	BeforeBoot               func(*idleWakeRig)
 	Clock                    supervise.Clock
 	Parents                  map[string]string
 	reviewedPulls            []string
+	StageBound               time.Duration
 }
 
 type idleRigSeed struct {
-	name     string
-	roles    []claim.Role
-	pull     bool
-	plan     *idleRigPlan
-	heldBack bool
-}
-
-var idleRigChildOf = map[string]string{idleRigPastLingerChild: idleRigPastLinger}
-
-func idleRigIsParent(name string) bool {
-	for _, root := range idleRigChildOf {
-		if root == name {
-			return true
-		}
-	}
-	return false
+	name        string
+	roles       []claim.Role
+	pull        bool
+	plan        *idleRigPlan
+	heldBack    bool
+	withoutTask bool
 }
 
 func newIdleWakeRig(t *testing.T, plans map[string]idleRigPlan, issues ...string) *idleWakeRig {
@@ -162,17 +154,26 @@ func newIdleWakeRigWith(t *testing.T, options idleRigOptions, plans map[string]i
 	}
 	seeds := make([]idleRigSeed, len(issues))
 	for i, name := range issues {
-		seeds[i] = idleRigSeed{name: name, roles: []claim.Role{claim.RoleImplementer}, pull: name == idleRigChecks}
+		seeds[i] = idleRigSeed{name: name, roles: []claim.Role{claim.RoleImplementer}}
 		if plan, ok := plans[name]; ok {
 			seeds[i].plan = &plan
 		}
 	}
-	rig := newIdleRigWith(t, options, seeds...)
-	if options.parallelStarts {
-		rig.launchIssues(rig.issues...)
-	} else {
-		rig.launchAll()
+	before := options.BeforeBoot
+	options.BeforeBoot = func(r *idleWakeRig) {
+		if before != nil {
+			before(r)
+		}
+		for name, plan := range plans {
+			if !slices.Contains(issues, name) {
+				t.Fatalf("the rig seeded no issue called %s", name)
+			}
+			issue := r.issue(name)
+			r.agents.setPlan(issue.key, string(issue.role), plan)
+		}
 	}
+	rig := newIdleRigWith(t, options, seeds...)
+	rig.launchAll()
 	return rig
 }
 
@@ -182,14 +183,22 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 	if _, err := pool.Exec(context.Background(), idleRigSessionTable()); err != nil {
 		t.Fatalf("make the session table the launchers look a resume up in: %v", err)
 	}
-	natsURL := testnats.URL(t)
-	listener := startIdleRigListener(t, natsURL, "idlerig", options.ListenerEnv...)
+	natsURL := options.natsURL
+	if natsURL == "" {
+		natsURL = testnats.URL(t)
+	}
+	listenerName := options.listenerName
+	if listenerName == "" {
+		listenerName = "idlerig"
+	}
+	listener := startIdleRigListener(t, natsURL, listenerName, options.ListenerEnv...)
 	cfg := workflowConfig(t, natsURL)
 	cfg.PostgresDSN = pool.Config().ConnString()
 	cfg.EnvoyURL = listener.url
 	cfg.AdmissionCap = len(seeds) + 4
 	streamSocket, streamPort := heldSocket(t)
 	cfg.WorkerStreamPort = streamPort
+	apiSocket := takeHeldSocket(t, "127.0.0.1:"+strconv.Itoa(cfg.Port))
 	cfg.Linger = idleRigLinger
 	cfg.WorkerStopTimeout = idleRigStopGrace
 	idleRigSessionPassword(t, pool)
@@ -198,7 +207,6 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 		Resources: config.DefaultResources(), RepositoryCache: config.DefaultRepositoryCache(),
 		SessionStore: ompsessions.Store{Kind: ompsessions.StoreCloudSQLIAM,
 			Database: ompsessions.Database{Instance: "legion-test:us-central1:sessions", Name: idleRigDatabase(t, pool), User: idleRigUser(t, pool)}},
-		IdleRelease: config.IdleReleaseConfig{IdleMinutes: idleRigIdleMinutes, BackstopMinutes: idleRigBackstopMinutes},
 	}}
 	if options.configure != nil {
 		options.configure(&cfg)
@@ -213,10 +221,8 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 	rig := &idleWakeRig{t: t, cfg: cfg, board: board, pool: pool, natsURL: natsURL, js: workflowJetStream(t, natsURL),
 		kube: newIssueSandboxAPI(), kubeconfigs: map[*issueSandboxAPI]string{}, agents: newIdleRigAgents(t, pool),
 		listener: listener, records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, options: options,
-		streamSocket: streamSocket}
-	if options.holdAPIPort {
-		rig.apiSocket = takeHeldSocket(t, net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.Port)))
-	}
+		streamSocket: streamSocket, apiSocket: apiSocket}
+	rig.tasks = newIdleRigTaskWork(rig)
 	rig.pods = newIdleRigPods(t, func(string, string) (string, bool, bool) { return rig.address(), false, true },
 		cfg.Runtime.Kubernetes.SessionStore.Database,
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
@@ -266,12 +272,10 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 	for i, seed := range seeds {
 		tree := ""
 		parent, child := options.Parents[seed.name]
-		if !child {
-			parent, child = idleRigChildOf[seed.name]
-		}
 		if child {
 			tree = rig.issue(parent).key
 		}
+		rig.pods.addIssueWorkspace(keys[i])
 		rig.issues = append(rig.issues, rig.seed(seed, keys[i], i, tree))
 	}
 	if options.controllerPlan != nil {
@@ -280,10 +284,7 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 	if options.BeforeBoot != nil {
 		options.BeforeBoot(rig)
 	}
-	rig.agents.holdEnvoy(true)
 	rig.boot()
-	rig.awaitListenerReady()
-	rig.agents.holdEnvoy(false)
 	return rig
 }
 
@@ -318,71 +319,6 @@ func (r *idleWakeRig) aimed() *issueSandboxAPI {
 	}
 	r.t.Fatalf("the configuration names the kubeconfig %s, which reaches no cluster of the rig", r.cfg.Runtime.Kubernetes.Kubeconfig)
 	return nil
-}
-
-func (r *idleWakeRig) listenerReports() map[string]string {
-	rows, err := r.pool.Query(context.Background(), "select project, ready_at from listener_reports")
-	if err != nil {
-		return map[string]string{"error": err.Error()}
-	}
-	defer rows.Close()
-	held := map[string]string{}
-	for rows.Next() {
-		var project string
-		var at time.Time
-		if err := rows.Scan(&project, &at); err != nil {
-			return map[string]string{"error": err.Error()}
-		}
-		held[project] = at.UTC().Format(time.RFC3339Nano)
-	}
-	return held
-}
-
-func (r *idleWakeRig) awaitListenerReady() {
-	r.t.Helper()
-	defer func() {
-		if r.t.Failed() {
-			r.t.Logf("listener_reports holds %v; this daemon's project token is %q and its project key is %q",
-				r.listenerReports(), r.project, r.cfg.Project)
-		}
-	}()
-	restarted := false
-	idleRigEventually(r.t, "the daemon reading the Envoy listener's ready report", func() bool {
-		var found bool
-		if err := r.pool.QueryRow(context.Background(),
-			"select exists(select 1 from listener_reports where project = $1)", r.project).Scan(&found); err != nil {
-			r.t.Fatalf("read the listener's report: %v", err)
-		}
-		if found {
-			return true
-		}
-		if !restarted && r.daemonReadsWakes() {
-			restarted = true
-			socket, port := r.listener.socket, r.listener.port
-			r.listener.stop()
-			r.listener = startIdleRigListenerOn(r.t, r.natsURL, "idlerig", socket, port, r.options.ListenerEnv...)
-			r.t.Cleanup(r.stopDaemonAndPods)
-		}
-		return false
-	})
-}
-
-func (r *idleWakeRig) daemonReadsWakes() bool {
-	r.t.Helper()
-	_, err := r.js.Consumer(context.Background(), "ENVOY_NOTIFICATIONS", "legion-go-"+r.cfg.Project+"-wake")
-	switch {
-	case err == nil:
-		return true
-	case errors.Is(err, jetstream.ErrConsumerNotFound):
-		return false
-	}
-	r.t.Logf("read the daemon's consumer of the listener's wake reports: %v", err)
-	return false
-}
-
-func (r *idleWakeRig) stopDaemonAndPods() {
-	r.stopDaemon()
-	r.pods.stopAll()
 }
 
 func (r *idleWakeRig) issue(name string) idleRigIssue {
@@ -486,7 +422,7 @@ func (r *idleWakeRig) podReady(cluster *issueSandboxAPI, pod, uid string, roles 
 			return ready(ctx)
 		}
 	}
-	r.pods.podReady(cluster.prefix, pod, uid, wanted, prepare, func(role, dir string, _ *idleRigPodProcesses) { r.agents.setPrivate(key, role, dir) })
+	r.pods.podReady(cluster.prefix, pod, uid, key, wanted, prepare, func(role, dir string, _ *idleRigPodProcesses) { r.agents.setPrivate(key, role, dir) })
 }
 
 func (r *idleWakeRig) podGone(cluster *issueSandboxAPI, pod string) {
@@ -504,6 +440,9 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 		tree, above = parent, &parent
 	}
 	r.board.place(key, "in_progress", parent, root)
+	r.board.mu.Lock()
+	revision := r.board.lastSeq(key)
+	r.board.mu.Unlock()
 	ctx := context.Background()
 	st, err := testpg.OpenStore(ctx, r.cfg.PostgresDSN)
 	if err != nil {
@@ -514,17 +453,14 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Project: r.cfg.Project,
 			Tree: tree, Parent: above, Title: "An idle pod", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
-			HandedOver: root, Rank: "U",
+			DispatchStatus: "in_progress", HandedOver: root, Rank: "U", LastDispatchSeq: revision,
 		}, phase.Implementing); err != nil {
 			return err
-		}
-		if !root {
-			return nil
 		}
 		if err := r.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: time.Now()}); err != nil {
 			return err
 		}
-		if !seed.pull {
+		if !root || !seed.pull {
 			return nil
 		}
 		return r.records.PutPullRequest(ctx, tx, record.PullRequest{
@@ -539,10 +475,6 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 			r.t.Fatalf("open the lifecycle of %s: %v", key, err)
 		}
 	}
-	suspendedBy := supervise.SuspendedByDaemon
-	if seed.heldBack {
-		suspendedBy = supervise.SuspendedByOperator
-	}
 	var pod string
 	for _, role := range seed.roles {
 		token, err := claim.NewToken(r.project, key, role)
@@ -551,11 +483,14 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 		}
 		if _, err := st.AdmitClaim(ctx, supervise.Claim{
 			Token: token, Project: r.project, Tree: tree, Issue: key, Role: role, Generation: 1,
-			State: supervise.StateSuspended, SuspendedBy: suspendedBy,
+			State: supervise.StateQueued,
 		}); err != nil {
-			r.t.Fatalf("record the suspended %s of %s: %v", role, key, err)
+			r.t.Fatalf("record the queued %s of %s: %v", role, key, err)
 		}
 		writePrompt(r.t, r.cfg, token)
+		if !seed.withoutTask {
+			r.tasks.give(ctx, st, key, role, revision)
+		}
 		if seed.plan != nil {
 			r.agents.setPlan(key, string(role), *seed.plan)
 		}
@@ -628,9 +563,9 @@ func (r *idleWakeRig) boot() {
 	done := make(chan error, 1)
 	logger := slog.New(slog.NewJSONHandler(io.MultiWriter(r.logs, r.logFile()), &slog.HandlerOptions{Level: slog.LevelDebug}))
 	o := overrides{
-		listen: heldListen, streamListen: heldSocketListen(r.streamSocket, r.cfg.WorkerStreamPort), runtime: r.newRuntime,
+		listen: heldSocketListen(r.apiSocket, r.cfg.Port), streamListen: heldSocketListen(r.streamSocket, r.cfg.WorkerStreamPort), runtime: r.newRuntime,
 		clock: r.clock, idleTick: idleRigTick, orphanSweep: r.options.orphanSweep,
-		entrySweep: r.options.entrySweep, outboxSweep: idleRigOutboxSweep,
+		outboxSweep:    idleRigOutboxSweep,
 		workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: r.github(), owedRest: testOwedPassRest,
 		podStartClock: supervise.RealClock{},
 		podLoadSettle: r.options.podLoadSettle,
@@ -638,11 +573,18 @@ func (r *idleWakeRig) boot() {
 		wakePaceClock: r.options.wakePaceClock,
 		releaseTiming: r.options.releaseTiming,
 	}
+	if r.options.idleTick > 0 {
+		o.idleTick = r.options.idleTick
+	}
+	o.storeTracer = r.options.storeTracer
+	if r.options.refreshClock != nil {
+		o.refreshClock = r.options.refreshClock
+	}
 	if r.options.outboxSweep > 0 {
 		o.outboxSweep = r.options.outboxSweep
 	}
-	if r.options.holdAPIPort {
-		o.listen = heldSocketListen(r.apiSocket, r.cfg.Port)
+	if r.options.daemonHooks != nil {
+		r.options.daemonHooks(&o)
 	}
 	go func() {
 		done <- run(ctx, r.cfg, logger, bootEnviron(r.cfg, o))
@@ -650,13 +592,74 @@ func (r *idleWakeRig) boot() {
 	r.stopMu.Lock()
 	r.stop, r.done = cancel, done
 	r.stopMu.Unlock()
-	r.owner().Cleanup(r.stopDaemon)
-	awaitHealthz(r.t, r.cfg, done)
+	r.owner().Cleanup(r.stopDaemonAtCleanup)
+	if r.options.StageBound == 0 {
+		awaitHealthz(r.t, r.cfg, done)
+	} else {
+		r.awaitBoundedHealthz(done)
+	}
+	if r.options.StageBound != 0 {
+		r.t.Logf("image drift: daemon boot completed on %s", r.cfg.Runtime.Kubernetes.Image)
+	}
 	transport := &http.Transport{}
 	r.owner().Cleanup(transport.CloseIdleConnections)
-	r.api = &daemon{t: r.t, cfg: r.cfg, transport: transport, client: &http.Client{Transport: transport},
+	client := &http.Client{Transport: transport}
+	if r.options.StageBound != 0 {
+		client.Timeout = min(15*time.Second, r.options.StageBound)
+	}
+	r.api = &daemon{t: r.t, cfg: r.cfg, transport: transport, client: client,
 		base: "http://127.0.0.1:" + strconv.Itoa(r.cfg.Port)}
 	r.api.stopped.Store(true)
+}
+
+func (r *idleWakeRig) awaitBoundedHealthz(done chan error) {
+	r.t.Helper()
+	url := "http://127.0.0.1:" + strconv.Itoa(r.cfg.Port) + "/healthz"
+	var last string
+	r.observeStage("the daemon to answer /healthz on "+r.cfg.Runtime.Kubernetes.Image, func(ctx context.Context) (bool, string) {
+		select {
+		case exited := <-done:
+			done <- exited
+			r.t.Fatalf("image drift: the daemon exited before /healthz: %v\n%s", exited, r.diagnose())
+		default:
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		response, err := pollClient.Do(req)
+		if err != nil {
+			if ctx.Err() == nil || last == "" {
+				last = err.Error()
+			}
+			return false, last
+		}
+		_ = response.Body.Close()
+		last = response.Status
+		return response.StatusCode == http.StatusOK, last
+	})
+}
+
+func (r *idleWakeRig) observeStage(what string, read func(context.Context) (bool, string)) {
+	r.t.Helper()
+	r.t.Logf("image drift: waiting for %s", what)
+	bound := testwait.Bounded(r.t, r.options.StageBound, testwait.Margin())
+	ctx, cancel := context.WithTimeout(r.t.Context(), bound)
+	defer cancel()
+	var last string
+	if !testwait.Holds(bound, idleRigPoll, func() bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		ok, observed := read(ctx)
+		if observed != "" {
+			last = observed
+		}
+		return ok
+	}) {
+		r.t.Fatalf("image drift: %s did not happen within %s; last read: %s\n%s", what, bound, last, r.diagnose())
+	}
+	r.t.Logf("image drift: observed %s: %s", what, last)
 }
 
 func (r *idleWakeRig) owner() *testing.T {
@@ -738,29 +741,80 @@ func idleRigLogTail(name string) (tail string, omitted int64, err error) {
 }
 
 func (r *idleWakeRig) stopDaemon() {
+	done := r.detachDaemon()
+	if done == nil {
+		return
+	}
+	if r.options.StageBound != 0 {
+		bound := testwait.Bounded(r.t, r.options.StageBound, testwait.Margin())
+		reportRunError(r.t, testwait.ReceiveWithin(r.t, bound, "image drift: daemon stop", r.diagnose(), done))
+		return
+	}
+	reportRunError(r.t, testwait.Receive(r.t, "the daemon's run to return after its stop", done))
+}
+
+func (r *idleWakeRig) stopDaemonAtCleanup() {
+	if done := r.detachDaemon(); done != nil {
+		awaitStopAtTeardown(r.t, r.options.StageBound, done, r.diagnose)
+	}
+}
+
+func (r *idleWakeRig) detachDaemon() <-chan error {
 	r.stopMu.Lock()
 	stop, done := r.stop, r.done
 	r.stop, r.done = nil, nil
 	r.stopMu.Unlock()
 	if stop == nil {
-		return
+		return nil
 	}
 	stop()
-	if err := testwait.Receive(r.t, "the daemon's run to return after its stop", done); err != nil {
-		r.t.Errorf("run: %v", err)
+	return done
+}
+
+func awaitStopAtTeardown(t testing.TB, bound time.Duration, done <-chan error, diagnose func() string) {
+	ctx, cancel := stopAtTeardownContext(t, bound)
+	defer cancel()
+	select {
+	case err := <-done:
+		reportRunError(t, err)
+		return
+	case <-ctx.Done():
+	}
+	select {
+	case err := <-done:
+		reportRunError(t, err)
+	default:
+		end, _ := ctx.Deadline()
+		t.Errorf("the daemon's run had not returned after its stop by its cleanup deadline %s\n%s", end.UTC().Format(time.RFC3339Nano), diagnose())
+	}
+}
+
+func stopAtTeardownContext(t testing.TB, bound time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := testwait.TeardownContext(t)
+	if bound == 0 {
+		return ctx, cancel
+	}
+	bounded, cancelBound := context.WithTimeout(ctx, bound)
+	return bounded, func() {
+		cancelBound()
+		cancel()
+	}
+}
+
+func reportRunError(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Errorf("run: %v", err)
 	}
 }
 
 func (r *idleWakeRig) restart() {
 	r.t.Helper()
 	r.stopDaemon()
-	if !r.options.holdAPIPort {
-		rebindHeldPorts(r.t, &r.cfg)
-	}
 	r.boot()
 }
 
-func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source, roleApps appauth.RoleApps,
+func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, roleApps appauth.RoleApps,
 	_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 	held func() bool,
 ) (legionruntime.Runtime, error) {
@@ -802,12 +856,17 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	if r.options.unpacedKubeRequests {
 		restConfig.RateLimiter = flowcontrol.NewFakeAlwaysRateLimiter()
 	}
+	if r.options.launchTools != nil {
+		r.options.launchTools(&opts)
+	}
 	rt, err := sandbox.New(ctx, restConfig, opts)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox.New: %w", err)
 	}
 	listener.SetLauncherResolver(rt.LauncherResolver())
-	_ = tokens
+	if r.options.wrapRuntime != nil {
+		return r.options.wrapRuntime(rt), nil
+	}
 	return rt, nil
 }
 
@@ -864,7 +923,21 @@ func (r *idleWakeRig) launchIssues(issues ...idleRigIssue) {
 			r.t.Log(r.diagnose())
 		}
 	}()
-	nudged := map[claim.Token]time.Time{}
+	if r.options.StageBound != 0 {
+		for _, issue := range issues {
+			token := r.token(issue)
+			r.observeStage("issue "+issue.name+"'s original pod and registered worker", func(_ context.Context) (bool, string) {
+				c := r.api.claim(token)
+				seen := r.agents.role(issue.key, string(issue.role))
+				pod, exists := r.kube.controllerSandboxPodOf(issue.pod)
+				return idleRigWorking(c) && seen.Registered > 0,
+					fmt.Sprintf("claim=%s, session=%q, registrations=%d, sandbox=%s, pod=%q, exists=%t",
+						c.State, c.Session, seen.Registered, r.kube.mode(issue.pod), pod.uid, exists)
+			})
+		}
+		return
+	}
+	retried := map[claim.Token]time.Time{}
 	names := make([]string, 0, len(issues))
 	for _, issue := range issues {
 		names = append(names, issue.key)
@@ -876,13 +949,13 @@ func (r *idleWakeRig) launchIssues(issues ...idleRigIssue) {
 			for _, role := range issue.roles {
 				token := r.roleToken(issue, role)
 				state := listedClaim(r.t, claims, token)
-				if idleRigWorking(state.State) && r.agents.role(issue.key, string(role)).Registered > 0 {
+				if idleRigWorking(state) && r.agents.role(issue.key, string(role)).Registered > 0 {
 					continue
 				}
 				up = false
-				if state.State == string(supervise.StateSuspended) && time.Since(nudged[token]) > 3*time.Second {
-					nudged[token] = time.Now()
-					r.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/resume", nil, true)
+				if role != issue.role && claimHeldIn(state, supervise.StateQueued, nil) && time.Since(retried[token]) > 3*time.Second {
+					retried[token] = time.Now()
+					r.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil, true)
 				}
 			}
 		}
@@ -898,13 +971,11 @@ func (r *idleWakeRig) diagnose() string {
 	return "launchers:\n" + r.pods.log() + "\ndaemon:\n" + strings.Join(daemonLog, "\n")
 }
 
-func idleRigWorking(state string) bool {
-	switch supervise.ClaimState(state) {
-	case supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
-		return true
-	}
-	return false
+func idleRigWorking(c api.OperatorClaim) bool {
+	return claimHeldIn(c, supervise.StateReady, nil) || claimHeldIn(c, supervise.StateWorking, nil)
 }
+
+func idleRigRunningWord(state string) bool { return state == string(api.ClaimRunning) }
 
 func (r *idleWakeRig) token(issue idleRigIssue) claim.Token {
 	r.t.Helper()
@@ -920,170 +991,21 @@ func (r *idleWakeRig) roleToken(issue idleRigIssue, role claim.Role) claim.Token
 	return token
 }
 
-func (r *idleWakeRig) markPrompts() {
-	r.baseline = map[string]int{}
-	for _, issue := range r.issues {
-		r.baseline[issue.key] = len(r.agents.prompts(issue.key, string(issue.role)))
-	}
-}
-
-func (r *idleWakeRig) newPrompts(issue idleRigIssue) []idleRigMessage {
-	prompts := r.agents.prompts(issue.key, string(issue.role))
-	from := r.baseline[issue.key]
-	if from > len(prompts) {
-		return nil
-	}
-	return prompts[from:]
-}
-
-func (r *idleWakeRig) quiet() {
+func (r *idleWakeRig) awaitReported(token claim.Token, kinds string) {
 	r.t.Helper()
-	if _, err := r.pool.Exec(context.Background(),
-		`update claims set updated_at = now() - interval '30 minutes'
-		 where project = $1`, r.project); err != nil {
-		r.t.Fatalf("back-date the project's claims: %v", err)
-	}
-}
-
-func (r *idleWakeRig) quietIssues(issues ...idleRigIssue) {
-	r.t.Helper()
-	keys := make([]string, 0, len(issues))
-	for _, issue := range issues {
-		keys = append(keys, issue.key)
-	}
-	if _, err := r.pool.Exec(context.Background(),
-		`update claims set updated_at = now() - interval '30 minutes'
-		 where project = $1 and issue = any($2)`, r.project, keys); err != nil {
-		r.t.Fatalf("back-date the claims of %v: %v", keys, err)
-	}
-}
-
-func (r *idleWakeRig) quietWritten(issues ...idleRigIssue) {
-	r.t.Helper()
-	keys := make([]string, 0, len(issues))
-	for _, issue := range issues {
-		keys = append(keys, issue.key)
-	}
-	if _, err := r.pool.Exec(context.Background(),
-		`update claims set updated_at = now() - interval '30 minutes'
-		 where project = $1 and issue = any($2) and updated_at > now() - interval '30 minutes'`, r.project, keys); err != nil {
-		r.t.Fatalf("back-date the claims of %v written since their last back-dating: %v", keys, err)
-	}
-}
-
-func (r *idleWakeRig) keepListenerGateShut() {
-	r.t.Helper()
-	gated := r.logged(idleRigGateTooOld, nil)
-	if _, err := r.pool.Exec(context.Background(), `
-		create function idle_rig_age_listener_report() returns trigger language plpgsql as $$
-		begin
-			new.ready_at := now() - interval '30 minutes';
-			return new;
-		end
-		$$;
-		create trigger idle_rig_listener_gate_shut before insert or update on listener_reports
-			for each row execute function idle_rig_age_listener_report();`); err != nil {
-		r.t.Fatalf("make every listener report of the rig's database aged as it is written: %v", err)
-	}
-	aged, err := r.pool.Exec(context.Background(),
-		`update listener_reports set ready_at = now() - interval '30 minutes' where project = $1`, r.project)
-	if err != nil {
-		r.t.Fatalf("age the Envoy listener's report of %s: %v", r.project, err)
-	}
-	if aged.RowsAffected() == 0 {
-		r.t.Fatalf("there is no listener report of %s to age: the daemon has read none, so a pass made now is held by a gate this test did not shut",
-			r.project)
-	}
-	idleRigEventually(r.t, "a pass of the daemon's idle tick reading the listener gate shut (its line \""+idleRigGateTooOld+"\")", func() bool {
-		return r.logged(idleRigGateTooOld, nil) > gated
-	})
-}
-
-func (r *idleWakeRig) awaitReleased(issues ...idleRigIssue) {
-	r.t.Helper()
-	seen := make([]string, len(issues))
-	defer func() {
-		if r.t.Failed() {
-			r.t.Logf("the pods of the rig, as the wait last read them:\n%s", strings.Join(seen, "\n"))
-			r.t.Log(r.diagnose())
+	idleRigEventually(r.t, fmt.Sprintf("the report of %s naming background work %q", token, kinds), func() bool {
+		var background bool
+		var held string
+		err := r.pool.QueryRow(context.Background(),
+			`select activity_background, activity_kinds from claims where token = $1 and activity_at is not null`,
+			string(token)).Scan(&background, &held)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false
 		}
-	}()
-	idleRigEventually(r.t, "every pod of the rig released", func() bool {
-		r.quietWritten(issues...)
-		claims := r.api.claims()
-		released := true
-		for i, issue := range issues {
-			state := listedClaim(r.t, claims, r.token(issue))
-			pod, sandbox := r.kube.pod(issue.pod), r.kube.sandbox(issue.pod) != nil
-			seen[i] = fmt.Sprintf("%s: claim %s (suspended by %q), pod %t, sandbox %t",
-				issue.key, state.State, state.SuspendedBy, pod, sandbox)
-			if state.State != string(supervise.StateSuspended) || state.SuspendedBy != string(supervise.SuspendedByReleased) ||
-				pod || sandbox {
-				released = false
-			}
+		if err != nil {
+			r.t.Fatalf("read the activity report of %s: %v", token, err)
 		}
-		return released
-	})
-}
-
-func (r *idleWakeRig) awaitStopping(issue idleRigIssue) {
-	r.t.Helper()
-	defer func() {
-		if r.t.Failed() {
-			r.t.Log(r.diagnose())
-		}
-	}()
-	var quieted time.Time
-	idleRigEventually(r.t, "the role process of "+issue.key+" holding its stop", func() bool {
-		if time.Since(quieted) > 2*time.Second {
-			quieted = time.Now()
-			r.quiet()
-		}
-		return r.agents.role(issue.key, string(issue.role)).Stopping > 0
-	})
-}
-
-func (r *idleWakeRig) claimLines(issue idleRigIssue) []string {
-	r.t.Helper()
-	var lines []string
-	for _, c := range r.api.claims() {
-		if c.Issue != issue.key {
-			continue
-		}
-		task := ""
-		if c.Pending != nil {
-			task = c.Pending.ID
-		}
-		lines = append(lines, fmt.Sprintf("%s: %s by %q, session %q, process %t, task %q",
-			c.Token, c.State, c.SuspendedBy, c.Session, c.Locator != nil, task))
-	}
-	slices.Sort(lines)
-	return lines
-}
-
-func (r *idleWakeRig) awaitUnownedReleased(issue idleRigIssue) {
-	r.t.Helper()
-	before := r.claimLines(issue)
-	seen := "never read"
-	defer func() {
-		if r.t.Failed() {
-			r.t.Logf("the pod of %s, as the wait last read it: %s", issue.key, seen)
-			r.t.Log(r.diagnose())
-		}
-	}()
-	var quieted time.Time
-	idleRigEventually(r.t, "the pod of "+issue.key+" released with every claim of it left as it was", func() bool {
-		if time.Since(quieted) > 2*time.Second {
-			quieted = time.Now()
-			r.quiet()
-		}
-		if got := r.claimLines(issue); !slices.Equal(got, before) {
-			r.t.Fatalf("the claims of %s read\n  %s\nwant the ones it stood at\n  %s\nthis release stops no role and changes no claim",
-				issue.key, strings.Join(got, "\n  "), strings.Join(before, "\n  "))
-		}
-		pod, sandbox, disk := r.kube.pod(issue.pod), r.kube.sandbox(issue.pod) != nil, r.kube.disk(issue.pod)
-		seen = fmt.Sprintf("pod %t, sandbox %t, disk %t", pod, sandbox, disk)
-		return !pod && !sandbox && !disk
+		return background == (kinds != "") && held == kinds
 	})
 }
 
@@ -1092,72 +1014,29 @@ func (r *idleWakeRig) awaitResumed(issue idleRigIssue, registrations int) {
 	token := r.token(issue)
 	idleRigEventually(r.t, "the pod of "+issue.key+" back with its role registered again", func() bool {
 		return r.agents.role(issue.key, string(issue.role)).Registered >= registrations &&
-			idleRigWorking(r.api.claim(token).State)
+			idleRigWorking(r.api.claim(token))
 	})
 }
 
-func (r *idleWakeRig) retry(issue idleRigIssue, fresh bool) {
-	r.t.Helper()
-	token := r.token(issue)
-	status, body := r.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry",
-		api.RetryRequest{FreshSession: fresh}, true)
-	if status != http.StatusOK && status != http.StatusAccepted {
-		r.t.Fatalf("the operator's retry of %s = %d %s", token, status, body)
-	}
-}
-
-func (r *idleWakeRig) publish(subject, source, eventID, payload string) {
-	r.t.Helper()
-	data, err := json.Marshal(map[string]any{
+func idleRigNotification(subject, source, eventID, payload string) ([]byte, error) {
+	return json.Marshal(map[string]any{
 		"event_id": eventID, "source": source, "source_event_id": eventID + "-source", "topic": subject,
 		"dedupe_key": eventID, "issued_at": time.Now().UnixMilli(), "payload_summary": "idle rig event",
 		"payload": payload, "trace_id": eventID + "-trace",
 	})
+}
+
+func (r *idleWakeRig) publish(subject, source, eventID, payload string) uint64 {
+	r.t.Helper()
+	data, err := idleRigNotification(subject, source, eventID, payload)
 	if err != nil {
 		r.t.Fatalf("encode the %s envelope: %v", subject, err)
 	}
-	if _, err := r.js.Publish(context.Background(), subject, data); err != nil {
+	ack, err := r.js.Publish(context.Background(), subject, data)
+	if err != nil {
 		r.t.Fatalf("publish %s: %v", subject, err)
 	}
-}
-
-func (r *idleWakeRig) publishDispatch(subject string, event map[string]any) {
-	r.t.Helper()
-	stored, eventID := r.board.storeNext(event)
-	r.publish(subject, "dispatch", eventID, string(stored))
-}
-
-func (r *idleWakeRig) publishSettlement(issue idleRigIssue) {
-	r.t.Helper()
-	group := func() map[string]any { return map[string]any{"names": []string{}, "truncated": false} }
-	payload, err := json.Marshal(map[string]any{
-		"kind": "checks", "repo": liveRepo, "number": strconv.Itoa(idleRigPullNumber(issue.key)), "sha": idleRigHead(issue.key),
-		"check_runs": []map[string]any{{"name": "build", "id": 1}}, "generation": 1,
-		"snapshot": issue.key + "-settled", "settled_at": time.Now().UnixMilli(),
-		"failed": group(), "passed": group(), "running": group(), "queued": group(), "cancelled": group(), "skipped": group(),
-	})
-	if err != nil {
-		r.t.Fatalf("encode the settlement payload: %v", err)
-	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d.checks",
-		strings.ReplaceAll(liveRepo, "/", "."), idleRigPullNumber(issue.key))
-	r.publish(subject, "github", "checks-"+issue.key, string(payload))
-}
-
-func (r *idleWakeRig) releaseRecords(issue idleRigIssue) api.ReleaseRecordsResponse {
-	r.t.Helper()
-	seen := r.agents.role(issue.key, string(issue.role))
-	status, body := r.api.request(http.MethodPost, "/legion/v1/claims/release-records",
-		api.ReleaseRecordsRequest{ClaimToken: claim.Token(seen.Claim), Secret: seen.Secret,
-			Since: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("read the release records = %d %s", status, body)
-	}
-	var records api.ReleaseRecordsResponse
-	if err := json.Unmarshal(body, &records); err != nil {
-		r.t.Fatalf("decode the release records: %v", err)
-	}
-	return records
+	return ack.Sequence
 }
 
 func (r *idleWakeRig) logged(msg string, attributes map[string]string) int {
@@ -1208,4 +1087,88 @@ func idleRigWaiting(t *testing.T, what string, pace time.Duration, condition fun
 func idleRigEventually(t *testing.T, what string, condition func() bool) {
 	t.Helper()
 	idleRigWaiting(t, what, idleRigPoll, condition)
+}
+
+func (r *idleWakeRig) stopRole(issue idleRigIssue) {
+	r.t.Helper()
+	token := r.token(issue)
+	status, body := r.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil, true)
+	if status != http.StatusOK && status != http.StatusAccepted {
+		r.t.Fatalf("the operator's stop of %s = %d %s", token, status, body)
+	}
+	idleRigEventually(r.t, "the stopped role of "+issue.key+" recording no process", func() bool {
+		stopped := r.api.claim(token)
+		return claimHeldIn(stopped, supervise.StateQueued, nil) && stopped.Locator == nil
+	})
+	if !r.kube.pod(issue.pod) || r.kube.sandbox(issue.pod) == nil {
+		r.t.Fatalf("the pod of %s reads pod %t and sandbox %t after its role was stopped, want the pod a stop leaves standing with nobody in it",
+			issue.key, r.kube.pod(issue.pod), r.kube.sandbox(issue.pod) != nil)
+	}
+}
+
+func watchedLog() (*syncBuffer, *slog.Logger) {
+	logs := &syncBuffer{}
+	return logs, slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+}
+
+func releaseLogLines(logs *syncBuffer, message string) []string {
+	var found []string
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, `msg="`+message+`"`) {
+			found = append(found, line)
+		}
+	}
+	return found
+}
+
+type idlePassRig struct {
+	*idleWakeRig
+	passes *idleRigPassCount
+}
+
+func newIdlePassRig(t *testing.T, tick time.Duration, options idleRigOptions, plans map[string]idleRigPlan, issues ...string) *idlePassRig {
+	t.Helper()
+	passes := &idleRigPassCount{}
+	options.idleTick, options.storeTracer = tick, passes
+	return &idlePassRig{idleWakeRig: newIdleWakeRigWith(t, options, plans, issues...), passes: passes}
+}
+
+type idleRigPassCount struct {
+	idle, wake, waitReads atomic.Int64
+}
+
+func (p *idleRigPassCount) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	switch {
+	case strings.Contains(q.SQL, "where i.project = $1 and i.key <> i.tree"):
+		p.idle.Add(1)
+	case strings.Contains(q.SQL, "from pod_wake_backstops where project = $1 and not fired and due_at <= $2"):
+		p.wake.Add(1)
+	case strings.Contains(q.SQL, "select key from issues where key = any($1) and released_for_wait_at is not null"):
+		p.waitReads.Add(1)
+	}
+	return ctx
+}
+
+func (*idleRigPassCount) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (r *idlePassRig) settle(what string, passes int64, counts []*atomic.Int64, check func()) {
+	r.t.Helper()
+	from := make([]int64, len(counts))
+	for i, count := range counts {
+		from[i] = count.Load()
+	}
+	observeUntil := time.Now().Add(time.Duration(passes) * r.options.idleTick)
+	idleRigEventually(r.t, what, func() bool {
+		check()
+		if time.Now().Before(observeUntil) {
+			return false
+		}
+		for i, count := range counts {
+			if count.Load() <= from[i]+passes {
+				return false
+			}
+		}
+		return true
+	})
+	check()
 }

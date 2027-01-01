@@ -1,15 +1,24 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"golang.org/x/sys/unix"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -19,23 +28,32 @@ const natsExitCloseBound = 2 * time.Second
 
 const shutdownExitReserve = 2*natsExitCloseBound + time.Second
 
-func closeNATSOnExit(clk clock.Clock, client string, closeClient func()) {
-	timer := clk.NewTimer(natsExitCloseBound)
-	defer timer.Stop()
-	closed := make(chan struct{})
-	go func() {
-		closeClient()
-		close(closed)
-	}()
-	select {
-	case <-closed:
-	case <-timer.C():
+type natsExitClient struct {
+	name  string
+	close func()
+}
+
+func closeNATSOnExit(clk clock.Clock, clients ...natsExitClient) {
+	bound, cancel := clk.WithTimeout(context.Background(), natsExitCloseBound)
+	defer cancel()
+	closed := make([]chan struct{}, len(clients))
+	for i, client := range clients {
+		closed[i] = make(chan struct{})
+		go func() {
+			client.close()
+			close(closed[i])
+		}()
+	}
+	for i, client := range clients {
 		select {
-		case <-closed:
-			return
-		default:
+		case <-closed[i]:
+		case <-bound.Done():
+			select {
+			case <-closed[i]:
+			default:
+				slog.Warn("dispatch: NATS close timed out at exit", "client", client.name, "bound", natsExitCloseBound)
+			}
 		}
-		slog.Warn("dispatch: NATS close timed out at exit", "client", client, "bound", natsExitCloseBound)
 	}
 }
 
@@ -55,16 +73,125 @@ type silenceBounds struct {
 }
 
 func shutdownProbes(probe time.Duration) silenceBounds {
-	if probe <= 0 {
-		return silenceBounds{clock: clock.Real(), probeTimeout: store.HealthProbeTimeout, pause: drainPollInterval}
-	}
+	probe = cmp.Or(probe, store.HealthProbeTimeout)
 	return silenceBounds{clock: clock.Real(), probeTimeout: probe, pause: min(probe/8, drainPollInterval)}
 }
 
 var processStarted = time.Now()
 
-func startServing(cancel context.CancelFunc, server *http.Server, listener net.Listener) <-chan error {
+const (
+	queuedWriteCap = 4096
+	queuedByteCap  = 8 << 20
+)
+
+const accessDrainBound = 5 * time.Second
+
+const logExitMargin = 500 * time.Millisecond
+
+const diagnosticLinesMetric = "envoy_dispatch_diagnostic_lines_total"
+
+const diagnosticLinesHelp = "Writes to the diagnostic queue and the stop-report queue, each of one or more log lines (the event log goes through neither),"
+
+type switchedLines struct {
+	direct io.Writer
+	queue  atomic.Pointer[accesslog.Lines]
+}
+
+func (s *switchedLines) Write(lines []byte) (int, error) {
+	if queue := s.queue.Load(); queue != nil {
+		return queue.Write(lines)
+	}
+	return s.direct.Write(lines)
+}
+
+func (state *startupState) startLogLines() func() {
+	outcomes := accesslog.NewLineCounter(state.met, diagnosticLinesMetric, diagnosticLinesHelp)
+	state.diagnostics = accesslog.NewLines(os.Stderr, outcomes, queuedWriteCap, queuedByteCap)
+	state.stopReport = accesslog.NewLines(os.Stderr, outcomes, queuedWriteCap, queuedByteCap)
+	state.log.queue.Store(state.diagnostics)
+	if state.signals.Err() != nil {
+		state.stopWork()
+	} else {
+		context.AfterFunc(state.signals, state.stopWork)
+	}
+	return state.closeLogLines
+}
+
+func (state *startupState) stopWork() {
+	state.log.queue.Store(state.stopReport)
+	state.cancelWork(context.Cause(state.signals))
+}
+
+func (state *startupState) closeLogLines() {
+	by := time.Now().Add(accessDrainBound)
+	if exit := state.exitDeadline.Add(shutdownExitReserve - logExitMargin); !state.exitDeadline.IsZero() && exit.Before(by) {
+		by = exit
+	}
+	state.log.queue.Store(state.stopReport)
+	state.diagnostics.Close(max(0, time.Until(by)))
+	state.stopReport.Close(max(0, time.Until(by)))
+}
+
+func (state *startupState) beginStop(exitDeadline time.Time) {
+	if err := serveMetricsUntilExit(state.listener, state.met.Handler()); err != nil {
+		slog.Warn("dispatch: /metrics ends with the server's listener", "error", err)
+	}
+	state.background.ArmExit(exitDeadline)
+}
+
+func serveMetricsUntilExit(listener net.Listener, metrics http.Handler) error {
+	tcp, ok := listener.(*net.TCPListener)
+	if !ok {
+		return fmt.Errorf("a %T has no TCP socket to duplicate", listener)
+	}
+	socket, err := duplicateListenerSocket(tcp)
+	if err != nil {
+		return err
+	}
+	defer socket.Close()
+	kept, err := net.FileListener(socket)
+	if err != nil {
+		return err
+	}
+	mux := http.NewServeMux()
+	metricsPath.Handle(mux, metrics)
+	mux.HandleFunc("/", routes.RefuseWhileStarting)
+	server := newHTTPServer(refuseContentSniffing(mux), time.Now, nil)
+	server.SetKeepAlivesEnabled(false)
+	go func() { _ = server.Serve(kept) }()
+	return nil
+}
+
+func duplicateListenerSocket(tcp *net.TCPListener) (*os.File, error) {
+	raw, err := tcp.SyscallConn()
+	if err != nil {
+		return nil, err
+	}
+	var fd int
+	var duplicateErr error
+	if err := raw.Control(func(original uintptr) {
+		fd, duplicateErr = unix.FcntlInt(original, unix.F_DUPFD_CLOEXEC, 0)
+	}); err != nil {
+		return nil, err
+	}
+	if duplicateErr != nil {
+		return nil, duplicateErr
+	}
+	return os.NewFile(uintptr(fd), "dispatch-metrics"), nil
+}
+
+func closeAccessLines(lines *accesslog.Lines, bound time.Duration) {
+	if abandoned := lines.Close(bound); abandoned > 0 {
+		slog.Warn("dispatch: access lines abandoned at shutdown", "lines", abandoned, "bound", bound.String())
+	}
+}
+
+func startServing(ctx context.Context, cancel context.CancelFunc, server *http.Server, listener net.Listener) <-chan error {
 	serveErr := make(chan error, 1)
+	if ctx.Err() != nil {
+		_ = listener.Close()
+		return serveErr
+	}
 	go func() {
 		slog.Info("dispatch: listening", "addr", listener.Addr().String(), "since_start_ms", time.Since(processStarted).Milliseconds())
 		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -76,8 +203,9 @@ func startServing(cancel context.CancelFunc, server *http.Server, listener net.L
 	return serveErr
 }
 
-func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, serveErr <-chan error,
-	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds) (time.Time, error) {
+func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, progress *stopProgress, server *http.Server, serveErr <-chan error,
+	documentService *docs.Service, pool *store.Pool, beginStop func(exitDeadline time.Time), waits []stopStep, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds,
+	lines *accesslog.Lines) (time.Time, error) {
 	var refused error
 	select {
 	case <-ctx.Done():
@@ -86,10 +214,11 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 		cancel()
 	}
 	exitDeadline := time.Now().Add(stopGrace - shutdownExitReserve)
-	armExit(exitDeadline)
+	beginStop(exitDeadline)
 	pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
-	shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain, exitDeadline, probes)
+	shutdown(progress, server, documentService, pool, waits, deregister, outboxStopped, httpDrain, exitDeadline, probes)
+	closeAccessLines(lines, max(0, min(accessDrainBound, time.Until(exitDeadline))))
 	select {
 	case err := <-serveErr:
 		return exitDeadline, err
@@ -98,7 +227,10 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	}
 }
 
-func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
+func shutdown(progress *stopProgress, server *http.Server, documentService *docs.Service, pool *store.Pool, waits []stopStep, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
+	c := progress.clock
+	progress.begin("requests in flight")
+	progress.reportPast(exitDeadline, pool)
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
@@ -111,17 +243,33 @@ func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service,
 	case <-c.After(httpDrain):
 		slog.Warn("dispatch: settle documents with requests still in flight")
 	}
+	progress.begin("document service")
 	documentCtx, cancelDocuments := c.WithTimeout(context.Background(), documentShutdownTimeout)
 	defer cancelDocuments()
 	if err := documentService.Shutdown(documentCtx); err != nil {
 		slog.Warn("dispatch: shutdown document service", "error", err)
 	}
-	waitBackground()
-	waitIntakes()
+	for _, step := range waits {
+		progress.wait(step.name, step.wait)
+	}
+	progress.beginNamed(func() string { return stillOpen(drained, pool) })
 	if waitUntilIdle(drained, pool, probes) {
+		progress.begin("events outbox")
 		waitForOutbox(c, outboxStopped, exitDeadline)
-		deregister()
+		progress.wait("registry entry", deregister)
+		progress.begin("close of the connection pools")
 		closePool(pool, probes)
+	}
+}
+
+type stopStep struct {
+	name string
+	wait func()
+}
+
+func waitAll(steps []stopStep) {
+	for _, step := range steps {
+		step.wait()
 	}
 }
 
@@ -144,20 +292,26 @@ func waitForOutbox(c clock.Clock, outboxStopped <-chan struct{}, by time.Time) {
 }
 
 func waitUntilIdle(drained <-chan struct{}, pool *store.Pool, bounds silenceBounds) bool {
+	idle := func() bool {
+		select {
+		case <-drained:
+			return pool.Use().InUse == 0
+		default:
+			return false
+		}
+	}
 	silent := silence{bounds: bounds}
 	for {
 		before := pool.Use()
-		select {
-		case <-drained:
-			if before.InUse == 0 {
-				return true
-			}
-		default:
+		if idle() {
+			return true
 		}
-		if silent.probe(pool, before) {
+		if silent.probe(pool, before, idle) {
 			return false
 		}
-		<-bounds.clock.After(bounds.pause)
+		if !idle() {
+			<-bounds.clock.After(bounds.pause)
+		}
 	}
 }
 
@@ -167,6 +321,7 @@ func closePool(pool *store.Pool, bounds silenceBounds) {
 		defer close(closed)
 		pool.Close()
 	}()
+	allButHealth := func() bool { return closedButHealth(pool) }
 	silent := silence{bounds: bounds}
 	for {
 		before := pool.Use()
@@ -175,10 +330,17 @@ func closePool(pool *store.Pool, bounds silenceBounds) {
 			return
 		case <-bounds.clock.After(bounds.pause):
 		}
-		if silent.probe(pool, before) {
+		if silent.probe(pool, before, allButHealth) || allButHealth() {
 			return
 		}
 	}
+}
+
+func closedButHealth(pool *store.Pool) bool {
+	ended, end := context.WithCancel(context.Background())
+	end()
+	_, err := pool.HealthyOn(ended, nil)
+	return errors.Is(err, store.ErrPoolClosed)
 }
 
 type silence struct {
@@ -186,12 +348,16 @@ type silence struct {
 	bounds silenceBounds
 }
 
-func (s *silence) probe(pool *store.Pool, before store.ConnectionUse) bool {
-	probing, cancel := s.bounds.clock.WithTimeout(context.Background(), s.bounds.probeTimeout)
-	defer cancel()
+func (s *silence) probe(pool *store.Pool, before store.ConnectionUse, done func() bool) bool {
+	began := s.bounds.clock.Now()
+	probing, end := s.bounds.clock.WithTimeout(context.Background(), s.bounds.probeTimeout)
+	ended := make(chan bool, 1)
+	go func() { ended <- s.bounds.endOnce(probing, end, began, done) }()
 	_, err := pool.HealthyOn(probing, s.bounds.clock)
+	end()
+	over := <-ended || done()
 	after := pool.Use()
-	if err == nil || after.Returned > before.Returned {
+	if err == nil || over || after.Returned > before.Returned {
 		s.failed = 0
 		return false
 	}
@@ -200,5 +366,22 @@ func (s *silence) probe(pool *store.Pool, before store.ConnectionUse) bool {
 	}
 	slog.Warn("dispatch: exit with database connections still in use once the database stopped answering",
 		"in_use", after.InUse, "failed_probes", s.failed, "error", err)
+	return true
+}
+
+func (b silenceBounds) endOnce(probing context.Context, end context.CancelFunc, began time.Time, done func() bool) bool {
+	for at := began.Add(b.pause); !done(); at = at.Add(b.pause) {
+		if !at.Before(began.Add(b.probeTimeout)) {
+			return false
+		}
+		next := b.clock.NewTimerAt(at)
+		select {
+		case <-probing.Done():
+			next.Stop()
+			return false
+		case <-next.C():
+		}
+	}
+	end()
 	return true
 }

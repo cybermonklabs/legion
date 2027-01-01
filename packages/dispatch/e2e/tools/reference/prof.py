@@ -62,17 +62,32 @@ def walk_entries(entries, path, out, project):
                                     line=e["location"]["line"], title=" > ".join(path[1:] + [e["title"]]))
 
 
+def request_of(line):
+    if line.startswith("{"):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            return None
+        if r.get("message") != "dispatch: request" or not {"time", "route", "status", "elapsed_ms"} <= r.keys():
+            return None
+        return r["time"], r["route"], r["status"], r["elapsed_ms"], r.get("db_ms", 0), r.get("user_agent") == "node"
+    m = LOG.match(line)
+    if not m:
+        return None
+    return m.group(1), m.group(3), int(m.group(4)), int(m.group(5)), int(m.group(6) or 0), "user_agent=node " in line
+
+
 def server_log(art, target, worker):
     paths = glob.glob(os.path.join(art, "*", "ordinary", "testlogs", "packages", "dispatch", target,
                                    "test.outputs", "dispatch-e2e-record", "workers", f"worker-{worker}", "dispatch.log"))
     out = []
     for path in paths:
         for line in open(path, errors="replace"):
-            m = LOG.match(line)
-            if not m:
+            request = request_of(line)
+            if request is None:
                 continue
-            t = datetime.datetime.fromisoformat(m.group(1).replace("Z", "+00:00")).timestamp() * 1000
-            out.append((t, m.group(3), int(m.group(4)), int(m.group(5)), int(m.group(6) or 0), "user_agent=node " in line))
+            t = datetime.datetime.fromisoformat(request[0].replace("Z", "+00:00")).timestamp() * 1000
+            out.append((t, *request[1:]))
     out.sort()
     return out
 

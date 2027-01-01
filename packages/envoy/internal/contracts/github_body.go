@@ -1,5 +1,7 @@
 package contracts
 
+import "strings"
+
 const GithubBodyHeadroom = 8 << 10
 
 func GithubBodyMarker(item Envelope, input GithubEnvelopeInput, bodyBytes int, reason string) Envelope {
@@ -17,8 +19,6 @@ func GithubBodyMarker(item Envelope, input GithubEnvelopeInput, bodyBytes int, r
 	return item
 }
 
-const githubZeroSHA = "0000000000000000000000000000000000000000"
-
 func githubBodyObject(event string, body map[string]any) EnvelopeGithubBodyOmitted {
 	switch event {
 	case "pull_request":
@@ -27,7 +27,7 @@ func githubBodyObject(event string, body map[string]any) EnvelopeGithubBodyOmitt
 		return EnvelopeGithubBodyOmitted{ObjectID: nestedNumberString(body, "review", "id"), Number: githubNumber(event, body), HeadSha: nestedString(body, "review", "commit_id")}
 	case "push":
 		after := stringValue(body["after"])
-		if after == githubZeroSHA {
+		if ZeroCommitID(after) {
 			after = ""
 		}
 		return EnvelopeGithubBodyOmitted{
@@ -38,6 +38,28 @@ func githubBodyObject(event string, body map[string]any) EnvelopeGithubBodyOmitt
 			Sender:      nestedString(body, "sender", "login"),
 			HeadSubject: truncateWithEllipsis(FirstNonEmptyLine(nestedString(body, "head_commit", "message")), maxEnvelopeTextRunes),
 		}
+	case "repository_ruleset":
+		return EnvelopeGithubBodyOmitted{ObjectID: nestedNumberString(body, "repository_ruleset", "id")}
+	case "issues":
+		return EnvelopeGithubBodyOmitted{ObjectID: nestedNumberString(body, "issue", "id"), Number: githubNumber(event, body)}
+	case "issue_comment", "pull_request_review_comment":
+		return EnvelopeGithubBodyOmitted{ObjectID: nestedNumberString(body, "comment", "id"), Number: githubNumber(event, body)}
+	case "sub_issues":
+		side := GithubSubIssueSide(body)
+		return EnvelopeGithubBodyOmitted{ObjectID: nestedNumberString(body, side, "id"), Number: githubNumber(event, body)}
 	}
 	return EnvelopeGithubBodyOmitted{}
+}
+
+// GithubSubIssueSide is the issue of a sub_issues delivery that is its repository's: "sub_issue"
+// where its action is parent_issue_added or parent_issue_removed, which GitHub sends to the
+// sub-issue's repository, else "parent_issue". The delivery's subject names that issue's number, and
+// its body (githubbody.Project) and marker carry that issue alone: the other can be another
+// repository's. Every reader of the delivery picks the issue by this, from the body as the listener
+// decodes it (encoding/json into a map), by the exact key "action".
+func GithubSubIssueSide(body map[string]any) string {
+	if strings.HasPrefix(stringValue(body["action"]), "parent_issue_") {
+		return "sub_issue"
+	}
+	return "parent_issue"
 }

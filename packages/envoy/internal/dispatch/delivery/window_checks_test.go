@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func windowBuildView(generation uint64, conclusion string) cievents.WindowChecks {
@@ -151,7 +154,6 @@ func mustWindowEvidence(t *testing.T, ctx context.Context, q store.Queryer, head
 	return evidence
 }
 
-// Neither selecting an event view nor falling back to legacy treats the other source as evidence.
 func TestTheWindowReadsOnlyTheSelectedCIProjection(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -185,6 +187,246 @@ func TestTheWindowReadsOnlyTheSelectedCIProjection(t *testing.T) {
 		t.Fatalf("#7 after a view of the record reads checks at %q, passed %v, unread %v; want h1, ci-ok passed, checks read",
 			lane.ChecksHead, lane.PassedChecks, lane.Unread)
 	}
+}
+
+func seedApprovedThreeAndEleven(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	for _, head := range []PullRequestHead{
+		{Repo: "acme/widgets", Number: 11, HeadSHA: "h11", HeadRef: "branch-11", BaseRef: "main", State: "open"},
+		{Repo: "acme/widgets", Number: 3, HeadSHA: "h3", HeadRef: "branch-3", BaseRef: "main", State: "open"},
+	} {
+		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+			t.Fatal(err)
+		}
+		recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": fmt.Sprint(head.Number),
+			"head_sha": head.HeadSHA, "head_ref": head.HeadRef, "base_ref": head.BaseRef, "draft": "false"})
+		seedWriterApproval(t, ctx, pool, head.Number, "alice", head.HeadSHA)
+	}
+}
+
+func TestTheWindowReadsTheChecksTheServingViewHolds(t *testing.T) {
+	t.Parallel()
+	for _, serving := range []bool{false, true} {
+		t.Run(fmt.Sprintf("event evidence serves %t", serving), func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedWindowRepository(t, ctx, pool)
+			seedApprovedSeven(t, ctx, pool, "h1")
+			seedApprovedThreeAndEleven(t, ctx, pool)
+			seedOlderBuildsView(t, ctx, pool)
+			if serving {
+				cieventstest.ServeForTest(t, pool)
+			}
+			if _, err := pool.Exec(ctx, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks)
+				select repo, 11, 'h11', settlement, failed_checks from pull_request_window_checks where number = 7`); err != nil {
+				t.Fatal(err)
+			}
+			for number, head := range map[int]string{7: "h1", 11: "h11"} {
+				view := windowViewOf(windowRecord(1, windowRecordRun{"lint", int64(number), "failure"}))
+				view.Evidence = mustWindowEvidence(t, ctx, pool, head)
+				if wrote, err := recordWindowObservation(ctx, pool, "acme/widgets", number, head, view, nil); err != nil || !wrote {
+					t.Fatalf("record the event projection of #%d: wrote=%t err=%v", number, wrote, err)
+				}
+			}
+			if err := advanceWindowFixtureEvidence(ctx, pool, "h11"); err != nil {
+				t.Fatal(err)
+			}
+
+			type checks struct {
+				Head   string
+				Failed []string
+				Unread bool
+			}
+			rows, err := pool.Query(ctx, `select number, head_sha, failed_checks, unread from pull_request_serving_window_checks where repo = 'acme/widgets'`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := map[int]checks{3: {Unread: true}, 7: {Unread: true}, 11: {Unread: true}}
+			held := 0
+			var number int
+			var row checks
+			if _, err := pgx.ForEachRow(rows, []any{&number, &row.Head, &row.Failed, &row.Unread}, func() error {
+				want[number] = row
+				held++
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if wantHeld := map[bool]int{false: 2, true: 1}[serving]; held != wantHeld {
+				t.Fatalf("the serving view holds %d rows, want %d: %+v", held, wantHeld, want)
+			}
+
+			read, err := ReadWindow(ctx, pool, "acme/widgets")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[int]checks{}
+			for _, p := range read.PullRequests {
+				got[p.Head.Number] = checks{p.Facts.ChecksHead, p.Facts.FailedChecks, slices.Contains(p.Facts.Unread, mergewindow.UnreadChecks)}
+			}
+			for number, view := range want {
+				if read := got[number]; read.Head != view.Head || !slices.Equal(read.Failed, view.Failed) || read.Unread != view.Unread {
+					t.Errorf("the window reads the checks of #%d as %+v, the serving view holds %+v", number, read, view)
+				}
+			}
+		})
+	}
+}
+
+func TestWindowSnapshotIgnoresIrrelevantCheckPayloads(t *testing.T) {
+	t.Parallel()
+	t.Run("old legacy head", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		seedWindowRepository(t, ctx, pool)
+		seedApprovedSeven(t, ctx, pool, "h1")
+		seedOlderBuildsView(t, ctx, pool)
+		if _, err := pool.Exec(ctx, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks)
+			values ('acme/widgets', 7, 'h0', $1, '{}')`,
+			`{"kind":"checks","sha":"h0","check_runs":[{"name":"build","id":8,"conclusion":"success"}]}`); err != nil {
+			t.Fatal(err)
+		}
+
+		pulls, err := readWindowPullRequests(ctx, pool, windowAttributor().windowQuery, "acme/widgets")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(pulls) != 1 {
+			t.Fatalf("snapshot query returned %d rows, want one for #7 at h1: %+v", len(pulls), pulls)
+		}
+		got := pulls[0]
+		if got.Head.Number != 7 || got.Head.HeadSHA != "h1" || got.Facts == nil {
+			t.Fatalf("snapshot query returned %+v, want #7 at h1 with facts", got)
+		}
+		facts := got.Facts
+		if facts.EventCIEvidence || facts.ChecksHead != "h1" ||
+			!slices.Equal(facts.FailedChecks, []string{"build"}) || len(facts.PassedChecks) != 0 ||
+			slices.Contains(facts.Unread, mergewindow.UnreadChecks) {
+			t.Fatalf("snapshot query returned checks %+v, want the current failed legacy build at h1", facts)
+		}
+	})
+
+	for _, row := range []struct {
+		name          string
+		legacyMode    bool
+		legacyPayload bool
+		repo          string
+		number        int
+		head          string
+		state         string
+	}{
+		{"unselected legacy", false, true, "acme/widgets", 7, "h1", ""},
+		{"unselected event", true, false, "acme/widgets", 7, "h1", ""},
+		{"closed head", false, false, "acme/widgets", 19, "h19", "closed"},
+		{"closed pull request at an open head's commit", false, false, "acme/widgets", 19, "h1", "closed"},
+		{"old head", false, false, "acme/widgets", 7, "h0", ""},
+		{"other repository", false, false, "acme/gadgets", 7, "h1", "open"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedWindowRepository(t, ctx, pool)
+			seedApprovedSeven(t, ctx, pool, "h1")
+			seedOlderBuildsView(t, ctx, pool)
+			if row.legacyMode {
+				view := windowBuildView(1, "success")
+				view.Evidence = mustWindowEvidence(t, ctx, pool, "h1")
+				if wrote, err := recordWindowObservation(ctx, pool, "acme/widgets", 7, "h1", view, nil); err != nil || !wrote {
+					t.Fatalf("record the unselected event projection: wrote=%t err=%v", wrote, err)
+				}
+			} else {
+				recordWindowView(t, ctx, pool, 7, "h1", windowRecord(1, windowRecordRun{"build", 1, "success"}))
+			}
+			seedApprovedThreeAndEleven(t, ctx, pool)
+			if !row.legacyMode {
+				recordWindowView(t, ctx, pool, 11, "h11", windowRecord(1, windowRecordRun{"build", 11, "success"}))
+				if err := advanceWindowFixtureEvidence(ctx, pool, "h11"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.state != "" {
+				if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+					Repo: row.repo, Number: row.number, HeadSHA: row.head, HeadRef: "irrelevant", BaseRef: "main", State: row.state,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.legacyPayload {
+				tag, err := pool.Exec(ctx, `update pull_request_window_checks
+					set settlement = jsonb_set(settlement, '{check_runs}', '"not-check-runs"')
+					where repo = $1 and number = $2 and head_sha = $3`, row.repo, row.number, row.head)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("corrupt the legacy settlement: %v, %v", tag, err)
+				}
+			} else {
+				if _, err := pool.Exec(ctx, `insert into pull_request_event_window_checks (repo, number, head_sha, settlement, failed_checks)
+					select $1, $2, $3, settlement, failed_checks from pull_request_event_window_checks
+					where repo = 'acme/widgets' and number = 7 and head_sha = 'h1'
+					on conflict (repo, number, head_sha) do nothing`, row.repo, row.number, row.head); err != nil {
+					t.Fatal(err)
+				}
+				tag, err := pool.Exec(ctx, `update pull_request_event_window_checks
+					set settlement = jsonb_set(settlement, '{evidence,generation}', '"not-a-generation"')
+					where repo = $1 and number = $2 and head_sha = $3`, row.repo, row.number, row.head)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("corrupt the event settlement: %v, %v", tag, err)
+				}
+			}
+			snapshot, err := windowAttributor().LoadWindowSnapshot(ctx, pool, "acme/widgets", time.Now())
+			if err != nil {
+				t.Fatalf("load current heads with a malformed %s settlement: %v", row.name, err)
+			}
+			if snapshot.EventCIEvidence == row.legacyMode {
+				t.Errorf("the snapshot reads event evidence: %t, want %t", snapshot.EventCIEvidence, !row.legacyMode)
+			}
+			want := []struct {
+				number     int
+				head       string
+				checksHead string
+				passed     []string
+				failed     []string
+				unread     bool
+			}{
+				{3, "h3", "", nil, nil, true},
+				{7, "h1", "h1", []string{"build"}, nil, false},
+				{11, "h11", "", nil, nil, true},
+			}
+			if row.legacyMode {
+				want[1].passed, want[1].failed = nil, []string{"build"}
+			}
+			if len(snapshot.PullRequests) != len(want) {
+				t.Fatalf("snapshot heads = %+v, want #3 at h3, #7 at h1 and #11 at h11 exactly once", snapshot.PullRequests)
+			}
+			for i, expected := range want {
+				got := snapshot.PullRequests[i]
+				if got.Number != expected.number || got.Head != expected.head || got.ChecksHead != expected.checksHead ||
+					!slices.Equal(got.PassedChecks, expected.passed) || !slices.Equal(got.FailedChecks, expected.failed) ||
+					len(got.RunningChecks) != 0 || slices.Contains(got.Unread, mergewindow.UnreadChecks) != expected.unread {
+					t.Errorf("snapshot head[%d] = %+v, want %+v", i, got, expected)
+				}
+			}
+		})
+	}
+}
+
+func TestWindowSnapshotKeepsRelevantEvidenceErrors(t *testing.T) {
+	t.Parallel()
+	t.Run("selected current event", func(t *testing.T) {
+		t.Parallel()
+		w := newEventWindowTest(t)
+		recordWindowView(t, w.ctx, w.pool, 7, w.sha, windowRecord(1, windowRecordRun{"build", 1, "success"}))
+		tag, err := w.pool.Exec(w.ctx, `update pull_request_event_window_checks
+			set settlement = jsonb_set(settlement, '{evidence,generation}', '"not-a-generation"')
+			where repo = 'acme/widgets' and number = 7 and head_sha = $1`, w.sha)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("corrupt the selected current settlement: %v, %v", tag, err)
+		}
+		_, err = windowAttributor().LoadWindowSnapshot(w.ctx, w.pool, "acme/widgets", w.at)
+		if state := store.ReadSQLState(err); !state.Is(pgerrcode.InvalidTextRepresentation) ||
+			!strings.Contains(state.PgError().Message, "not-a-generation") {
+			t.Fatalf("snapshot with malformed current evidence returned %v, want PostgreSQL %s for not-a-generation", err, pgerrcode.InvalidTextRepresentation)
+		}
+	})
 }
 
 func TestEventWindowRefusesSuccessAfterSourceNewerAnswer(t *testing.T) {
@@ -288,13 +530,16 @@ func (w *eventWindowTest) exec(query string, args ...any) {
 	}
 }
 
+// apply applies e as a message of ENVOY_NOTIFICATIONS: the intake takes a receipt on a
+// notifications subject only from that stream.
 func (w *eventWindowTest) apply(e contracts.Envelope, seq uint64, published time.Time) {
 	w.t.Helper()
 	data, err := json.Marshal(e)
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	cieventstest.Apply(w.t, w.pool, cievents.Raw{Subject: e.Topic, Data: data, StreamEpoch: w.epoch, StreamSeq: seq, PublishedAt: published})
+	cieventstest.Apply(w.t, w.pool, cievents.Raw{Stream: testnatsstream.NotificationsStream, Subject: e.Topic, Data: data, StreamEpoch: w.epoch,
+		StreamSeq: seq, PublishedAt: published})
 }
 
 func windowStatusBody(sha, state string, id uint64, created time.Time) map[string]any {
@@ -318,11 +563,12 @@ func (w *eventWindowTest) status(sha string, seq uint64, state string, created t
 func (w *eventWindowTest) answer(boundary, seq uint64, state string, created time.Time) {
 	w.t.Helper()
 	readAt := w.at.Add(time.Duration(seq) * time.Second)
-	body := windowStatusBody(w.sha, state, 2000+seq, created)
+	body := contracts.StatusListEntry{ID: new(int64(2000 + seq)), Context: new(windowStatusName),
+		State: &state, CreatedAt: new(githubTime(created))}
 	e := contracts.GithubCIRepairEnvelope(contracts.RepairInput{Kind: contracts.GithubStatusKind,
 		Repo: "acme/widgets", ObjectName: windowStatusName, Need: "5", HeadSHA: w.sha,
 		Reason: contracts.RepairOverdue, Boundary: boundary, BoundaryEpoch: w.epoch, ReadAt: readAt,
-		Status: 200, Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{body})})
+		Status: 200, Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{body})})
 	w.apply(e, seq, readAt.Add(time.Second))
 }
 
@@ -394,4 +640,109 @@ func (w *eventWindowTest) requireDecision(stage string, wantPass, wantUnread boo
 		return
 	}
 	w.t.Fatal("window returned no persisted facts for #7")
+}
+
+func TestEventWindowCheckReadKeepsItsOriginalRequiredStart(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo, head, required = "acme/widgets", "h1", "build"
+	view := windowBuildView(1, "success")
+	view.Evidence = mustWindowEvidence(t, ctx, pool, head)
+	at := time.Unix(1700000000, 0).UTC()
+	record := func(ctx context.Context, now time.Time) {
+		t.Helper()
+		if _, err := recordWindowObservation(withWindowReadAt(ctx, now), pool, repo, 7, head, view, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() *time.Time {
+		t.Helper()
+		var start *time.Time
+		if err := pool.QueryRow(ctx, `select required_check_started_at from pull_request_window_check_first_reads
+			where repo = $1 and number = 7 and head_sha = $2`, repo, head).Scan(&start); err != nil {
+			t.Fatal(err)
+		}
+		return start
+	}
+	record(ctx, at)
+	if got := read(); got != nil {
+		t.Fatalf("recorded a start before any rules were known: %v", got)
+	}
+	record(withWindowCheckRules(ctx, windowCheckRules{repo: repo, required: []string{required}}), at.Add(time.Minute))
+	if got := read(); got == nil || !got.Equal(at) {
+		t.Fatalf("start = %v; want original event-view read at %v", got, at)
+	}
+}
+
+func TestDelayedEventReadKeepsTheEarlierRequiredCheckStart(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo, head = "acme/widgets", "h1"
+	ctx = withWindowCheckRules(ctx, windowCheckRules{repo: repo, required: []string{"build"}})
+	start := time.Unix(1700000000, 0).UTC()
+	early := windowBuildView(1, "success")
+	early.Evidence = mustWindowEvidence(t, ctx, pool, head)
+	if _, err := pool.Exec(ctx, `insert into ci_head_evidence values ($1, $2, 1)`, repo, head); err != nil {
+		t.Fatal(err)
+	}
+	late := windowBuildView(2, "failure")
+	late.Evidence = mustWindowEvidence(t, ctx, pool, head)
+	if _, err := recordWindowObservation(withWindowReadAt(ctx, start.Add(time.Minute)), pool, repo, 7, head, late, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recordWindowObservation(withWindowReadAt(ctx, start), pool, repo, 7, head, early, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := windowChecksRowOfSeven(t, ctx, pool); got != "failed=[build] source=lane generation=2" {
+		t.Fatalf("the delayed read replaced the current event view: %s", got)
+	}
+	var stored time.Time
+	if err := pool.QueryRow(ctx, `select required_check_started_at from pull_request_window_check_first_reads
+		where repo = $1 and number = 7 and head_sha = $2`, repo, head).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if !stored.Equal(start) {
+		t.Fatalf("required check start = %v, want the earlier valid read at %v", stored, start)
+	}
+}
+
+func TestFirstRequiredCheckStartOfOwnCIAfterCutover(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo, head = "cybermonklabs/legion", "head"
+	cutover := windowCheckRules{repo: repo, required: []string{"title"}, apps: map[string][]int64{"title": {17}}}
+	before := windowCheckRules{repo: repo, required: []string{"title", "ci"}, apps: map[string][]int64{"title": {17}, "ci": {15368}}}
+	now := time.Unix(1700000000, 0).UTC()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	write := func(number int, rules windowCheckRules, name string, app int64, at time.Time) {
+		t.Helper()
+		read := mergewindow.CheckReads{}.Add([]mergewindow.CheckRun{{Name: name, App: app, Running: true}}, nil, at)
+		if _, err := recordWindowFirstCheckRead(withWindowCheckRules(ctx, rules), tx, repo, number, head, read); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(number int, want time.Time) {
+		t.Helper()
+		var started *time.Time
+		if err := tx.QueryRow(ctx, `select required_check_started_at from pull_request_window_check_first_reads
+			where repo = $1 and number = $2 and head_sha = $3`, repo, number, head).Scan(&started); err != nil {
+			t.Fatal(err)
+		}
+		if want.IsZero() && started != nil || !want.IsZero() && (started == nil || !started.Equal(want)) {
+			t.Fatalf("#%d first required check start = %v, want %v (zero means unset)", number, started, want)
+		}
+	}
+	write(1, cutover, "ci", 18, now)
+	expect(1, time.Time{})
+	write(1, cutover, "another Workflow", 15368, now.Add(time.Minute))
+	expect(1, now.Add(time.Minute))
+	write(1, cutover, "ci", 15368, now.Add(2*time.Minute))
+	expect(1, now.Add(time.Minute))
+	write(2, before, "ci", 15368, now)
+	write(2, cutover, "ci", 15368, now.Add(time.Minute))
+	expect(2, now)
 }

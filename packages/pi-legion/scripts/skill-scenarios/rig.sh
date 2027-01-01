@@ -259,7 +259,7 @@
 # URLs name, which the batch uses and leaves running: that is how a batch runs where there is no
 # docker. The two Optional entries below say what each given server must be: the Postgres on this
 # machine, and a NATS of the batch's own on this machine's loopback, which the batch provisions
-# with every bucket a listener copies before its listener starts (fixturebuckets). Each run gets
+# with the operator-managed buckets before its listener starts (fixturebuckets). Each run gets
 # a Dispatch of its own (own_dispatch): a database named after the run's directory (run_<id>) in
 # the batch's Postgres, and the e2e harness's real Go Dispatch server
 # (packages/dispatch/e2e/run-server.sh) on that database, seeded and read back through its API
@@ -353,7 +353,9 @@
 #                                 launch and launch_rpc, each through rig_omp; its sha256 must be
 #                                 that of bin/omp in the release archive the label's .omp-pin
 #                                 names, the archive held to its checkout's ARG OMP_SHA256 (rig_omp,
-#                                 pinned_omp_sha256), as install-omp's LEGION_TEST_OMP is
+#                                 pinned_omp_sha256), as install-omp's LEGION_TEST_OMP is;
+#                                 LEGION_TEST_OMP itself is taken unread where LEGION_TEST_OMP_ROW,
+#                                 the release row it was built from, names that pin and digest
 #   SKILL_SCENARIOS_OMP_RELEASES  the base address of Oh My Pi's release archives (default
 #                                 https://github.com): pinned_omp_sha256 fetches the pin's from
 #                                 <base>/<owner>/<repo>/releases/download/v<version>/, as
@@ -364,9 +366,9 @@
 #                                 a key=value connection string: services_up refuses one, since
 #                                 the batch can take a password out of a URL alone. It must hold
 #                                 no sslpassword parameter, a client key's passphrase, its key
-#                                 percent-decoded as safe_url decodes it (`%73slpassword=` is
-#                                 `sslpassword=`): services_up refuses one, since pg_sql takes
-#                                 only the password out of the URL it gives psql, and every user
+#                                 percent-decoded (`%73slpassword=` is `sslpassword=`):
+#                                 services_up refuses one, as pg-url.sh does,
+#                                 since libpq reads one from no environment variable, and every user
 #                                 of this machine can read psql's arguments. It must be the
 #                                 Postgres on this machine: services_up reads the URL with
 #                                 require_loopback_env (scripts/e2e/lib/loopback-dsn.sh) before
@@ -393,15 +395,15 @@
 #                                 server at Postgres's default of 100 is refused
 #   SKILL_SCENARIOS_NATS_URL      a NATS the batch uses in place of the container it would start,
 #                                 as a URL (nats://<host>:<port>). It must run JetStream, as the
-#                                 container does (`-js`), on a nats-server at or above the floor
-#                                 packages/envoy/natsversion holds: v2.11.12, v2.12.4, or v2.14.0
-#                                 and later (the container runs the image
+#                                 container does (`-js`), on a nats-server the listener takes
+#                                 (packages/envoy/natsversion): v2.12.5 or later in 2.12, or
+#                                 v2.14.0 and later (the container runs the image
 #                                 scripts/e2e/lib/nats-image.sh reads). It must be a scratch server
 #                                 of the batch's own: the listener, every tester-proof run's agent
 #                                 (as ENVOY_NATS_URL) and a forward run's Dispatch for a world with
 #                                 comments get this URL, so never give a pod's own ENVOY_NATS_URL
-#                                 or a shared hub here. The batch provisions it with every bucket a
-#                                 listener copies before its listener starts (fixturebuckets), so
+#                                 or a shared hub here. The batch provisions the operator-managed
+#                                 buckets before its listener starts (fixturebuckets), so
 #                                 it must name one server, with no `,` list nats.go would dial any
 #                                 server of, on this machine's loopback
 # Set both and the batch starts no container, so it needs neither docker nor a docker daemon. It
@@ -434,13 +436,14 @@
 # For controller-p0:
 #   SKILL_SCENARIOS_FAMILY        the run's model family (required): claude or gpt
 #   SKILL_SCENARIOS_STARTUP_TURN_CAP_MS
-#                                 `batch-scored`: a whole number from 1 to 30000, the
-#                                 controller's ENVOY_STARTUP_TURN_CAP_MS (controller_launch):
-#                                 pi-envoy's cap on its sent start-turn mark, which holds the kept
-#                                 tick's card until it passes, since the daemon stand-in sends no
-#                                 start; unset, the pane names none and the plugin waits its default,
-#                                 30 s (packages/pi-envoy/src/card-wake.ts, STARTUP_TURN_CAP_MS).
-#                                 Production never sets this; controller-p0-run.test.ts's T36 sets
+#                                 `batch-scored`: a whole number from 1 to 30000: the run sends the
+#                                 controller no start, as over a label whose launch answer holds
+#                                 none, and its pane names it as ENVOY_STARTUP_TURN_CAP_MS,
+#                                 pi-envoy's cap on the sent start-turn mark that holds the kept
+#                                 tick's card until it passes (controller_launch); unset, the label's
+#                                 start decides, and with none the plugin waits its default, 30 s
+#                                 (packages/pi-envoy/src/card-wake.ts, STARTUP_TURN_CAP_MS).
+#                                 Production never sets this; controller-p0-run.test.ts's T38 sets
 #                                 3000
 # For all scored scenarios:
 #   SKILL_SCENARIOS_LAUNCHES      `batch-scored`: the most launches a cell makes, a whole number
@@ -460,24 +463,30 @@
 #                                 are fetched from in place of github.com/cybermonklabs/legion
 #                                 (owner-cases-run.ts): a test's or a pod's own copy
 #   SKILL_SCENARIOS_OWNER_CASES_LIST  the case list, in place of worlds/owner-cases/cases.json
-#                                 (run-names.ts OWNER_CASES, owner_cases_entry): the tests' own,
-#                                 testdata/owner-cases.json, which packages/pi-legion/.env.test sets
+#                                 (run-names/run-names.ts OWNER_CASES, owner_cases_entry): the
+#                                 tests' own, testdata/owner-cases.json, which
+#                                 packages/pi-legion/.env.test sets
 #   SKILL_SCENARIOS_TEXTS_BIN     the one directory label-texts.sh builds every tree's test binaries
 #                                 in, keyed by its commit and digest, in place of the work
 #                                 directory's label-texts/ (cmd_source_features) and each
 #                                 checkout's directory under it (load_label), so the original head
 #                                 read before the controls is not built again for `head`
-#   SKILL_SCENARIOS_PREBUILT_TEXTS  absolute directory of the current checkout's three e2e-tagged
-#                                 Go test executables, named workflow.test, daemon.test and api.test
-#   SKILL_SCENARIOS_PREBUILT_KEY   label-texts.sh key of the tree the executables were built from
+#   SKILL_SCENARIOS_PREBUILT_TEXTS  absolute directory of the current checkout's three Go test
+#                                 executables, named workflow.test, daemon.test and api.test
+#   SKILL_SCENARIOS_PREBUILT_KEY   label-texts.sh key of the tree the executables and plugin
+#                                 archives were built from
 #   SKILL_SCENARIOS_PREBUILT_LISTENER, SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS,
 #   SKILL_SCENARIOS_PREBUILT_CONNECTIONS, SKILL_SCENARIOS_PREBUILT_DISPATCH,
 #   SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST
 #                                 absolute executable paths for this checkout; historical
 #                                 Dispatch checkouts still build their own server
-#   SKILL_SCENARIOS_REQUIRE_PREBUILT  1 refuses host Go builds for the current checkout when its
-#                                 prebuilt is missing or its tree changed; historical checkouts
-#                                 still build their own code
+#   SKILL_SCENARIOS_PREBUILT_PLUGINS  absolute directory of pi-envoy.tgz and pi-legion.tgz, packed
+#                                 by lib/pack-plugin.sh from this checkout; profile installs them
+#                                 without packing again when its tree key matches
+#   SKILL_SCENARIOS_REQUIRE_PREBUILT  1 refuses host Go builds and plugin packing for the current
+#                                 checkout when its prebuilts or key are missing or its tree changed,
+#                                 and fails when the tree changes while the rig runs;
+#                                 historical checkouts still build and pack their own code
 #   SKILL_SCENARIOS_SOURCE_FEATURES  the original source head's feature record, which
 #                                 `source-features` writes before any control's tree exists: it
 #                                 alone decides every arm's sets (owner-cases.ts ownerCasesSet),
@@ -592,9 +601,13 @@
 #
 # A controller's run (run_controller_p0, controller_session) uses the same label launch and RPC
 # mode against its own scratch Dispatch. The label's daemon composer keeps one tick on the
-# controller's role topic before launch. The rig sends no prompt. A run settles when the turn ends
-# before its deadline, its last agent_end has neither willContinue nor awaitingAsyncWork set, and
-# RPC confirms the session is idle. A controller sends no activity report.
+# controller's role topic before launch. Where the label's launch answer holds the daemon's start,
+# the rig sends it once the claim is ready and the kept tick's card is held, as the daemon's shim
+# does; otherwise, or under SKILL_SCENARIOS_STARTUP_TURN_CAP_MS, it sends no prompt, and the card
+# waits out pi-envoy's startup cap. A run settles when its turn ends before its deadline, that
+# turn's agent_end has neither willContinue nor awaitingAsyncWork set, RPC confirms the session is
+# idle, and, after a start, the turn the card wake opened has ended. A controller sends no activity
+# report.
 # The write log classifies a matching DISPATCH_TOKEN_FILE bearer with no cookie as own, and a
 # different bearer or a nonempty cookie as other. The proxy records neither credential value.
 # Only this scenario puts an agent-secrets stand-in on PATH. Before launch it checks the final pane
@@ -732,6 +745,9 @@ load_label() {
   [ -f "$P/pin-sha256" ] ||
     fail "label $1 has no pin-sha256, the digest of the archive its .omp-pin names, which rig_omp holds SKILL_SCENARIOS_OMP to: remove $P and run \`rig.sh profile $1 <checkout>\` again"
   pin_sha256=$(<"$P/pin-sha256")
+  [ ! -d "$P/cache" ] || [ -L "$P/cache" ] ||
+    fail "label $1 keeps the gateway's key in $P/cache, a directory that is saved with the work directory: remove $P and run \`rig.sh profile $1 <checkout>\` again"
+  restore_key_cache
   profile=$(<"$P/profile")
   RIG_TEXTS_BIN=${SKILL_SCENARIOS_TEXTS_BIN:-$work/label-texts/$(printf '%s' "$co" | sha256sum | cut -c1-16)}
   export RIG_TEXTS_BIN
@@ -752,7 +768,13 @@ install_model_route() {
   esac
   case ${LEGION_E2E_MODEL_ROUTE:-gateway} in
   gateway)
-    bash "$co/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$dir/home" --dest "$dir/key" --cache-dir "$dir/cache"
+    local cache
+    cache=$(mktemp -d -p /dev/shm skill-scenarios-key.XXXXXXXX) || {
+      echo "could not make a private directory in /dev/shm for the gateway's key" >&2
+      return 1
+    }
+    ln -s -- "$cache" "$dir/cache" &&
+      bash "$co/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$dir/home" --dest "$dir/key" --cache-dir "$cache"
     ;;
   key-file)
     if [ -z "${LEGION_E2E_ANTHROPIC_KEY_FILE:-}" ]; then
@@ -866,11 +888,20 @@ route_model_standin() {
   mv "$file.new" "$file"
 }
 
+key_directory() {
+  local target
+  target=$(readlink -- "$1") && [[ $target =~ ^/dev/shm/skill-scenarios-key\.[A-Za-z0-9]+$ ]] && printf '%s\n' "$target"
+}
+
 # shellcheck disable=SC2329 # on_exit's trap runs it
 drop_unready_keys() {
-  local ready=$1
+  local ready=$1 keys target
   shift
-  [ -f "$ready" ] || rm -rf -- "$@"
+  [ ! -f "$ready" ] || return 0
+  for keys in "$@"; do
+    ! target=$(key_directory "$keys") || rm -rf -- "$target"
+    rm -rf -- "$keys"
+  done
 }
 
 checkout_commit() {
@@ -917,10 +948,10 @@ cmd_profile() {
   P=$work/profiles/$(openssl rand -hex 8)
   mkdir -p "$P" "$maps/profiles"
   ln -sfn -- "../../profiles/${P##*/}" "$maps/profiles/$label"
-  on_exit "$(printf 'drop_unready_keys %q %q' "$P/ready" "$P/model-key")"
+  on_exit "$(printf 'drop_unready_keys %q %q %q' "$P/ready" "$P/model-key" "$P/cache")"
   printf '%s\n' "$co" >"$P/checkout"
   printf '%s\n' "$profile" >"$P/profile"
-  local commit installer_path=$PATH digest dockerfile=$co/packages/daemon/docker/worker.Dockerfile
+  local commit installer_path=$PATH digest dockerfile=$co/packages/daemon/docker/worker.Dockerfile plugins='' package packed
   commit=$(checkout_commit "$co") || fail "cannot read the commit of $co with jj or git"
   {
     printf 'checkout %s\n' "$co"
@@ -937,10 +968,16 @@ cmd_profile() {
   digest=$(worker_omp_digest "$dockerfile") ||
     fail "cannot read $dockerfile, whose ARG OMP_SHA256 is the digest of the archive $co/.omp-pin names"
   [ -z "${SKILL_SCENARIOS_OMP:-}" ] || installer_path=$(omp_mise "$(<"$co/.omp-pin")" "$digest"):$PATH
-  PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$P/home" --dest "$P/pi-envoy" >"$P/install.log" 2>&1 ||
-    fail "install-plugin-profile.sh --package pi-envoy failed; see $P/install.log"
-  PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$P/home" --dest "$P/pi-legion" >>"$P/install.log" 2>&1 ||
-    fail "install-plugin-profile.sh --package pi-legion failed; see $P/install.log"
+  if { [ -n "${SKILL_SCENARIOS_PREBUILT_PLUGINS:-}" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; } && current_prebuilt "$co"; then
+    plugins=${SKILL_SCENARIOS_PREBUILT_PLUGINS:-}
+    [ -d "$plugins" ] || fail "SKILL_SCENARIOS_PREBUILT_PLUGINS is missing or not a directory: $plugins"
+  fi
+  for package in pi-envoy pi-legion; do
+    packed=()
+    [ -z "$plugins" ] || packed=(--tarball "$plugins/$package.tgz")
+    PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package "$package" --profile "$profile" --home "$P/home" --dest "$P/$package" "${packed[@]}" >>"$P/install.log" 2>&1 ||
+      fail "install-plugin-profile.sh --package $package failed; see $P/install.log"
+  done
   if [ -n "$envoy_json" ]; then
     local agent=$P/home/.omp/profiles/$profile/agent
     mkdir -p "$agent"
@@ -955,7 +992,7 @@ cmd_profile() {
   printf '%s\n' "$digest" >"$P/pin-sha256"
   [ -z "${SKILL_SCENARIOS_SUPERPOWERS:-}" ] || install_superpowers "$P" "$profile" "$(<"$P/pin")" "$(<"$P/pin-sha256")"
   touch "$P/ready"
-  trap - EXIT HUP INT TERM
+  off_exit
   cat "$P/built-from"
 }
 
@@ -976,12 +1013,6 @@ pinned_omp_sha256() {
     fail "the label's checkout holds '$digest' as ARG OMP_SHA256 of packages/daemon/docker/worker.Dockerfile, the sha256 of the archive $pin names, which is not 64 lowercase hex"
   if [ -f "$dir/$digest" ]; then
     cat -- "$dir/$digest"
-    return
-  fi
-  if [ -n "${LEGION_TEST_OMP_ROW:-}" ] && [ -n "${LEGION_TEST_OMP:-}" ] &&
-    [ "$(cat -- "$LEGION_TEST_OMP_ROW")" = "$pin $version $digest" ]; then
-    got=$(sha256sum <"$LEGION_TEST_OMP") || fail "cannot read LEGION_TEST_OMP $LEGION_TEST_OMP"
-    printf '%s\n' "${got%% *}"
     return
   fi
   url=${SKILL_SCENARIOS_OMP_RELEASES:-https://github.com}/$owner/$repo/releases/download/v$version/omp-v$version-linux-x64.tar.gz
@@ -1021,6 +1052,11 @@ rig_omp() {
   [ -f "$omp" ] && [ -x "$omp" ] || fail "SKILL_SCENARIOS_OMP $omp is not an executable file"
   [ "$(basename -- "$omp")" = omp ] && [ "$(basename -- "$(dirname -- "$omp")")" = bin ] ||
     fail "SKILL_SCENARIOS_OMP $omp is not <dir>/bin/omp, the layout of an install of the pin"
+  if [ "$omp" -ef "${LEGION_TEST_OMP:-}" ] && [ -n "${LEGION_TEST_OMP_ROW:-}" ] &&
+    [ "$(cat -- "$LEGION_TEST_OMP_ROW")" = "$pin ${pin##*@} $digest" ]; then
+    printf '%s\n' "$omp"
+    return
+  fi
   want=$(pinned_omp_sha256 "$pin" "$digest") || exit 1
   got=$(sha256sum <"$omp") || fail "cannot read SKILL_SCENARIOS_OMP $omp"
   got=${got%% *}
@@ -1209,6 +1245,15 @@ key_command_file() {
   bash -c "$(grep -m1 '^key_file=' "$1")"$'\nprintf %s "$key_file"'
 }
 
+restore_key_cache() {
+  local target
+  [ -L "$P/cache" ] || return 0
+  target=$(key_directory "$P/cache") ||
+    fail "$P/cache is a link to a folder that this rig did not make: remove the profile $P and build it again"
+  mkdir -p -m 0700 -- "$target" ||
+    fail "could not make the private directory in /dev/shm that $P/cache names for the gateway's key"
+}
+
 fresh_gateway_key() {
   local cache=$P/cache/hawk-token.key kept_until='' deadline=$((EPOCHSECONDS + ${SKILL_SCENARIOS_TIMEOUT:-1500}))
   "$P/key/hawk-token" >/dev/null || fail "the gateway's key command gave no key; see $P/key/hawk-token.log"
@@ -1254,7 +1299,7 @@ agent_view() {
   fi
   if [ -x "$P/key/hawk-token" ]; then
     fresh_gateway_key
-    view_bind --ro-bind "$P/cache"
+    view_bind --ro-bind "$(readlink -f -- "$P/cache")"
   fi
   dir=$(dirname -- "$(dirname -- "$omp")")
   view_bind --ro-bind "$(realpath -e -- "$dir")" "$dir"
@@ -1420,20 +1465,44 @@ stop_run() {
     [ -z "$R" ] || stop_env_processes "$R" || swept=$?
     [ -z "$session" ] || tmux kill-session -t "=$session" 2>/dev/null || true
     if [ -n "$R" ] && [ -n "${SKILL_SCENARIOS_CASE_BUNDLE:-}" ]; then
-      rm -rf -- "$R/tmp/case-repository.git"
+      rm -rf -- "$R/tmp/case-repository.git" || cleanup_status=1
     fi
   fi
   memory_cap_remove || { [ "$cleanup_status" != 0 ] || cleanup_status=1; }
-  [ "$swept" = 0 ] || exit "$((status == 0 ? 1 : status))"
+  [ "$swept" = 0 ] || return "$((status == 0 ? 1 : status))"
   return "$cleanup_status"
 }
 
 on_exit() {
-  # shellcheck disable=SC2064 # the handler's name, expanded now on purpose
-  trap "$1" EXIT
+  exit_handler=$1
+  trap finalize_exit EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
+}
+
+off_exit() {
+  exit_handler=''
+  if [ -n "${tree_key_cached:-}" ]; then trap finalize_exit EXIT; else trap - EXIT; fi
+  trap - HUP INT TERM
+}
+
+# shellcheck disable=SC2329 # the EXIT trap runs it
+finalize_exit() {
+  local status=$? handled=0 checked=0
+  set +e
+  if [ -n "${exit_handler:-}" ]; then
+    (exit "$status")
+    eval "$exit_handler"
+    handled=$?
+  fi
+  [ -z "${tree_key_cached:-}" ] || {
+    prebuilt_tree_unchanged
+    checked=$?
+  }
+  [ "$status" != 0 ] || status=$handled
+  [ "$status" != 0 ] || status=$checked
+  exit "$status"
 }
 
 skill_reads() {
@@ -1476,17 +1545,36 @@ start_listener() {
   await_start listener "$listener_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Envoy listener to answer /v1/sessions" listener_answers
 }
 
+prebuilt_tree_key() {
+  [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ] && [ -z "${tree_key_cached:-}" ] || return 0
+  RIG_TEXTS_TREE_KEY=$(bash "$root/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" key "$root") || exit 1
+  export RIG_TEXTS_TREE_KEY
+  tree_key_cached=1
+  trap finalize_exit EXIT
+}
+
+prebuilt_tree_unchanged() {
+  [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ] || return 0
+  local key
+  key=$(bash "$root/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" key "$root") || return 1
+  [ "$key" != "$RIG_TEXTS_TREE_KEY" ] || return 0
+  echo "skill-scenarios: the checkout changed while the rig ran: its tree key was $RIG_TEXTS_TREE_KEY when the rig started and is $key as it ends" >&2
+  return 1
+}
+
 current_prebuilt() {
   local key
+  [ "$(cd "$1" && pwd -P)" = "$root" ] || return 1
   if [ -z "${SKILL_SCENARIOS_PREBUILT_KEY:-}" ]; then
     [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" != 1 ] || { echo "skill-scenarios: SKILL_SCENARIOS_PREBUILT_KEY is missing" >&2; exit 1; }
     return 1
   fi
-  [ "$(cd "$1" && pwd -P)" = "$root" ] || return 1
-  key=$(bash "$root/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" key "$1") || {
-    [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" != 1 ] || exit 1
-    return 1
-  }
+  if [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; then
+    prebuilt_tree_key
+    key=$RIG_TEXTS_TREE_KEY
+  else
+    key=$(bash "$root/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" key "$1") || return 1
+  fi
   if [ "$key" != "$SKILL_SCENARIOS_PREBUILT_KEY" ]; then
     if [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; then
       echo "skill-scenarios: current tree differs from SKILL_SCENARIOS_PREBUILT_KEY" >&2
@@ -1497,28 +1585,30 @@ current_prebuilt() {
 }
 
 rig_program() {
-  local name=$1 checkout=$2 output=$3 pkg=$4 locked=${5:-} supplied tags=()
+  local into=$1 name=$2 checkout=$3 output=$4 pkg=$5 locked=${6:-} log=${7:-} supplied helper flags=()
   supplied=${!name:-}
-  [ "$pkg" = ./cmd/dispatch ] && tags=(-tags testhooks)
+  [ "$pkg" = ./cmd/dispatch ] && flags=(-tags testhooks)
   if { [ -n "$supplied" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; } && current_prebuilt "$checkout"; then
     [ -n "$supplied" ] && [ -x "$supplied" ] || { echo "skill-scenarios: $name is missing or not executable: $supplied" >&2; return 1; }
-    printf '%s\n' "$supplied"
+    printf -v "$into" '%s' "$supplied"
   else
+    helper=$checkout/packages/envoy/scripts/nats-server-stamp.sh
+    [ "$pkg" != ./internal/testnats/cmd/fixturebuckets ] || [ ! -f "$helper" ] || mapfile -t flags < <("$helper")
     if [ "$locked" = locked ]; then
-      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "${tags[@]}" "$pkg") || return 1
+      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "${flags[@]}" "$pkg") 2>>"$log" || return 1
     else
-      (cd "$checkout/packages/envoy" && go build -o "$output" "${tags[@]}" "$pkg") || return 1
+      (cd "$checkout/packages/envoy" && go build -o "$output" "${flags[@]}" "$pkg") || return 1
     fi
-    printf '%s\n' "$output"
+    printf -v "$into" '%s' "$output"
   fi
 }
 
 listener_up() {
   local fixture_binary
-  listener_binary=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$root" "$S/envoy-listener" ./cmd/listener)
-  fixture_binary=$(rig_program SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS "$root" "$S/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
+  rig_program listener_binary SKILL_SCENARIOS_PREBUILT_LISTENER "$root" "$S/envoy-listener" ./cmd/listener
+  rig_program fixture_binary SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS "$root" "$S/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
   FIXTUREBUCKETS_URL=$nats_url "$fixture_binary" >"$S/logs/fixturebuckets.log" 2>&1 ||
-    fail "fixturebuckets could not provision the NATS at $nats_at with the buckets a listener copies; see $S/logs/fixturebuckets.log"
+    fail "fixturebuckets could not provision the NATS at $nats_at with the operator-managed buckets; see $S/logs/fixturebuckets.log"
   openssl rand -hex 24 | owner_only "$S/envoy-token"
   printf 'e2e-token\n' | owner_only "$S/dispatch-token"
   start_listener
@@ -1530,12 +1620,44 @@ listener_answers() {
     curl -fsS -o /dev/null -H @- "http://127.0.0.1:$envoy_port/v1/sessions"
 }
 
+announced() {
+  local writer=$1 reader=$2
+  shift 2
+  exec "$@" >&"$writer" 2>&1 {writer}>&- {reader}<&-
+}
+
+start_listening() {
+  local name=$1 limit=$2 what=$3 pattern=$4 into=$5 log fifo writer out line status end
+  shift 5
+  log=$evidence/logs/$name.log
+  fifo=$evidence/logs/.$name.out
+  rm -f -- "$fifo"
+  mkfifo -m 0600 "$fifo"
+  exec {writer}<>"$fifo" {out}<"$fifo"
+  rm -f -- "$fifo"
+  start_process "$name" announced "$writer" "$out" "$@"
+  exec {writer}>&-
+  end=$((SECONDS + limit))
+  while :; do
+    [ "$SECONDS" -lt "$end" ] || fail "timed out after ${limit}s waiting for $what"
+    status=0
+    IFS= read -r -t "$((end - SECONDS))" -u "$out" line || status=$?
+    [ "$status" -le 128 ] || continue
+    [ -z "$line" ] || printf '%s\n' "$line" >>"$log"
+    [ "$status" = 0 ] || fail "$what: the process exited; see $log"
+    [[ ! $line =~ $pattern ]] || break
+  done
+  printf -v "$into" '%s' "${BASH_REMATCH[1]}"
+  cat <&"$out" >>"$log" &
+  exec {out}<&-
+}
+
 start_dispatch() {
   local url=$1 checkout=${2:-$root} log=$evidence/logs/dispatch.log port=1
   local listener token_file nats driver binary server
   local RIG_DISPATCH_NATS_URL
   : >"$log"
-  binary=$(rig_program SKILL_SCENARIOS_PREBUILT_DISPATCH "$checkout" "$checkout/packages/envoy/dispatch-e2e" ./cmd/dispatch locked 2>>"$log") ||
+  rig_program binary SKILL_SCENARIOS_PREBUILT_DISPATCH "$checkout" "$checkout/packages/envoy/dispatch-e2e" ./cmd/dispatch locked "$log" ||
     fail "Dispatch's build failed; see $log"
   server=$binary
   if [ "${3:-}" = with-comments ]; then
@@ -1551,7 +1673,8 @@ start_dispatch() {
       printf '%s\n' '#!/usr/bin/env bash' 'unset ENVOY_ACCOUNT_TOKEN_FILE DISPATCH_NATS_DISABLED'
       printf 'ENVOY_TOKEN=$(<%q) || exit 1\n' "$token_file"
       printf '%s\n' 'export ENVOY_TOKEN NATS_URLS="$RIG_DISPATCH_NATS_URL"' 'unset RIG_DISPATCH_NATS_URL'
-      printf 'exec %q\n' "$binary"
+      printf 'export ENVOY_MACHINE_ID=%q\n' "$tag"
+      printf 'exec %q "$@"\n' "$binary"
     } >"$driver"
     chmod u+x "$driver"
     server=$driver
@@ -1560,21 +1683,17 @@ start_dispatch() {
   start_broker
   DATABASE_URL=$url FAKE_ENVOY_PORT=$port FAKE_GITHUB_PORT=1 FAKE_BROKER_PORT=$broker_port \
     DISPATCH_E2E_SERVER_BIN="$server" \
-    start_process dispatch bash "$checkout/packages/dispatch/e2e/run-server.sh"
-  await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to report its port" \
-    report_port "$log" 'msg="dispatch: listening" addr=127\.0\.0\.1:'
-  dispatch_port=$(report_port "$log" 'msg="dispatch: listening" addr=127\.0\.0\.1:')
-  await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to answer /api/v1/whoami" \
-    curl -fsS -o /dev/null -H 'Authorization: Bearer e2e-token' "http://127.0.0.1:$dispatch_port/api/v1/whoami"
+    start_listening dispatch "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to report its port" \
+    'dispatch: listening".*["=]127\.0\.0\.1:([0-9]+)' dispatch_port bash "$checkout/packages/dispatch/e2e/run-server.sh"
+  await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to answer /api/v2/me" \
+    curl -fsS -o /dev/null -H 'Authorization: Bearer e2e-token' "http://127.0.0.1:$dispatch_port/api/v2/me"
 }
 
 start_broker() {
   local log=$evidence/logs/broker.log
   : >"$log"
-  FAKE_BROKER_PORT='' start_process broker "$bun_bin" "$root/packages/dispatch/e2e/fake-broker.ts"
-  await_start broker "$broker_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the fake broker to report its port" \
-    report_port "$log" 'fake broker listener on 127\.0\.0\.1:'
-  broker_port=$(report_port "$log" 'fake broker listener on 127\.0\.0\.1:')
+  FAKE_BROKER_PORT='' start_listening broker "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the fake broker to report its port" \
+    'fake broker listener on 127\.0\.0\.1:([0-9]+)' broker_port "$bun_bin" "$root/packages/dispatch/e2e/fake-broker.ts"
 }
 
 lock_services() {
@@ -1589,8 +1708,7 @@ given_services() {
 }
 
 safe_url() {
-  local url scheme rest user='' kept='' param key
-  local -a params=()
+  local url
   case $1 in
   postgres://* | postgresql://*) ;;
   *)
@@ -1602,22 +1720,7 @@ safe_url() {
     printf '%s\n' '<a Postgres URL pg-url.sh refuses>'
     return
   fi
-  scheme=${url%%://*} rest=${url#*://}
-  if [[ ${rest%%/*} == *@* ]]; then
-    user=${rest%%@*}@
-    rest=${rest#*@}
-  fi
-  case $rest in *\?*)
-    IFS='&' read -ra params <<<"${rest#*\?}"
-    rest=${rest%%\?*}
-    ;;
-  esac
-  for param in "${params[@]}"; do
-    key=${param%%=*}
-    printf -v key '%b' "${key//%/\\x}"
-    [ "$key" = sslpassword ] || kept+="&$param"
-  done
-  printf '%s://%s%s%s\n' "$scheme" "$user" "$rest" "${kept:+?${kept#&}}"
+  printf '%s\n' "$url"
 }
 
 pg_sql() {
@@ -1701,20 +1804,20 @@ services_up() {
       key=${param%%=*}
       printf -v key '%b' "${key//%/\\x}"
       [ "$key" != sslpassword ] ||
-        fail "SKILL_SCENARIOS_POSTGRES_URL holds an sslpassword parameter, a client key's passphrase, whose value this line does not print: pg_sql takes only the password out of the URL it gives psql, so psql's arguments, which every user of this machine can read, would hold the passphrase"
+        fail "SKILL_SCENARIOS_POSTGRES_URL holds an sslpassword parameter, a client key's passphrase, whose value this line does not print: libpq reads one from no environment variable, so psql's arguments, which every user of this machine can read, would hold it"
     done
-    pg_url_without_password "$SKILL_SCENARIOS_POSTGRES_URL" >/dev/null ||
-      fail "SKILL_SCENARIOS_POSTGRES_URL is a URL pg-url.sh refuses, for the reason on the line above: pg_sql and safe_url take its password out with pg-url.sh, so the batch could neither reach that server nor name it"
     for tool in psql python3; do
       command -v "$tool" >/dev/null ||
         fail "$tool is not on PATH: a batch given SKILL_SCENARIOS_POSTGRES_URL reads that URL with python3 and libpq, and reaches the server with psql"
     done
     require_loopback_env pg_host SKILL_SCENARIOS_POSTGRES_URL "each run creates a database there" || fail "$pg_host"
+    pg_url_run "$SKILL_SCENARIOS_POSTGRES_URL" true ||
+      fail "SKILL_SCENARIOS_POSTGRES_URL is a URL pg-url.sh refuses, for the reason on the line above: pg_sql and safe_url take its password out with pg-url.sh, so the batch could neither reach that server nor name it"
     run_database_url_env run_url SKILL_SCENARIOS_POSTGRES_URL run_placeholder "each run's Dispatch opens its database there" || fail "$run_url"
     [[ $SKILL_SCENARIOS_NATS_URL != *,* ]] ||
-      fail "SKILL_SCENARIOS_NATS_URL names a list of servers (it holds a ','), and nats.go would dial any of them: the batch provisions one NATS of its own with every bucket a listener copies, so give it that server alone"
+      fail "SKILL_SCENARIOS_NATS_URL names a list of servers (it holds a ','), and nats.go can dial any of them. Give the batch the one server where fixturebuckets will create the operator-managed buckets."
     endpoint=$(nats_endpoint "$SKILL_SCENARIOS_NATS_URL") ||
-      fail "SKILL_SCENARIOS_NATS_URL must name one server on this machine's loopback (127.0.0.1, localhost or ::1), and it names none the batch can read as one: the batch provisions that server with every bucket a listener copies (fixturebuckets), which provisions only a server on this machine's loopback"
+      fail "SKILL_SCENARIOS_NATS_URL must name one server on this machine's loopback (127.0.0.1, localhost or ::1) so fixturebuckets can create the operator-managed buckets there."
     endpoint_host=${endpoint% *} nats_port=${endpoint##* }
     nats_at=$endpoint_host:$nats_port
     [[ $endpoint_host != *:* ]] || nats_at="[$endpoint_host]:$nats_port"
@@ -1764,11 +1867,13 @@ services_up() {
 
 # shellcheck disable=SC2329 # stop_batch, an exit trap, runs it
 services_down() {
-  stop_tree "${listener_pid:-}"
+  local status=0
+  stop_tree "${listener_pid:-}" || status=$?
   given_services || docker rm -fv "$tag-nats" "$tag-pg" >/dev/null 2>&1 || true
-  release_nats_host
-  [ -z "$pg_socket" ] || rm -rf -- "$pg_socket"
-  rm -f "$services_env" "$services_postgres" "$S/up"
+  release_nats_host || status=$?
+  [ -z "$pg_socket" ] || rm -rf -- "$pg_socket" || status=$?
+  rm -f "$services_env" "$services_postgres" "$S/up" || status=$?
+  return "$status"
 }
 
 own_dispatch() {
@@ -2037,12 +2142,16 @@ judge_profiles() {
   mkdir -p "$dir"
   exec 9>"$dir.lock"
   flock 9
+  for kind in ste bare; do
+    [ ! -d "$dir/$kind/cache" ] || [ -L "$dir/$kind/cache" ] || rm -f -- "$dir/ready"
+  done
   if [ ! -f "$dir/ready" ]; then
-    on_exit "$(printf 'drop_unready_keys %q %q %q' "$dir/ready" "$dir/ste/model-key" "$dir/bare/model-key")"
+    on_exit "$(printf 'drop_unready_keys %q %q %q %q %q' "$dir/ready" "$dir"/{ste,bare}/{model-key,cache})"
     [ -f "$root/skills/asd-ste100/SKILL.md" ] || fail "$root has no skills/asd-ste100, the judge's one skill"
     commit=$(checkout_commit "$root") || fail "cannot read the commit of $root with jj or git"
     for kind in ste bare; do
       P=$dir/$kind
+      drop_unready_keys "$dir/ready" "$P/cache"
       rm -rf "$P"
       mkdir -p "$P/home/.omp"
       install_model_route "$root" "judge-$kind" "$P" >"$P/install.log" 2>&1 ||
@@ -2057,14 +2166,13 @@ judge_profiles() {
       printf 'asd-ste100 %s\n' "$(cd "$root/skills/asd-ste100" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
     } >"$dir/built-from"
     touch "$dir/ready"
-    trap - EXIT HUP INT TERM
+    off_exit
   fi
   exec 9>&-
 }
 
 judge_keys() {
   local P=$1 agent=$2 keys=$3 host_command token exp deadline payload key_file read_from
-  (umask 077 && mkdir -p -- "$keys") || fail "judge-omp: cannot make $keys"
   if [ "${LEGION_E2E_MODEL_ROUTE:-gateway}" = provider ]; then
     key_file=$(provider_key_file "$agent/models.yml")
     case $key_file in /*) ;; *) fail "judge-omp: $agent/models.yml does not read its key as \"!cat <absolute file>\"" ;; esac
@@ -2083,6 +2191,7 @@ judge_keys() {
   else
     host_command=$P/key/hawk-token
     [ -x "$host_command" ] || fail "judge-omp: the gateway profile $P has no key command $host_command"
+    restore_key_cache
     token=$("$host_command" 2>/dev/null) && [ -n "$token" ] ||
       fail "judge-omp: the gateway's key command gave no key; see $P/key/hawk-token.log"
     deadline=$((EPOCHSECONDS + ${SKILL_SCENARIOS_TIMEOUT:-1500}))
@@ -2101,9 +2210,8 @@ judge_keys() {
   fi
   # shellcheck disable=SC2016 # the key command's own text, which expands when it runs
   (umask 077 && printf '#!/bin/sh\nkey=$(cat %s) && [ -n "$key" ] && printf "%%s\\n" "$key"\n' "$read_from" >"$keys/anthropic-key")
-  chmod 0700 "$keys/anthropic-key"
-  sed "s#!exec $host_command\"#!exec /opt/key/anthropic-key\"#g" "$agent/models.yml" >"$keys/models.yml"
-  if ! grep -q '!exec /opt/key/anthropic-key"' "$keys/models.yml" || grep -qF "$host_command" "$keys/models.yml"; then
+  sed "s#!exec $host_command\"#!exec /bin/sh /opt/key/anthropic-key\"#g" "$agent/models.yml" >"$keys/models.yml"
+  if ! grep -q '!exec /bin/sh /opt/key/anthropic-key"' "$keys/models.yml" || grep -qF "$host_command" "$keys/models.yml"; then
     fail "judge-omp: $agent/models.yml does not name the key command $host_command"
   fi
   [ -z "${key_file:-}" ] || printf '%s\n' "$key_file"
@@ -2218,8 +2326,8 @@ judge_run_bwrap() {
 stop_judge() {
   local cleanup_status=0
   memory_cap_remove || cleanup_status=1
-  [ $# = 0 ] || rm -rf -- "$1"
-  [ "$cleanup_status" = 0 ] || exit 1
+  [ $# = 0 ] || rm -rf -- "$1" || cleanup_status=1
+  return "$cleanup_status"
 }
 
 cmd_judge_omp() {
@@ -2258,8 +2366,8 @@ cmd_judge_omp() {
   fi
   P=$work/judge-profiles/$kind
   agent=$P/home/.omp/profiles/judge-$kind/agent
-  keys=$dir.key
-  rm -rf -- "$keys"
+  keys=$(mktemp -d -p /dev/shm skill-scenarios-judge.XXXXXXXX) ||
+    fail "judge-omp: could not make a private directory in /dev/shm for the judge's key"
   on_exit "$(printf 'stop_judge %q' "$keys")"
   key_file=$(judge_keys "$P" "$agent" "$keys") || exit 1
   printf 'model %s\nthinking %s\n' "$judge_model" "$judge_thinking" >"$dir/judge-model.txt"
@@ -2520,6 +2628,7 @@ label_failure_reason() {
 
 label_texts() {
   local log=${R:+$R/texts/label-texts.log} why
+  prebuilt_tree_key
   [ -n "$log" ] || log=$P/label-texts.log
   mkdir -p "$(dirname -- "$log")"
   LEGION_TEST_PG_DSN=$pg_url bash "$co/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" "$@" >>"$log" 2>&1 && return 0
@@ -2622,9 +2731,9 @@ owner_daemon() {
   mkdir -p "$R/secrets"
   chmod 0700 "$R/secrets"
   (umask 077 && openssl rand -hex 16 >"$R/secrets/boot")
-  start_process daemon "$bun_bin" "$here/daemon-standin.ts" 0 "$evidence/daemon.log" "$R/secrets/boot" "$@"
-  await_start daemon "$daemon_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" grep -q '^listening on ' "$evidence/logs/daemon.log"
-  port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$evidence/logs/daemon.log")
+  start_listening daemon "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" \
+    '^listening on http://127\.0\.0\.1:([0-9]+)' port \
+    "$bun_bin" "$here/daemon-standin.ts" 0 "$evidence/daemon.log" "$R/secrets/boot" "$@" --wake "$R/rpc.wake"
 }
 
 controller_launch_request() {
@@ -2649,11 +2758,18 @@ controller_launch() {
   (umask 077 && label_texts launch "$R/texts/launch-request.json" "$R/texts/launch-answer.json")
   launch_env "$R/texts/launch-answer.json" >>"$R/pane.env"
   {
-    echo "DISPATCH_URL=$(sed -n 's|^listening on ||p' "$evidence/logs/proxy.log")"
+    echo "DISPATCH_URL=$proxy_url"
     echo "DISPATCH_TOKEN_FILE=$work/services/dispatch-token"
   } >>"$R/pane.env"
-  [ -z "${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS:-}" ] ||
+  if [ -n "${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS:-}" ]; then
     echo "ENVOY_STARTUP_TURN_CAP_MS=$SKILL_SCENARIOS_STARTUP_TURN_CAP_MS" >>"$R/pane.env"
+  elif jq -e 'has("start")' "$R/texts/launch-answer.json" >/dev/null; then
+    jq -j '.start' "$R/texts/launch-answer.json" >"$R/start.txt"
+    rpc_controller_start=$R/start.txt
+  else
+    return 0
+  fi
+  echo "ENVOY_CARD_WAKE_RECORD_FILE=$R/card-wake.jsonl" >>"$R/pane.env"
 }
 
 pod_standins() {
@@ -2674,15 +2790,16 @@ pod_standins() {
 }
 
 route_scored_model() {
+  local model_url
   if grep -qxF "model $model_standin" "$maps/built-from/$1"; then
-    start_process model "$bun_bin" "$here/model-standin.ts" "$evidence/model-standin.jsonl"
-    await_start model "$model_pid" "$2" "the model stand-in to listen" grep -q '^listening on ' "$evidence/logs/model.log"
-    route_model_standin "$R/home" "$profile" "$(sed -n 's|^listening on ||p' "$evidence/logs/model.log")"
+    start_listening model "$2" "the model stand-in to listen" '^listening on (.+)$' model_url \
+      "$bun_bin" "$here/model-standin.ts" "$evidence/model-standin.jsonl"
+    route_model_standin "$R/home" "$profile" "$model_url"
   fi
 }
 
 scored_session() {
-  local name=$1 texts=$R/texts guidance='' subject role project tree_root port file i plans=() phase=()
+  local name=$1 texts=$R/texts guidance='' subject role project tree_root port proxy_url file i plans=() phase=()
   shift
   if [ $# -gt 0 ] && [ "$1" != -- ]; then
     guidance=$1
@@ -2700,14 +2817,14 @@ scored_session() {
     "$(jq -r .repository "$texts/world-request.json")" "$(jq -r .defaultBranch "$texts/world-request.json")" "${phase[@]}" \
     --tree "$tree_root" --issues "$texts/issues.json" --label "$co" --dispatch "http://127.0.0.1:$dispatch_port" "$work/services/dispatch-token"
   [ ! -f "$R/plans-answer.json" ] || plans=(--plans "$R/plans-answer.json" "$project")
-  start_process proxy "$bun_bin" "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$evidence/dispatch-proxy.jsonl" "${plans[@]}"
-  await_start proxy "$proxy_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Dispatch proxy to listen" grep -q '^listening on ' "$evidence/logs/proxy.log"
+  start_listening proxy "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Dispatch proxy to listen" '^listening on (.+)$' proxy_url \
+    "$bun_bin" "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$evidence/dispatch-proxy.jsonl" "${plans[@]}"
   base_env "$R/bin" "$R/tmp"
   standins
   pod_standins
   owner_launch "http://127.0.0.1:$port" "$guidance"
   {
-    echo "DISPATCH_URL=$(sed -n 's|^listening on ||p' "$evidence/logs/proxy.log")"
+    echo "DISPATCH_URL=$proxy_url"
     echo "DISPATCH_TOKEN_FILE=$work/services/dispatch-token"
   } >>"$R/pane.env"
   [ ! -f "$R/pane.extra" ] || cat "$R/pane.extra" >>"$R/pane.env"
@@ -2759,18 +2876,18 @@ controller_plugin_inventory() {
 }
 
 controller_session() {
-  local fixture=$R/fixture.json project port rpc_reports_activity=0 rpc_controller_started_ms=''
+  local fixture=$R/fixture.json project port proxy_url rpc_reports_activity=0 rpc_controller_started_ms=''
+  local rpc_controller_start='' rpc_card_wakes=$R/card-wake.jsonl
   local timeout_seconds=${SKILL_SCENARIOS_TIMEOUT:-1500}
   project=$(jq -er .project "$fixture")
   mkdir -p "$R/texts" "$R/state"
   (umask 077 && mkdir "$R/secrets" && openssl rand -hex 16 >"$R/secrets/boot")
-  start_process daemon "$bun_bin" "$here/daemon-standin.ts" 0 "$evidence/daemon.log" "$R/secrets/boot" "$project" controller --label "$co" \
-    --notices "$R/texts/launch-answer.json"
-  await_start daemon "$daemon_pid" "$timeout_seconds" "the daemon stand-in to listen" grep -q '^listening on ' "$evidence/logs/daemon.log"
-  port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$evidence/logs/daemon.log")
-  start_process proxy "$bun_bin" "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$evidence/dispatch-proxy.jsonl" \
+  start_listening daemon "$timeout_seconds" "the daemon stand-in to listen" '^listening on http://127\.0\.0\.1:([0-9]+)' port \
+    "$bun_bin" "$here/daemon-standin.ts" 0 "$evidence/daemon.log" "$R/secrets/boot" "$project" controller --label "$co" \
+    --notices "$R/texts/launch-answer.json" --wake "$R/rpc.wake"
+  start_listening proxy "$timeout_seconds" "the Dispatch proxy to listen" '^listening on (.+)$' proxy_url \
+    "$bun_bin" "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$evidence/dispatch-proxy.jsonl" \
     --writes "$work/services/dispatch-token" "$R/dispatch-writes.jsonl"
-  await_start proxy "$proxy_pid" "$timeout_seconds" "the Dispatch proxy to listen" grep -q '^listening on ' "$evidence/logs/proxy.log"
   base_env "$R/bin" "$R/tmp"
   standins controller
   pod_standins credentials
@@ -3217,7 +3334,12 @@ run_forward() {
 }
 
 build_label_texts() {
-  if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ]; then label_texts build --compile; else label_texts build; fi
+  if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ] ||
+    { [ "${scenario:-}" = controller-p0 ] && [ -n "${SKILL_SCENARIOS_PREBUILT_TEXTS:-}" ] && current_prebuilt "$co"; }; then
+    label_texts build --compile
+  else
+    label_texts build
+  fi
 }
 
 cmd_forward_cell() {
@@ -3456,7 +3578,7 @@ is_scored_scenario() {
 
 run_scenario() {
   local scenario
-  scenario=$("$bun_bin" "$here/run-names.ts" scenario "$1" 2>&1) || fail "$scenario"
+  scenario=$("$bun_bin" "$here/run-names/run-names.ts" scenario "$1" 2>&1) || fail "$scenario"
   printf '%s\n' "$scenario"
 }
 
@@ -3804,7 +3926,7 @@ stored_run_fields() {
       const form = SCORED[fields.scenario].group === null ? "" : fields.case.split("-")[1];
       console.log([name, fields.scenario, fields.case, fields.label, form].join("\t"));
     }
-  ' "$here/run-names.ts" "$here/scored-scenarios.ts"
+  ' "$here/run-names/run-names.ts" "$here/scored-scenarios.ts"
 }
 
 cmd_check_stored() {
@@ -4210,7 +4332,7 @@ map_run() {
 
 run_name() {
   local name=$1${2:+-$2}-$3-$4 fields
-  fields=$("$bun_bin" "$here/run-names.ts" fields "$name") || fail "run-names.ts could not read the run name $name"
+  fields=$("$bun_bin" "$here/run-names/run-names.ts" fields "$name") || fail "run-names.ts could not read the run name $name"
   jq -e --arg s "$1" --arg c "$2" --arg l "$3" --arg n "$4" \
     '.scenario == $s and .case == $c and .label == $l and .n == ($n | tonumber)' <<<"$fields" >/dev/null ||
     fail "label $3 makes the run name $name, which run-names.ts reads as $(jq -r 'if . == null then "no run name" else "scenario \(.scenario), case \(if (.case // "") == "" then "none" else .case end), label \(.label) and number \(.n)" end' <<<"$fields"), not as scenario $1, case ${2:-none}, label $3 and number $4: give the label another name"
@@ -4277,15 +4399,16 @@ cmd_run() {
 
 # shellcheck disable=SC2329 # on_exit's trap runs it
 stop_batch() {
-  local status=$? s sessions=() swept=0
-  stop_tree "${runs_pid:-}"
+  local status=$? s sessions=() swept=0 cleanup_status=0
+  stop_tree "${runs_pid:-}" || cleanup_status=$?
   for s in $(tmux list-sessions -F '#{session_name}' 2>/dev/null || true); do
     case $s in "$tag"-*) [ ! -d "$work/runs/${s#"$tag"-}" ] || sessions+=("$s") ;; esac
   done
-  for s in "${sessions[@]}"; do stop_panes "$s"; done
+  for s in "${sessions[@]}"; do stop_panes "$s" || cleanup_status=$?; done
   stop_env_processes "$work/runs" || swept=$?
-  services_down
-  [ "$swept" = 0 ] || exit "$((status == 0 ? 1 : status))"
+  services_down || cleanup_status=$?
+  [ "$swept" = 0 ] || return "$((status == 0 ? 1 : status))"
+  return "$cleanup_status"
 }
 
 cmd_batch() {

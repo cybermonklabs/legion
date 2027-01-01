@@ -5,10 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -20,19 +21,6 @@ type roleHolderSessions struct {
 	clock clock.Timeouts
 }
 
-// Holder is the claim holder's record for a resolution, whatever state that record is in: the
-// cached one while it reads live, and otherwise the session bucket itself (Refresh), because the
-// cache follows the bucket through a watcher and so trails it - a session another listener
-// registered a moment ago, or one this listener has not re-read since its bus connection came
-// back, is in the bucket before it is here, and a holder that re-registered while its cached
-// record stood stalled must be found. The bucket read is bounded by roleHolderReadTimeout within
-// ctx, timed on s.clock, as every role path's session read is, so a route answers inside the
-// budget its own caller holds.
-//
-// nats.ErrKeyNotFound is the registry's word that no record stands, a key no session can register
-// under among them (session.SessionRegistry.Refresh, bus.ErrRefused); the resolution reads it as
-// a holder with nothing to date it, and takes nothing from it either way. Any other error is a
-// read that did not answer.
 func (s roleHolderSessions) Holder(ctx context.Context, sessionID string) (session.SessionEntry, error) {
 	return holderRecord(ctx, s.clock, s.SessionRegistry, sessionID, s.Refresh)
 }
@@ -68,11 +56,13 @@ func resolveRoleHolderFromLeaders(ctx context.Context, d *listenerDeps, role str
 	return roles.ResolveHolder(ctx, leaderRoleClaims{d.registry}, leaderHolderSessions{d.sessions, d.clk()}, role)
 }
 
-func writeRoleHolderError(w http.ResponseWriter, role string, result roles.Resolution) {
-	writeJSON(w, http.StatusNotFound, roleHolderRefusal(role, result))
+func writeRoleHolderError(w http.ResponseWriter, role string, result roles.Resolution, held []string) {
+	writeJSON(w, http.StatusNotFound, roleHolderRefusal(role, result, held))
 }
 
-func roleHolderRefusal(role string, result roles.Resolution) listenerwire.RoleRefusal {
+// roleHolderRefusal is the refusal of a message to role as result found it. held are the topics on which other projects'
+// roles of that name are held.
+func roleHolderRefusal(role string, result roles.Resolution, held []string) listenerwire.RoleRefusal {
 	response := listenerwire.RoleRefusal{
 		Reason:        result.State,
 		ClaimRevision: result.ClaimRevision,
@@ -80,6 +70,9 @@ func roleHolderRefusal(role string, result roles.Resolution) listenerwire.RoleRe
 	switch result.State {
 	case roles.Unclaimed:
 		response.Error = fmt.Sprintf("no holder for role %s", role)
+		if len(held) > 0 {
+			response.Error += "; a role of this name is held as " + strings.Join(held, " and as ")
+		}
 	case roles.Lapsed:
 		response.Holder = result.Holder
 		response.HolderEpoch = result.HolderEpoch
@@ -105,7 +98,7 @@ func roleHolderRefusal(role string, result roles.Resolution) listenerwire.RoleRe
 }
 
 func roleLookupRefusal(ctx context.Context, d *listenerDeps, role string, result roles.Resolution) listenerwire.RoleRefusal {
-	refusal := roleHolderRefusal(role, result)
+	refusal := roleHolderRefusal(role, result, nil)
 	refusal.Answering = d.handoff.roleAnswers(ctx, role)
 	return refusal
 }
@@ -129,6 +122,18 @@ func liveSessionEntry(
 	if entry, state := sessions.Lookup(sessionID); accept(state) {
 		return entry, state, nil
 	}
+	return readSessionEntry(ctx, clk, sessions, sessionID, bound, accept, read)
+}
+
+func readSessionEntry(
+	ctx context.Context,
+	clk clock.Timeouts,
+	sessions *session.SessionRegistry,
+	sessionID string,
+	bound time.Duration,
+	accept func(session.State) bool,
+	read func(context.Context, string) (session.SessionEntry, error),
+) (session.SessionEntry, session.State, error) {
 	readCtx, cancel := clock.WithShownTimeout(clk, ctx, bound)
 	defer cancel()
 	entry, err := read(readCtx, sessionID)
@@ -160,7 +165,7 @@ const (
 	roleUnclaimed
 )
 
-func roleOwnSessionVerdict(registry *store.Registry, role string, claim store.RoleClaim, claimantInstanceID string, liveWindow time.Duration) (roleSupersession, error) {
+func roleOwnSessionVerdict(ctx context.Context, registry *store.Registry, role string, claim store.RoleClaim, claimantInstanceID string, liveWindow time.Duration) (roleSupersession, error) {
 	if claim.HeldByProcess(claimantInstanceID) {
 		return roleTakenFromHolder, nil
 	}
@@ -173,8 +178,12 @@ func roleOwnSessionVerdict(registry *store.Registry, role string, claim store.Ro
 	if repairErr := registry.RoleClaimRepair().Err(); repairErr != nil {
 		return roleGrantGuarded, fmt.Errorf("role claim repair: %w", repairErr)
 	}
-	if failure, failed := registry.RenewalFailedWithin(role, claim.HolderSessionID, liveWindow); failed {
-		return roleGrantGuarded, fmt.Errorf("role %s's renewal for %s failed on this listener at %s, inside the %s live window: %v",
+	failure, failed, err := registry.RenewalFailedFor(ctx, role, claim.HolderSessionID, liveWindow)
+	switch {
+	case err != nil:
+		return roleHolderUnread, err
+	case failed:
+		return roleGrantGuarded, fmt.Errorf("role %s's renewal for %s failed at %s, inside the %s live window: %v",
 			role, claim.HolderSessionID, failure.At.UTC().Format(time.RFC3339), liveWindow, failure.Err)
 	}
 	return roleTakenFromHolder, nil

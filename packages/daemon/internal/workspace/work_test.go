@@ -62,6 +62,28 @@ func TestAnUnpushedEditInATasksWorkingCopyHoldsTheIdleRelease(t *testing.T) {
 	}
 }
 
+func TestMatchingMergedHeadsKeepsTheHeadsOfOneObjectFormat(t *testing.T) {
+	t.Parallel()
+	short, long, other := strings.Repeat("a1", 20), strings.Repeat("b2", 32), strings.Repeat("c3", 20)
+	heads := []string{short, long, other}
+	for _, tc := range []struct {
+		name, head string
+		want       []string
+	}{
+		{"a SHA-1 head", strings.Repeat("d", 40), []string{short, other}},
+		{"a SHA-256 head", strings.Repeat("d", 64), []string{long}},
+		{"no head", "", heads},
+		{"a head that is no commit id", strings.Repeat("D", 40), heads},
+	} {
+		if got := MatchingMergedHeads(heads, tc.head); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: MatchingMergedHeads = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	if want := []string{short, long, other}; !slices.Equal(heads, want) {
+		t.Errorf("MatchingMergedHeads left its input at %q, want %q", heads, want)
+	}
+}
+
 func TestOwnSideHeadsClassifiesAllHeadsWithinArgumentLimit(t *testing.T) {
 	t.Parallel()
 	for _, groups := range []int{463, 464, 2000} {
@@ -349,6 +371,8 @@ func (f *sideHeadArgFixture) run(args ...string) (string, error) {
 	switch {
 	case argv[1] == "log" && rev == "@":
 		return sideHeadArgWorkingCopy + " false", nil
+	case argv[1] == "log" && rev == "@ & (::("+originRevset+"))":
+		return "", nil
 	case argv[1] == "log" && rev == sideHeadCandidates:
 		return strings.Join(f.candidates, "\n"), nil
 	case argv[1] == "evolog":

@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -448,8 +449,8 @@ func TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery(t
 			switch {
 			case servedBootCall(t, w, r, project):
 				return
-			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
-				body = []any{}
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
+				body = dispatchtest.Page(r.URL.Query(), []any{})
 			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/LEGSMOKE-9" && r.URL.RawQuery == "exclude=artifacts":
 				body = map[string]any{"key": "LEGSMOKE-9", "title": "an operator's claim", "status": "in_progress", "labels": []string{},
 					"last_seq": 1, "project": project, "resolved_repo": "acme/widgets"}
@@ -803,7 +804,8 @@ func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 		},
 		Virtual: &config.VirtualConfig{Issues: []string{"TEST-8"}, Repositories: []string{"acme/widgets"}, DiskSize: "128Gi", Listing: config.VirtualListingLazy, GitCache: "https://git-cache.example/mirror"},
 	}
-	opts, err := sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
+	const label = "example.org/metadata"
+	opts, err := sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(map[string]string{sandbox.MetadataDenialLabelVariable: label}), quietLogger())
 	if err != nil {
 		t.Fatalf("sandboxOptions: %v", err)
 	}
@@ -816,7 +818,7 @@ func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 				IdentityProvider: "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster",
 			},
 		},
-		Virtual: &sandbox.Virtual{Issues: []string{"TEST-8"}, Repositories: []string{"acme/widgets"}, DiskSize: resource.MustParse("128Gi"), LazyListing: true, GitCache: "https://git-cache.example/mirror"},
+		Virtual: &sandbox.Virtual{Issues: []string{"TEST-8"}, Repositories: []string{"acme/widgets"}, DiskSize: resource.MustParse("128Gi"), LazyListing: true, GitCache: "https://git-cache.example/mirror", MetadataDenialLabel: label},
 	}
 	if !reflect.DeepEqual(opts.Sandbox, want) {
 		t.Errorf("Options.Sandbox = %+v, want %+v", opts.Sandbox, want)
@@ -824,6 +826,25 @@ func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 	if opts.Sandbox.Of("TEST-7") != sandbox.SandboxGVisor || opts.Sandbox.Of("TEST-8") != sandbox.SandboxMicroVM {
 		t.Errorf("Options.Sandbox runs TEST-7 in %s and TEST-8 in %s, want the canary in gVisor and every other issue in a microVM",
 			opts.Sandbox.Of("TEST-7"), opts.Sandbox.Of("TEST-8"))
+	}
+
+	k.Sandbox.MicroVM.KeepVolume = false
+	k.Sandbox.MicroVM.BlockWork = &config.BlockWorkConfig{
+		Image:       "registry.example.com/workdisk@sha256:" + strings.Repeat("b", 64),
+		WorkerImage: "registry.example.com/worker@sha256:" + strings.Repeat("c", 64),
+		Issues:      []string{"TEST-9"},
+	}
+	opts, err = sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(map[string]string{sandbox.MetadataDenialLabelVariable: label}), quietLogger())
+	if err != nil {
+		t.Fatalf("sandboxOptions with Block work: %v", err)
+	}
+	wantBlock := &sandbox.BlockWork{
+		Image:       "registry.example.com/workdisk@sha256:" + strings.Repeat("b", 64),
+		WorkerImage: "registry.example.com/worker@sha256:" + strings.Repeat("c", 64),
+		Issues:      []string{"TEST-9"},
+	}
+	if got := opts.Sandbox.MicroVM.BlockWork; !reflect.DeepEqual(got, wantBlock) {
+		t.Errorf("Options.Sandbox.MicroVM.BlockWork = %+v, want %+v", got, wantBlock)
 	}
 
 	k.Sandbox = config.SandboxConfig{}
@@ -971,10 +992,10 @@ func TestAKubernetesDaemonRefusesAnOperatorPodCollidingWithLegionsBeforeItsBoot(
 			change: func(cfg *config.Config) {
 				cfg.Runtime.Kubernetes.Pod = config.PodConfig{
 					Volumes:      []corev1.Volume{{Name: "creds", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "legion-creds"}}}},
-					VolumeMounts: []corev1.VolumeMount{{Name: "creds", MountPath: "/var/run/legion/launcher", ReadOnly: true}},
+					VolumeMounts: []corev1.VolumeMount{{Name: "creds", MountPath: "/var/run/legion/state", ReadOnly: true}},
 				}
 			},
-			want: "runtime.kubernetes.pod.volume_mounts[0].mount_path /var/run/legion/launcher overlaps /var/run/legion/launcher, which Legion mounts in every pod: a mount may be neither at, under, nor above one of Legion's",
+			want: "runtime.kubernetes.pod.volume_mounts[0].mount_path /var/run/legion/state overlaps /var/run/legion/state, which Legion mounts in every pod: a mount may be neither at, under, nor above one of Legion's",
 		},
 		{
 			name: "a volume of the slot of a role",
@@ -1110,7 +1131,7 @@ func TestTheDaemonWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
 			}
 		}
 		want := []string{
-			"runtime.kubernetes.pod.volumes[2].name state-implementer-2 has the form state-<slot> of a volume Legion gives each slot of a pod, and collides with the state volume of the slot of an agent named implementer-2 wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume",
+			"runtime.kubernetes.pod.volumes[2].name state-implementer-2 uses the state-<slot> form reserved for the controller and earlier issue pods; in the earlier issue-pod layout it collides with the slot of implementer-2: rename the volume",
 		}
 		if !slices.Equal(warned, want) {
 			t.Errorf("the boot warned %q, want %q", warned, want)
@@ -1248,26 +1269,6 @@ func TestSandboxOptionsCarryTheAgentSecretsBlock(t *testing.T) {
 	}
 }
 
-func TestSandboxOptionsCarryTheProjectsSlackChannels(t *testing.T) {
-	t.Parallel()
-	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
-	project := cfg.Projects[cfg.Project]
-	project.SlackChannels = []string{"C00000000", "G00000001"}
-	cfg.Projects = map[string]config.Project{cfg.Project: project}
-	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"C00000000", "G00000001"}; !slices.Equal(opts.ControllerSlackChannels, want) {
-		t.Fatalf("ControllerSlackChannels = %q, want %q", opts.ControllerSlackChannels, want)
-	}
-	project.SlackChannels = nil
-	cfg.Projects[cfg.Project] = project
-	if opts, _ = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger()); len(opts.ControllerSlackChannels) != 0 {
-		t.Fatalf("ControllerSlackChannels = %q with no channel, want none", opts.ControllerSlackChannels)
-	}
-}
-
 func TestNoCredentialMaterialReachesAPod(t *testing.T) {
 	t.Parallel()
 	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
@@ -1352,6 +1353,98 @@ func TestNewSecretsLoginLogsInWithTheDaemonsToken(t *testing.T) {
 	}
 	if strings.Contains(logged.String(), "enter code") {
 		t.Fatalf("log = %s, want no confirmation code", logged.String())
+	}
+}
+
+func tokenLoginService(r *http.Request) string {
+	var body struct {
+		Request string `json:"request"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return ""
+	}
+	parts := strings.Split(body.Request, ".")
+	if len(parts) != 3 {
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+	var claims struct {
+		Details []struct {
+			Service string `json:"service"`
+		} `json:"authorization_details"`
+	}
+	if json.Unmarshal(payload, &claims) != nil || len(claims.Details) != 1 {
+		return ""
+	}
+	return claims.Details[0].Service
+}
+
+func TestABrokerThatListsTheDaemonUnderAnotherServiceRefusesEveryOtherService(t *testing.T) {
+	t.Parallel()
+	const listed = "example-daemon"
+	for _, tc := range []struct{ name, service, state, message, cause string }{
+		{"the default service", config.DefaultLauncherService, "failed", "agent-secrets: the token login failed; retrying", "broker answered 403 ACCOUNT_NOT_LISTED"},
+		{"a service the broker does not list", "other-daemon", "failed", "agent-secrets: the token login failed; retrying", "broker answered 403 ACCOUNT_NOT_LISTED"},
+		{"the service the broker lists", listed, "issued", "agent-secrets: logged in with the daemon's ServiceAccount token", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var asked []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/launcher-credentials/token" {
+					http.NotFound(w, r)
+					return
+				}
+				service := tokenLoginService(r)
+				mu.Lock()
+				asked = append(asked, service)
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				if service != listed {
+					w.WriteHeader(http.StatusForbidden)
+					_ = json.NewEncoder(w).Encode(map[string]string{"code": "ACCOUNT_NOT_LISTED", "error": "this ServiceAccount does not log in as this service"})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]string{"credential_id": "cred-1", "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+			}))
+			t.Cleanup(server.Close)
+			tokenFile := filepath.Join(t.TempDir(), "token")
+			if err := os.WriteFile(tokenFile, []byte("the-daemon's-token\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg := config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{AgentSecrets: &config.AgentSecretsConfig{
+				URL: server.URL, TokenFile: tokenFile, Audience: "agent-secrets", TokenExpirySeconds: 3600, LauncherService: tc.service,
+			}}}}
+			var logged lockedBuffer
+			_, _, client := newSecretsLogin(cfg, slog.New(slog.NewJSONHandler(&logged, nil)))
+			var record map[string]any
+			if !testwait.Holds(5*time.Second, time.Millisecond, func() bool {
+				for _, line := range strings.Split(logged.String(), "\n") {
+					var r map[string]any
+					if json.Unmarshal([]byte(line), &r) == nil && r["msg"] == tc.message {
+						record = r
+					}
+				}
+				return record != nil && client.LoginStatus().State == tc.state
+			}) {
+				t.Fatalf("login state %q, log = %s; want %s and a %q line", client.LoginStatus().State, logged.String(), tc.state, tc.message)
+			}
+			if record["service"] != tc.service {
+				t.Errorf("the line %v names the service %v, want %s", record, record["service"], tc.service)
+			}
+			if cause, _ := record["error"].(string); !strings.Contains(cause, tc.cause) {
+				t.Errorf("the line %v gives the cause %q, want one naming %q", record, cause, tc.cause)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(asked) == 0 || slices.ContainsFunc(asked, func(s string) bool { return s != tc.service }) {
+				t.Errorf("the token logins asked for the services %q, want %s alone: a refused login asks for no other service", asked, tc.service)
+			}
+		})
 	}
 }
 

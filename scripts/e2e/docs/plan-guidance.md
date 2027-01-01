@@ -19,7 +19,6 @@ The live proof that a deployment's plan guidance (`plan_guidance` in `legion.yam
 It needs `go`, native `git`, `gh`, `tmux` and `jj` 0.38 or later, `awk` and `python3`, and a loopback `LEGION_TEST_PG_DSN` whose role may create and drop Dispatch's database, on a server that offers `pgvector`.
 It needs no `bun`.
 `LEGION_OMP_PATH` must name the real Oh My Pi build `.omp-pin` pins, not a launcher script or mise shim.
-The hosted registry row sets `omp: true`, so `.github/actions/install-omp` installs the pinned, digest-checked build as `LEGION_TEST_OMP`, and `.github/workflows/e2e.yaml` passes that path as `LEGION_OMP_PATH`.
 The script uses [`lib/process-tree.sh`](./lib/process-tree.md#libprocess-treesh)'s `native_program` for that path and `first_native` for `git`, `jj`, `gh` and `tmux`, exporting the native tools as `LEGION_<TOOL>_PATH`.
 `LEGION_E2E_NATS_BIN` may name a `nats-server`; otherwise the shared driver builds its pinned version.
 It makes [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s run twice, each with its own broker:
@@ -27,7 +26,7 @@ first the control, a test binary of `TestPlanGuidanceControlLive`, then the proo
 The control is the script again, run as a shell of its own with `--control`, so that run's exit trap and end mark are its own ([`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh)), and a control that fails ends the script with its status before the proof starts.
 Any other argument is refused with exit 2.
 
-The rig is `step-records.sh`'s (`newStepRecordsRigWith`, in `internal/daemon/step_records_rig_test.go`):
+The rig is the step-records rig (`newStepRecordsRigWith`, in `internal/daemon/step_records_rig_test.go`):
 the real Dispatch server on a database of its own, a project of the run's own (`SR<6 hex>`) with one issue a person creates, in progress with the `legion` label, seeded in the daemon's store at `admitted` with its design gate approved, and the whole daemon booted through `run` with `dispatch_url` at that server.
 The boot launches the issue's architect and the admission pass its planner, the agent of the issue's first step.
 The runtime is the package's fake one, which records each launch's spec, and each check composes the launch's prompt from that spec with `runtime.ComposePrompt`, the function every runtime writes an agent's prompt file with.
@@ -50,6 +49,6 @@ A nonzero config-check exit fails the whole test in either arm, rather than sati
 The live proof cannot show `worker-has-none` failing, since no deployment it runs gives a worker the guidance:
 the unit test `TestOnlyAnOwnersPromptHoldsThePlanGuidance` holds that fault.
 What the proof stands in for:
-the broker is a native `nats-server`; GitHub, the Apps' tokens and Envoy's listener are `step-records.sh`'s stand-ins;
+the broker is a native `nats-server`; GitHub, the Apps' tokens and Envoy's listener are the step-records rig's stand-ins;
 and no agent runs, so the proof reads the prompt each launch was given, not what an agent did with it.
 `PLAN_GUIDANCE_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps, under `control/` and `run/`, each run's transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`) and the driver's output.

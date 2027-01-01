@@ -34,7 +34,7 @@ func TestAFailedStepWithNoImplementationBeforeItRunsAgainWithItsReport(t *testin
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
 			seedStepsPlan(t, pool, root.Key, root.Generation, tc.steps...)
-			if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and position = $2", root.Key, tc.at); err != nil {
+			if _, err := pool.Exec(t.Context(), "update retained_roles set type = 'testing' where issue = $1 and task = 'a' and position = $2", root.Key, tc.at); err != nil {
 				t.Fatalf("store the type of checker: %v", err)
 			}
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
@@ -74,7 +74,7 @@ func TestAFailReturningToAnEarlierStepOfItsRoleKeepsItsReportsPlace(t *testing.T
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "checker", "checker")
-	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a'", root.Key); err != nil {
+	if _, err := pool.Exec(t.Context(), "update retained_roles set type = 'testing' where issue = $1 and task = 'a'", root.Key); err != nil {
 		t.Fatalf("store the type of checker: %v", err)
 	}
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
@@ -121,6 +121,8 @@ func TestASelfReturnStartKeptForABusyAgentStartsWithItsReportOnceTheAgentIsFree(
 		keyedTask{id: "x", steps: []string{"tester:k"}, state: record.TaskWaiting},
 		keyedTask{id: "z", steps: []string{"implementer", "reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 	seedTaskPRs(t, pool, root.Key, "y", "x")
+	ranBefore(t, pool, root.Key, root.Generation, "x", "k")
+	ranBefore(t, pool, root.Key, root.Generation, "y", "k")
 	firstStep(t, pool, engine, root.Key)
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertWaits(t, tasks, "x", stepPlace(1), record.StepWaitNone)

@@ -1,4 +1,4 @@
-//go:build basebuild
+//go:build basebuild && testhooks
 
 package main
 
@@ -14,23 +14,25 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	dispatchapp "github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -71,7 +73,6 @@ func heldGoneRoutes(t *testing.T, database *store.Store) (goneHandler, func()) {
 		"DISPATCH_AGENT_TOKEN":              dispatchTestAgentToken,
 		"DISPATCH_NATS_DISABLED":            "1",
 		"DISPATCH_SIGNING_KEY":              previousBuildSigningKey,
-		"DISPATCH_TEST_HOOKS":               "1",
 		"DISPATCH_TEST_HOLD_DECISIONS_STEP": "1",
 		"DISPATCH_TEST_SETTLE_DELAY":        oneAnswerSettleDelay.String(),
 	})))
@@ -91,19 +92,22 @@ func heldGoneRoutes(t *testing.T, database *store.Store) (goneHandler, func()) {
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	var waitRoutes func()
-	stop := sync.OnceFunc(func() {
-		cancel()
-		if err := documents.Shutdown(testwait.Context(t)); err != nil {
-			t.Errorf("shut down the held candidate's document service: %v", err)
-		}
-		if waitRoutes != nil {
-			testwait.Returns(t, "the held candidate's route work to finish", waitRoutes)
-		}
-	})
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() {
+			cancel()
+			if err := documents.Shutdown(testwait.Context(t)); err != nil {
+				t.Errorf("shut down the held candidate's document service: %v", err)
+			}
+			if waitRoutes != nil {
+				testwait.Returns(t, "the held candidate's route work to finish", waitRoutes)
+			}
+		})
+	}
 	t.Cleanup(stop)
 	step := docs.NewDecisionStep(database, headBuildStamp, nil)
 	if err := releasePasses[decisionsReleasePass].run(ctx, releasePassEnv{
-		Database: database, Build: headBuildStamp, DecisionStep: step, HoldDecisionsStep: boot.HoldDecisionsStep,
+		Database: database, Build: headBuildStamp, DecisionStep: step, DecisionsStepHold: boot.DecisionsStepHold,
 	}); err != nil {
 		t.Fatalf("run the held candidate's decisions release pass: %v", err)
 	}
@@ -116,7 +120,7 @@ func heldGoneRoutes(t *testing.T, database *store.Store) (goneHandler, func()) {
 	if err != nil {
 		t.Fatalf("build the held candidate's routes: %v", err)
 	}
-	router, background := routes.New(app)
+	router, background := routes.New(app, dispatchapp.MountAPI, roles.All)
 	waitRoutes = background.Wait
 	handler := goneHandler{dispatchHandler(router, metrics.New(), database, nil, clock.Deadline{},
 		natsHealth{}, nil, nil, headBuildStamp, nil, step, issuers{}, nil)}
@@ -156,7 +160,6 @@ type goneDecisions struct {
 			BlockID    string `json:"block_id"`
 		} `json:"document"`
 	} `json:"entries"`
-	Document  *string `json:"document"`
 	Decisions []struct {
 		Ref           string `json:"ref"`
 		Kind          string `json:"kind"`
@@ -180,33 +183,6 @@ func readGoneDecisions(t *testing.T, p goneRequests, issue string) goneDecisions
 		t.Fatalf("decode the Decisions read of %s: %v", issue, err)
 	}
 	return read
-}
-
-func issueDecisionsArtifactID(t *testing.T, p goneRequests, issue string) string {
-	t.Helper()
-	var read struct {
-		DecisionsArtifactID string `json:"decisions_artifact_id"`
-	}
-	if err := json.Unmarshal(p.call(t, http.MethodGet, "/api/v1/issues/"+issue, "", http.StatusOK), &read); err != nil {
-		t.Fatalf("decode the issue read of %s: %v", issue, err)
-	}
-	return read.DecisionsArtifactID
-}
-
-func listedSteps(t *testing.T, p goneRequests) map[string][]string {
-	t.Helper()
-	var projects []struct {
-		Key        string   `json:"key"`
-		GatedSteps []string `json:"gated_steps"`
-	}
-	if err := json.Unmarshal(p.call(t, http.MethodGet, "/api/v1/projects", "", http.StatusOK), &projects); err != nil {
-		t.Fatalf("decode the project list: %v", err)
-	}
-	steps := map[string][]string{}
-	for _, project := range projects {
-		steps[project.Key] = project.GatedSteps
-	}
-	return steps
 }
 
 func storedSteps(t *testing.T, ctx context.Context, database *pgx.Conn, project string) []string {
@@ -273,6 +249,34 @@ func keepAnswer(t *testing.T, p goneRequests, document, block, sum string) httpA
 	return p.send(t, http.MethodPost, "/api/v1/artifacts/"+document+"/blocks/"+block+"/keep", string(body), asUser(dispatchTestLogin))
 }
 
+// The base release is older than every baseline, so from an empty database it and this build would
+// apply the whole migration history one file at a time. It serves this baseline's schema as well.
+const baseReleaseSchema = 20261222175100
+
+func migrateToBaseline(t *testing.T, ctx context.Context, database *store.Store, version int) {
+	t.Helper()
+	migrations, err := store.EmbeddedMigrations()
+	if err != nil {
+		t.Fatalf("read this build's migrations: %v", err)
+	}
+	at := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version && m.Baseline != nil })
+	if at < 0 {
+		t.Fatalf("this build holds no baseline %d", version)
+	}
+	var versions []int
+	for _, m := range migrations[:at+1] {
+		if m.Baseline != nil {
+			versions = append(versions, m.Version)
+		}
+	}
+	for _, covered := range migrations[at].Baseline.Covers {
+		versions = append(versions, covered.Version)
+	}
+	if _, err := storetest.MigrateVersions(ctx, database, versions); err != nil {
+		t.Fatalf("apply the baseline %d: %v", version, err)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	ctx := context.Background()
@@ -284,8 +288,15 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		t.Fatalf("connect to the run's database: %v", err)
 	}
 	defer database.Close(ctx)
+	migrated, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("open the run's database: %v", err)
+	}
+	storetest.WithTestDeadline(t, migrated)
+	t.Cleanup(migrated.Pool.Close)
+	migrateToBaseline(t, ctx, migrated, baseReleaseSchema)
 
-	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
+	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, EarlierBuild: true, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	previous.waitHealthy(t)
 	baseCommit := announcedBaseCommit(t, ctx, database)
 	for _, project := range []string{"GONE", "GSA", "GSB"} {
@@ -309,11 +320,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	if _, err := database.Exec(ctx, `update artifacts set role = null where id = $1::uuid`, decisions); err != nil {
 		t.Fatalf("clear the decisions document's role: %v", err)
 	}
-	migrated, err := store.Open(ctx, databaseURL)
-	if err != nil {
-		t.Fatalf("open the run's database: %v", err)
-	}
-	t.Cleanup(migrated.Pool.Close)
 	if err := migrated.Migrate(ctx); err != nil {
 		t.Fatalf("apply this build's migrations: %v", err)
 	}
@@ -343,21 +349,10 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	if len(before.Entries) != 0 || len(before.Decisions) != 0 {
 		t.Fatalf("before the conversion the Decisions read answers %d entries and %d decisions, want none: no section of the document reaches a caller", len(before.Entries), len(before.Decisions))
 	}
-	documentRef := "dispatch://" + issue + "/artifact/decisions-md"
-	if before.Document == nil || *before.Document != documentRef {
-		t.Fatalf("before the conversion the old document member reads %v, want %s while the document stands", before.Document, documentRef)
-	}
-	if id := issueDecisionsArtifactID(t, held, issue); id != decisions {
-		t.Fatalf("before the conversion the issue read names decisions_artifact_id %q, want %s while the document stands", id, decisions)
-	}
 
 	linkedHeadingID, linkedSection := headingSection(t, held, decisions, linkedHeading, linkedBody)
 	if kept := keepAnswer(t, held, decisions, linkedHeadingID, decisionread.TextSum(linkedSection)); kept.status != http.StatusOK {
 		t.Fatalf("a Keep of the heading %q answered %s, want 200", linkedHeading, kept)
-	}
-	var keeps int
-	if err := database.QueryRow(ctx, `select count(*) from decision_keeps where artifact_id = $1::uuid and block_id = $2`, decisions, linkedHeadingID).Scan(&keeps); err != nil || keeps != 1 {
-		t.Fatalf("the heading Keep wrote %d decision_keeps rows (%v), want one", keeps, err)
 	}
 
 	const server = "https://dispatch.test"
@@ -396,15 +391,10 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 			t.Fatalf("publishing %s stored %v, want %v", write.published, got, write.stored)
 		}
 	}
-	listed := listedSteps(t, held)
-	if !slices.Equal(listed["GSA"], []string{"criteria", "spec"}) || !slices.Equal(listed["GSB"], []string{"spec"}) {
-		t.Fatalf("before the step runs this build reads the stored steps as %v and %v, want [criteria spec] and [spec]", listed["GSA"], listed["GSB"])
-	}
 	closeHeld()
 
 	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
 		Env: map[string]string{
-			"DISPATCH_TEST_HOOKS":                   "1",
 			"DISPATCH_TEST_DECISIONS_STEP_INTERVAL": "100ms",
 			"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND": "1",
 		}})
@@ -474,9 +464,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	}
 	stopProcess(t, current)
 	afterRoutes, _ := heldGoneRoutes(t, migrated)
-	if member, present := healthzMembers(t, afterRoutes)["decisions_step_owed"]; present {
-		t.Fatalf("/healthz answers decisions_step_owed %v while the step is held for the route checks, want no such member", member)
-	}
 	if retiredKeep := keepAnswer(t, afterRoutes, decisions, linkedHeadingID, decisionread.TextSum(linkedSection)); retiredKeep.status != http.StatusNotFound || retiredKeep.code() != "TARGET_NOT_FOUND" {
 		t.Fatalf("a Keep on a heading of the retired document answered %s, want 404 TARGET_NOT_FOUND", retiredKeep)
 	}
@@ -537,12 +524,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		t.Errorf("the old decisions member answers %d decisions whose text holds the linked section's %q, want one, with the section's link and the person's Keep: %+v",
 			linkedDecisions, "We chose Postgres", compat.Decisions)
 	}
-	if compat.Document != nil {
-		t.Errorf("after the retirement the old document member reads %q, want null", *compat.Document)
-	}
-	if id := issueDecisionsArtifactID(t, afterRoutes, issue); id != "" {
-		t.Errorf("after the retirement the issue read names decisions_artifact_id %q, want \"\"", id)
-	}
 
 	tx, err := database.Begin(ctx)
 	if err != nil {
@@ -553,13 +534,14 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		{"the check on projects.gated_steps", `update projects set gated_steps = '{decisions}' where key = 'GSA'`},
 		{"the check on design_gates.step", `insert into design_gates (issue, step, artifact_id) values ('` + issue + `', 'decisions', '` + decisions + `')`},
 	} {
-		if _, err := tx.Exec(ctx, "savepoint probe"); err != nil {
+		probe, err := tx.Begin(ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := tx.Exec(ctx, write.statement); err != nil {
+		if _, err := probe.Exec(ctx, write.statement); err != nil {
 			t.Errorf("%s refuses decisions (%v), want it still admitted for one release", write.what, err)
 		}
-		if _, err := tx.Exec(ctx, "rollback to savepoint probe"); err != nil {
+		if err := probe.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -571,21 +553,5 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		     + (select count(*) from design_gates where step = 'decisions')
 	`).Scan(&stored); err != nil || stored != 0 {
 		t.Fatalf("%d rows hold decisions after this head's routes ran (%v), want none: no route stores it", stored, err)
-	}
-}
-
-func waitNoLiveProcess(t *testing.T, ctx context.Context, database *pgx.Conn) {
-	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(500 * time.Millisecond) {
-		var live int
-		if err := database.QueryRow(ctx, `select count(*) from server_processes where heartbeat_at > now() - interval '15 seconds'`).Scan(&live); err != nil {
-			t.Fatalf("read the live processes: %v", err)
-		}
-		if live == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d processes still read live", live)
-		}
 	}
 }

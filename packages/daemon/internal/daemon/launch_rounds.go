@@ -11,13 +11,11 @@ import (
 type launchRounds struct {
 	read   runtime.RoundPodEnds
 	record runtime.LaunchTakes
-	tell   runtime.LaunchTook
-	covers runtime.PauseStopCovers
-	keep   runtime.PauseStopKept
+	finish runtime.LaunchTook
 }
 
-func (l *launchRounds) bind(read runtime.RoundPodEnds, record runtime.LaunchTakes, tell runtime.LaunchTook, covers runtime.PauseStopCovers, keep runtime.PauseStopKept) {
-	l.read, l.record, l.tell, l.covers, l.keep = read, record, tell, covers, keep
+func (l *launchRounds) bind(read runtime.RoundPodEnds, record runtime.LaunchTakes, finish runtime.LaunchTook) {
+	l.read, l.record, l.finish = read, record, finish
 }
 
 func (l *launchRounds) ends(ctx context.Context, token claim.Token, podUID string, repo ghrepo.Repository) (bool, error) {
@@ -35,20 +33,7 @@ func (l *launchRounds) takes(ctx context.Context, taken runtime.TakenPod) error 
 }
 
 func (l *launchRounds) took(ctx context.Context, taken runtime.TakenPod) {
-	if l.tell != nil {
-		l.tell(ctx, taken)
-	}
-}
-
-func (l *launchRounds) stopCovers(ctx context.Context, token claim.Token, issue, podUID string) (runtime.PauseStopAnswer, error) {
-	if l.covers == nil {
-		return runtime.PauseStopAnswer{}, nil
-	}
-	return l.covers(ctx, token, issue, podUID)
-}
-
-func (l *launchRounds) kept(ctx context.Context, kept runtime.KeptPod) {
-	if l.keep != nil {
-		l.keep(ctx, kept)
+	if l.finish != nil {
+		l.finish(ctx, taken)
 	}
 }

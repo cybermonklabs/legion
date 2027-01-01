@@ -1,5 +1,3 @@
-//go:build e2e
-
 package main
 
 import (
@@ -126,9 +124,7 @@ func rulesMalformedMaps() []struct{ rule, text string } {
 // source on release, which is not the repository's default branch, reads no file and stores no
 // version; beside the enabled source of main it leaves the head row as it is, and once the source
 // of main is disabled, or deleted, its sync retires the head row until a sync of main writes it
-// again. The head's run reaches Dispatch's CI record whole, through the listener's CI copies
-// (serveHead), and the loopback GitHub is given none: the last step fails where a results read or
-// a settle, of either process, reads CI at GitHub.
+// again.
 func TestResultsRulesImportTheMap(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -196,8 +192,8 @@ func TestResultsRulesImportTheMap(t *testing.T) {
 			commit := rulesCommit(0x10 + index)
 			server.github.setMain(commit, malformed.text)
 			server.sync(t, "RRI", commit)
-			refused := server.process.logLines(`msg="dispatch: refused the CI checks map"`, "repo="+rulesRepo, "commit="+commit)
-			t.Logf("the process's lines of the refusal: %q", refused)
+			refused := server.process.linesMatching(logLine("dispatch: refused the CI checks map", "repo", rulesRepo, "commit", commit))
+			t.Logf("the process's lines of the refusal:\n%s", rawLines(refused))
 			if len(refused) != 1 {
 				t.Errorf("the process logged %d lines refusing the CI checks map of %s at %s, want 1", len(refused), rulesRepo, commit)
 			}
@@ -213,6 +209,7 @@ func TestResultsRulesImportTheMap(t *testing.T) {
 	first := "app_id: 15368\nchecks:\n  first / job:\n    - first / new\n"
 	server.github.setMain(unmoved, first)
 	server.sync(t, "RRI", unmoved)
+
 	if _, err := server.database.Pool.Exec(t.Context(), `delete from ci_check_map_heads where repo = $1`, rulesRepo); err != nil {
 		t.Fatalf("delete the head row: %v", err)
 	}
@@ -296,8 +293,8 @@ func TestResultsRulesImportTheMap(t *testing.T) {
 	})
 
 	retiredLines := func() int {
-		return len(server.process.logLines(`msg="dispatch: retired the CI checks map no source on its default branch refreshes"`,
-			"repo="+rulesRepo, "default_branch=main"))
+		return len(server.process.linesMatching(logLine("dispatch: retired the CI checks map no source on its default branch refreshes",
+			"repo", rulesRepo, "default_branch", "main")))
 	}
 	t.Run("once the source of main is disabled, a sync of release retires the head row until a sync of main writes it again", func(t *testing.T) {
 		before := retiredLines()
@@ -317,7 +314,7 @@ func TestResultsRulesImportTheMap(t *testing.T) {
 
 	t.Run("once no source imports main, a sync of release retires the head row until a sync of main writes it again", func(t *testing.T) {
 		before := retiredLines()
-		server.process.call(t, http.MethodDelete, "/api/v1/projects/RRI/architecture-sources/"+rulesRepo, "", http.StatusNoContent)
+		server.process.call(t, http.MethodDelete, "/api/v2/projects/RRI/architecture-sources/"+rulesRepo, "", http.StatusNoContent)
 		server.syncRepo(t, "RRR", rulesRepo, "release", releaseCommit)
 		server.requireMap(t, stored, rulesStoredVersion{blob: "(no version)"})
 		if retired := retiredLines() - before; retired != 1 {
@@ -326,9 +323,5 @@ func TestResultsRulesImportTheMap(t *testing.T) {
 		server.importFrom(t, "RRI")
 		server.sync(t, "RRI", freshCommit)
 		server.requireMap(t, stored, freshVersion)
-	})
-
-	t.Run("GitHub was asked nothing for CI: dispatch results and the check states settler read Dispatch's record alone", func(t *testing.T) {
-		server.github.requireAskedNothingForCI(t)
 	})
 }

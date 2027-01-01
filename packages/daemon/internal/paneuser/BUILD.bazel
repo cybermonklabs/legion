@@ -1,4 +1,8 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The stand-in sudo's reap rows (bound_test.go) run in paneuser_sudo_standin_test, a small part.
+# keep
+SUDO_STANDIN_TESTS = ["TestHostReapsItsOwnSudoWhereTheEndOfAHelperFails"]
 
 go_library(
     name = "paneuser",
@@ -11,8 +15,6 @@ go_library(
         "logbound.go",
         "modes.go",
         "nofollow.go",
-        "nofollow_linux.go",
-        "nofollow_other.go",
         "paneuser.go",
         "statedir.go",
         "switch.go",
@@ -56,6 +58,11 @@ go_test(
         "writefile_forklock_test.go",
         "writefile_symlink_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(SUDO_STANDIN_TESTS),
+    ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/paneuser/paneuser_test.tsv",
     embed = [":paneuser"],
     deps = [
         "//packages/daemon/internal/paneuser/paneusertest",
@@ -65,4 +72,17 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/envoy/testexec",
     ],
+)
+
+# A pull request's ci runs small tests alone, and paneuser_test is medium.
+go_test_part(
+    name = "paneuser_sudo_standin_test",
+    size = "small",
+    timeout = "short",
+    of = "paneuser_test",
+    args = [
+        "-test.run",
+        anchored(SUDO_STANDIN_TESTS),
+    ],
+    deadline = 60,
 )

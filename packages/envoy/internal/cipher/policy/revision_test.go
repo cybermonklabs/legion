@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
@@ -34,7 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -818,7 +818,8 @@ func (r *configurationRig) deploy(settings map[string]string, profiles policy.Pr
 
 // machine is the request machine d's process runs over current, as cmd/cipherd wires it: the
 // source rule of its store's two source prefixes, its service bindings and enrollers, its sign-in
-// switch, its GitHub-field settings, its azure-login secret and its project-access client.
+// switch, its GitHub-field settings, its azure-login secret, its minting sources and its
+// project-access client.
 func (r *configurationRig) machine(current *policy.Current, d deployment) *requests.Machine {
 	sourcePrefix, secondSourcePrefix := d.inputs.Secrets.SourcePrefixes()
 	return &requests.Machine{
@@ -828,8 +829,8 @@ func (r *configurationRig) machine(current *policy.Current, d deployment) *reque
 		ServicesByAccount: d.inputs.ServicesByAccount, ServiceEnrollers: d.inputs.ServiceEnrollers,
 		SignInOff: d.inputs.Configuration.SignInOff, GitHubAppFieldOff: d.inputs.Configuration.GitHubAppFieldOff,
 		GitHubAppFieldRequesters: d.inputs.Configuration.GitHubAppFieldRequesters, GitHubAppFieldSecrets: d.inputs.Configuration.GitHubAppFieldSecrets,
-		AzureLoginSecret: d.inputs.Configuration.AzureLoginSecret,
-		Projects:         d.projects,
+		AzureLoginSecret: d.inputs.Configuration.AzureLoginSecret, GoogleMintSources: d.inputs.Configuration.GoogleMintSources,
+		Projects: d.projects,
 	}
 }
 
@@ -909,6 +910,28 @@ func (r *configurationRig) asks(m *requests.Machine, names ...string) string {
 		outcomes = append(outcomes, name+"="+r.created(m, enrollment, key, name))
 	}
 	return strings.Join(outcomes, " ")
+}
+
+// hourAsk is name=outcome for name asked for by a session of ada's of its own for one hour, the
+// longest grant a google-service-account secret allows: its state, or unknown where the policy
+// serves no such name.
+func (r *configurationRig) hourAsk(m *requests.Machine, name string) string {
+	r.t.Helper()
+	enrollment, key := ciphertest.InsertSession(r.t, r.st.Pool, "ada@example.com")
+	hour := int(time.Hour / time.Second)
+	signed, err := record.Sign(key, m.Audience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}}}, "use the activated configuration", "", &hour, time.Now())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	request, err := m.Create(r.t.Context(), ciphertest.Principal(r.t, m, enrollment), signed, "")
+	if errors.Is(err, policy.ErrUnknownSecret) {
+		return name + "=unknown"
+	}
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.recorded(m, request)
+	return name + "=" + request.State
 }
 
 // podAsks is WORKER_KEY=outcome asked for by a pod workerAccount runs, which a launcher logged in
@@ -1124,6 +1147,17 @@ var configurationRows = []struct {
 		return configurationCase{change: map[string]string{"BROKER_AZURE_LOGIN_SECRET": "AZURE_KEY"},
 			outcome: func(c *policy.Current, d deployment) string { return r.azureReleased(r.machine(c, d)) },
 			old:     "past the gate", new: "refused: a person's approval"}
+	}},
+	{"service_account_mint_sources", func(r *configurationRig) configurationCase {
+		const protected, target = "robot-1@example-project.iam.gserviceaccount.com", "robot-2@example-project.iam.gserviceaccount.com"
+		tagged := policytest.TypeSecret("GCP_TAGGED", "ada@example.com", policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+protected+`"}`)
+		tagged.Tags[policy.TagOneLiveToken] = "true"
+		r.secrets.Put(tagged)
+		r.secrets.Put(policytest.TypeSecret("GCP_READER", "ada@example.com", policy.TierAgent, policy.TypeGoogleServiceAccount, `{"service_account":"`+target+`"}`))
+		return configurationCase{base: map[string]string{"BROKER_SERVICE_ACCOUNT_SECRETS": "GCP_TAGGED=" + protected + " GCP_READER=" + target},
+			change:  map[string]string{"BROKER_SERVICE_ACCOUNT_MINT_SOURCES": "GCP_READER=" + protected},
+			outcome: func(c *policy.Current, d deployment) string { return r.hourAsk(r.machine(c, d), "GCP_READER") },
+			old:     "GCP_READER=granted", new: "GCP_READER=unknown"}
 	}},
 }
 
@@ -1827,9 +1861,19 @@ type storeActivation struct {
 	entered       chan struct{}
 	release       chan error
 	withdrawFails atomic.Int32
+	holds         atomic.Int32
+	announceFails error
 }
 
 func (a *storeActivation) Announce(ctx context.Context, candidacy policy.Candidacy) error {
+	if a.holds.Add(-1) >= 0 {
+		a.entered <- struct{}{}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if a.announceFails != nil {
+		return a.announceFails
+	}
 	row := a.row
 	row.ProfileGeneration, row.ProfileFileDigest, row.ConfigurationDigest, row.SnapshotDigest =
 		candidacy.Generation, candidacy.ProfileFile, candidacy.Configuration, candidacy.Snapshot
@@ -2100,9 +2144,14 @@ func TestAProcessActivatesItsGenerationOnlyOnceEveryAddressHasOne(t *testing.T) 
 //     the head, which the test holds for update, until a's load turns policy.PrepareEvery old: the
 //     commit is rolled back, the head stays at generation 1, and once the head is let go a loads
 //     again and offers a fresh candidate.
+//   - expires_before_its_offer: a's Announce waits, as it does while the NATS hub refuses the
+//     process, until a's load turns policy.PrepareEvery old: a records no offer of that load, and
+//     loads again before it announces anything.
+//   - offer_not_recorded: the write of a's offer ends at a time limit of its own, as it does on a
+//     store that does not answer: Activate fails with that error and loads nothing.
 func TestAStagedProcessOffersAndCommitsOnlyWhatItCanStandBehind(t *testing.T) {
 	t.Parallel()
-	for _, row := range []string{"withdraw_fails", "held_catch_up", "expires_waiting_for_lock"} {
+	for _, row := range []string{"withdraw_fails", "held_catch_up", "expires_waiting_for_lock", "expires_before_its_offer", "offer_not_recorded"} {
 		t.Run(row, func(t *testing.T) {
 			t.Parallel()
 			r := newRevisionRig(t)
@@ -2151,8 +2200,38 @@ func TestAStagedProcessOffersAndCommitsOnlyWhatItCanStandBehind(t *testing.T) {
 			until, signal := context.WithCancel(t.Context())
 			defer signal()
 			lists := switched.lists.Load()
+			switch row {
+			case "expires_before_its_offer":
+				newA.holds.Store(1)
+			case "offer_not_recorded":
+				newA.announceFails = fmt.Errorf("record the offer: %w", context.DeadlineExceeded)
+				refused := make(chan error, 1)
+				go func() { refused <- currentA.Activate(t.Context(), until) }()
+				if err := testwait.Receive(t, "Activate to refuse the start", refused); !errors.Is(err, newA.announceFails) {
+					t.Fatalf("Activate whose offer could not be recorded = %v; want %v", err, newA.announceFails)
+				}
+				if listed := switched.lists.Load() - lists; listed != 0 {
+					t.Fatalf("a's replacement listed %d times after its offer could not be recorded; want its start refused", listed)
+				}
+				return
+			}
 			doneA := make(chan error, 1)
 			go func() { doneA <- currentA.Activate(t.Context(), until) }()
+			if row == "expires_before_its_offer" {
+				awaitWait("a's replacement's Announce to wait", newA, doneA)
+				r.clock.Advance(policy.PrepareEvery - time.Nanosecond)
+				if rows, listed := r.replicaRows(t, "a-new"), switched.lists.Load()-lists; rows != 0 || listed != 0 {
+					t.Fatalf("a's replacement wrote %d rows and listed %d times while its Announce waited; want neither", rows, listed)
+				}
+				r.clock.Advance(time.Nanosecond)
+				awaitWait("a's replacement to load again and offer", newA, doneA)
+				if listed := switched.lists.Load() - lists; listed != 1 || r.replicaSnapshot(t, "a-new") == "" {
+					t.Fatalf("a's replacement listed %d times before its first offer; want one load after the first turned old", listed)
+				}
+				signal()
+				testwait.Receive(t, "a's replacement's Activate", doneA)
+				return
+			}
 			awaitWait("a's replacement's Activate to wait", newA, doneA)
 			offered := r.replicaSnapshot(t, "a-new")
 			if row == "held_catch_up" {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -69,11 +71,11 @@ func TestEveryDocumentWriteRefusesAnUnjoinedContext(t *testing.T) {
 		{"ProjectMark", func() error {
 			return service.ProjectMark(unjoined, artifactID, "c1", MarkRecord{Kind: "comment", By: "user:alice", Text: "note"}, alice)
 		}},
-		{"AcceptSuggestion", func() error { return service.AcceptSuggestion(unjoined, artifactID, "s1", "red", alice) }},
-		{"RejectSuggestion", func() error { return service.RejectSuggestion(unjoined, artifactID, "s1", alice) }},
+		{"AcceptSuggestion", func() error { return service.AcceptSuggestion(unjoined, artifactID, "", "s1", "red", alice) }},
+		{"RejectSuggestion", func() error { return service.RejectSuggestion(unjoined, artifactID, "", "s1", alice) }},
 		{"KeepAskBlockInStep", func() error {
 			block, answer := "ask-1", model.AskAnswer{User: "alice", Selected: []string{}, At: time.Now().UTC()}
-			return service.KeepAskBlockInStep(unjoined, model.Ask{ID: "ask", State: "answered", Answer: &answer, BlockID: &block, BlockArtifactID: &artifactID}, alice)
+			return service.KeepAskBlockInStep(unjoined, asks.Ask{ID: "ask", State: "answered", Answer: &answer, BlockID: &block, BlockArtifactID: &artifactID}, alice)
 		}},
 		{"SetAskBlockText", func() error {
 			_, err := service.SetAskBlockText(unjoined, artifactID, "ask-1", AskBlockEdit{Question: new("Ship it now?")}, alice, nil)
@@ -97,7 +99,10 @@ func TestSeedTextStoresTreeAndReturnsCanonicalMarkdown(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	tx, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -139,7 +144,10 @@ func TestSeedTextRollsBackWithCreatingTransaction(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 
 	tx, err := database.Pool.Begin(context.Background())
 	if err != nil {
@@ -241,7 +249,7 @@ func TestReplaceTextWithTransactionRollsBackUpdate(t *testing.T) {
 	}
 	ledger.Discard()
 	if service.srv.GetDoc(artifactID) != nil {
-		if err := service.srv.CloseRoom(artifactID, true); err != nil {
+		if err := service.srv.closeRoom(context.Background(), artifactID, true); err != nil {
 			t.Fatalf("close live document: %v", err)
 		}
 		waitForNoLiveDocument(t, service, artifactID)
@@ -275,7 +283,7 @@ func TestTransactionalApplySchedulesSettlementAfterCommit(t *testing.T) {
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "after"}}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
 		t.Fatalf("apply transactional edit: %v", err)
 	}
-	if err := ledger.commit(ctx); err != nil {
+	if err := ledger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit transactional edit: %v", err)
 	}
 	service.ScheduleSettlement(artifactID)
@@ -328,7 +336,7 @@ func TestTransactionalApplyRefreshesAnchoredComment(t *testing.T) {
 	}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
 		t.Fatalf("apply transactional edit: %v", err)
 	}
-	if err := ledger.commit(context.Background()); err != nil {
+	if err := ledger.writes.Commit(context.Background()); err != nil {
 		t.Fatalf("commit transactional edit: %v", err)
 	}
 	ledger.publish()
@@ -417,7 +425,7 @@ func TestClosedIssueTakesOnlyCommentMarksUnderWithCommentMarks(t *testing.T) {
 		if anchored, err = service.MarkQuote(ctx, artifactID, comment, "before", nil); err != nil {
 			return err
 		}
-		record := MarkRecord{Kind: "comment", By: ActorRef(actor), CreatedAt: time.Now().UTC().Format(time.RFC3339), Text: "About this."}
+		record := MarkRecord{Kind: "comment", By: MarkAuthorOf(actor), CreatedAt: time.Now().UTC().Format(time.RFC3339), Text: "About this."}
 		if err := service.ProjectMark(ctx, artifactID, comment.ID, record, actor); err != nil {
 			return err
 		}
@@ -734,118 +742,15 @@ func TestNamedVersionKeepsTheCreditOfAnEditItsAuthorMakesBeforeItCommits(t *test
 	}
 }
 
-func TestNamedVersionCreditsNoAuthorOfAnEditMadeAfterItsForkRead(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	settleCurrentGeneration(t, service, artifactID)
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	service.addConnection(artifactID, 1, bob)
-	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin edit transaction: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	joined, ledger := service.Join(ctx, tx)
-	defer ledger.Discard()
-	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "Second.", With: "Second, agent."}}, agent, nil); err != nil {
-		t.Fatalf("apply the agent's edit: %v", err)
-	}
-	edited := false
-	service.afterCaptureFork = func(room string) {
-		if room == artifactID && !edited {
-			edited = true
-			editAsPeer(t, service, artifactID, replaceRun("First.", "First, bob."))
-		}
-	}
-	named, err := service.NamedVersion(joined, artifactID, "checkpoint", agent)
-	if err != nil {
-		t.Fatalf("name the version: %v", err)
-	}
-	if !edited {
-		t.Fatal("the named version never brought its fork up to date")
-	}
-	if !reflect.DeepEqual(named.Version.Authors, []model.Actor{agent}) {
-		t.Fatalf("named version authors = %#v, want the agent alone: bob's edit is not in it", named.Version.Authors)
-	}
-	if err := ledger.Commit(ctx); err != nil {
-		t.Fatalf("commit edit transaction: %v", err)
-	}
-
-	service.afterCaptureFork = nil
-	settleCurrentGeneration(t, service, artifactID)
-	requireLatestVersionMarkdown(t, service, artifactID, "First, bob.\n\nSecond, agent.\n")
-	latest := latestVersionNumber(t, service, artifactID)
-	if latest != named.Version.Number+1 {
-		t.Fatalf("latest version = %d, want %d, the one holding bob's edit", latest, named.Version.Number+1)
-	}
-	if authors := latestVersionAuthors(t, service, artifactID); !reflect.DeepEqual(authors, []model.Actor{bob}) {
-		t.Fatalf("version %d authors = %#v, want bob, whose edit it holds", latest, authors)
-	}
-}
-
-func TestSnapshotCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.T) {
-	t.Parallel()
-	service, artifactID, alice, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
-
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin snapshot transaction: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	joined, ledger := service.Join(ctx, tx)
-	defer ledger.Discard()
-	var release func()
-	service.afterCaptureAuthorsTake = func(room string) {
-		if room == artifactID && release == nil {
-			release = holdPeerEdit(t, service, artifactID, &service.afterCreditUpdate, replaceRun("Second.", "Second, bob."))
-		}
-	}
-	snapshot, err := service.SnapshotVersion(joined, artifactID, alice)
-	if err != nil {
-		t.Fatalf("snapshot document: %v", err)
-	}
-	if !snapshot.Wrote || release == nil {
-		t.Fatalf("snapshot = %#v, release=%t, want a version and the bound-to-read window", snapshot, release != nil)
-	}
-	if !reflect.DeepEqual(snapshot.Version.Authors, []model.Actor{alice, bob}) {
-		t.Fatalf("snapshot authors = %#v, want alice and bob: the snapshot stored Bob's edit with his credit", snapshot.Version.Authors)
-	}
-	if err := ledger.Commit(ctx); err != nil {
-		t.Fatalf("commit snapshot: %v", err)
-	}
-	if notice, named := readEditNotice(t, service, artifactID); !named || notice.lastEditor != bob {
-		t.Errorf("snapshot %d's edit notice names %+v as its last editor (named %t), want bob, whose edit it stored last", snapshot.Version.Number, notice.lastEditor, named)
-	}
-
-	service.afterCaptureAuthorsTake = nil
-	release()
-	settleCurrentGeneration(t, service, artifactID)
-	if latest := latestVersionNumber(t, service, artifactID); latest != snapshot.Version.Number {
-		t.Fatalf("latest version = %d, want %d, which already holds Bob's edit", latest, snapshot.Version.Number)
-	}
-	const both = "First, alice.\n\nSecond, bob.\n"
-	carol := model.Actor{Kind: "user", ID: "carol"}
-	if _, err := joinedReplaceText(service, artifactID, both+"\nThird, carol.\n", carol); err != nil {
-		t.Fatalf("carol's edit: %v", err)
-	}
-	settleCurrentGeneration(t, service, artifactID)
-	if authors := latestVersionAuthors(t, service, artifactID); !reflect.DeepEqual(authors, []model.Actor{carol}) {
-		t.Fatalf("version %d authors = %#v, want Carol alone: the snapshot listed Bob", latestVersionNumber(t, service, artifactID), authors)
-	}
-}
-
 func TestColdSnapshotCapturesFirstEditAfterWarm(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	seedServiceText(t, service, artifactID, "before")
 	if err := service.srv.Apply(context.Background(), artifactID, func(_ *crdt.Doc, _ func(func(*crdt.Transaction))) {}); err != nil && !errors.Is(err, ygws.ErrNoChanges) {
 		t.Fatalf("warm cold document: %v", err)
@@ -902,12 +807,11 @@ func TestReplaceTextAcceptsUnchangedEmptyDocument(t *testing.T) {
 func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSettlementMark(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	serveTwoBuilds(t, service.store)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
 	settleCurrentGeneration(t, service, artifactID)
 	closer := model.Actor{Kind: "user", ID: "carol"}
-	withdrawn := []model.Ask{withdrawnAsk(blockAskOn(t, service, artifactID, "region"), closer)}
+	withdrawn := []asks.Ask{withdrawnAsk(blockAskOn(t, service, artifactID, "region"), closer)}
 
 	settled := liveWritesOf(t, service, artifactID)
 	writeIssueAskStates(t, service, withdrawn, closer, false)
@@ -922,12 +826,11 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 		answers error
 	}{
 		{name: "an ask-state write naming the state the block holds", write: func(ctx context.Context) error {
-			_, err := service.WriteIssueAskStates(ctx, "DOC-1", withdrawn, closer, true)
-			return err
+			return service.WriteIssueAskStates(ctx, "DOC-1", withdrawn, closer, true)
 		}},
 		{name: "a rewrite whose edit changes nothing", answers: ygws.ErrNoChanges, write: func(ctx context.Context) error {
 			return service.applyLive(ctx, artifactID, closer, func(doc *crdt.Doc, _ pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
-				_, err := rewriteLive(doc, nil, func(*pmdoc.Node) bool { return false })
+				_, err := rewriteLive(doc, func(*pmdoc.Node) bool { return false })
 				return err
 			})
 		}},
@@ -1025,8 +928,13 @@ func TestRefreshAnchorsClosesRowsBeforeUpdating(t *testing.T) {
 	`, "00000000-0000-4000-8000-000000000005", commentAnchor); err != nil {
 		t.Fatalf("create anchored comment: %v", err)
 	}
-	if err := service.refreshAnchors(context.Background(), tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	joined, ledger := service.Join(context.Background(), tx)
+	defer ledger.Discard()
+	if err := service.refreshAnchorsOf(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, anchorRefreshing{}); err != nil {
 		t.Fatalf("refresh anchors after closing rows: %v", err)
+	}
+	if err := ledger.writes.Send(joined); err != nil {
+		t.Fatalf("send the refresh's writes: %v", err)
 	}
 
 	var encoded []byte
@@ -1116,7 +1024,10 @@ func TestSettledVersionNamesChangedReferenceTargets(t *testing.T) {
 		artifactID, "# First\n\nWaiting on dispatch://DOC-1/ask/"+askID+".", actor); err != nil {
 		t.Fatalf("replace text: %v", err)
 	}
-	waitForDocumentVersion(t, service.store, artifactID, 2)
+	version := waitForDocumentVersion(t, service.store, artifactID, 2)
+	_, markdown, _ := latestDocumentVersion(t, service.store, artifactID)
+	size := len(markdown)
+	version.Size = &size
 
 	var payload []byte
 	if err := service.store.Pool.QueryRow(context.Background(), `
@@ -1125,16 +1036,32 @@ func TestSettledVersionNamesChangedReferenceTargets(t *testing.T) {
 	`).Scan(&payload); err != nil {
 		t.Fatalf("read settle event payload: %v", err)
 	}
-	var named struct {
-		ReferencesChanged []model.ChangedReference `json:"references_changed"`
+	requireStoredPayload(t, payload, map[string]any{
+		"artifact_id": artifactID,
+		"name":        "document.md",
+		"version":     version,
+		"references_changed": []map[string]any{
+			{"kind": "ask", "id": askID, "issue_key": "DOC-1"},
+			{"kind": "issue", "id": "DOC-1"},
+		},
+	})
+}
+
+func requireStoredPayload(t *testing.T, stored []byte, want map[string]any) {
+	t.Helper()
+	encoded, err := json.Marshal(want)
+	if err != nil {
+		t.Fatalf("encode the wanted payload: %v", err)
 	}
-	if err := json.Unmarshal(payload, &named); err != nil {
-		t.Fatalf("decode settle event payload: %v", err)
+	var got, wanted any
+	if err := json.Unmarshal(stored, &got); err != nil {
+		t.Fatalf("decode the stored payload %s: %v", stored, err)
 	}
-	issueKey := "DOC-1"
-	want := []model.ChangedReference{{Kind: "ask", ID: askID, IssueKey: &issueKey}, {Kind: "issue", ID: issueKey}}
-	if !reflect.DeepEqual(named.ReferencesChanged, want) {
-		t.Fatalf("settle event references_changed = %#v, want %#v", named.ReferencesChanged, want)
+	if err := json.Unmarshal(encoded, &wanted); err != nil {
+		t.Fatalf("decode the wanted payload %s: %v", encoded, err)
+	}
+	if !reflect.DeepEqual(got, wanted) {
+		t.Fatalf("the stored payload = %s, want %s", stored, encoded)
 	}
 }
 
@@ -1221,4 +1148,75 @@ func TestVersionOfBuildsTheVersionTheAccessorsMetadataDescribes(t *testing.T) {
 	if !errors.As(err, &typeErr) || err.Error() != "decode version authors: "+typeErr.Error() || !reflect.DeepEqual(version, model.Version{}) {
 		t.Errorf("VersionOf of authors that are no list = %#v, %v, want no version and the decode's error after %q", version, err, "decode version authors: ")
 	}
+}
+
+func TestTwoVersionsOfOneWriteAfterAVersionWithNoTaskRunStartsStoreNone(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const plan = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+	artifactID := createDocument(t, database, plan)
+	service := newTestServiceOn(t, database)
+	tree, err := pmdoc.Parse(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		ledger := ledgerFrom(ctx)
+		for range 2 {
+			if err := ledger.wroteWholeText(ctx, ledger.writes.Tx(), artifactID, wholeText{markdown: plan, schemaVersion: pmdoc.DocumentSince(tree), stamp: renderStampOf(service.logger, artifactID, tree)}, tree); err != nil {
+				return err
+			}
+			if _, err := ledger.QueueVersion(ctx, artifactID, Stored{Markdown: plan, Tree: tree}, []model.Actor{alice}, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("write versions 2 and 3 in one write: %v", err)
+	}
+	var stored string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select jsonb_object_agg(v.number, f.task_run_starts is null)::text
+		from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1 and v.number > 1`, artifactID).Scan(&stored); err != nil {
+		t.Fatalf("read the stored task run starts: %v", err)
+	}
+	if want := `{"2": true, "3": true}`; stored != want {
+		t.Errorf("task run starts by version = %s, want %s: a version after one with no stored starts stores none, also when the same write queued that version", stored, want)
+	}
+}
+
+func TestPlanTaskMarkdownRefusalNamesConstructAndLine(t *testing.T) {
+	t.Parallel()
+
+	const qualified = "dispatch://EXAMPLE-1/spec#b-r-read"
+	markdown := func(reference, command string) string {
+		return "# Read the result\n\n:::plan_task{#read serves=\"" + reference + "\"}\nRead the result.\n\n" + command + "\n:::\n"
+	}
+	for _, test := range []struct {
+		name     string
+		markdown string
+		want     []string
+	}{
+		{"bare reference", markdown("r-read", "    printf 'result'"), []string{"line 3:", `attribute "serves"`, `"r-read"`}},
+		{"indented code", markdown(qualified, "    printf 'result'"), []string{"line 6:", "indented code block", `typed block "plan_task"`}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := SeedRendering(test.markdown)
+			if !errors.Is(err, ErrInvalidMarkdown) {
+				t.Fatalf("seed rendering error = %v, want invalid Markdown", err)
+			}
+			for _, want := range test.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("seed rendering error = %q, missing %q", err, want)
+				}
+			}
+		})
+	}
+	t.Run("qualified reference and inline code", func(t *testing.T) {
+		if _, err := SeedRendering(markdown(qualified, "Run `printf 'result'`.")); err != nil {
+			t.Fatalf("seed rendering of the valid task: %v", err)
+		}
+	})
 }

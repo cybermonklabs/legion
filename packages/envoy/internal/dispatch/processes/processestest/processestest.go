@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -48,34 +49,42 @@ const (
 	CarryMigrationName = "20261206134926_server_process_registrations.up.sql"
 )
 
-func MigrateUpgradedFromMain8684184e(databaseURL string) error {
-	ctx := context.Background()
-	if err := MigrateThrough20261202061244(ctx, databaseURL); err != nil {
-		return err
-	}
-	return FinishUpgradedFromMain8684184e(ctx, databaseURL)
+type Migrations struct {
+	withBuildDeadline func(*store.Store) *store.Store
 }
 
-func MigrateUpgradedFromMain8e961beb(databaseURL string) error {
-	ctx := context.Background()
-	if err := MigrateThrough20261202061244(ctx, databaseURL); err != nil {
-		return err
-	}
-	return FinishUpgradedFromMain8e961beb(ctx, databaseURL)
+func NewMigrations(withBuildDeadline func(*store.Store) *store.Store) Migrations {
+	return Migrations{withBuildDeadline: withBuildDeadline}
 }
 
-func MigrateThrough20261202061244(ctx context.Context, databaseURL string) error {
-	return onStore(ctx, databaseURL, func(database *store.Store) error {
-		if err := database.MigrateThrough(ctx, 20261202061244); err != nil {
+func (m Migrations) MigrateUpgradedFromMain8684184e(databaseURL string) error {
+	ctx := context.Background()
+	if err := m.MigrateThrough20261202061244(ctx, databaseURL); err != nil {
+		return err
+	}
+	return m.FinishUpgradedFromMain8684184e(ctx, databaseURL)
+}
+
+func (m Migrations) MigrateUpgradedFromMain8e961beb(databaseURL string) error {
+	ctx := context.Background()
+	if err := m.MigrateThrough20261202061244(ctx, databaseURL); err != nil {
+		return err
+	}
+	return m.FinishUpgradedFromMain8e961beb(ctx, databaseURL)
+}
+
+func (m Migrations) MigrateThrough20261202061244(ctx context.Context, databaseURL string) error {
+	return m.onStore(ctx, databaseURL, func(database *store.Store) error {
+		if err := storetest.MigrateThrough(ctx, database, 20261202061244); err != nil {
 			return fmt.Errorf("migrate through 20261202061244: %w", err)
 		}
 		return nil
 	})
 }
 
-func FinishUpgradedFromMain8684184e(ctx context.Context, databaseURL string) error {
-	return onStore(ctx, databaseURL, func(database *store.Store) error {
-		if err := database.MigrateThrough(ctx, 20261205103102); err != nil {
+func (m Migrations) FinishUpgradedFromMain8684184e(ctx context.Context, databaseURL string) error {
+	return m.onStore(ctx, databaseURL, func(database *store.Store) error {
+		if err := storetest.MigrateThrough(ctx, database, 20261205103102); err != nil {
 			return fmt.Errorf("migrate through 20261205103102: %w", err)
 		}
 
@@ -86,7 +95,7 @@ func FinishUpgradedFromMain8684184e(ctx context.Context, databaseURL string) err
 			return err
 		}
 
-		if err := database.MigrateThrough(ctx, 20261206023337); err != nil {
+		if err := storetest.MigrateThrough(ctx, database, 20261206023337); err != nil {
 			return fmt.Errorf("migrate through main 8684184e tip (20261206023337): %w", err)
 		}
 
@@ -107,15 +116,15 @@ func FinishUpgradedFromMain8684184e(ctx context.Context, databaseURL string) err
 	})
 }
 
-func FinishUpgradedFromMain8e961beb(ctx context.Context, databaseURL string) error {
-	return onStore(ctx, databaseURL, func(database *store.Store) error {
+func (m Migrations) FinishUpgradedFromMain8e961beb(ctx context.Context, databaseURL string) error {
+	return m.onStore(ctx, databaseURL, func(database *store.Store) error {
 		if err := applyOriginal(ctx, database, pgmigrate.Migration{
 			Version: OriginalKeywordMigrationVersion, Name: OriginalKeywordMigrationName,
 			SQL: originalKeywordMigrationSQL, Checksum: OriginalKeywordMigrationChecksum,
 		}); err != nil {
 			return err
 		}
-		if err := database.MigrateThrough(ctx, 20261205103102); err != nil {
+		if err := storetest.MigrateThrough(ctx, database, 20261205103102); err != nil {
 			return fmt.Errorf("migrate through 20261205103102: %w", err)
 		}
 		if err := applyOriginal(ctx, database, pgmigrate.Migration{
@@ -124,7 +133,7 @@ func FinishUpgradedFromMain8e961beb(ctx context.Context, databaseURL string) err
 		}); err != nil {
 			return err
 		}
-		if err := database.MigrateThrough(ctx, 20261206113015); err != nil {
+		if err := storetest.MigrateThrough(ctx, database, 20261206113015); err != nil {
 			return fmt.Errorf("migrate through main 8e961beb tip (20261206113015): %w", err)
 		}
 
@@ -144,11 +153,12 @@ func FinishUpgradedFromMain8e961beb(ctx context.Context, databaseURL string) err
 	})
 }
 
-func onStore(ctx context.Context, databaseURL string, step func(database *store.Store) error) error {
+func (m Migrations) onStore(ctx context.Context, databaseURL string, step func(database *store.Store) error) error {
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
+	m.withBuildDeadline(database)
 	defer database.Pool.Close()
 	return step(database)
 }
@@ -191,6 +201,17 @@ func SetMainProcessHeartbeat(t testing.TB, database *store.Store, offset time.Du
 		MainProcessID, offset.Seconds())
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("set main process %s heartbeat offset %v: %v (%d rows)", MainProcessID, offset, err, tag.RowsAffected())
+	}
+}
+
+// AgeHeartbeat sets the heartbeat of process instance to age before the database's now(), the clock
+// the registry measures by.
+func AgeHeartbeat(t testing.TB, database *store.Store, instance string, age time.Duration) {
+	t.Helper()
+	tag, err := database.Pool.Exec(context.Background(),
+		`update server_processes set heartbeat_at = now() - make_interval(secs => $2) where instance = $1`, instance, age.Seconds())
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("age process %s's heartbeat by %v: %v (%d rows)", instance, age, err, tag.RowsAffected())
 	}
 }
 

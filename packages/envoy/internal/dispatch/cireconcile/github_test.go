@@ -16,9 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -36,6 +37,8 @@ type fakeGitHub struct {
 	runs            map[string][]object
 	suites          map[string][]object
 	statuses        map[string][]object
+	workflowRuns    map[string][]object
+	runJobs         map[string][]object
 	granted         map[string]string
 	minted          map[string]map[string]string
 	refusedStatuses map[string]struct{}
@@ -88,6 +91,8 @@ const (
 	checkRunsRoute    = "GET /repos/{owner}/{repo}/commits/{sha}/check-runs"
 	checkSuitesRoute  = "GET /repos/{owner}/{repo}/commits/{sha}/check-suites"
 	statusRoute       = "GET /repos/{owner}/{repo}/commits/{sha}/status"
+	workflowRunsRoute = "GET /repos/{owner}/{repo}/actions/runs"
+	runJobsRoute      = "GET /repos/{owner}/{repo}/actions/runs/{id}/jobs"
 	graphQLRoute      = "POST " + graphQLPath
 )
 
@@ -105,6 +110,8 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		runs:            map[string][]object{},
 		suites:          map[string][]object{},
 		statuses:        map[string][]object{},
+		workflowRuns:    map[string][]object{},
+		runJobs:         map[string][]object{},
 		granted:         map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read"},
 		minted:          map[string]map[string]string{},
 		refusedStatuses: map[string]struct{}{},
@@ -202,8 +209,18 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 			return
 		}
+		digest := sha256.Sum256([]byte(body))
+		etag := `"` + hex.EncodeToString(digest[:8]) + `"`
+		f.mu.Lock()
+		f.etags[r.URL.RequestURI()] = etag
+		f.mu.Unlock()
+		w.Header().Set("ETag", etag)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, body)
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_, _ = fmt.Fprint(w, body)
 	})
 	f.mux.HandleFunc("GET /app/installations", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -275,6 +292,20 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			"total_count": len(statuses),
 			"statuses":    onePage(w, r, statuses),
 		})
+	})
+	f.mux.HandleFunc(workflowRunsRoute, func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		runs := f.workflowRuns[r.PathValue("owner")+"/"+r.PathValue("repo")+"@"+r.URL.Query().Get("head_sha")]
+		f.mu.Unlock()
+		page := onePage(w, r, runs)
+		f.answer(w, r, map[string]any{"total_count": len(runs), "workflow_runs": page})
+	})
+	f.mux.HandleFunc(runJobsRoute, func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		jobs := f.runJobs[r.PathValue("owner")+"/"+r.PathValue("repo")+"#"+r.PathValue("id")]
+		f.mu.Unlock()
+		page := onePage(w, r, jobs)
+		f.answer(w, r, map[string]any{"total_count": len(jobs), "jobs": page})
 	})
 	f.mux.HandleFunc(graphQLRoute, func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -528,10 +559,14 @@ func queryNumber(values url.Values, name string, fallback int) int {
 
 func (f *fakeGitHub) client(limits githubapp.Limits, options ...githubapp.Option) *githubapp.Client {
 	f.t.Helper()
+	return f.clientAt(githubtest.Server(f.t, githubtest.Spec{Handle: f.serve}), limits, options...)
+}
+
+func (f *fakeGitHub) clientAt(base string, limits githubapp.Limits, options ...githubapp.Option) *githubapp.Client {
+	f.t.Helper()
 	_, text := githubtest.Key(f.t)
-	base := githubtest.Server(f.t, githubtest.Spec{Handle: f.serve})
-	defaults := []githubapp.Option{githubapp.WithLimits(limits), githubapp.WithRateLimitClock(f.clock),
-		githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(f.t))}
+	defaults := []githubapp.Option{githubapp.WithLimits(limits), githubapptest.WithRateLimitClock(f.clock),
+		githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(f.t))}
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: text}, base, append(defaults, options...)...)
 	if err != nil {
 		f.t.Fatalf("new client: %v", err)
@@ -579,6 +614,18 @@ func (f *fakeGitHub) setStatuses(repository, sha string, statuses ...object) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.statuses[repository+"@"+sha] = statuses
+}
+
+func (f *fakeGitHub) setWorkflowRuns(repository, sha string, runs ...object) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.workflowRuns[repository+"@"+sha] = runs
+}
+
+func (f *fakeGitHub) setRunJobs(repository string, run int64, jobs ...object) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.runJobs[repository+"#"+strconv.FormatInt(run, 10)] = jobs
 }
 
 func (f *fakeGitHub) setGrant(permissions map[string]string) {

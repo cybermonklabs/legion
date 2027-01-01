@@ -134,7 +134,7 @@ func TestClusteredNatsHubRunsItsOwnListenerWithoutTailnet(t *testing.T) {
 
 	env := containerEnv(t, podContainer(t, deploymentPodTemplate(t, m, clusteredListenerName), "listener"))
 	require.Equal(t, "envoy-hub", env["ENVOY_MACHINE_ID"])
-	require.Equal(t, "nats://envoy-nats.envoy.svc.cluster.local:4222", env["NATS_URLS"])
+	require.Equal(t, "nats://example-nats.envoy.svc.cluster.local:4222", env["NATS_URLS"])
 	require.Empty(t, listenerCredentialProblem(env, clusteredListenerAccount+",system:serviceaccount:agents:envoy-client"))
 
 	hubRules := m.Named(t, networkPolicyType, "envoy-nats").Inputs.Mappable()["spec"].(map[string]any)["ingress"].([]any)
@@ -210,6 +210,42 @@ func TestClusteredNatsHubTakesNatsReplicasBesideItsOwnListener(t *testing.T) {
 	s, err := gcp.ResolveClusteredNatsHub(args)
 	require.NoError(t, err)
 	require.Contains(t, s.Listener.Env, "ENVOY_NATS_REPLICAS=3")
+}
+
+// streamsOperatorMade is the session listener's too: true renders ENVOY_STREAMS_OPERATOR_MADE=1 last
+// in its environment, so its start beside the auth service reads its streams and makes none, and
+// false or unset renders nothing, the environment it always had, on the tailnet listener and on the
+// hub's own alike.
+func TestClusteredNatsHubRendersStreamsOperatorMadeOnItsListener(t *testing.T) {
+	t.Parallel()
+	const made = "ENVOY_STREAMS_OPERATOR_MADE=1"
+	for _, row := range []struct {
+		name string
+		args func() *gcp.ClusteredNatsHubArgs
+	}{
+		{"the tailnet listener", clusteredArgs},
+		{"the hub's own listener", func() *gcp.ClusteredNatsHubArgs {
+			args := clusteredArgs()
+			standaloneListener(args)
+			return args
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			unset, err := gcp.ResolveClusteredNatsHub(row.args())
+			require.NoError(t, err)
+			require.NotContains(t, unset.Listener.Env, made)
+			off := row.args()
+			off.StreamsOperatorMade = pulumi.BoolRef(false)
+			resolved, err := gcp.ResolveClusteredNatsHub(off)
+			require.NoError(t, err)
+			require.Equal(t, unset.Listener.Env, resolved.Listener.Env, "streamsOperatorMade false changed the listener's environment")
+			on := row.args()
+			on.StreamsOperatorMade = pulumi.BoolRef(true)
+			resolved, err = gcp.ResolveClusteredNatsHub(on)
+			require.NoError(t, err)
+			require.Equal(t, append(slices.Clone(unset.Listener.Env), made), resolved.Listener.Env)
+		})
+	}
 }
 
 // If this test fails because it is brittle, delete it.

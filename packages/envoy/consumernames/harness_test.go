@@ -68,7 +68,6 @@ func (m *memStore) WriteSentinel(_ context.Context, state StoreState, revision u
 	return m.seq, nil
 }
 
-// The contract plants values that bypass the writer's family check.
 func (m *memStore) PutSentinel(data []byte) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -156,6 +155,19 @@ func (m *memStore) put(logical string, record Record) {
 	defer m.mu.Unlock()
 	m.seq++
 	m.records[logical] = memRecord{record: record.clone(), revision: m.seq}
+}
+
+type reservedStore struct {
+	Store
+	reserved func(ctx context.Context, op Op)
+}
+
+func (s reservedStore) Write(ctx context.Context, logical string, record Record, revision uint64) (uint64, error) {
+	written, err := s.Store.Write(ctx, logical, record, revision)
+	if err == nil && record.Op != nil {
+		s.reserved(ctx, *record.Op)
+	}
+	return written, err
 }
 
 type fakeConsumer struct {

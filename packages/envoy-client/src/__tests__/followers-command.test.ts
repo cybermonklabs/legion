@@ -16,7 +16,7 @@ const COMMENT = "3f0c8a52-6d1e-4b7a-9c2d-4e8f1a6b7c90";
 const PREFIX = "3f0c8a52";
 
 const THREAD_FOLLOWERS = `/api/v1/comments/${COMMENT}/followers`;
-const ISSUE_SUBSCRIBERS = "/api/v1/issues/LEG-1/subscribers";
+const ISSUE_SUBSCRIBERS = "/api/v2/issues/LEG-1/subscribers";
 
 const writer: CommentThreadFollower = {
   session_id: "ses-writer",
@@ -41,6 +41,13 @@ const subscriber: Subscriber = {
   topics: ["notifications.dispatch.issue.LEG.LEG-1.>"],
   removable: true,
 };
+
+const page = (items: readonly Subscriber[]) => ({
+  items,
+  total: items.length,
+  limit: 200,
+  offset: 0,
+});
 
 const commentRead = { comment: { id: COMMENT, issue_key: "LEG-1" }, replies: [] };
 
@@ -173,7 +180,7 @@ describe("dispatch followers --comment", () => {
     const dispatch = fakeDispatchFetch({
       routes: {
         [THREAD_FOLLOWERS]: { followers: [writer] },
-        [ISSUE_SUBSCRIBERS]: [subscriber],
+        [ISSUE_SUBSCRIBERS]: page([subscriber]),
       },
     });
 
@@ -191,11 +198,11 @@ describe("dispatch followers --comment", () => {
 describe("dispatch followers --issue", () => {
   // If this test fails because it is brittle, delete it.
   test("prints each subscriber Dispatch lists, then none once it is gone", async () => {
-    const routes: Record<string, unknown> = { [ISSUE_SUBSCRIBERS]: [subscriber] };
+    const routes: Record<string, unknown> = { [ISSUE_SUBSCRIBERS]: page([subscriber]) };
     const dispatch = fakeDispatchFetch({ routes });
 
     const before = await runFollowers(dispatch, { issue: "LEG-1" });
-    routes[ISSUE_SUBSCRIBERS] = [];
+    routes[ISSUE_SUBSCRIBERS] = page([]);
     const after = await runFollowers(dispatch, { issue: "LEG-1" });
 
     expect(requests(dispatch)).toEqual([`GET ${ISSUE_SUBSCRIBERS}`, `GET ${ISSUE_SUBSCRIBERS}`]);
@@ -217,23 +224,50 @@ describe("dispatch followers --issue", () => {
       removable: false,
       via: "notifications.dispatch.>",
     };
-    const dispatch = fakeDispatchFetch({ routes: { [ISSUE_SUBSCRIBERS]: [unregistered] } });
+    const dispatch = fakeDispatchFetch({ routes: { [ISSUE_SUBSCRIBERS]: page([unregistered]) } });
 
     const result = await runFollowers(dispatch, { issue: "LEG-1" });
 
     expect(result.text).toBe(["LEG-1: 1 subscribers", "ses-gone - -"].join("\n"));
   });
 
+  test("marks a subscriber with an open request to end its subscription, and no other", async () => {
+    const leaving: Subscriber = {
+      ...subscriber,
+      session_id: "ses-leaving",
+      live: false,
+      state: "stopped",
+      last_seen: subscriber.last_seen - 60_000,
+      unsubscribe_requested: true,
+    };
+    const dispatch = fakeDispatchFetch({
+      routes: { [ISSUE_SUBSCRIBERS]: page([subscriber, leaving]) },
+    });
+
+    const result = await runFollowers(dispatch, { issue: "LEG-1" });
+
+    expect(result.text).toBe(
+      [
+        "LEG-1: 2 subscribers",
+        "ses-subscriber live Watch LEG-1 land",
+        "ses-leaving stopped Watch LEG-1 land (unsubscribe requested)",
+      ].join("\n")
+    );
+  });
+
   test("an external reference prints the key Dispatch resolves it to", async () => {
     const dispatch = fakeDispatchFetch({
-      routes: { "/api/v1/issues/resolve": { key: "LEG-1" }, [ISSUE_SUBSCRIBERS]: [subscriber] },
+      routes: {
+        "/api/v1/issues/resolve": { key: "LEG-1" },
+        [ISSUE_SUBSCRIBERS]: page([subscriber]),
+      },
     });
 
     const result = await runFollowers(dispatch, { issue: "acme/infra#12" });
 
     expect(dispatch.paths).toEqual([
       "/api/v1/issues/resolve?ref=acme%2Finfra%2312",
-      ISSUE_SUBSCRIBERS,
+      `${ISSUE_SUBSCRIBERS}?limit=200&offset=0`,
     ]);
     expect(result.text).toBe(
       ["LEG-1: 1 subscribers", "ses-subscriber live Watch LEG-1 land"].join("\n")
@@ -241,7 +275,7 @@ describe("dispatch followers --issue", () => {
   });
 
   test("with neither argument, LEGION_ISSUE names the issue", async () => {
-    const dispatch = fakeDispatchFetch({ routes: { [ISSUE_SUBSCRIBERS]: [subscriber] } });
+    const dispatch = fakeDispatchFetch({ routes: { [ISSUE_SUBSCRIBERS]: page([subscriber]) } });
 
     const result = await runFollowers(dispatch, {}, { LEGION_ISSUE: "LEG-1" });
 
@@ -271,7 +305,10 @@ describe("dispatch followers refuses before any request", () => {
     ],
   ] as const)("a call naming %s", async (_named, args, problem) => {
     const dispatch = fakeDispatchFetch({
-      routes: { [THREAD_FOLLOWERS]: { followers: [writer] }, [ISSUE_SUBSCRIBERS]: [subscriber] },
+      routes: {
+        [THREAD_FOLLOWERS]: { followers: [writer] },
+        [ISSUE_SUBSCRIBERS]: page([subscriber]),
+      },
     });
 
     const refusal = runFollowers(dispatch, args);

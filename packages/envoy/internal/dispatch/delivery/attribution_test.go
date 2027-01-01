@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/citebody"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -42,6 +42,7 @@ func seedAttributionIssues(t *testing.T, ctx context.Context, pool *store.Pool, 
 func resolvedKey(t *testing.T, ctx context.Context, pool *store.Pool, facts attributionFacts) (string, attributionSource) {
 	t.Helper()
 	attributor := NewAttributor()
+	facts = withTestFactIDs(facts)
 	candidates, err := attributor.resolveAttributionCandidates(ctx, pool, facts.Repo, facts.URL, attributionInputsFrom(facts))
 	if err != nil {
 		t.Fatalf("resolve the candidates of %+v: %v", facts, err)
@@ -130,83 +131,6 @@ func TestAttributionTakesACitedGitHubIssue(t *testing.T) {
 	}
 }
 
-func TestCitedIssuesCreditsTheURLsOwnPath(t *testing.T) {
-	t.Parallel()
-	const cited = "https://github.com/acme/widgets/issues/7"
-	const citedAB = "https://github.com/a/b/issues/7"
-	const citedCD = "https://github.com/c/d/issues/9"
-	const cited12 = "https://github.com/acme/widgets/issues/12"
-	for _, row := range []struct {
-		name string
-		body string
-		want []string
-	}{
-		{"a blob URL deep in a repository", "See https://github.com/acme/widgets/blob/main/docs/issues/12 here.", nil},
-		{"a tree URL", "See https://github.com/acme/widgets/tree/fix/issues/123 here.", nil},
-		{"a wiki URL", "See https://github.com/acme/widgets/wiki/issues/3 here.", nil},
-		{"an issue path repeated inside a longer path", "See https://github.com/acme/widgets/issues/7/x/y/issues/8 here.", []string{cited}},
-		{"in parentheses", "See (github.com/acme/widgets/issues/7) here.", []string{cited}},
-		{"in backticks", "See `github.com/acme/widgets/issues/7` here.", []string{cited}},
-		{"in a Markdown link", "See [the issue](github.com/acme/widgets/issues/7) here.", []string{cited}},
-		{"between bold markers", "See **github.com/acme/widgets/issues/7** here.", []string{cited}},
-		{"after a non-breaking space", "See\u00a0github.com/acme/widgets/issues/7 here.", []string{cited}},
-		{"after a line separator", "See\u2028github.com/acme/widgets/issues/7 here.", []string{cited}},
-		{"in text with no spaces at all", "参照github.com/acme/widgets/issues/7です", []string{cited}},
-		{"after a key and a colon", "Refs:github.com/acme/widgets/issues/7", []string{cited}},
-		{"two citations joined by a comma", "github.com/a/b/issues/7,github.com/c/d/issues/9", []string{citedAB, citedCD}},
-		{"two citations joined by a semicolon", "github.com/a/b/issues/7;github.com/c/d/issues/9", []string{citedAB, citedCD}},
-		{"two citations joined by an ampersand", "github.com/a/b/issues/7&github.com/c/d/issues/9", []string{citedAB, citedCD}},
-		{"two citations joined by a plus", "github.com/a/b/issues/7+github.com/c/d/issues/9", []string{citedAB, citedCD}},
-		{"a schemed citation before a bare one", "https://github.com/a/b/issues/7,github.com/c/d/issues/9", []string{citedAB, citedCD}},
-		{"two citations each in parentheses", "(github.com/a/b/issues/7)(github.com/c/d/issues/9)", []string{citedAB, citedCD}},
-		{"after a bare reference and a comma", "#12,github.com/acme/widgets/issues/7", []string{cited12, cited}},
-		{"after a bare reference and a colon", "#12:github.com/acme/widgets/issues/7", []string{cited12, cited}},
-		{"after a bracketed bare reference", "Fixes (#12)github.com/acme/widgets/issues/7", []string{cited12, cited}},
-		{"in a Markdown link whose text names the issue", "See [acme/widgets#7](github.com/acme/widgets/issues/7)", []string{cited}},
-		{"in a Markdown link whose text is a bare reference", "See [#7](github.com/acme/widgets/issues/7)", []string{cited}},
-		{"after bold markers and a colon", "**#7**:github.com/acme/widgets/issues/7", []string{cited}},
-		{"after a word of prose carrying a slash", "Related issues/PRs:github.com/acme/widgets/issues/7", []string{cited}},
-		{"a scheme-relative URL in parentheses", "(//github.com/acme/widgets/issues/7)", []string{cited}},
-		{"a scheme-relative URL in brackets", "[//github.com/acme/widgets/issues/7]", []string{cited}},
-		{"inside another host's query", "See https://example.test/r?u=github.com/acme/widgets/issues/7 here.", []string{cited}},
-		{"inside another host's fragment", "See https://example.test/r#github.com/acme/widgets/issues/7 here.", []string{cited}},
-		{"inside another host's path behind a tilde", "See https://example.test/~github.com/acme/widgets/issues/7 here.", []string{cited}},
-		{"inside another host's path behind a bracket", "See https://example.test/(github.com/acme/widgets/issues/7) here.", []string{cited}},
-		{"userinfo carrying another host's name", "See https://example.test/x@github.com/acme/widgets/issues/7 here.", []string{cited}},
-		{"a port no URL may carry", "See https://github.com:99999/acme/widgets/issues/7 here.", []string{cited}},
-		{"digits where a port should be", "See https://github.com:443443443/acme/widgets/issues/7 here.", []string{cited}},
-		{"more digits than a host name is long", "See https://github.com:" + strings.Repeat("4", 300) + "/acme/widgets/issues/7 here.", nil},
-		{"a citation after a long run of bytes no host holds", strings.Repeat("~", 2100) + "github.com/acme/widgets/issues/7", []string{cited}},
-		{"a host-byte run longer than a host name", strings.Repeat("a", 300) + ".github.com/acme/widgets/issues/7", nil},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			if got := citedIssues("acme/widgets", citebody.New(row.body, nil)); !slices.Equal(got, row.want) {
-				t.Errorf("citedIssues(%q) = %v, want %v", row.body, got, row.want)
-			}
-		})
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestCitedIssuesCostsNoMoreThanTheBodyIsLong(t *testing.T) {
-	t.Parallel()
-	const cited = "https://github.com/acme/widgets/issues/7"
-	body := citationBigBody()
-	reading := citationBigBodyReading()
-	got, reads := reading.urls, reading.reads
-	t.Logf("a body of %d bytes: %+v", len(body), reads)
-	for _, problem := range holdToTheReader("a body of "+strconv.Itoa(len(body))+" bytes", body, reads) {
-		t.Error(problem)
-	}
-	if !slices.Equal(got, []string{cited}) {
-		t.Fatalf("a body of %d bytes cites %v, want %s and nothing else", len(body), got, cited)
-	}
-	whole := "https://github.com/acme/widgets/issues/7" + strings.Repeat("x", 4096)
-	if got := citedIssues("acme/widgets", citebody.New(whole, nil)); len(got) != 0 {
-		t.Fatalf("a path running past the issue number cites %v, want nothing", got)
-	}
-}
-
 func TestAttributionFallsBackToCommitMessages(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -278,6 +202,7 @@ func TestTwoIssuesLinkingOnePullRequestRankByKeyWhateverOrderTheirLinksWereStore
 		}); err != nil {
 			t.Fatalf("seed #%d: %v", pull.Number, err)
 		}
+		seedHeadRowIDs(t, ctx, pool, pull.Repo, pull.Number, "")
 	}
 	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
 		t.Fatalf("attribute the stored rows: %v", err)
@@ -325,6 +250,7 @@ func TestReconcileBackfillsAttributionInputsOnce(t *testing.T) {
 			number, "https://github.com/acme/widgets/pull/"+strconv.Itoa(number), merged); err != nil {
 			t.Fatalf("seed stored row #%d: %v", number, err)
 		}
+		seedHeadRowIDs(t, ctx, pool, "acme/widgets", number, "")
 	}
 	if _, err := pool.Exec(ctx, `
 		update delivery_pull_requests
@@ -397,6 +323,7 @@ func TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed partial #180: %v", err)
 	}
+	seedHeadRowIDs(t, ctx, pool, "acme/widgets", 180, "")
 
 	var commitsFailing atomic.Bool
 	commitsFailing.Store(true)
@@ -424,6 +351,8 @@ func TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial(t *testing.T) {
 	noRuns(t, fake)
 
 	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	passes := clocktest.New(time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC))
+	reconcile.clock = passes
 	reconcile.runOnce(ctx)
 	first, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where number = 180`))
 	if err != nil {
@@ -435,6 +364,7 @@ func TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial(t *testing.T) {
 	}
 
 	commitsFailing.Store(false)
+	passes.Advance(15 * time.Minute)
 	reconcile.runOnce(ctx)
 	second, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where number = 180`))
 	if err != nil {
@@ -458,6 +388,7 @@ func TestAttributingStoredPullRequestsWalksTheTableInBatches(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed #%d: %v", number, err)
 		}
+		seedHeadRowIDs(t, ctx, pool, "acme/widgets", number, "")
 	}
 	checked := func() int {
 		var n int
@@ -507,6 +438,7 @@ func TestReconcileCreditsAPullRequestAnIssueLinksLater(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed #170: %v", err)
 	}
+	seedHeadRowIDs(t, ctx, pool, "acme/widgets", 170, "")
 
 	var pullFetches atomic.Int32
 	fake := newFakeGitHub(t)
@@ -547,5 +479,38 @@ func noRuns(t *testing.T, fake *fakeGitHub) {
 		fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2F"+workflow+"/runs", func(w http.ResponseWriter, r *http.Request) {
 			mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
 		})
+	}
+}
+
+// TestARefusedPartialRowIsReadAtMostOnceADay checks the cap of a partial row's back-off: a row
+// refused at its first read and again 32 hours later is due again a day after that, not 32 hours
+// after it.
+func TestARefusedPartialRowIsReadAtMostOnceADay(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
+	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+		Repo: "acme/widgets", Number: 702, Title: "feat: refused", URL: "https://github.com/acme/widgets/pull/702",
+		Author: "octocat", CreatedAt: &merged, Partial: true,
+	}); err != nil {
+		t.Fatalf("seed partial #702: %v", err)
+	}
+	start := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+	for _, refused := range []time.Duration{0, 32 * time.Hour} {
+		if err := backOffPartialPullRequest(ctx, pool, "acme/widgets", 702, start.Add(refused)); err != nil {
+			t.Fatalf("back off #702 at +%s: %v", refused, err)
+		}
+	}
+	for _, check := range []struct {
+		at  time.Duration
+		due bool
+	}{{56*time.Hour - time.Second, false}, {56 * time.Hour, true}} {
+		listed, err := ListPartialPullRequests(ctx, pool, start.Add(check.at))
+		if err != nil {
+			t.Fatalf("list partial pull requests at +%s: %v", check.at, err)
+		}
+		if due := len(listed) == 1; due != check.due {
+			t.Fatalf("at +%s #702 is due %v (%d rows listed), want %v", check.at, due, len(listed), check.due)
+		}
 	}
 }

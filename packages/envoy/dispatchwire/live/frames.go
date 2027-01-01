@@ -85,7 +85,9 @@ type LiveUnsubscribe struct {
 
 // DeliveryLiveSnapshot is a subscription's first answer: exactly the matching GET route's body
 // for the resolved window, the change position it reflects, when that change was recorded (nil
-// while the log is empty), and the revision of every key the body holds.
+// while the log is empty), and the revision of every key the body holds. The log holds the changes of
+// every project, so to a reader who does not see each of them, Seq is "0" and ChangedAt is nil, here
+// and in a delta.
 type DeliveryLiveSnapshot struct {
 	Type      string           `json:"type"`
 	Sub       string           `json:"sub"`
@@ -117,13 +119,12 @@ type DeliveryLiveDelta struct {
 	Revs      DeliveryLiveRevChanges                `json:"revs"`
 }
 
-// LiveEventsStart opens every events subscription, before any LiveEventFrame: Since is the decimal
-// id the subscription starts after, the page's resume clamped to the feed's head, or the head when
-// the page sent none. ReplayComplete is true when the page resumed from an id at or below the
-// head: the subscription replays every event after it before it goes live, so the page missed
-// nothing and owes no refresh for the gap. A subscription that names no resume, and one whose
-// resume is above the head (an id of a log this one replaced), was replayed nothing it missed and
-// says false.
+// LiveEventsStart opens every events subscription, before any LiveEventFrame. Since is the decimal
+// id the subscription starts after: the page's resume, or the feed's head when the page sent none
+// or its replay cannot cover the gap. ReplayComplete is true when the page resumed from zero or
+// an event still in the log and the replay fits the event and byte bounds. The subscription
+// replays every event after that cursor before it goes live, so the page owes no refresh.
+// No resume, a missing resume event, or a replay past either bound says false.
 type LiveEventsStart struct {
 	Type           string `json:"type"`
 	Sub            string `json:"sub"`
@@ -148,19 +149,6 @@ type LiveEnded struct {
 	Type   string `json:"type"`
 	Sub    string `json:"sub"`
 	Reason string `json:"reason"`
-}
-
-// LiveError refuses a frame or a subscription, by the code the matching GET route would answer
-// (INVALID_QUERY, DELIVERY_NOT_CONFIGURED, the board's INVALID_PROJECT, PROJECT_NOT_FOUND and
-// LEGION_NOT_CONFIGURED, and one issue's NOT_FOUND), the socket's own (INVALID_FRAME,
-// TOO_MANY_SUBSCRIPTIONS) or an agent view's (OAUTH_SCOPE_REQUIRED, SESSION_ID_INPUT,
-// STREAM_UNAVAILABLE). Sub names the subscription it refuses, and is empty for a frame Dispatch
-// could not read a sub from.
-type LiveError struct {
-	Type    string `json:"type"`
-	Sub     string `json:"sub,omitempty"`
-	Code    string `json:"code"`
-	Message string `json:"message"`
 }
 
 // LiveHeartbeat goes out beside the socket's control ping, which the browser does not expose to

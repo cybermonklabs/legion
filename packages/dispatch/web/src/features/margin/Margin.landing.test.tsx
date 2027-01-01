@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { Dialog, DialogPopup } from "@legion/design/ui";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -26,13 +27,14 @@ import { quietConsoleError } from "../../__tests__/act-warnings";
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { nextFrame as oneFrame } from "../../__tests__/frames";
 import { ApiError, api } from "../../api/client";
+import { requireEventReload } from "../../api/event-compatibility";
 import { issueDocumentAsksQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, Ask, Comment } from "../../api/types";
 import { DISCARD_DRAFT_LABEL } from "../conversation/composer-words";
 import { heldSends } from "../conversation/held-sends";
 import { useIssuePageChoice } from "../issue-page/choice";
+import { DetailsControl } from "../issue-page/DetailsControl";
 import { useDrawerPage } from "../issue-page/drawer-page";
-import { IssueIdentityRow } from "../issue-page/IssueIdentityRow";
 import {
   type MarginDrawer,
   type MarginDrawerPage,
@@ -44,6 +46,7 @@ import {
 } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
+import { DeploymentResilience } from "../shell/DeploymentResilience";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { type KeyBindingDescription, useKeymap } from "../shell/keymap";
@@ -142,11 +145,13 @@ function landingClient(comments: Comment[], asks: Ask[] = []): QueryClient {
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
+  queryClient.setQueryData(["issue", issue.key, "full"], issue);
   queryClient.setQueryData(["inbox"], asks);
   queryClient.setQueryData(["asks", issue.key], asks);
   queryClient.setQueryData(issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey, asks);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), comments);
+  queryClient.setQueryData(["comments", issue.key], comments);
   return queryClient;
 }
 
@@ -814,6 +819,60 @@ test("with the list of keys over Details, Escape closes the list alone, the focu
   }
 });
 
+test("with a dialog of the design package over Details, Escape from the update notice closes the dialog alone", async () => {
+  const user = userEvent.setup();
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const closed: string[] = [];
+  function Rename(): ReactNode {
+    const [open, setOpen] = useState(true);
+    return (
+      <Dialog
+        onOpenChange={(next) => {
+          if (!next) closed.push("Rename");
+          setOpen(next);
+        }}
+        open={open}
+      >
+        <DialogPopup aria-label="Rename">
+          <button type="button">Save</button>
+        </DialogPopup>
+      </Dialog>
+    );
+  }
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+      <QueryClientProvider client={landingClient([])}>
+        <KeymapProvider>
+          <MarginProvider>
+            <Details open>
+              <Margin />
+            </Details>
+            <Rename />
+            <DeploymentResilience />
+          </MarginProvider>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const details = await screen.findByTestId("desktop-margin-shell");
+    const rename = await screen.findByRole("dialog", { name: "Rename" });
+    await waitFor(() => expect(rename.contains(document.activeElement)).toBe(true));
+    act(() => requireEventReload());
+    const reload = screen.getByRole("button", { name: "Reload" });
+    act(() => reload.focus());
+    expect(document.activeElement, "the setup did not reach Reload").toBe(reload);
+    await user.keyboard("{Escape}");
+    expect(closed, "Escape from the notice left the dialog open").toEqual(["Rename"]);
+    expect(details.hasAttribute("hidden"), "that Escape closed Details under the dialog").toBe(
+      false
+    );
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+  }
+});
+
 test("a desktop comment deep link activates Comments and scrolls its card from Pinned", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({
@@ -1208,7 +1267,7 @@ function CloseHosts({ controls }: { controls: CloseControls }): ReactNode {
       <MarginSlotProvider drawer={choice === "outline" ? drawer : undefined} drawsSlot>
         <button type="button">Persistent opener</button>
         <Link to="/issues/CORE-2/spec">Reader navigation</Link>
-        <IssueIdentityRow actions={[]} issueKey={issue.key} parent={null} project={issue.project} />
+        <DetailsControl variant="secondary" />
         {authenticated ? (
           <ErrorBoundary region="the margin">
             {choice === "outline" ? <NewPageRoot fills /> : null}
@@ -1302,6 +1361,14 @@ async function closeFixture(
     projectDocument = false,
     automaticOpen = false,
     path = "/issues/CORE-1/spec",
+    pressLeaves = "outside",
+  }: {
+    inDetails?: boolean;
+    filtered?: boolean;
+    projectDocument?: boolean;
+    automaticOpen?: boolean;
+    path?: string;
+    pressLeaves?: "outside" | "panel" | "card" | "nothing" | "Details";
   } = {}
 ) {
   const details = site === "Details" || inDetails;
@@ -1311,9 +1378,12 @@ async function closeFixture(
   const viewport = closeViewport();
   const client = landingClient([comment]);
   if (filtered) {
-    client.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [
-      { ...comment, anchor: { ...comment.anchor, block_id: "block-1" } },
-    ]);
+    const blockComments = [{ ...comment, anchor: { ...comment.anchor, block_id: "block-1" } }];
+    client.setQueryData(
+      issueMarginCommentsKey(issue.key, issue.primary_artifact_id),
+      blockComments
+    );
+    client.setQueryData(["comments", issue.key], blockComments);
   }
   if (projectDocument) {
     client.setQueryData(["artifact-ref", "CORE/spec"], { ...specArtifact, issue_key: null });
@@ -1325,7 +1395,9 @@ async function closeFixture(
   }
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(["issue", "CORE-2"], { ...issue, key: "CORE-2" });
+  client.setQueryData(["issue", "CORE-2", "full"], { ...issue, key: "CORE-2" });
   client.setQueryData(issueMarginCommentsKey("CORE-2", issue.primary_artifact_id), []);
+  client.setQueryData(["comments", "CORE-2"], []);
   client.setQueryData(["asks", "CORE-2"], []);
   client.setQueryData(issueDocumentAsksQuery("CORE-2", specArtifact.id).queryKey, []);
   const controls: CloseControls = {};
@@ -1352,7 +1424,12 @@ async function closeFixture(
     const card = await screen.findByTestId(`margin-comment-${comment.id}`);
     const toggle = within(card).getByRole("button", { expanded: false });
     act(() => {
-      persistentOpener.focus();
+      if (pressLeaves === "panel") {
+        screen.getByRole("button", { name: /^Close review panel/ }).focus();
+      } else persistentOpener.focus();
+      if (pressLeaves === "card") toggle.focus();
+      else if (pressLeaves === "nothing") persistentOpener.blur();
+      else if (pressLeaves === "Details") screen.getByTestId("desktop-margin-shell").focus();
       toggle.click();
     });
   }
@@ -1581,26 +1658,124 @@ for (const close of ["Close", "backdrop", "drag", "Escape"] as const) {
   });
 }
 
-for (const close of ["Back", "Escape", "Cancel reply"] as const) {
-  test(`the reader's Thread ${close} keeps its return`, async () => {
-    const fixture = await closeFixture("Thread");
-    try {
-      if (close === "Escape") await fixture.user.keyboard("{Escape}");
-      else {
-        await fixture.user.click(within(fixture.dialog).getByRole("button", { name: close }));
+function cardButton(): HTMLElement {
+  return within(screen.getByTestId(`margin-comment-${comment.id}`)).getByRole("button", {
+    expanded: false,
+  });
+}
+
+const panelButton = () => screen.getByRole("button", { name: /^Close review panel/ });
+
+for (const [pressLeaves, returnsTo, target] of [
+  ["card", "that card", cardButton],
+  ["panel", "its card", cardButton],
+  ["outside", "the open panel", panelButton],
+] as const) {
+  for (const close of ["Back", "Escape", "Cancel reply"] as const) {
+    test(`${close} in a Thread opened with the focus on the ${pressLeaves} gives the focus to ${returnsTo}`, async () => {
+      const fixture = await closeFixture("Thread", { pressLeaves });
+      try {
+        if (close === "Escape") await fixture.user.keyboard("{Escape}");
+        else {
+          await fixture.user.click(within(fixture.dialog).getByRole("button", { name: close }));
+        }
+        expect(
+          screen.queryByRole("dialog", { name: "Thread" }),
+          `${close} left the Thread open`
+        ).toBeNull();
+        expect(target(), `${close} lost the return`).toHaveFocus();
+      } finally {
+        fixture.restore();
       }
-      expect(
-        screen.queryByRole("dialog", { name: "Thread" }),
-        `${close} left the Thread open`
-      ).toBeNull();
-      expect(document.activeElement, `the reader's ${close} lost the Thread return`).toBe(
-        fixture.opener
-      );
+    });
+  }
+}
+
+for (const pressLeaves of ["nothing", "Details"] as const) {
+  test(`Back gives the focus to the card where its press left the focus on ${pressLeaves}, as Safari does`, async () => {
+    const fixture = await closeFixture("Thread", {
+      inDetails: pressLeaves === "Details",
+      pressLeaves,
+    });
+    try {
+      await fixture.user.click(within(fixture.dialog).getByRole("button", { name: "Back" }));
+      expect(cardButton(), "Back lost the card").toHaveFocus();
     } finally {
       fixture.restore();
     }
   });
 }
+
+test("Back in a Thread resolved while it was open gives the focus to the Comments tab, its card folded away", async () => {
+  const fixture = await closeFixture("Thread", { pressLeaves: "card" });
+  try {
+    act(() =>
+      fixture.client.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [
+        {
+          ...comment,
+          resolved: true,
+          resolved_at: "2026-09-10T00:00:00Z",
+          resolved_by: { id: "alice", kind: "user" },
+        },
+      ])
+    );
+    await fixture.user.click(within(fixture.dialog).getByRole("button", { name: "Back" }));
+    expect(
+      screen.queryByTestId(`margin-comment-${comment.id}`),
+      "the resolved card stayed in the list"
+    ).toBeNull();
+    expect(screen.getByRole("tab", { name: "Comments" })).toHaveFocus();
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("Back in a Thread opened by a press on its card's text does not go to a card pressed earlier", async () => {
+  const fixture = await closeFixture("Thread", { pressLeaves: "card" });
+  try {
+    await fixture.user.click(within(fixture.dialog).getByRole("button", { name: "Back" }));
+    const other = { ...comment, id: "comment-other" };
+    act(() =>
+      fixture.client.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [
+        comment,
+        other,
+      ])
+    );
+    await fixture.user.click(await screen.findByTestId(`margin-comment-${other.id}`));
+    const thread = screen.getByRole("dialog", { name: "Thread" });
+    const cards: (string | undefined)[] = [];
+    const listening = new AbortController();
+    document.addEventListener(
+      "focusin",
+      ({ target }) => {
+        const card = target instanceof Element ? target.closest<HTMLElement>("article") : null;
+        cards.push(card?.dataset.marginItem);
+      },
+      { signal: listening.signal }
+    );
+    await fixture.user.click(within(thread).getByRole("button", { name: "Back" }));
+    listening.abort();
+    expect(
+      screen.queryByRole("dialog", { name: "Thread" }),
+      "Back left the Thread open"
+    ).toBeNull();
+    expect(cards, "no card took the focus").toContain(other.id);
+    expect(cards, "Back went to the card pressed earlier").not.toContain(comment.id);
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("closing the Review panel under a Thread opened from its card gives the focus to the panel's own opener", async () => {
+  const fixture = await closeFixture("Thread", { pressLeaves: "card" });
+  try {
+    await fixture.user.click(screen.getByRole("button", { name: /^Close review panel/ }));
+    expect(screen.queryByRole("dialog"), "the panel or its Thread stayed open").toBeNull();
+    expect(document.activeElement).toBe(fixture.opener);
+  } finally {
+    fixture.restore();
+  }
+});
 
 for (const site of ["Review panel", "Thread"] as const) {
   test(`a project document owner read closes ${site} without returning focus`, async () => {
@@ -1631,7 +1806,7 @@ for (const site of ["Review panel", "Thread"] as const) {
 
 for (const site of ["Review panel", "Thread", "Details"] as const) {
   test(`a real viewport crossing keeps ${site}'s return`, async () => {
-    const fixture = await closeFixture(site);
+    const fixture = await closeFixture(site, { pressLeaves: "panel" });
     try {
       act(() => {
         fixture.field.blur();
@@ -1642,7 +1817,7 @@ for (const site of ["Review panel", "Thread", "Details"] as const) {
         "the breakpoint left modal behavior active"
       ).toBeNull();
       expect(document.activeElement, `the viewport crossing lost ${site}'s return`).toBe(
-        fixture.opener
+        site === "Thread" ? cardButton() : fixture.opener
       );
     } finally {
       fixture.restore();
@@ -1679,7 +1854,7 @@ test("a reader link in Details' portal closes the phone dialog and keeps its ret
 });
 
 test("the reader's Discard draft closes the phone Thread and keeps its return", async () => {
-  const fixture = await closeFixture("Thread");
+  const fixture = await closeFixture("Thread", { pressLeaves: "panel" });
   const send = spyOn(api, "createComment").mockRejectedValue(
     new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
   );
@@ -1695,7 +1870,7 @@ test("the reader's Discard draft closes the phone Thread and keeps its return", 
       "Discard left the Thread open"
     ).toBeNull();
     expect(document.activeElement, "the reader's Discard draft lost the Thread return").toBe(
-      fixture.opener
+      cardButton()
     );
   } finally {
     fixture.restore();

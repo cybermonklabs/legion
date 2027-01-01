@@ -56,7 +56,7 @@ func reportsConnected(conn *nats.Conn) bool {
 func (c *Client) unreadBeforeSend(ctx context.Context, conn *nats.Conn) error {
 	if err := ctx.Err(); err != nil {
 		if c.lockHeld(ctx) && reportsConnected(conn) {
-			return err
+			return windowEndedBeforePublish{err}
 		}
 		return reconnectWaitEnded(ctx)
 	}
@@ -123,10 +123,11 @@ func (w connWatch) bound(ctx context.Context) (context.Context, context.CancelFu
 	return bounded, func() { cancel(nil) }
 }
 
-func (c *Client) lifeEndGateForTest() {
-	if c != nil && c.lifeEndGate != nil {
-		c.lifeEndGate()
-	}
+// EndsWithConnection returns ctx, ended also once the connection that conn now has is lost or
+// closed, with ErrRequestLostWithConnection as its cause. It is for a request on a connection that
+// no Client owns: nats.go leaves such a request waiting for an answer that can no longer come.
+func EndsWithConnection(ctx context.Context, conn *nats.Conn) (context.Context, context.CancelFunc) {
+	return connWatch{conn: conn, life: lifeOf(conn).settled()}.bound(ctx)
 }
 
 func lostWithConnection(ctx context.Context) bool {
@@ -375,6 +376,13 @@ func (c *Client) unsentAtLoss(ctx context.Context, conn *nats.Conn, subject stri
 		return fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, true))
 	}
 	return Reconnecting(nats.ErrConnectionReconnecting)
+}
+
+func (c *Client) endedBeforeSend(ctx context.Context, conn *nats.Conn, subject string) error {
+	if ctx.Err() != nil {
+		return c.unreadBeforeSend(ctx, conn)
+	}
+	return c.unsentAtLoss(ctx, conn, subject)
 }
 
 func (c *Client) refusedAtSend(subject string, err error) error {

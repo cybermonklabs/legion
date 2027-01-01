@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/oauth2"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
@@ -61,6 +61,8 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			breakOff(w, r, failure.cut)
+		case failure.answer != nil:
+			tokenRefusal(w, failure.status, failure.answer)
 		case failure.code == "":
 			http.Error(w, http.StatusText(failure.status), failure.status)
 		default:

@@ -100,20 +100,11 @@ func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
 			Actor: "user:alice", Ref: "dispatch://" + issue.Key + "/spec",
 			Review: EventMark{Seq: 11, At: at.Add(time.Hour)}, Artifact: "artifact-" + issue.Key}
 	}
-	relay := func(issue Issue, decision DecisionKind) Notice {
-		notice := changes(issue)
-		if decision != DecisionDesignChangesRequested {
-			notice.Reason = ""
-		}
-		notice.Kind, notice.Decision, notice.Root = ParkedDecisionNotice, decision, issue.Tree
-		return notice
-	}
 	queuedOn := func(keys ...string) map[string]Notice {
 		want := map[string]Notice{}
 		for _, issue := range issues {
 			if slices.Contains(keys, issue.Key) {
 				want[string(OutboxKindNotice)+" "+issue.Key] = changes(issue)
-				want[string(OutboxKindControllerNotice)+" "+issue.Key] = relay(issue, DecisionDesignChangesRequested)
 			}
 		}
 		return want
@@ -143,8 +134,7 @@ func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
 					request := changes(issue)
 					approval := request
 					approval.Kind, approval.Reason = "design-approved", ""
-					for _, payload := range []OutboxPayload{request, ControllerNotice(relay(issue, DecisionDesignChangesRequested)),
-						approval, ControllerNotice(relay(issue, DecisionDesignApproved))} {
+					for _, payload := range []OutboxPayload{request, approval} {
 						row, err := NewOutboxRow(issue.Key, payload, at)
 						must(t, err)
 						must(t, records.Enqueue(ctx, tx, row))
@@ -229,11 +219,11 @@ func TestTheClearsSelectOfChangesRequestsNamesTheRowsChangesRequestAccepts(t *te
 		if _, spec := SpecDecision(kind); spec {
 			notice.Version, notice.Actor, notice.Ref = 3, "user:alice", ref
 		}
+		if kind == GoalCheckNotice {
+			notice.Role = claim.RoleArchitect
+			notice.GoalCheck = &NoticeGoalCheck{Opening: key + ":1:1000000"}
+		}
 		payloads = append(payloads, notice, ControllerNotice{Kind: kind})
-	}
-	for _, decision := range validDecisionKinds {
-		payloads = append(payloads, ControllerNotice{Kind: ParkedDecisionNotice, Decision: decision,
-			Root: key, Ref: ref, Actor: "user:alice", Version: 3})
 	}
 	payloads = append(payloads, ControllerNotice{Kind: TickNotice}, MessagePost{Body: "a message"})
 	accepted := map[int64]OutboxKind{}
@@ -256,9 +246,8 @@ func TestTheClearsSelectOfChangesRequestsNamesTheRowsChangesRequestAccepts(t *te
 		selected, err = queuedChanges(ctx, tx, clearedIssue, key)
 		must(t, err)
 	})
-	if kinds := slices.Collect(maps.Values(accepted)); !slices.Contains(kinds, OutboxKindNotice) ||
-		!slices.Contains(kinds, OutboxKindControllerNotice) || len(accepted) == queued {
-		t.Fatalf("of %d queued rows ChangesRequest accepts %v, want some notice, some controller notice and "+
+	if kinds := slices.Collect(maps.Values(accepted)); !slices.Contains(kinds, OutboxKindNotice) || len(accepted) == queued {
+		t.Fatalf("of %d queued rows ChangesRequest accepts %v, want some notice and "+
 			"not every row: the comparison below would prove nothing", queued, accepted)
 	}
 	named := map[int64]OutboxKind{}

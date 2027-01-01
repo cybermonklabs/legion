@@ -12,8 +12,8 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -116,45 +116,6 @@ func TestAPublishThatFailedWhileReconnectingIsNeverSent(t *testing.T) {
 	}
 	if message := testwait.Receive(t, "the marker published after the reconnect", received); string(message.Data) != "marker" {
 		t.Fatalf("the publish that failed was sent after the reconnect: %s", message.Data)
-	}
-}
-
-func TestAPublishWhileReconnectingWaitsForTheReconnect(t *testing.T) {
-	t.Parallel()
-	srv, uri := testnats.Start(t)
-	clock := clocktest.New(time.Now())
-	waiting := make(chan struct{}, 1)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t,
-		bus.WithClock(clock), bus.WithPublishAcknowledgementClock(clock), bus.WithReconnectWait(shortReconnectWait),
-		bus.WithReconnectWaitTick(func() {
-			select {
-			case waiting <- struct{}{}:
-			default:
-			}
-		}))...)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(client.Close)
-
-	srv.Stop(t)
-	waitFor(t, "the client to start reconnecting", func() bool { return client.Conn.IsReconnecting() })
-	item := contracts.Envelope{
-		EventID:        "evt-publish-across-restart",
-		Source:         "github",
-		SourceEventID:  "source-publish-across-restart",
-		Topic:          "notifications.github.acme.widgets.push.branch.main",
-		DedupeKey:      "publish-across-restart",
-		IssuedAt:       contracts.NowMillis(),
-		PayloadSummary: "publish across a NATS restart",
-		TraceID:        "trace-publish-across-restart",
-	}
-	published := make(chan error, 1)
-	go func() { published <- client.Publish(item) }()
-	testwait.Receive(t, "the publish to wait for the reconnect", waiting)
-	srv.Start(t)
-	if err := testwait.Receive(t, "the publish to end once the server is back", published); err != nil {
-		t.Fatalf("a JetStream publish during a NATS restart failed: %v", err)
 	}
 }
 
@@ -288,13 +249,10 @@ func TestAReconnectInPlaceKeepsTheSubscriptionsNATSRestored(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	var durableDeliveries, roleDeliveries atomic.Int32
-	durable, err := subscribeAllNotifications(client, func(message *natsgo.Msg) {
+	durable := subscribeAllNotifications(t, client, "in-place-reconnect", func(message *natsgo.Msg) {
 		durableDeliveries.Add(1)
 		_ = message.Ack()
-	}, natsgo.Durable("in-place-reconnect"), natsgo.DeliverNew(), natsgo.AckExplicit(), natsgo.ManualAck())
-	if err != nil {
-		t.Fatalf("durable subscribe: %v", err)
-	}
+	})
 	deliverSubject := deliverSubjectOf(t, client, "in-place-reconnect")
 	const roleSubject = "notifications.role.in-place-reconnect"
 	role, err := client.SubscribeCore(roleSubject, func(*natsgo.Msg) { roleDeliveries.Add(1) }, "in-place-reconnect")

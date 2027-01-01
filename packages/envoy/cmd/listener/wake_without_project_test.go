@@ -15,8 +15,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
@@ -231,9 +231,8 @@ func TestAWakesRegistryReadDoesNotDelayTheSendsAnswer(t *testing.T) {
 	rig.recorded(t, target, nil)
 	proxy := testnats.StartProxy(t, rig.url)
 	rig.withRegistry(t, rig.registryOn(t, testnats.Connect(t, proxy.URL())))
-	reporter := newRigWakeReporter(t, rig.url)
 	reportClock := clocktest.New(time.Unix(0, 0))
-	reporter.clock = reportClock
+	reporter := newWakeReporter(newTestReportKeeper(t, reportClock), rigWakeClient(t, rig.url))
 	rig.deps.wakes = reporter
 	controlTarget := target + "_control"
 	rig.agentOf(t, controlTarget, wakeRowProject)
@@ -284,7 +283,7 @@ func TestTheWakeCopiesPublishUnderTheListenersAndDispatchsGrants(t *testing.T) {
 	t.Parallel()
 	const machine = "test-machine"
 	config := fmt.Sprintf("jetstream {}\nauthorization {\n  users = [\n    { user: listener, password: listener, permissions: %s },\n    { user: dispatch, password: dispatch, permissions: %s }\n  ]\n}\n",
-		grantPermissions(natsgrant.Listener(machine)), grantPermissions(natsgrant.Dispatch(machine)))
+		grantPermissions(natsgrant.Listener(machine, storeWords)), grantPermissions(natsgrant.Dispatch(machine, storeWords)))
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 	for _, user := range []string{"listener", "dispatch"} {
 		t.Run(user, func(t *testing.T) {
@@ -298,7 +297,7 @@ func TestTheWakeCopiesPublishUnderTheListenersAndDispatchsGrants(t *testing.T) {
 			key := sweptRoleWakeID(role, time.Now())
 			report := wakeReport{Kind: wakeKindRole, Role: role, At: time.Now().UnixMilli()}
 			for store := 1; store <= 2; store++ {
-				if err := storeKeyedWake(context.Background(), heldToTheGiveUp(t), client, logging.New("test"), report, key, roleWakeProject(role)); err != nil {
+				if err := (wakeStore{}).storeKeyedWake(context.Background(), heldToTheGiveUp(t), client, logging.New("test"), report, key, roleWakeProject(role)); err != nil {
 					t.Fatalf("store %d of the wake as the %s user: %v", store, user, err)
 				}
 			}

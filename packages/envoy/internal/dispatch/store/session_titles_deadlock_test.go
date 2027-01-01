@@ -42,12 +42,13 @@ func waitsForALock(t *testing.T, store *Store, pid int32) bool {
 func TestTwoTitledWritesOfOneSessionInOppositeLockOrdersBothCommit(t *testing.T) {
 	t.Parallel()
 	store := migratedTitlesStore(t)
-	const lockedIssue = "TITLES-2"
+	const lockedIssue, secondEventIssue = "TITLES-2", "TITLES-3"
 	if _, err := store.Pool.Exec(context.Background(), `
 		insert into issues (key, project_key, number, title, created_by, rank)
-		values ($1, 'TITLES', 2, 'Locked', '{"kind":"user","id":"alice"}', 'b')
-	`, lockedIssue); err != nil {
-		t.Fatalf("seed the issue the writes lock: %v", err)
+		values ($1, 'TITLES', 2, 'Locked', '{"kind":"user","id":"alice"}', 'b'),
+		       ($2, 'TITLES', 3, 'Second event', '{"kind":"user","id":"alice"}', 'c')
+	`, lockedIssue, secondEventIssue); err != nil {
+		t.Fatalf("seed %s, which the writes lock, and %s, which the second write's event is on: %v", lockedIssue, secondEventIssue, err)
 	}
 	const session = "ses_two_writes"
 	firstAt := time.Date(2026, 9, 1, 9, 0, 0, 0, time.UTC)
@@ -59,11 +60,11 @@ func TestTwoTitledWritesOfOneSessionInOppositeLockOrdersBothCommit(t *testing.T)
 		cancel()
 		running.Wait()
 	})
-	insertEvent := func(tx pgx.Tx, seq int, title string, at time.Time) error {
+	insertEvent := func(tx pgx.Tx, issue string, seq int, title string, at time.Time) error {
 		_, err := tx.Exec(ctx, `
 			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 			values ($1, $2, 'comment.created', $3::jsonb, '{}', false, $4)
-		`, titlesIssue, seq, sessionActor(session, title), at)
+		`, issue, seq, sessionActor(session, title), at)
 		return err
 	}
 	lockIssue := func(tx pgx.Tx) error {
@@ -71,14 +72,14 @@ func TestTwoTitledWritesOfOneSessionInOppositeLockOrdersBothCommit(t *testing.T)
 		return err
 	}
 
-	if err := insertEvent(first, 1, "First write", firstAt); err != nil {
+	if err := insertEvent(first, titlesIssue, 1, "First write", firstAt); err != nil {
 		t.Fatalf("the first write's event: %v", err)
 	}
 	if err := lockIssue(second); err != nil {
 		t.Fatalf("the second write's lock of %s: %v", lockedIssue, err)
 	}
 	inserted := make(chan error, 1)
-	running.Go(func() { inserted <- insertEvent(second, 2, "Second write", firstAt.Add(time.Minute)) })
+	running.Go(func() { inserted <- insertEvent(second, secondEventIssue, 1, "Second write", firstAt.Add(time.Minute)) })
 	testwait.Until(t, "the second write's event to be stored or its backend to wait for a lock", func() (string, bool) {
 		if len(inserted) == 1 || waitsForALock(t, store, secondPid) {
 			return "", true

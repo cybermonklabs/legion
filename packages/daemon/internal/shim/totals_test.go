@@ -324,8 +324,47 @@ func TestTheHelloSaysTheShimCountsModels(t *testing.T) {
 	p := daemon.accept(t)
 
 	frame := p.next(t)
-	if hello, ok := frame.(shimwire.Hello2); !ok || hello.BootToken != bootToken || !hello.ModelTotals {
-		t.Fatalf("the shim's first frame is %#v, want a hello2 with its boot token and modelTotals", frame)
+	if hello, ok := frame.(shimwire.Hello2); !ok || hello.BootToken != bootToken || !hello.ModelTotals || !hello.TurnEnds {
+		t.Fatalf("the shim's first frame is %#v, want a hello2 with its boot token, modelTotals and turnEnds", frame)
+	}
+}
+
+func TestTheShimRefusesModelTotalsForCodex(t *testing.T) {
+	t.Parallel()
+	path := socketPath(t)
+	daemon := listen(t, path)
+	child := scripted(t, modelA, "ready")
+	child.env = append(child.env, "LEGION_CODEX_THREAD_FILE="+path+".thread")
+	sh := run(t, config(t, path, child), newClock())
+	p := daemon.accept(t)
+	hello, ok := p.next(t).(shimwire.Hello2)
+	if !ok {
+		t.Fatalf("the worker did not send hello2")
+	}
+	p.send(t, shimwire.HelloAck{})
+	p.readAhead(t)
+	frame := p.nextWhole(t)
+	final, ok := frame.(shimwire.ModelTotalsFinal)
+	if !ok || final.Validate() != nil || !bytes.Contains(p.last, []byte(`"unavailable":true`)) {
+		t.Fatalf("before starting the Codex harness the shim sent %s, want unavailable model totals", p.last)
+	}
+	p.expectFrames(t, "fake_ready", "ready")
+
+	if result, _ := p.readTotals(t, "codex"); result.OK || result.Totals != nil || !strings.Contains(result.Error, "Codex") {
+		t.Fatalf("the Codex totals read gave %#v, want an explicit refusal without counts", result)
+	}
+	if hello.ModelTotals {
+		t.Fatal("the Codex shim advertised model totals")
+	}
+
+	p.sendLine(t, `{"type":"fake_exit","message":"0"}`)
+	if code := sh.wait(t); code != 0 {
+		t.Fatalf("the shim exited %d, want the harness's 0", code)
+	}
+	for _, frame := range child.received(t) {
+		if _, ok := frame.(shimwire.GetState); ok {
+			t.Fatalf("the Codex shim requested accounting from the harness: %#v", frame)
+		}
 	}
 }
 
@@ -385,7 +424,7 @@ func TestAChunkedAgentEndEndsTheTurnForTheDedupe(t *testing.T) {
 	p.send(t, shimwire.Prompt{ID: "r2", DeliveryID: "d1", Message: "hold"})
 	p.expect(t, ack("r2"))
 	p.expect(t, shimwire.AgentStart{DeliveryID: "d1"})
-	p.expect(t, shimwire.AgentEnd{})
+	p.expect(t, shimwire.AgentEnd{TurnEnd: 2})
 }
 
 func TestADeliverySentAgainDuringAChunkedAgentEndIsAnsweredBeforeTheEnd(t *testing.T) {

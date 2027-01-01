@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"runtime"
 	"slices"
 	"sync"
@@ -14,32 +13,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
-
-func TestTheInstalledSchemaIsOneAtomicValue(t *testing.T) {
-	database := storetest.Open(t)
-	ctx := context.Background()
-	pool := database.Pool
-	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))
-
-	built := pmdoc.BuiltSchemaVersion()
-	if built < 2 {
-		t.Fatalf("this build's schema version is %d; the test needs two versions it can install", built)
-	}
-	addTheClaimType(t, ctx, pool)
-	requireReadersSeeWholeValues(t, ctx, pool, built)
-	requireAFailedReadKeepsTheValueAndIsMadeAgain(t, ctx)
-	requireARefusedValueKeepsTheValueAndIsReadAgain(t, ctx, pool, built)
-	requireAStoreAboveThisBuildIsInstalledAtItsOwnVersion(t, ctx, pool, built)
-}
 
 func requireReadersSeeWholeValues(t *testing.T, ctx context.Context, pool *store.Pool, built int) {
 	t.Helper()
@@ -148,15 +126,11 @@ func requireReadersSeeWholeValues(t *testing.T, ctx context.Context, pool *store
 
 func requireAFailedReadKeepsTheValueAndIsMadeAgain(t *testing.T, ctx context.Context) {
 	t.Helper()
-	if interval := (&Installer{}).retryInterval(); interval != RetryInterval {
-		t.Errorf("an installer given no retry interval reads a failed store again after %v, want RetryInterval (%v): the server's installer sets none", interval, RetryInterval)
-	}
 	before := pmdoc.SchemaJSON()
-	const retry = 20 * time.Millisecond
 	fake := clocktest.New(time.Date(2026, time.November, 23, 0, 0, 0, 0, time.UTC))
 	unreachable := &unreachableStore{clock: fake, reads: make(chan time.Time, storeReadsKept)}
-	runInstaller(t, ctx, &Installer{Store: unreachable, Retry: retry, Clock: fake}, func() {
-		requireReadAgainAfter(t, "a store that cannot be read", fake, unreachable.reads, retry)
+	runInstaller(t, ctx, &Installer{Store: unreachable, Clock: fake}, func() {
+		requireReadAgainAfter(t, "a store that an installer with no Retry cannot read", fake, unreachable.reads, RetryInterval)
 	})
 	if string(pmdoc.SchemaJSON()) != string(before) {
 		t.Errorf("a read that failed changed the installed schema")
@@ -276,7 +250,7 @@ func requireAStoreAboveThisBuildIsInstalledAtItsOwnVersion(t *testing.T, ctx con
 	if switches != 1 {
 		t.Errorf("the read that installed the claim type ran OnSwitch %d times, want once: what the process serves moved, and the server closes its document sockets there", switches)
 	}
-	if _, err := pmdoc.ParseForWrite(":::future{#f1}\nBody.\n:::\n", nil); err == nil {
+	if _, _, _, err := pmdoc.ParseWritten(":::future{#f1}\nBody.\n:::\n", nil); err == nil {
 		t.Errorf("a write of the typed block future was accepted by a build that installed a store above its own version without it")
 	}
 	away := switches
@@ -363,7 +337,7 @@ type unreachableStore struct {
 
 var errUnreachable = errors.New("the store is unreachable")
 
-func (s *unreachableStore) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error) {
+func (s *unreachableStore) Snapshot(context.Context) (pgx.Tx, error) {
 	recordRead(s.reads, s.clock.Now())
 	return nil, errUnreachable
 }
@@ -374,9 +348,9 @@ type countedStore struct {
 	reads chan time.Time
 }
 
-func (s *countedStore) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+func (s *countedStore) Snapshot(ctx context.Context) (pgx.Tx, error) {
 	recordRead(s.reads, s.clock.Now())
-	return s.pool.BeginTx(ctx, options)
+	return s.pool.Snapshot(ctx)
 }
 
 func recordRead(reads chan<- time.Time, at time.Time) {

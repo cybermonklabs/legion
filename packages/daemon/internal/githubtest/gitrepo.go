@@ -28,6 +28,7 @@ type GitRepo struct {
 	env           []string
 	mu            sync.Mutex
 	pulls         []PullRequest
+	id            int64
 }
 
 func GitRepository(t *testing.T, owner, name, defaultBranch string) *GitRepo {
@@ -48,6 +49,48 @@ func GitRepository(t *testing.T, owner, name, defaultBranch string) *GitRepo {
 
 func (g *GitRepo) Dir() string {
 	return g.dir
+}
+
+// Identify makes the stand-in answer with GitHub's numeric ids as GitHub does: the repository's
+// id on its read and on each pull's base and head, and each pull's own id, id*10000+number.
+// A repository never identified answers without ids, as an old stand-in did.
+func (g *GitRepo) Identify(id int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.id = id
+}
+
+func (g *GitRepo) repository() map[string]any {
+	repo := map[string]any{"full_name": g.owner + "/" + g.name}
+	if g.id > 0 {
+		repo["id"] = g.id
+	}
+	return repo
+}
+
+// PullCommits returns the commits introduced by the pull's observed head.
+func (g *GitRepo) PullCommits(base, head string) ([]map[string]any, error) {
+	if !commitPattern.MatchString(base) || !commitPattern.MatchString(head) {
+		return nil, fmt.Errorf("pull commit range requires two full revisions, got %q and %q", base, head)
+	}
+	log, err := g.git("log", "--reverse", "-z", "--format=%H%x00%B", "--end-of-options", base+".."+head)
+	if err != nil {
+		return nil, err
+	}
+	commits := []map[string]any{}
+	if log == "" {
+		return commits, nil
+	}
+	fields := strings.Split(strings.TrimSuffix(log, "\x00"), "\x00")
+	if len(fields)%2 != 0 {
+		return nil, fmt.Errorf("pull commit range %s..%s returned incomplete commit fields", base, head)
+	}
+	for i := 0; i < len(fields); i += 2 {
+		commits = append(commits, map[string]any{
+			"sha": fields[i], "commit": map[string]string{"message": strings.TrimSpace(fields[i+1])},
+		})
+	}
+	return commits, nil
 }
 
 func (g *GitRepo) Commit(t *testing.T, branch string, files map[string]string, message string) string {
@@ -150,7 +193,11 @@ func (g *GitRepo) Handler(w http.ResponseWriter, r *http.Request) bool {
 	onPull = onPull && !strings.Contains(number, "/")
 	switch {
 	case r.Method == http.MethodGet && path == prefix:
-		g.answer(w, http.StatusOK, map[string]string{"full_name": g.owner + "/" + g.name, "default_branch": g.defaultBranch})
+		g.mu.Lock()
+		repo := g.repository()
+		g.mu.Unlock()
+		repo["default_branch"] = g.defaultBranch
+		g.answer(w, http.StatusOK, repo)
 	case r.Method == http.MethodGet && strings.HasPrefix(path, prefix+"/git/ref/heads/"):
 		g.readRef(w, strings.TrimPrefix(path, prefix+"/git/ref/heads/"))
 	case r.Method == http.MethodPost && path == prefix+"/git/refs":
@@ -171,6 +218,8 @@ func (g *GitRepo) Handler(w http.ResponseWriter, r *http.Request) bool {
 		g.readTree(w, strings.TrimPrefix(path, prefix+"/git/trees/"), r.URL.Query().Get("recursive") != "")
 	case r.Method == http.MethodGet && strings.HasPrefix(path, prefix+"/git/blobs/"):
 		g.readBlob(w, strings.TrimPrefix(path, prefix+"/git/blobs/"))
+	case r.Method == http.MethodGet && strings.HasPrefix(path, prefix+"/git/commits/"):
+		return g.readCommit(w, strings.TrimPrefix(path, prefix+"/git/commits/"))
 	default:
 		return false
 	}
@@ -203,6 +252,35 @@ func (g *GitRepo) readTree(w http.ResponseWriter, sha string, recursive bool) {
 		entries = append(entries, map[string]string{"path": file, "mode": fields[0], "type": fields[1], "sha": fields[2]})
 	}
 	g.answer(w, http.StatusOK, map[string]any{"sha": sha, "tree": entries, "truncated": false})
+}
+
+// readCommit answers GitHub's git data for a commit the repository holds, and leaves any other
+// commit to the caller's own handler.
+func (g *GitRepo) readCommit(w http.ResponseWriter, sha string) bool {
+	if !commitPattern.MatchString(sha) {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out, err := g.git("show", "-s", "--format=%H%n%T%n%P%n%cI%n%B", "--end-of-options", sha+"^{commit}")
+	if err != nil {
+		return false
+	}
+	fields := strings.SplitN(out, "\n", 5)
+	if len(fields) < 4 || fields[0] != sha {
+		return false
+	}
+	parents := []map[string]string{}
+	for _, parent := range strings.Fields(fields[2]) {
+		parents = append(parents, map[string]string{"sha": parent})
+	}
+	message := ""
+	if len(fields) == 5 {
+		message = strings.TrimRight(fields[4], "\n")
+	}
+	g.answer(w, http.StatusOK, map[string]any{"sha": sha, "tree": map[string]string{"sha": fields[1]}, "parents": parents,
+		"committer": map[string]string{"date": fields[3]}, "message": message})
+	return true
 }
 
 func (g *GitRepo) readBlob(w http.ResponseWriter, sha string) {
@@ -269,6 +347,15 @@ func (g *GitRepo) createRef(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.answer(w, http.StatusCreated, refAnswer(ref, sha))
+}
+
+func (g *GitRepo) PreviewMerge(base, head, at string) (string, error) {
+	tree, err := g.git("merge-tree", "--write-tree", "--end-of-options", base, head)
+	if err != nil {
+		return "", err
+	}
+	env := append(slices.Clone(g.env), "GIT_AUTHOR_DATE="+at, "GIT_COMMITTER_DATE="+at)
+	return g.gitWith(env, "Test merge\n", "commit-tree", "-p", base, "-p", head, "-F", "-", "--end-of-options", firstLine(tree))
 }
 
 func (g *GitRepo) merge(w http.ResponseWriter, r *http.Request) {
@@ -592,13 +679,16 @@ func (g *GitRepo) pullRead(w http.ResponseWriter, pull PullRequest, listed bool)
 }
 
 func (g *GitRepo) pullAnswer(pull PullRequest, head, base string, listed bool) map[string]any {
-	repo := map[string]string{"full_name": g.owner + "/" + g.name}
+	repo := g.repository()
 	answer := map[string]any{
 		"number": pull.Number, "state": pull.State, "title": pull.Title, "body": pull.Body, "draft": false,
 		"html_url":  fmt.Sprintf("https://github.com/%s/%s/pull/%d", g.owner, g.name, pull.Number),
 		"base":      map[string]any{"label": g.owner + ":" + pull.Base, "ref": pull.Base, "sha": base, "repo": repo},
 		"head":      map[string]any{"label": g.owner + ":" + pull.Head, "ref": pull.Head, "sha": head, "repo": repo},
 		"merged_at": nil, "closed_at": nil, "merge_commit_sha": nil,
+	}
+	if g.id > 0 {
+		answer["id"] = g.id*10000 + int64(pull.Number)
 	}
 	if !listed {
 		answer["merged"] = false

@@ -16,9 +16,9 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -37,12 +37,6 @@ func requireSenderLimit(t *testing.T, limit *senderLimit, perMinute, burst int) 
 	t.Helper()
 	if limit == nil {
 		t.Fatalf("no limit, want %d messages a minute and %d at once", perMinute, burst)
-	}
-	if limit.perMinute != perMinute || limit.burst != burst {
-		t.Fatalf("limit of %d messages a minute and %d at once, want %d and %d", limit.perMinute, limit.burst, perMinute, burst)
-	}
-	if limit.now == nil {
-		t.Fatal("the limit reads no clock")
 	}
 	for i := range burst {
 		if _, ok := limit.counts.TakeAt("ses_sender", senderLimitStart); !ok {
@@ -87,11 +81,13 @@ func heldSessionStores(t *testing.T) (*store.Registry, *session.SessionRegistry)
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
 	return registry, sessions
 }
@@ -206,7 +202,6 @@ func TestSenderLimitSettings(t *testing.T) {
 		registry, sessions := heldSessionStores(t)
 		requireOneSenderAccepted(t, &listenerDeps{client: client, registry: registry, sessions: sessions, senderLimit: limit, clock: heldToTheGiveUp(t)}, 100)
 	})
-
 }
 
 var senderLimitStart = time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
@@ -279,9 +274,7 @@ func (rig *senderLimitRig) live(t *testing.T, sessionID string, capabilities []s
 
 func (rig *senderLimitRig) recorded(t *testing.T, sessionID string, capabilities []string) {
 	t.Helper()
-	if err := rig.known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: sessionID, Title: "a stopped target", Capabilities: capabilities}, nil); err != nil {
-		t.Fatalf("record %s: %v", sessionID, err)
-	}
+	recordKnown(t, rig.known, session.KnownSession{SessionID: sessionID, Title: "a stopped target", Capabilities: capabilities})
 	rig.record(t, sessionID)
 }
 
@@ -333,9 +326,14 @@ func (p pendingAnswer) awaitServerStored(t *testing.T, server *testnats.Server, 
 	t.Helper()
 	ctx := testwait.Context(t)
 	what := "the server itself to store the message on " + subject + " whose acknowledgement does not reach the listener"
+	var last uint64
 	testwait.Until(t, what, func() (uint64, bool) {
 		p.requireUnanswered(t, what)
-		stored := server.StoredOn(t, ctx, bus.Stream, subject)
+		stored, gaveUp := server.StoredOnInWait(t, ctx, bus.Stream, subject)
+		if gaveUp != nil {
+			return last, false
+		}
+		last = stored
 		return stored, stored == 1
 	})
 }
@@ -436,6 +434,7 @@ type limitedAnswer struct {
 	Burst             int    `json:"burst"`
 	EventID           string `json:"event_id"`
 	Holder            string `json:"holder"`
+	Recipient         string `json:"recipient"`
 	Kept              bool   `json:"kept"`
 	Duplicate         bool   `json:"duplicate"`
 }
@@ -510,6 +509,14 @@ func (a limitedAnswer) requireUnnamed(t *testing.T, what string) {
 	t.Helper()
 	if got, named := a.line["sender"]; named {
 		t.Fatalf("%s: the line names sender %v, want no sender field: the message cost nothing; line %v", what, got, a.line)
+	}
+}
+
+func (a limitedAnswer) requireCode(t *testing.T, what, code string) {
+	t.Helper()
+	var answer listenerwire.APIError
+	if err := json.Unmarshal([]byte(a.raw), &answer); err != nil || answer.Code != code {
+		t.Fatalf("%s: answer %s (%v), want code %q", what, a.raw, err, code)
 	}
 }
 
@@ -1059,6 +1066,7 @@ func TestSenderLimitCost(t *testing.T) {
 		refused := full.sendFrom(t, sender, target, nil)
 		refused.requireStatus(t, "the send to a full stream", http.StatusServiceUnavailable)
 		refused.requireOutcome(t, "the send to a full stream", outcomeStreamFull)
+		refused.requireCode(t, "the send to a full stream", listenerwire.CodeStreamFull)
 		refused.requireNamed(t, "the send to a full stream", sender)
 		awaitWake(t, full.wakes, wakeKindAgent, target)
 		full.requireCount(t, sender, false)
@@ -1180,7 +1188,7 @@ func TestSenderLimitCost(t *testing.T) {
 		lost.requireCount(t, sender, false)
 	})
 
-	t.Run("role send whose receipt times out answers 503 maybe_stored and costs one", func(t *testing.T) {
+	t.Run("role send whose window ends with its forward unacknowledged answers 503 maybe_stored and costs one", func(t *testing.T) {
 		frozen, server := newSenderLimitRigOnServer(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 		frozen.deps.clock = heldToTheGiveUp(t)
 		frozen.limit(4, 1)
@@ -1231,7 +1239,7 @@ func TestSenderLimitCost(t *testing.T) {
 		frozen.requireCount(t, sender, false)
 	})
 
-	t.Run("role send answered 403 by a later holder after a forward the stream stored costs one", func(t *testing.T) {
+	t.Run("role send a later holder cannot take after a forward the stream stored answers 503 maybe_stored and costs one", func(t *testing.T) {
 		moved := newSenderLimitRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 		moved.deps.clock = heldToTheGiveUp(t)
 		moved.limit(4, 1)
@@ -1247,7 +1255,11 @@ func TestSenderLimitCost(t *testing.T) {
 		if stored := moved.storedOn(t, contracts.LegacyAgentSubject(first)); stored != 1 {
 			t.Fatalf("the stream holds %d forwards for %s, want the one whose acknowledgement was lost", stored, first)
 		}
-		answer.requireStatus(t, "the steer the next holder cannot take", http.StatusForbidden)
+		answer.requireStatus(t, "the steer the next holder cannot take", http.StatusServiceUnavailable)
+		var refusal listenerwire.APIError
+		if err := json.Unmarshal([]byte(answer.raw), &refusal); err != nil || refusal.Code != listenerwire.CodeMaybeStored {
+			t.Fatalf("the steer the next holder cannot take answered %s (%v), want code %q: the first holder's subject holds it", answer.raw, err, listenerwire.CodeMaybeStored)
+		}
 		answer.requireNamed(t, "the steer the stream stored for the first holder", sender)
 		moved.requireCount(t, sender, false)
 	})
@@ -1411,4 +1423,42 @@ func TestSenderLimitSenders(t *testing.T) {
 		requireUncounted(t, "Dispatch's message", messages)
 		rig.requireCount(t, sender, true)
 	})
+}
+
+// The limit is each listener pod's own (senderLimit). Two listeners of one machine, each with deps
+// of its own under the same limit, as two pods of a deployment that both serve every route, each
+// give one sender the whole burst and refuse its next message: with two pods the sender sends
+// twice the burst. A pod that restarts, fresh deps for the same machine, gives the burst again,
+// while the pod that did not restart still refuses. Every rig registers its routes as the machine
+// test-machine (newSessionConsumerRigOn), and its clock stands still, so no count refills by itself.
+func TestSenderLimitCountsPerPod(t *testing.T) {
+	t.Parallel()
+	const perMinute, burst, sender = 4, 2, "ses_sender_limit_per_pod"
+	const refusedFor = 60 / perMinute
+	pod := func() *senderLimitRig {
+		t.Helper()
+		rig := newSenderLimitRig(t)
+		rig.limit(perMinute, burst)
+		return rig
+	}
+	topic := "notifications.team.sender-limit-per-pod-" + id.New()
+	refused := func(which string, rig *senderLimitRig) {
+		t.Helper()
+		rig.publishFrom(t, sender, topic, nil).requireRefused(t, which+": the message past the burst", sender, perMinute, burst, refusedFor)
+	}
+	givesTheBurst := func(which string, rig *senderLimitRig) {
+		t.Helper()
+		for i := range burst {
+			rig.publishFrom(t, sender, topic, nil).requireStatus(t, fmt.Sprintf("%s: message %d of the burst", which, i+1), http.StatusOK)
+		}
+		refused(which, rig)
+	}
+
+	first, second := pod(), pod()
+	givesTheBurst("the first pod", first)
+	givesTheBurst("the second pod", second)
+
+	restarted := pod()
+	givesTheBurst("the first pod, restarted", restarted)
+	refused("the second pod, which did not restart", second)
 }

@@ -14,7 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -71,108 +71,6 @@ func TestWithJetStreamDefaultTimeoutSetsTheDefaultOfEachHandlesJetStream(t *test
 	}
 }
 
-func TestWithReconnectWaitSetsEachConnectionsReconnectWait(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	for _, row := range []struct {
-		name    string
-		options []DialOption
-		want    time.Duration
-	}{
-		{name: "without the option", want: time.Second},
-		{name: "with 0", options: []DialOption{WithReconnectWait(0)}, want: time.Second},
-		{name: "with 50ms", options: []DialOption{WithReconnectWait(50 * time.Millisecond)}, want: 50 * time.Millisecond},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			options := answered(t, WithName(t.Name()))
-			for _, option := range row.options {
-				options = append(options, option)
-			}
-			client, err := Connect([]string{uri}, options...)
-			if err != nil {
-				t.Fatalf("connect: %v", err)
-			}
-			t.Cleanup(func() { closeClient(t, client) })
-			first := client.Connection()
-			if got := first.Opts.ReconnectWait; got != row.want {
-				t.Fatalf("the client's first connection waits %s between reconnect attempts, want %s", got, row.want)
-			}
-			first.Close()
-			replacement := testwait.Until(t, "the client to dial a connection in place of the one the row closed", func() (*nats.Conn, bool) {
-				conn := client.Connection()
-				return conn, conn != first && conn != nil && conn.IsConnected()
-			})
-			if got := replacement.Opts.ReconnectWait; got != row.want {
-				t.Fatalf("the client's replacement connection waits %s between reconnect attempts, want %s", got, row.want)
-			}
-			dialled, err := Dial(t.Name(), []string{uri}, lookupOf(nil), row.options...)
-			if err != nil {
-				t.Fatalf("dial: %v", err)
-			}
-			t.Cleanup(dialled.Close)
-			if got := dialled.Opts.ReconnectWait; got != row.want {
-				t.Fatalf("Dial's connection waits %s between reconnect attempts, want %s", got, row.want)
-			}
-		})
-	}
-}
-
-func TestWithRequestWaitSetsTheWaitOfAClientsJetStreamRequests(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	for _, row := range []struct {
-		name                                  string
-		options                               []ConnectOption
-		jetStream, confirmed, streamRead, set time.Duration
-	}{
-		{name: "without the option", jetStream: 10 * time.Second, confirmed: 10 * time.Second, streamRead: 5 * time.Second},
-		{name: "with 0", options: []ConnectOption{WithRequestWait(0)}, jetStream: 10 * time.Second, confirmed: 10 * time.Second, streamRead: 5 * time.Second},
-		{name: "with 50ms", options: []ConnectOption{WithRequestWait(50 * time.Millisecond)}, jetStream: 50 * time.Millisecond, confirmed: 50 * time.Millisecond, streamRead: 50 * time.Millisecond, set: 50 * time.Millisecond},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			client, err := Connect([]string{uri}, append([]ConnectOption{WithName(t.Name())}, row.options...)...)
-			if err != nil {
-				t.Fatalf("connect: %v", err)
-			}
-			t.Cleanup(func() { closeClient(t, client) })
-			if got := client.jetStreamWait(); got != row.jetStream {
-				t.Fatalf("the client's JetStream requests wait %s for an answer, want %s", got, row.jetStream)
-			}
-			if got := client.confirmedWait(); got != row.confirmed {
-				t.Fatalf("the client's requests with no deadline of their own wait %s for an answer, want %s", got, row.confirmed)
-			}
-			if got := client.streamReadWait(); got != row.streamRead {
-				t.Fatalf("the client's shared stream reads wait %s for an answer, want %s", got, row.streamRead)
-			}
-			if got := client.RequestWait(); got != row.set {
-				t.Fatalf("the client's RequestWait is %s, want %s", got, row.set)
-			}
-		})
-	}
-	for _, waits := range []struct {
-		name   string
-		client *Client
-	}{{"a zero-value client", &Client{}}, {"a connection no client owns", clientOwning(nil)}} {
-		if got := waits.client.jetStreamWait(); got != 10*time.Second {
-			t.Fatalf("%s's JetStream requests wait %s for an answer, want 10s", waits.name, got)
-		}
-		if got := waits.client.confirmedWait(); got != 10*time.Second {
-			t.Fatalf("%s's requests with no deadline of their own wait %s for an answer, want 10s", waits.name, got)
-		}
-		if got := waits.client.streamReadWait(); got != 5*time.Second {
-			t.Fatalf("%s's shared stream reads wait %s for an answer, want 5s", waits.name, got)
-		}
-	}
-	if got := (&Client{}).RequestWait(); got != 0 {
-		t.Fatalf("a zero-value client's RequestWait is %s, want 0", got)
-	}
-	if got := (*Client)(nil).RequestWait(); got != 0 {
-		t.Fatalf("a nil client's RequestWait is %s, want 0", got)
-	}
-}
-
 func TestAStartsReadLimitRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
@@ -183,7 +81,7 @@ func TestAStartsReadLimitRunsOnItsClientsClock(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	ensured := make(chan error, 1)
-	go func() { ensured <- client.ensureStream(ctx, js, heldNoConsumer, true, atStart) }()
+	go func() { ensured <- client.ensureStream(ctx, plainCalls{js}, heldNoConsumer, true, atStart) }()
 
 	testwait.Receive(t, "the ensure's first read of the stream", js.sent)
 	first := start.Add(firstReadLimit)
@@ -210,20 +108,38 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 			cfg := parseConnectOptions[ConnectOption](nil).streamConfig()
 			client := &Client{clock: fake, logger: captureLogs().logger, streamConfig: &cfg}
 			return runCall(func() (struct{}, error) {
-				return struct{}{}, client.ensureStream(t.Context(), js, heldNoConsumer, true, atStart)
+				return struct{}{}, client.ensureStream(t.Context(), plainCalls{js}, heldNoConsumer, true, atStart)
 			})
 		}},
 		{name: "EnsureKeyValue", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
-			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
+			client := testServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
 			return runCall(func() (struct{}, error) {
 				_, err := EnsureKeyValue(t.Context(), client.Connection(), js, &nats.KeyValueConfig{Bucket: "clocked"})
 				return struct{}{}, err
 			})
 		}},
 		{name: "SetKeyValueMaxAge", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
-			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
+			client := testServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
 			return runCall(func() (struct{}, error) {
 				_, err := SetKeyValueMaxAge(t.Context(), client.Connection(), js, "clocked", time.Hour)
+				return struct{}{}, err
+			})
+		}},
+		{name: "CreateMissingCopiedBucket with no guard set", guard: 36 * time.Second, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
+			client, err := Connect([]string{testnats.URL(t)}, WithName(t.Name()), WithClock(fake), WithLogger(captureLogs().logger))
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(func() { closeClient(t, client) })
+			return runCall(func() (struct{}, error) {
+				_, err := CreateMissingCopiedBucket(withWaitClock(t.Context(), fake), client.Connection(), js, KnownSessionBucket, 1)
+				return struct{}{}, err
+			})
+		}},
+		{name: "CreateMissingCopiedBucket with a guard set", guard: stepGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
+			client := testServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(stepGuard))
+			return runCall(func() (struct{}, error) {
+				_, err := CreateMissingCopiedBucket(withWaitClock(t.Context(), fake), client.Connection(), js, KnownSessionBucket, 1)
 				return struct{}{}, err
 			})
 		}},
@@ -235,7 +151,7 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 			}
 			t.Cleanup(func() { closeClient(t, client) })
 			client.mu.Lock()
-			client.js = js
+			client.js = plainCalls{js}
 			client.mu.Unlock()
 			cfg := parseConnectOptions[ConnectOption](nil).streamConfig()
 			return runCall(func() (struct{}, error) {
@@ -325,7 +241,7 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 			kv := NewKeyValue(namedBucket{name: "clocked"}, nil, answeredStateStreams{conn: conn})
 			t.Cleanup(server.FreezeReplies(t))
 			return func() error {
-				_, _, err := kv.HeldEntries(context.Background(), ">")
+				_, err := kv.HeldEntries(context.Background(), ">")
 				return err
 			}
 		}},
@@ -358,7 +274,7 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 				if row.freezes {
 					client, server = ownServerClient(t, options...)
 				} else {
-					client = sharedServerClient(t, options...)
+					client = testServerClient(t, options...)
 				}
 				lifeOf(client.Connection())
 				fake.AwaitArmedAt(t, "the connection's life check", start.Add(lifeCheckEvery))
@@ -402,7 +318,7 @@ func TestAPublishsBoundRunsOnItsClientsClock(t *testing.T) {
 			}
 			cutUntilDisconnected(t, client, server)
 			ended := runCall(func() (struct{}, error) { return struct{}{}, row.publish(client) })
-			end := start.Add(publishBound)
+			end := start.Add(PublishBound)
 			fake.AwaitArmedCountAt(t, "the publish's bound", end, row.bounds)
 			endsOnlyAt(t, fake, end, "the publish's bound", ended.done)
 			_, err := ended.await(t, "the publish that its bound ended")
@@ -417,7 +333,7 @@ func TestARecoverysBackOffRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
 	fake := clocktest.New(start)
-	client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger))
+	client := testServerClient(t, WithClock(fake), WithLogger(captureLogs().logger))
 	runs := make(chan int32, 4)
 	var count atomic.Int32
 	client.AddReconnectHook(func(context.Context, *nats.Conn) error {
@@ -441,28 +357,6 @@ func TestARecoverysBackOffRunsOnItsClientsClock(t *testing.T) {
 	fake.Set(end)
 	testwait.Receive(t, "the recovery's second run of the hooks, once its back-off ended", runs)
 	testwait.Receive(t, "the recovery to end once its second attempt succeeded", recovered)
-}
-
-func TestASendsRecheckOfAReconnectingConnectionRunsOnItsClientsClock(t *testing.T) {
-	t.Parallel()
-	start := time.Now()
-	fake := clocktest.New(start)
-	passes := make(chan struct{}, 8)
-	client, server := ownServerClient(t, WithClock(fake), WithReconnectWaitTick(func() { passes <- struct{}{} }))
-	cutUntilDisconnected(t, client, server)
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	waited := runCall(func() (struct{}, error) { return struct{}{}, client.ensureConnWithContext(ctx) })
-	testwait.Receive(t, "the send's first pass of its wait for the reconnect", passes)
-	end := start.Add(reconnectRecheck)
-	standJustBefore(t, fake, end, "the wait's recheck")
-	requireNothingYet(t, passes, "a second pass of the wait")
-	fake.Set(end)
-	testwait.Receive(t, "the wait's second pass, once its recheck ended", passes)
-	cancel()
-	if _, err := waited.await(t, "the wait to end once the row cancelled it"); !errors.Is(err, ErrReconnecting) {
-		t.Fatalf("the wait ended with %v, want ErrReconnecting", err)
-	}
 }
 
 func TestABucketCallsRecheckOfAReconnectingConnectionRunsOnItsClientsClock(t *testing.T) {
@@ -492,24 +386,6 @@ func TestABucketCallsRecheckOfAReconnectingConnectionRunsOnItsClientsClock(t *te
 	}
 }
 
-func TestAConnectionsLifeCheckRunsOnItsClientsClock(t *testing.T) {
-	t.Parallel()
-	start := time.Now()
-	fake := clocktest.New(start)
-	t.Cleanup(func() { fake.Advance(2 * lifeCheckEvery) })
-	client := sharedServerClient(t, WithClock(fake))
-	life := lifeOf(client.Connection())
-	checked := make(chan struct{}, 4)
-	hook := func() { checked <- struct{}{} }
-	life.checkRead.Store(&hook)
-	end := start.Add(lifeCheckEvery)
-	standJustBefore(t, fake, end, "the life check's first period")
-	requireNothingYet(t, checked, "a check of the connection's life")
-	fake.Set(end)
-	testwait.Receive(t, "the life check once its first period ended", checked)
-	fake.AwaitArmedAt(t, "the life check's next period, armed once its check returned", end.Add(lifeCheckEvery))
-}
-
 func TestAShortRequestWaitGivesUpAnUnansweredRequestWithNatsGosTimeout(t *testing.T) {
 	t.Parallel()
 	client, server := ownServerClient(t, WithRequestWait(50*time.Millisecond))
@@ -530,7 +406,7 @@ func ownServerClient(t *testing.T, options ...ConnectOption) (*Client, *testnats
 	return serverClient(t, uri, options...), server
 }
 
-func sharedServerClient(t *testing.T, options ...ConnectOption) *Client {
+func testServerClient(t *testing.T, options ...ConnectOption) *Client {
 	t.Helper()
 	return serverClient(t, testnats.URL(t), options...)
 }
@@ -546,11 +422,15 @@ func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 }
 
 func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
+	t.Helper()
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
 		return options
 	}
 	left := time.Until(end)
+	if left <= 0 {
+		t.Fatalf("the test's give-up (%s) has already passed: no request wait left", end.Format(time.RFC3339Nano))
+	}
 	return append([]ConnectOption{WithStartHangGuard(left), WithRequestWait(left)}, options...)
 }
 
@@ -697,7 +577,7 @@ type cachedStateStream struct {
 }
 
 func (s cachedStateStream) CachedInfo() *jetstream.StreamInfo {
-	return &jetstream.StreamInfo{Config: jetstream.StreamConfig{Name: s.name}}
+	return &jetstream.StreamInfo{Config: jetstream.StreamConfig{Name: s.name}, Cluster: &jetstream.ClusterInfo{Leader: "here"}}
 }
 
 type namedBucket struct {

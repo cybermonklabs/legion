@@ -21,7 +21,109 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
+
+type previousRun struct {
+	issues []record.Issue
+	slots  []string
+	claims []supervise.Claim
+	rows   []record.OutboxRow
+}
+
+func putPreviousRun(t *testing.T, cfg config.Config, run previousRun) {
+	t.Helper()
+	ctx := context.Background()
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	defer st.Close()
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
+	records := record.NewStore()
+	now := time.Now().UTC()
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		taken, err := records.Slots(ctx, tx)
+		if err != nil {
+			return err
+		}
+		base := 0
+		for _, slot := range taken {
+			base = max(base, slot.Index+1)
+		}
+		for _, issue := range run.issues {
+			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
+				return err
+			}
+		}
+		for i, key := range run.slots {
+			if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: base + i, AdmittedAt: now}); err != nil {
+				return err
+			}
+		}
+		for _, row := range run.rows {
+			if err := records.Enqueue(ctx, tx, row); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("record the previous run's issues: %v", err)
+	}
+	for _, c := range run.claims {
+		if _, err := st.OpenTreeLifecycle(ctx, c.Project, c.Tree, treelifecycle.AuthorityWorkflow); err != nil {
+			t.Fatalf("open the tree of %s: %v", c.Token, err)
+		}
+		if _, err := st.AdmitClaim(ctx, c); err != nil {
+			t.Fatalf("put %s: %v", c.Token, err)
+		}
+		if c.Pending != nil {
+			if err := st.PutDelivery(ctx, c.Token, *c.Pending); err != nil {
+				t.Fatalf("put the task %s kept: %v", c.Token, err)
+			}
+		}
+	}
+}
+
+func previousClaim(t *testing.T, cfg config.Config, tree, issue string, role claim.Role, state supervise.ClaimState) supervise.Claim {
+	t.Helper()
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := claim.NewToken(project, issue, role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return supervise.Claim{
+		Token: token, Project: project, Tree: tree, Issue: issue, Role: role, Generation: 1, State: state,
+		Session: "ses_" + string(token), SessionFile: "/sessions/" + string(token) + ".jsonl",
+	}
+}
+
+func runningRoot(key string, p phase.Phase) record.Issue {
+	return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key, Project: projectOf(key), Title: key, Phase: p, Generation: 1, Status: workflow.PhaseStatus(p), Rank: "m", HandedOver: true}
+}
+
+func projectOf(key string) string {
+	for i := len(key) - 1; i >= 0; i-- {
+		if key[i] == '-' {
+			return key[:i]
+		}
+	}
+	return key
+}
+
+func bootState(t *testing.T, d *daemon) map[string]json.RawMessage {
+	t.Helper()
+	body := d.stateBody()
+	var state map[string]json.RawMessage
+	if err := json.Unmarshal(body, &state); err != nil {
+		t.Fatalf("decode the state %s: %v", body, err)
+	}
+	return state
+}
 
 func refreshCountSource(t *testing.T, cfg config.Config, st *store.Store) *source {
 	t.Helper()
@@ -31,7 +133,7 @@ func refreshCountSource(t *testing.T, cfg config.Config, st *store.Store) *sourc
 	}
 	return &source{
 		store: st, records: record.NewStore(), project: cfg.Project, projectToken: project,
-		runtime: "tmux", admissionCap: cfg.AdmissionCap, startedAt: time.Now(),
+		runtime: "tmux", admissionCap: cfg.AdmissionCap, startedAt: time.Now(), standalone: true,
 		deployment:      func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} },
 		reports:         func() map[claim.Token]capabilities.Report { return nil },
 		noPluginInstall: func(c supervise.Claim) bool { return c.Role == claim.RoleReviewer },
@@ -72,7 +174,7 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 		{issue: cfg.Project + "-4", role: claim.RoleImplementer, state: supervise.StateRegistered, counted: true},
 		{issue: cfg.Project + "-5", role: claim.RoleImplementer, state: supervise.StateIdle,
 			shape: func(c *supervise.Claim) { c.PluginContract = api.DaemonAPIVersion() }},
-		{issue: cfg.Project + "-6", role: claim.RoleImplementer, state: supervise.StateSuspended},
+		{issue: cfg.Project + "-6", role: claim.RoleImplementer, state: supervise.StateQueued},
 		{issue: cfg.Project + "-7", role: claim.RoleImplementer, state: supervise.StateIdle, counted: true,
 			shape: func(c *supervise.Claim) {
 				c.UpdateRound = supervise.PluginRoundPrefix + strconv.Itoa(api.DaemonAPIVersion())
@@ -82,13 +184,15 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 		{issue: cfg.Project + "-9", role: claim.RoleReviewer, state: supervise.StateIdle},
 		{issue: cfg.Project + "-10", role: claim.RoleImplementer, state: supervise.StateIdle,
 			shape: func(c *supervise.Claim) { c.Session = "" }},
+		{issue: cfg.Project + "-11", role: claim.RoleImplementer, state: supervise.StateIdle,
+			shape: func(c *supervise.Claim) { c.Pending = nil }},
 	}
 
 	run := previousRun{}
 	want := 0
 	for _, seed := range seeds {
 		c := previousClaim(t, cfg, seed.issue, seed.issue, seed.role, seed.state)
-		c.PluginContract = stale
+		c.PluginContract, c.Pending = stale, owedTask(c.Token)
 		if seed.shape != nil {
 			seed.shape(&c)
 		}
@@ -117,7 +221,7 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 
 	for _, c := range run.claims {
 		c.PluginContract = api.DaemonAPIVersion()
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatalf("bring %s onto this daemon's contract: %v", c.Token, err)
 		}
 	}
@@ -162,7 +266,7 @@ func TestTheStateCountsWhatADegradedDaemonCannotRefresh(t *testing.T) {
 	putClaim(t, cfg, supervise.Claim{
 		Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleImplementer,
 		Generation: 1, State: supervise.StateReady, Session: "ses_impl", SessionFile: "/sessions/impl.jsonl",
-		PluginContract: 1, Locator: pluginTestLocator(token),
+		PluginContract: 1, Locator: pluginTestLocator(token), Pending: owedTask(token),
 	})
 
 	d := startDaemonLogging(t, cfg, o, jsonLogger(logs))
@@ -178,7 +282,7 @@ func TestTheStateCountsWhatADegradedDaemonCannotRefresh(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("%s = %d on a daemon that can relaunch onto no plugin, want the 1 claim it cannot act on", api.ClaimsToRefreshField, count)
 	}
-	if c := d.claim(token); c.Generation != 1 || c.State != string(supervise.StateReady) {
+	if c := d.claim(token); c.Generation != 1 || !claimHeldIn(c, supervise.StateReady, d.stored(token)) {
 		t.Fatalf("the stale claim = %+v, want untouched: the count is of claims the lane has left, not of relaunches made", c)
 	}
 }

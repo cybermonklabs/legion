@@ -1,0 +1,115 @@
+package core
+
+import (
+	"context"
+
+	"fmt"
+	"maps"
+
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+)
+
+type RecordedUnsubscribeRequest struct {
+	ID          int64
+	SessionID   string
+	Topics      []string
+	RequestedAt time.Time
+	Open        bool
+}
+
+func UnsubscribeRequests(ctx context.Context, q Queryer, column string, value any) ([]RecordedUnsubscribeRequest, error) {
+	rows, err := q.Query(ctx, `
+		with subscription as (
+			select id, type, payload, created_at,
+				type = 'subscription.removed'
+					and payload -> 'reported' is not distinct from 'true'::jsonb as is_report,
+				type = 'subscription.remove_requested'
+					and payload -> 'pending' is not distinct from 'true'::jsonb as half_done
+			from events
+			where `+column+` = $1
+			  and type in ('subscription.removed', 'subscription.remove_requested')
+		)
+		select request.id, request.payload ->> 'session_id', request.payload -> 'topics', request.created_at,
+			not exists (
+				select 1 from subscription answer
+				where answer.type = 'subscription.removed'
+				  and answer.payload ->> 'request_event_id' = request.id::text
+				  and (answer.is_report or request.half_done)
+			)
+		from subscription request
+		where not request.is_report
+		order by request.created_at, request.id
+	`, value)
+	if err != nil {
+		return nil, fmt.Errorf("read the unsubscribe requests: %w", err)
+	}
+	requests, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (RecordedUnsubscribeRequest, error) {
+		var request RecordedUnsubscribeRequest
+		err := row.Scan(&request.ID, &request.SessionID, &request.Topics, &request.RequestedAt, &request.Open)
+		return request, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the unsubscribe requests: %w", err)
+	}
+	return requests, nil
+}
+
+func (s *Server) withUnsubscribeRequests(ctx context.Context, own Owner, subscribers []Subscriber) ([]Subscriber, error) {
+	column, value, err := SubscriptionOwnerColumn(own)
+	if err != nil {
+		return nil, err
+	}
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return nil, err
+	}
+	requests, err := UnsubscribeRequests(ctx, pool, column, value)
+	if err != nil {
+		return nil, err
+	}
+	requested := make(map[string]Subscriber)
+	for _, request := range requests {
+		if request.Open {
+			requested[request.SessionID] = Subscriber{
+				SessionID: request.SessionID, Topics: mergedTopics(requested[request.SessionID].Topics, request.Topics),
+				Removable: true, UnsubscribeRequested: true, requestedAt: request.RequestedAt.UnixMilli(),
+			}
+		}
+	}
+	for index := range subscribers {
+		row := &subscribers[index]
+		if request, open := requested[row.SessionID]; open {
+			row.UnsubscribeRequested, row.Removable, row.requestedAt = true, true, request.requestedAt
+			delete(requested, row.SessionID)
+		}
+	}
+	unlisted := slices.Sorted(maps.Keys(requested))
+	registered, err := s.Deps.Envoy.SessionsByID(ctx, unlisted)
+	if err != nil {
+		return nil, err
+	}
+	added := make(map[string]envoy.Session, len(unlisted))
+	for _, session := range registered {
+		added[session.SessionID] = session
+	}
+	unregistered := slices.DeleteFunc(unlisted, func(sessionID string) bool {
+		_, found := added[sessionID]
+		return found
+	})
+	known, err := s.ResolveBroadcastSessions(ctx, unregistered)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(added, known)
+	for sessionID, session := range added {
+		row := requested[sessionID]
+		row.describe(session)
+		subscribers = append(subscribers, row)
+	}
+	return subscribers, nil
+}

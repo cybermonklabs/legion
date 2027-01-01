@@ -1,4 +1,4 @@
-package openapifiles
+package openapifiles_test
 
 import (
 	"bytes"
@@ -7,42 +7,60 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles/openapifilestest"
 )
 
 func TestEntriesRoundTripAndCatchDrift(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "openapi.json")
 	original := []byte("{\n  \"openapi\": \"3.1.0\",\n  \"info\": {\n    \"title\": \"test\"\n  },\n  \"paths\": {\n    \"/items\": {}\n  },\n  \"components\": {\n    \"schemas\": {\n      \"Item\": {\n        \"type\": \"string\"\n      }\n    }\n  }\n}\n")
-	if err := Write(path, original); err != nil {
+	if err := openapifiles.Write(path, original); err != nil {
 		t.Fatal(err)
 	}
-	got, err := Read(path)
+	got, err := openapifilestest.Read(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(got, original) {
 		t.Fatalf("round trip differs:\n%s", got)
 	}
-	if err := Check(path, original); err != nil {
+	if err := openapifiles.Check(path, original); err != nil {
 		t.Fatal(err)
 	}
-	entry := filepath.Join(Directory(path), "paths", "%2Fitems.json")
+	declared := []byte("{\n  \"openapi\": \"3.1.0\",\n  \"info\": {\n    \"title\": \"test\"\n  },\n  \"paths\": {},\n  \"components\": {},\n  \"x-dispatch-invocations\": false\n}\n")
+	declaredPath := filepath.Join(t.TempDir(), "declared.json")
+	if err := openapifiles.Write(declaredPath, declared); err != nil {
+		t.Fatal(err)
+	}
+	got, err = openapifilestest.Read(declaredPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, declared) {
+		t.Fatalf("round trip drops the root declaration:\n%s", got)
+	}
+	if err := openapifiles.Check(declaredPath, declared); err != nil {
+		t.Fatal(err)
+	}
+	entry := filepath.Join(openapifiles.Directory(path), "paths", "%2Fitems.json")
 	if err := os.WriteFile(entry, []byte("{\"get\":{}}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := Check(path, original); err == nil {
+	if err := openapifiles.Check(path, original); err == nil {
 		t.Fatal("a changed path passed")
 	}
-	if err := Write(path, original); err != nil {
+	if err := openapifiles.Write(path, original); err != nil {
 		t.Fatal(err)
 	}
-	extra := filepath.Join(Directory(path), "paths", "%2Fextra.json")
+	extra := filepath.Join(openapifiles.Directory(path), "paths", "%2Fextra.json")
 	if err := os.WriteFile(extra, []byte("{}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := Check(path, original); err == nil {
+	if err := openapifiles.Check(path, original); err == nil {
 		t.Fatal("an extra path passed")
 	}
-	if err := Write(path, original); err != nil {
+	if err := openapifiles.Write(path, original); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(extra); !os.IsNotExist(err) {
@@ -51,11 +69,11 @@ func TestEntriesRoundTripAndCatchDrift(t *testing.T) {
 }
 
 func TestDifferentPathsHaveIndependentEntries(t *testing.T) {
-	first, err := Split([]byte(`{"openapi":"3.1.0","paths":{"/a":{}},"components":{"schemas":{}}}`))
+	first, err := openapifiles.Split([]byte(`{"openapi":"3.1.0","paths":{"/a":{}},"components":{"schemas":{}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := Split([]byte(`{"openapi":"3.1.0","paths":{"/a":{},"/b":{}},"components":{"schemas":{}}}`))
+	second, err := openapifiles.Split([]byte(`{"openapi":"3.1.0","paths":{"/a":{},"/b":{}},"components":{"schemas":{}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +115,7 @@ func TestScratchPathAdditionsMergeAndTheMonolithControlConflicts(t *testing.T) {
 			write := func(paths string) {
 				t.Helper()
 				data := []byte(`{"openapi":"3.1.0","info":{},"paths":{` + paths + `},"components":{"schemas":{}}}`)
-				if err := Write(path, data); err != nil {
+				if err := openapifiles.Write(path, data); err != nil {
 					t.Fatal(err)
 				}
 				if monolith {
@@ -126,7 +144,7 @@ func TestScratchPathAdditionsMergeAndTheMonolithControlConflicts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			assembled, err := Read(path)
+			assembled, err := openapifilestest.Read(path)
 			if err != nil {
 				t.Fatal(err)
 			}

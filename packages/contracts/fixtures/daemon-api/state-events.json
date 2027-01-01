@@ -11,7 +11,7 @@
           "dedupe_key": "legion-outbox:1:1795017600000000",
           "issued_at": 1795017600001,
           "payload_summary": "LEGION state 1-1",
-          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":1,\"seq\":1,\"at\":\"2026-11-18T16:00:00.001000Z\",\"events\":[{\"seq\":1,\"kind\":\"boot\",\"settings\":{\"bind\":\"127.0.0.1\",\"port\":13370,\"gates\":{\"design\":[\"spec\"]},\"hooks\":[{\"on\":\"work_back\",\"name\":\"work-back\",\"every\":5,\"moves\":[\"any\"],\"roles\":[\"implementer\",\"tester\",\"reviewer\"]}],\"project\":\"LEGION\",\"runtime\":{\"name\":\"tmux\"},\"projects\":{\"LEGION\":{\"memory\":{\"config_files\":[]},\"deploys\":[],\"experiments\":[],\"default_steps\":[\"planner\",\"implementer\",\"tester\",\"reviewer\",\"acceptance:owner\"],\"slack_channels\":[],\"production_check\":\"tester\"}},\"envoy_url\":\"http://envoy-listener.internal.example:9020\",\"nats_urls\":[\"nats://nats.internal.example:4222\"],\"state_dir\":\"/var/lib/legion\",\"controller\":\"operator\",\"daemon_url\":\"http://127.0.0.1:13370\",\"github_apps\":{\"review\":{\"app_id\":\"1002\",\"installations\":{}},\"implement\":{\"app_id\":\"1001\",\"installations\":{}}},\"capabilities\":{\"decided\":{}},\"dispatch_url\":\"https://dispatch.internal.example\",\"linger_hours\":72,\"admission_cap\":1,\"provider_keys\":[],\"consumer_names\":\"fixed\",\"worker_backends\":{},\"omp_launch_prefix\":[],\"role_config_files\":{},\"worker_wake_burst\":1,\"repository_renames\":[],\"worker_stream_port\":13371,\"prompt_retire_limit\":2,\"launch_failure_limit\":3,\"prompt_failure_limit\":3,\"dispatch_token_broker\":true,\"probe_interval_seconds\":30,\"production_check_hours\":336,\"worker_silence_minutes\":30,\"worker_background_hours\":4,\"worker_wakes_per_minute\":0,\"pod_update_grace_minutes\":30,\"stalled_tree_notice_hours\":6,\"tree_stop_timeout_seconds\":60,\"pod_update_max_open_rounds\":null,\"worker_rpc_timeout_seconds\":5,\"worker_boot_timeout_seconds\":120,\"worker_stop_timeout_seconds\":10,\"pod_update_rounds_per_minute\":null,\"slow_command_timeout_seconds\":300,\"controller_turn_bound_minutes\":90,\"controller_session_max_age_hours\":72,\"controller_wake_interval_seconds\":3600,\"worker_boot_registration_deadline_intervals\":3},\"schemaVersion\":20261126163320}]}",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":1,\"seq\":1,\"at\":\"2026-11-18T16:00:00.001000Z\",\"events\":[{\"seq\":1,\"kind\":\"boot\",\"settings\":{\"bind\":\"127.0.0.1\",\"port\":13370,\"gates\":{\"design\":[\"spec\"]},\"hooks\":[{\"on\":\"work_back\",\"name\":\"work-back\",\"every\":5,\"moves\":[\"any\"],\"roles\":[\"implementer\",\"tester\",\"reviewer\"]}],\"project\":\"LEGION\",\"runtime\":{\"name\":\"tmux\"},\"projects\":{\"LEGION\":{\"memory\":{\"config_files\":[]},\"deploys\":[],\"experiments\":[],\"default_steps\":[\"planner\",\"implementer\",\"tester\",\"reviewer\",\"acceptance:owner\"],\"production_check\":\"tester\"}},\"envoy_url\":\"http://envoy-listener.internal.example:9020\",\"nats_urls\":[\"nats://nats.internal.example:4222\"],\"state_dir\":\"/var/lib/legion\",\"controller\":\"operator\",\"daemon_url\":\"http://127.0.0.1:13370\",\"github_apps\":{\"review\":{\"app_id\":\"1002\",\"installations\":{}},\"implement\":{\"app_id\":\"1001\",\"installations\":{}}},\"capabilities\":{\"decided\":{}},\"dispatch_url\":\"https://dispatch.internal.example\",\"linger_hours\":72,\"admission_cap\":1,\"provider_keys\":[],\"consumer_names\":\"fixed\",\"worker_backends\":{},\"omp_launch_prefix\":[],\"role_config_files\":{},\"worker_wake_burst\":1,\"repository_renames\":[],\"worker_stream_port\":13371,\"prompt_retire_limit\":2,\"launch_failure_limit\":3,\"prompt_failure_limit\":3,\"dispatch_token_broker\":true,\"probe_interval_seconds\":30,\"production_check_hours\":336,\"worker_wakes_per_minute\":0,\"pod_update_grace_minutes\":30,\"tree_stop_timeout_seconds\":60,\"pod_update_max_open_rounds\":null,\"worker_rpc_timeout_seconds\":5,\"goal_check_interval_minutes\":60,\"worker_boot_timeout_seconds\":120,\"worker_stop_timeout_seconds\":10,\"pod_update_rounds_per_minute\":null,\"slow_command_timeout_seconds\":300,\"controller_session_max_age_hours\":72,\"controller_wake_interval_seconds\":3600,\"worker_boot_registration_deadline_intervals\":3},\"schemaVersion\":20261126163320}]}",
           "trace_id": "f2b37e5cc56fcac3fbb8a963da18b67a"
         }
       ],
@@ -157,7 +157,6 @@
         },
         "pendingStatusWrites": [],
         "heldOutboxRows": [],
-        "strandedClaims": [],
         "wakesWaiting": [],
         "claimsToRefresh": 0,
         "capabilities": [
@@ -318,7 +317,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -352,13 +350,10 @@
           "linger_hours": 72,
           "production_check_hours": 336,
           "pod_update_grace_minutes": 30,
-          "stalled_tree_notice_hours": 6,
-          "worker_silence_minutes": 30,
-          "worker_background_hours": 4,
+          "goal_check_interval_minutes": 60,
           "pod_update_max_open_rounds": null,
           "pod_update_rounds_per_minute": null,
           "controller": "operator",
-          "controller_turn_bound_minutes": 90,
           "controller_session_max_age_hours": 72,
           "consumer_names": "fixed",
           "capabilities": {
@@ -580,7 +575,6 @@
         },
         "pendingStatusWrites": [],
         "heldOutboxRows": [],
-        "strandedClaims": [],
         "wakesWaiting": [],
         "claimsToRefresh": 0,
         "capabilities": [
@@ -741,7 +735,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -775,13 +768,10 @@
           "linger_hours": 72,
           "production_check_hours": 336,
           "pod_update_grace_minutes": 30,
-          "stalled_tree_notice_hours": 6,
-          "worker_silence_minutes": 30,
-          "worker_background_hours": 4,
+          "goal_check_interval_minutes": 60,
           "pod_update_max_open_rounds": null,
           "pod_update_rounds_per_minute": null,
           "controller": "operator",
-          "controller_turn_bound_minutes": 90,
           "controller_session_max_age_hours": 72,
           "consumer_names": "fixed",
           "capabilities": {
@@ -824,7 +814,7 @@
           "dedupe_key": "legion-outbox:5:1795017720000000",
           "issued_at": 1795017720001,
           "payload_summary": "LEGION state 5-5",
-          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":5,\"seq\":5,\"at\":\"2026-11-18T16:02:00.001000Z\",\"events\":[{\"seq\":5,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"claim\",\"role\":\"architect\",\"old\":null,\"new\":\"launching\"}]}]}",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":5,\"seq\":5,\"at\":\"2026-11-18T16:02:00.001000Z\",\"events\":[{\"seq\":5,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"claim\",\"role\":\"architect\",\"old\":null,\"new\":\"starting\"},{\"field\":\"inTurn\",\"role\":\"architect\",\"old\":null,\"new\":false}]}]}",
           "trace_id": "d93f2058595b9fd1768e7f972c5c93f4"
         }
       ],
@@ -927,7 +917,8 @@
             "defaultBranch": "main",
             "architect": {
               "session": "",
-              "state": "launching",
+              "state": "starting",
+              "inTurn": false,
               "pluginContract": 0,
               "updateState": "none"
             },
@@ -937,7 +928,8 @@
                 "role": "architect",
                 "claim": {
                   "session": "",
-                  "state": "launching",
+                  "state": "starting",
+                  "inTurn": false,
                   "pluginContract": 0,
                   "updateState": "none"
                 }
@@ -1020,7 +1012,6 @@
         },
         "pendingStatusWrites": [],
         "heldOutboxRows": [],
-        "strandedClaims": [],
         "wakesWaiting": [],
         "claimsToRefresh": 0,
         "capabilities": [
@@ -1181,7 +1172,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -1215,13 +1205,10 @@
           "linger_hours": 72,
           "production_check_hours": 336,
           "pod_update_grace_minutes": 30,
-          "stalled_tree_notice_hours": 6,
-          "worker_silence_minutes": 30,
-          "worker_background_hours": 4,
+          "goal_check_interval_minutes": 60,
           "pod_update_max_open_rounds": null,
           "pod_update_rounds_per_minute": null,
           "controller": "operator",
-          "controller_turn_bound_minutes": 90,
           "controller_session_max_age_hours": 72,
           "consumer_names": "fixed",
           "capabilities": {
@@ -1264,7 +1251,7 @@
           "dedupe_key": "legion-outbox:6:1795017780000000",
           "issued_at": 1795017780001,
           "payload_summary": "LEGION state 6-6",
-          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":6,\"seq\":6,\"at\":\"2026-11-18T16:03:00.001000Z\",\"events\":[{\"seq\":6,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"claim\",\"role\":\"architect\",\"old\":\"launching\",\"new\":\"working\"}]}]}",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":6,\"seq\":6,\"at\":\"2026-11-18T16:03:00.001000Z\",\"events\":[{\"seq\":6,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"claim\",\"role\":\"architect\",\"old\":\"starting\",\"new\":\"running\"},{\"field\":\"inTurn\",\"role\":\"architect\",\"old\":false,\"new\":true}]}]}",
           "trace_id": "fd58e970864deda47332d9ec8f025574"
         }
       ],
@@ -1367,7 +1354,8 @@
             "defaultBranch": "main",
             "architect": {
               "session": "ses_legion_1_architect",
-              "state": "working",
+              "state": "running",
+              "inTurn": true,
               "pluginContract": 0,
               "updateState": "none",
               "lastTurnStart": "2026-11-18T16:03:00Z"
@@ -1378,7 +1366,8 @@
                 "role": "architect",
                 "claim": {
                   "session": "ses_legion_1_architect",
-                  "state": "working",
+                  "state": "running",
+                  "inTurn": true,
                   "pluginContract": 0,
                   "updateState": "none",
                   "lastTurnStart": "2026-11-18T16:03:00Z"
@@ -1462,9 +1451,8 @@
         },
         "pendingStatusWrites": [],
         "heldOutboxRows": [],
-        "strandedClaims": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -1623,7 +1611,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -1657,13 +1644,10 @@
           "linger_hours": 72,
           "production_check_hours": 336,
           "pod_update_grace_minutes": 30,
-          "stalled_tree_notice_hours": 6,
-          "worker_silence_minutes": 30,
-          "worker_background_hours": 4,
+          "goal_check_interval_minutes": 60,
           "pod_update_max_open_rounds": null,
           "pod_update_rounds_per_minute": null,
           "controller": "operator",
-          "controller_turn_bound_minutes": 90,
           "controller_session_max_age_hours": 72,
           "consumer_names": "fixed",
           "capabilities": {
@@ -1706,7 +1690,7 @@
           "dedupe_key": "legion-outbox:7:1795017840000000",
           "issued_at": 1795017840001,
           "payload_summary": "LEGION state 7-7",
-          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":7,\"seq\":7,\"at\":\"2026-11-18T16:04:00.001000Z\",\"events\":[{\"seq\":7,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"claim\",\"role\":\"architect\",\"old\":\"working\",\"new\":\"idle\"}]}]}",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":7,\"seq\":7,\"at\":\"2026-11-18T16:04:00.001000Z\",\"events\":[{\"seq\":7,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"inTurn\",\"role\":\"architect\",\"old\":true,\"new\":false}]}]}",
           "trace_id": "250a2080c53d67a0fb1cbe4ceab1496a"
         }
       ],
@@ -1809,7 +1793,8 @@
             "defaultBranch": "main",
             "architect": {
               "session": "ses_legion_1_architect",
-              "state": "idle",
+              "state": "running",
+              "inTurn": false,
               "pluginContract": 0,
               "updateState": "none",
               "lastTurnStart": "2026-11-18T16:03:00Z",
@@ -1821,7 +1806,8 @@
                 "role": "architect",
                 "claim": {
                   "session": "ses_legion_1_architect",
-                  "state": "idle",
+                  "state": "running",
+                  "inTurn": false,
                   "pluginContract": 0,
                   "updateState": "none",
                   "lastTurnStart": "2026-11-18T16:03:00Z",
@@ -1906,9 +1892,8 @@
         },
         "pendingStatusWrites": [],
         "heldOutboxRows": [],
-        "strandedClaims": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -2067,7 +2052,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -2101,13 +2085,10 @@
           "linger_hours": 72,
           "production_check_hours": 336,
           "pod_update_grace_minutes": 30,
-          "stalled_tree_notice_hours": 6,
-          "worker_silence_minutes": 30,
-          "worker_background_hours": 4,
+          "goal_check_interval_minutes": 60,
           "pod_update_max_open_rounds": null,
           "pod_update_rounds_per_minute": null,
           "controller": "operator",
-          "controller_turn_bound_minutes": 90,
           "controller_session_max_age_hours": 72,
           "consumer_names": "fixed",
           "capabilities": {
@@ -2253,7 +2234,8 @@
             "defaultBranch": "main",
             "architect": {
               "session": "ses_legion_1_architect",
-              "state": "idle",
+              "state": "running",
+              "inTurn": false,
               "pluginContract": 0,
               "updateState": "none",
               "lastTurnStart": "2026-11-18T16:03:00Z",
@@ -2265,7 +2247,8 @@
                 "role": "architect",
                 "claim": {
                   "session": "ses_legion_1_architect",
-                  "state": "idle",
+                  "state": "running",
+                  "inTurn": false,
                   "pluginContract": 0,
                   "updateState": "none",
                   "lastTurnStart": "2026-11-18T16:03:00Z",
@@ -2354,9 +2337,8 @@
         },
         "pendingStatusWrites": [],
         "heldOutboxRows": [],
-        "strandedClaims": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -2515,7 +2497,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -2549,13 +2530,10 @@
           "linger_hours": 72,
           "production_check_hours": 336,
           "pod_update_grace_minutes": 30,
-          "stalled_tree_notice_hours": 6,
-          "worker_silence_minutes": 30,
-          "worker_background_hours": 4,
+          "goal_check_interval_minutes": 60,
           "pod_update_max_open_rounds": null,
           "pod_update_rounds_per_minute": null,
           "controller": "operator",
-          "controller_turn_bound_minutes": 90,
           "controller_session_max_age_hours": 72,
           "consumer_names": "fixed",
           "capabilities": {
@@ -2702,7 +2680,8 @@
             "defaultBranch": "main",
             "architect": {
               "session": "ses_legion_1_architect",
-              "state": "idle",
+              "state": "running",
+              "inTurn": false,
               "pluginContract": 0,
               "updateState": "none",
               "lastTurnStart": "2026-11-18T16:03:00Z",
@@ -2714,7 +2693,8 @@
                 "role": "architect",
                 "claim": {
                   "session": "ses_legion_1_architect",
-                  "state": "idle",
+                  "state": "running",
+                  "inTurn": false,
                   "pluginContract": 0,
                   "updateState": "none",
                   "lastTurnStart": "2026-11-18T16:03:00Z",
@@ -2818,9 +2798,8 @@
         },
         "pendingStatusWrites": [],
         "heldOutboxRows": [],
-        "strandedClaims": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -2979,7 +2958,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -3013,13 +2991,10 @@
           "linger_hours": 72,
           "production_check_hours": 336,
           "pod_update_grace_minutes": 30,
-          "stalled_tree_notice_hours": 6,
-          "worker_silence_minutes": 30,
-          "worker_background_hours": 4,
+          "goal_check_interval_minutes": 60,
           "pod_update_max_open_rounds": null,
           "pod_update_rounds_per_minute": null,
           "controller": "operator",
-          "controller_turn_bound_minutes": 90,
           "controller_session_max_age_hours": 72,
           "consumer_names": "fixed",
           "capabilities": {
@@ -3166,7 +3141,8 @@
             "defaultBranch": "main",
             "architect": {
               "session": "ses_legion_1_architect",
-              "state": "idle",
+              "state": "running",
+              "inTurn": false,
               "pluginContract": 0,
               "updateState": "none",
               "lastTurnStart": "2026-11-18T16:03:00Z",
@@ -3178,7 +3154,8 @@
                 "role": "architect",
                 "claim": {
                   "session": "ses_legion_1_architect",
-                  "state": "idle",
+                  "state": "running",
+                  "inTurn": false,
                   "pluginContract": 0,
                   "updateState": "none",
                   "lastTurnStart": "2026-11-18T16:03:00Z",
@@ -3282,9 +3259,8 @@
         },
         "pendingStatusWrites": [],
         "heldOutboxRows": [],
-        "strandedClaims": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -3443,7 +3419,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -3477,13 +3452,10 @@
           "linger_hours": 72,
           "production_check_hours": 336,
           "pod_update_grace_minutes": 30,
-          "stalled_tree_notice_hours": 6,
-          "worker_silence_minutes": 30,
-          "worker_background_hours": 4,
+          "goal_check_interval_minutes": 60,
           "pod_update_max_open_rounds": null,
           "pod_update_rounds_per_minute": null,
           "controller": "operator",
-          "controller_turn_bound_minutes": 90,
           "controller_session_max_age_hours": 72,
           "consumer_names": "fixed",
           "capabilities": {
@@ -3630,7 +3602,8 @@
             "defaultBranch": "main",
             "architect": {
               "session": "ses_legion_1_architect",
-              "state": "idle",
+              "state": "running",
+              "inTurn": false,
               "pluginContract": 0,
               "updateState": "none",
               "lastTurnStart": "2026-11-18T16:03:00Z",
@@ -3642,7 +3615,8 @@
                 "role": "architect",
                 "claim": {
                   "session": "ses_legion_1_architect",
-                  "state": "idle",
+                  "state": "running",
+                  "inTurn": false,
                   "pluginContract": 0,
                   "updateState": "none",
                   "lastTurnStart": "2026-11-18T16:03:00Z",
@@ -3736,9 +3710,8 @@
         },
         "pendingStatusWrites": [],
         "heldOutboxRows": [],
-        "strandedClaims": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -3897,7 +3870,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -3931,13 +3903,10 @@
           "linger_hours": 72,
           "production_check_hours": 336,
           "pod_update_grace_minutes": 30,
-          "stalled_tree_notice_hours": 6,
-          "worker_silence_minutes": 30,
-          "worker_background_hours": 4,
+          "goal_check_interval_minutes": 60,
           "pod_update_max_open_rounds": null,
           "pod_update_rounds_per_minute": null,
           "controller": "operator",
-          "controller_turn_bound_minutes": 90,
           "controller_session_max_age_hours": 72,
           "consumer_names": "fixed",
           "capabilities": {
@@ -3980,7 +3949,7 @@
           "dedupe_key": "legion-outbox:14:1795018140000000",
           "issued_at": 1795018140001,
           "payload_summary": "LEGION state 14-14",
-          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":14,\"seq\":14,\"at\":\"2026-11-18T16:09:00.001000Z\",\"events\":[{\"seq\":14,\"kind\":\"change\",\"issue\":\"LEGION-7\",\"changes\":[{\"field\":\"phase\",\"old\":null,\"new\":\"unrecorded\"},{\"field\":\"claim\",\"role\":\"architect\",\"old\":null,\"new\":\"launching\"}]}]}",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":14,\"seq\":14,\"at\":\"2026-11-18T16:09:00.001000Z\",\"events\":[{\"seq\":14,\"kind\":\"change\",\"issue\":\"LEGION-7\",\"changes\":[{\"field\":\"phase\",\"old\":null,\"new\":\"unrecorded\"},{\"field\":\"claim\",\"role\":\"architect\",\"old\":null,\"new\":\"starting\"},{\"field\":\"inTurn\",\"role\":\"architect\",\"old\":null,\"new\":false}]}]}",
           "trace_id": "9c300c0ee0b8706dfabc40b0abee14f9"
         }
       ],
@@ -4084,7 +4053,8 @@
             "defaultBranch": "main",
             "architect": {
               "session": "ses_legion_1_architect",
-              "state": "idle",
+              "state": "running",
+              "inTurn": false,
               "pluginContract": 0,
               "updateState": "none",
               "lastTurnStart": "2026-11-18T16:03:00Z",
@@ -4096,7 +4066,8 @@
                 "role": "architect",
                 "claim": {
                   "session": "ses_legion_1_architect",
-                  "state": "idle",
+                  "state": "running",
+                  "inTurn": false,
                   "pluginContract": 0,
                   "updateState": "none",
                   "lastTurnStart": "2026-11-18T16:03:00Z",
@@ -4194,7 +4165,8 @@
             "status": "unrecorded",
             "architect": {
               "session": "",
-              "state": "launching",
+              "state": "starting",
+              "inTurn": false,
               "pluginContract": 0,
               "updateState": "none"
             },
@@ -4204,7 +4176,8 @@
                 "role": "architect",
                 "claim": {
                   "session": "",
-                  "state": "launching",
+                  "state": "starting",
+                  "inTurn": false,
                   "pluginContract": 0,
                   "updateState": "none"
                 }
@@ -4214,9 +4187,8 @@
         },
         "pendingStatusWrites": [],
         "heldOutboxRows": [],
-        "strandedClaims": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -4375,7 +4347,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -4409,13 +4380,10 @@
           "linger_hours": 72,
           "production_check_hours": 336,
           "pod_update_grace_minutes": 30,
-          "stalled_tree_notice_hours": 6,
-          "worker_silence_minutes": 30,
-          "worker_background_hours": 4,
+          "goal_check_interval_minutes": 60,
           "pod_update_max_open_rounds": null,
           "pod_update_rounds_per_minute": null,
           "controller": "operator",
-          "controller_turn_bound_minutes": 90,
           "controller_session_max_age_hours": 72,
           "consumer_names": "fixed",
           "capabilities": {
@@ -4563,7 +4531,8 @@
             "defaultBranch": "main",
             "architect": {
               "session": "ses_legion_1_architect",
-              "state": "idle",
+              "state": "running",
+              "inTurn": false,
               "pluginContract": 0,
               "updateState": "none",
               "lastTurnStart": "2026-11-18T16:03:00Z",
@@ -4575,7 +4544,8 @@
                 "role": "architect",
                 "claim": {
                   "session": "ses_legion_1_architect",
-                  "state": "idle",
+                  "state": "running",
+                  "inTurn": false,
                   "pluginContract": 0,
                   "updateState": "none",
                   "lastTurnStart": "2026-11-18T16:03:00Z",
@@ -4673,7 +4643,8 @@
             "status": "unrecorded",
             "architect": {
               "session": "",
-              "state": "launching",
+              "state": "starting",
+              "inTurn": false,
               "pluginContract": 0,
               "updateState": "none"
             },
@@ -4683,7 +4654,8 @@
                 "role": "architect",
                 "claim": {
                   "session": "",
-                  "state": "launching",
+                  "state": "starting",
+                  "inTurn": false,
                   "pluginContract": 0,
                   "updateState": "none"
                 }
@@ -4693,9 +4665,8 @@
         },
         "pendingStatusWrites": [],
         "heldOutboxRows": [],
-        "strandedClaims": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -4854,7 +4825,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -4888,13 +4858,10 @@
           "linger_hours": 72,
           "production_check_hours": 336,
           "pod_update_grace_minutes": 30,
-          "stalled_tree_notice_hours": 6,
-          "worker_silence_minutes": 30,
-          "worker_background_hours": 4,
+          "goal_check_interval_minutes": 60,
           "pod_update_max_open_rounds": null,
           "pod_update_rounds_per_minute": null,
           "controller": "operator",
-          "controller_turn_bound_minutes": 90,
           "controller_session_max_age_hours": 72,
           "consumer_names": "fixed",
           "capabilities": {
@@ -5042,7 +5009,8 @@
             "defaultBranch": "main",
             "architect": {
               "session": "ses_legion_1_architect",
-              "state": "idle",
+              "state": "running",
+              "inTurn": false,
               "pluginContract": 0,
               "updateState": "none",
               "lastTurnStart": "2026-11-18T16:03:00Z",
@@ -5054,7 +5022,8 @@
                 "role": "architect",
                 "claim": {
                   "session": "ses_legion_1_architect",
-                  "state": "idle",
+                  "state": "running",
+                  "inTurn": false,
                   "pluginContract": 0,
                   "updateState": "none",
                   "lastTurnStart": "2026-11-18T16:03:00Z",
@@ -5159,7 +5128,8 @@
             "status": "unrecorded",
             "architect": {
               "session": "",
-              "state": "launching",
+              "state": "starting",
+              "inTurn": false,
               "pluginContract": 0,
               "updateState": "none"
             },
@@ -5169,7 +5139,8 @@
                 "role": "architect",
                 "claim": {
                   "session": "",
-                  "state": "launching",
+                  "state": "starting",
+                  "inTurn": false,
                   "pluginContract": 0,
                   "updateState": "none"
                 }
@@ -5179,9 +5150,8 @@
         },
         "pendingStatusWrites": [],
         "heldOutboxRows": [],
-        "strandedClaims": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -5340,7 +5310,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -5374,13 +5343,10 @@
           "linger_hours": 72,
           "production_check_hours": 336,
           "pod_update_grace_minutes": 30,
-          "stalled_tree_notice_hours": 6,
-          "worker_silence_minutes": 30,
-          "worker_background_hours": 4,
+          "goal_check_interval_minutes": 60,
           "pod_update_max_open_rounds": null,
           "pod_update_rounds_per_minute": null,
           "controller": "operator",
-          "controller_turn_bound_minutes": 90,
           "controller_session_max_age_hours": 72,
           "consumer_names": "fixed",
           "capabilities": {
@@ -5528,7 +5494,8 @@
             "defaultBranch": "main",
             "architect": {
               "session": "ses_legion_1_architect",
-              "state": "idle",
+              "state": "running",
+              "inTurn": false,
               "pluginContract": 0,
               "updateState": "none",
               "lastTurnStart": "2026-11-18T16:03:00Z",
@@ -5540,7 +5507,8 @@
                 "role": "architect",
                 "claim": {
                   "session": "ses_legion_1_architect",
-                  "state": "idle",
+                  "state": "running",
+                  "inTurn": false,
                   "pluginContract": 0,
                   "updateState": "none",
                   "lastTurnStart": "2026-11-18T16:03:00Z",
@@ -5645,7 +5613,8 @@
             "status": "unrecorded",
             "architect": {
               "session": "",
-              "state": "launching",
+              "state": "starting",
+              "inTurn": false,
               "pluginContract": 0,
               "updateState": "none"
             },
@@ -5655,7 +5624,8 @@
                 "role": "architect",
                 "claim": {
                   "session": "",
-                  "state": "launching",
+                  "state": "starting",
+                  "inTurn": false,
                   "pluginContract": 0,
                   "updateState": "none"
                 }
@@ -5665,9 +5635,8 @@
         },
         "pendingStatusWrites": [],
         "heldOutboxRows": [],
-        "strandedClaims": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -5826,7 +5795,6 @@
           "dispatch_token_broker": true,
           "projects": {
             "LEGION": {
-              "slack_channels": [],
               "memory": {
                 "config_files": []
               },
@@ -5860,13 +5828,493 @@
           "linger_hours": 72,
           "production_check_hours": 336,
           "pod_update_grace_minutes": 30,
-          "stalled_tree_notice_hours": 6,
-          "worker_silence_minutes": 30,
-          "worker_background_hours": 4,
+          "goal_check_interval_minutes": 60,
           "pod_update_max_open_rounds": null,
           "pod_update_rounds_per_minute": null,
           "controller": "operator",
-          "controller_turn_bound_minutes": 90,
+          "controller_session_max_age_hours": 72,
+          "consumer_names": "fixed",
+          "capabilities": {
+            "decided": {}
+          },
+          "worker_backends": {},
+          "role_config_files": {},
+          "repository_renames": [],
+          "hooks": [
+            {
+              "name": "work-back",
+              "on": "work_back",
+              "moves": [
+                "any"
+              ],
+              "every": 5,
+              "roles": [
+                "implementer",
+                "tester",
+                "reviewer"
+              ]
+            }
+          ]
+        },
+        "consumers": [],
+        "intakeGiveUps": {
+          "consumers": [],
+          "newest": []
+        }
+      }
+    },
+    {
+      "name": "the root starts a step of a role its plan defines",
+      "messages": [
+        {
+          "event_id": "db31ebff7dd9f767bb20951876cd3ede",
+          "source": "agent",
+          "source_event_id": "17ddf2d165aede2943ac2805f20e0daf",
+          "topic": "notifications.legion.legion.state",
+          "dedupe_key": "legion-outbox:18:1795018380000000",
+          "issued_at": 1795018380001,
+          "payload_summary": "LEGION state 18-19",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":18,\"seq\":19,\"at\":\"2026-11-18T16:13:00.001000Z\",\"events\":[{\"seq\":18,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"phase\",\"old\":\"awaiting_person\",\"new\":\"step\"},{\"field\":\"waitingOn\",\"old\":{\"ask\":\"ask-1\",\"kind\":\"ask\",\"since\":\"2026-11-18T16:05:00Z\",\"answeredAt\":\"2026-11-18T16:06:00Z\",\"answeredBy\":\"ask\"},\"new\":null},{\"field\":\"stepRole\",\"old\":null,\"new\":\"checker\"}]},{\"seq\":19,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"rank\":{\"order\":[],\"readAt\":null,\"unread\":{\"since\":\"2026-11-18T15:59:00Z\",\"reason\":\"Dispatch has not answered the delivery rank read.\"}},\"trees\":[\"LEGION-1\",\"LEGION-2\"],\"active\":[\"LEGION-1\"],\"blocked\":[{\"issue\":\"LEGION-2\",\"blockedBy\":[\"LEGION-8\",\"LEGION-9\"]}],\"waiting\":[\"LEGION-2\"],\"p0Holders\":0}}]}",
+          "trace_id": "835f4c77591a31f4a66b9d6227264f0f"
+        }
+      ],
+      "state": {
+        "daemon": {
+          "project": "LEGION",
+          "schemaVersion": 20261126163320,
+          "boots": 1,
+          "firstBootAt": "2026-11-18T16:00:00Z",
+          "startedAt": "2026-11-18T16:00:00Z",
+          "stateSeq": 19,
+          "stateId": "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47",
+          "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
+        },
+        "admission": {
+          "cap": 1,
+          "flow": {
+            "repositories": [
+              {
+                "repo": "acme/widgets",
+                "inFlight": 0,
+                "delivered": 0,
+                "reasons": []
+              }
+            ],
+            "runs": []
+          },
+          "p0Holders": 0,
+          "p0Bound": {
+            "bound": null,
+            "configured": null
+          },
+          "active": [
+            "LEGION-1"
+          ],
+          "waiting": [
+            "LEGION-2"
+          ],
+          "trees": [
+            "LEGION-1",
+            "LEGION-2"
+          ],
+          "blocked": [
+            {
+              "issue": "LEGION-2",
+              "blockedBy": [
+                "LEGION-8",
+                "LEGION-9"
+              ]
+            }
+          ],
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "Dispatch has not answered the delivery rank read.",
+              "since": "2026-11-18T15:59:00Z"
+            }
+          },
+          "slots": {
+            "inUse": 1,
+            "cap": 1,
+            "p0": 0,
+            "working": {
+              "count": 0
+            },
+            "stopped": {
+              "count": 0
+            },
+            "person": {
+              "count": 0
+            },
+            "issue": {
+              "count": 0
+            },
+            "idle": {
+              "count": 1,
+              "oldest": "2026-11-18T16:07:00Z"
+            },
+            "waitOnlyForSlot": {
+              "count": 0
+            },
+            "startedWithoutSlot": {
+              "count": 0
+            },
+            "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:07Z). Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
+          }
+        },
+        "issues": {
+          "LEGION-1": {
+            "key": "LEGION-1",
+            "generation": 1,
+            "phase": "step",
+            "stepRole": "checker",
+            "status": "in_progress",
+            "tree": "LEGION-1",
+            "rank": "A",
+            "rootRank": "A",
+            "treeRuns": true,
+            "repo": "acme/widgets",
+            "defaultBranch": "main",
+            "architect": {
+              "session": "ses_legion_1_architect",
+              "state": "running",
+              "inTurn": false,
+              "pluginContract": 0,
+              "updateState": "none",
+              "lastTurnStart": "2026-11-18T16:03:00Z",
+              "lastTurnEnd": "2026-11-18T16:04:00Z"
+            },
+            "workers": {},
+            "claims": {
+              "legion-legion-legion-1-architect": {
+                "role": "architect",
+                "claim": {
+                  "session": "ses_legion_1_architect",
+                  "state": "running",
+                  "inTurn": false,
+                  "pluginContract": 0,
+                  "updateState": "none",
+                  "lastTurnStart": "2026-11-18T16:03:00Z",
+                  "lastTurnEnd": "2026-11-18T16:04:00Z"
+                }
+              }
+            },
+            "designGate": {
+              "artifactId": "artifact-legion-1-spec",
+              "currentVersion": 1,
+              "approvedVersion": 1
+            },
+            "gatedSteps": [
+              {
+                "step": "spec",
+                "artifactId": "artifact-legion-1-spec",
+                "currentVersion": 1,
+                "approvedVersion": 1,
+                "status": "approved"
+              }
+            ],
+            "slot": {
+              "index": 0,
+              "admittedAt": "2026-11-18T16:07:00Z",
+              "state": "idle",
+              "since": "2026-11-18T16:07:00Z"
+            },
+            "treeMovedAt": "2026-11-18T16:01:00Z",
+            "quietHours": 0.20000055555555554,
+            "tasks": [
+              {
+                "id": "a",
+                "state": "running",
+                "needs": [],
+                "kind": "step",
+                "phase": "step",
+                "branch": "legion/LEGION-1",
+                "position": 1,
+                "role": "checker",
+                "agent": "checker",
+                "claim": "legion-legion-legion-1-checker",
+                "phaseEntryRole": "checker",
+                "counts": {
+                  "pass": 0
+                }
+              }
+            ]
+          },
+          "LEGION-2": {
+            "key": "LEGION-2",
+            "generation": 1,
+            "phase": "admitted",
+            "status": "todo",
+            "tree": "LEGION-2",
+            "rank": "B",
+            "rootRank": "B",
+            "treeRuns": false,
+            "repo": "acme/widgets",
+            "defaultBranch": "main",
+            "workers": {},
+            "gatedSteps": [
+              {
+                "step": "spec",
+                "approvedVersion": null,
+                "status": "unregistered"
+              }
+            ],
+            "waitingLine": {
+              "place": 1,
+              "length": 1,
+              "part": "starting",
+              "kind": "queued_root",
+              "holdsSlot": false,
+              "ownRank": "B",
+              "rootKey": "LEGION-2",
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+            },
+            "why": {
+              "state": "waiting",
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8 and LEGION-9, which are not done."
+            },
+            "phaseEntryRole": "architect",
+            "treeMovedAt": "2026-11-18T15:59:00Z",
+            "quietHours": 0.2333338888888889
+          },
+          "LEGION-3": {
+            "key": "LEGION-3",
+            "generation": 1,
+            "phase": "done",
+            "status": "done",
+            "rank": "C",
+            "repo": "acme/widgets",
+            "defaultBranch": "main",
+            "workers": {}
+          },
+          "LEGION-7": {
+            "key": "LEGION-7",
+            "generation": 0,
+            "phase": "unrecorded",
+            "status": "unrecorded",
+            "architect": {
+              "session": "",
+              "state": "starting",
+              "inTurn": false,
+              "pluginContract": 0,
+              "updateState": "none"
+            },
+            "workers": {},
+            "claims": {
+              "legion-legion-legion-7-architect": {
+                "role": "architect",
+                "claim": {
+                  "session": "",
+                  "state": "starting",
+                  "inTurn": false,
+                  "pluginContract": 0,
+                  "updateState": "none"
+                }
+              }
+            }
+          }
+        },
+        "pendingStatusWrites": [],
+        "heldOutboxRows": [],
+        "wakesWaiting": [],
+        "claimsToRefresh": 0,
+        "capabilities": [
+          {
+            "name": "subagents",
+            "status": "unchecked",
+            "detail": "no session has reported yet (dispatch://LEGION-663): dispatches task subagents, each on the model its role configures"
+          },
+          {
+            "name": "eval-js",
+            "status": "unchecked",
+            "detail": "no probe has reported yet"
+          },
+          {
+            "name": "eval-python",
+            "status": "unchecked",
+            "detail": "no probe has reported yet"
+          },
+          {
+            "name": "browser",
+            "status": "unchecked",
+            "detail": "no probe has reported yet"
+          },
+          {
+            "name": "lsp",
+            "status": "unchecked",
+            "detail": "no probe has reported yet"
+          },
+          {
+            "name": "codegraph",
+            "status": "unchecked",
+            "detail": "no probe has reported yet"
+          },
+          {
+            "name": "web-search",
+            "status": "unchecked",
+            "detail": "no session has reported yet (dispatch://LEGION-663): searches the web through the web-search tool"
+          },
+          {
+            "name": "skills",
+            "status": "unchecked",
+            "detail": "no probe has reported yet"
+          },
+          {
+            "name": "mcp",
+            "status": "unchecked",
+            "detail": "no session has reported yet (dispatch://LEGION-663): reaches the MCP servers the deployment configures"
+          },
+          {
+            "name": "repository-extensions",
+            "status": "unchecked",
+            "detail": "no session has reported yet (dispatch://LEGION-629): loads the Oh My Pi extensions the repository it works carries"
+          },
+          {
+            "name": "dispatch-envoy-tools",
+            "status": "unchecked",
+            "detail": "no session has reported yet (dispatch://LEGION-663): reaches Dispatch through the `dispatch` command and Envoy through the pi-envoy tools"
+          },
+          {
+            "name": "github",
+            "status": "unchecked",
+            "detail": "no session has reported yet (dispatch://LEGION-631): reads and writes GitHub through its plain `gh` and `git` on its role's App token file"
+          },
+          {
+            "name": "secrets",
+            "status": "open",
+            "detail": "the agent-secrets login has not run: the daemon's boot measures it",
+            "configLine": "capabilities.decided.secrets: \"\u003creason\u003e\"",
+            "source": "boot"
+          },
+          {
+            "name": "model-fallback",
+            "status": "open",
+            "detail": "not read: no probe has reported retry.modelFallback",
+            "configLine": "capabilities.decided.model-fallback: \"\u003creason\u003e\"",
+            "source": "boot"
+          },
+          {
+            "name": "toolchain",
+            "status": "unchecked",
+            "detail": "no probe has reported yet"
+          },
+          {
+            "name": "claude-code",
+            "status": "unchecked",
+            "detail": "no probe has reported yet"
+          },
+          {
+            "name": "resource-limits",
+            "status": "present",
+            "detail": "every pod has CPU and memory requests and limits under runtime.kubernetes.resources, each request equal to its limit, so every pod is Guaranteed",
+            "source": "configuration"
+          },
+          {
+            "name": "pool-capacity",
+            "status": "present",
+            "detail": "the image probe pod scheduled at its first attempt",
+            "source": "boot"
+          },
+          {
+            "name": "repository-cache-room",
+            "status": "present",
+            "detail": "no repository cache is running",
+            "source": "caches"
+          },
+          {
+            "name": "network",
+            "status": "withheld",
+            "detail": "dispatch://LEGION-5: reaches beyond the pod's own network: the pod is the boundary, except a workload a role starts where its deployment's cluster admits it, carrying the pod label that deployment's declaration names for a workload asking to be reachable, and the Service fronting that workload"
+          },
+          {
+            "name": "operator-setup",
+            "status": "withheld",
+            "detail": "dispatch://LEGION-200: installs or configures its own dependencies in the pod: Legion owns its dependencies"
+          },
+          {
+            "name": "production-identities",
+            "status": "withheld",
+            "detail": "dispatch://LEGION-551, dispatch://LEGION-205: acts under a production identity of its own"
+          }
+        ],
+        "repositories": {
+          "live": [],
+          "withoutWebhookApp": [],
+          "caches": []
+        },
+        "settings": {
+          "project": "LEGION",
+          "port": 13370,
+          "bind": "127.0.0.1",
+          "state_dir": "/var/lib/legion",
+          "runtime": {
+            "name": "tmux"
+          },
+          "admission_cap": 1,
+          "daemon_url": "http://127.0.0.1:13370",
+          "worker_stream_port": 13371,
+          "omp_launch_prefix": [],
+          "provider_keys": [],
+          "worker_boot_timeout_seconds": 120,
+          "worker_rpc_timeout_seconds": 5,
+          "worker_stop_timeout_seconds": 10,
+          "tree_stop_timeout_seconds": 60,
+          "slow_command_timeout_seconds": 300,
+          "probe_interval_seconds": 30,
+          "controller_wake_interval_seconds": 3600,
+          "worker_boot_registration_deadline_intervals": 3,
+          "launch_failure_limit": 3,
+          "prompt_failure_limit": 3,
+          "prompt_retire_limit": 2,
+          "worker_wakes_per_minute": 0,
+          "worker_wake_burst": 1,
+          "envoy_url": "http://envoy-listener.internal.example:9020",
+          "nats_urls": [
+            "nats://nats.internal.example:4222"
+          ],
+          "dispatch_url": "https://dispatch.internal.example",
+          "dispatch_token_broker": true,
+          "projects": {
+            "LEGION": {
+              "memory": {
+                "config_files": []
+              },
+              "experiments": [],
+              "production_check": "tester",
+              "default_steps": [
+                "planner",
+                "implementer",
+                "tester",
+                "reviewer",
+                "acceptance:owner"
+              ],
+              "deploys": []
+            }
+          },
+          "gates": {
+            "design": [
+              "spec"
+            ]
+          },
+          "github_apps": {
+            "implement": {
+              "app_id": "1001",
+              "installations": {}
+            },
+            "review": {
+              "app_id": "1002",
+              "installations": {}
+            }
+          },
+          "linger_hours": 72,
+          "production_check_hours": 336,
+          "pod_update_grace_minutes": 30,
+          "goal_check_interval_minutes": 60,
+          "pod_update_max_open_rounds": null,
+          "pod_update_rounds_per_minute": null,
+          "controller": "operator",
           "controller_session_max_age_hours": 72,
           "consumer_names": "fixed",
           "capabilities": {

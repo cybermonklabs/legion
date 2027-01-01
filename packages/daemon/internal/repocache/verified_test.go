@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -90,6 +91,11 @@ func fill(t *testing.T, remote, url string) (workspace.StreamReport, int, error)
 	t.Helper()
 	pod := newTestRunner(t, remote)
 	gitDir := filepath.Join(t.TempDir(), "widgets.git")
+	format := git(t, remote, "--git-dir="+remote, "rev-parse", "--show-object-format")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, gitDir, "--git-dir="+gitDir, "init", "--bare", "--quiet", "--object-format="+format)
 	report, err := workspace.StreamCache(context.Background(), pod, workspace.CacheStream{
 		Repo: ghrepo.MustParse("acme/widgets"), URL: url, Token: testCacheToken,
 		Log: func(string) {}, Clock: clock.Real(), Bound: workspace.FetchTimeout,
@@ -105,7 +111,15 @@ func checkedLine(lines []string, dir, how string) bool {
 }
 
 func TestTheCacheChecksItsHistoryOnceAndVouchesForIt(t *testing.T) {
-	remote := newRemote(t)
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			checkCacheHistoryAndVouch(t, newRemoteFormat(t, format))
+		})
+	}
+}
+
+func checkCacheHistoryAndVouch(t *testing.T, remote string) {
+	t.Helper()
 	run := newTestRunner(t, remote)
 	opts := testOptions(t, run)
 	log := &syncLog{}
@@ -1111,5 +1125,32 @@ func dropABlob(t *testing.T, dir string) {
 		if err := os.Remove(filepath.Join(packs, name)); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestARecordReadBackNamesTheHashSizeOfAFormat(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		size, width int
+		want        bool
+	}{
+		{20, 40, true}, {32, 64, true}, {20, 64, false}, {32, 40, false},
+		{20 + math.MinInt, 40, false}, {32 + math.MinInt, 64, false},
+		{0, 0, false}, {19, 38, false}, {21, 42, false}, {31, 62, false}, {33, 66, false},
+	} {
+		t.Run(fmt.Sprintf("%d-bytes-%d-digits", tc.size, tc.width), func(t *testing.T) {
+			opts := testOptions(t, newTestRunner(t, newRemote(t)))
+			c := cacheOn(t, opts)
+			body := fmt.Sprintf(`{"digest":"sha256:%s","hashSize":%d,"tips":[%q],"packs":[%q]}`,
+				strings.Repeat("d", 64), tc.size, strings.Repeat("a", tc.width),
+				"objects/pack/pack-"+strings.Repeat("b", tc.width)+".pack "+strings.Repeat("b", tc.width))
+			if err := os.WriteFile(filepath.Join(opts.Root, verifiedHistoryFile), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := c.readVerified()
+			if (err == nil) != tc.want || tc.want && (got == nil || got.HashSize != tc.size) {
+				t.Fatalf("readVerified = %+v, %v; want admitted=%t", got, err, tc.want)
+			}
+		})
 	}
 }

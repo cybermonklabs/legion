@@ -9,8 +9,9 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
@@ -22,6 +23,7 @@ type interestMarkerCollector struct {
 	log          *slog.Logger
 	purgeAge     time.Duration
 	purgeRefused bool
+	hooks        markerCollectorHooks
 }
 
 type interestPass struct {
@@ -48,7 +50,7 @@ func (c *interestMarkerCollector) run(ctx context.Context, js func() nats.JetStr
 	<-ticks.C()
 	for {
 		ticks.Took()
-		_, _ = c.pass(js(), nil)
+		_, _ = c.pass(js())
 		ticks.Next()
 		select {
 		case <-ctx.Done():
@@ -61,10 +63,11 @@ func (c *interestMarkerCollector) run(ctx context.Context, js func() nats.JetStr
 	}
 }
 
-func (c *interestMarkerCollector) pass(js nats.JetStreamContext, afterScan func(*interestPass)) (uint64, error) {
+func (c *interestMarkerCollector) pass(js nats.JetStreamContext) (uint64, error) {
 	kv := c.registry.interests()
 	var pass interestPass
 	read1, err := kv.ReadStreamState(context.Background())
+	eventline.APIError("interestMarkerCollector.pass", "STREAM.INFO", err)
 	if err != nil {
 		c.refuse(slog.LevelWarn, "its first read of the bucket's stream failed", &pass, slog.String("error", err.Error()))
 		return 0, fmt.Errorf("interest markers: read the bucket's stream: %w", err)
@@ -79,17 +82,16 @@ func (c *interestMarkerCollector) pass(js nats.JetStreamContext, afterScan func(
 			pass.newest = entry.Created
 		}
 		return nil
-	}, kvwatch.ScanMetaOnly())
+	}, kvwatch.ScanMetaOnly(), kvwatch.ScanFailOnUnread())
 	stops.Wait()
 	if err != nil {
 		c.refuse(slog.LevelWarn, "its scan of the bucket did not complete", &pass, slog.String("error", err.Error()))
 		return 0, nil
 	}
 	pass.scan = &scan
-	if afterScan != nil {
-		afterScan(&pass)
-	}
+	c.hooks.scanned(&pass)
 	read2, err := kv.ReadStreamState(context.Background())
+	eventline.APIError("interestMarkerCollector.pass", "STREAM.INFO", err)
 	if err != nil {
 		c.refuse(slog.LevelWarn, "its second read of the bucket's stream failed", &pass, slog.String("error", err.Error()))
 		return 0, fmt.Errorf("interest markers: read the bucket's stream again: %w", err)
@@ -115,7 +117,9 @@ func (c *interestMarkerCollector) pass(js nats.JetStreamContext, afterScan func(
 		c.refuse(slog.LevelDebug, "the oldest live key was written less than the purge age before the newest", &pass)
 		return 0, nil
 	}
-	if err := js.PurgeStream(pass.read2.Name, &nats.StreamPurgeRequest{Sequence: pass.floor}); err != nil {
+	err = js.PurgeStream(pass.read2.Name, &nats.StreamPurgeRequest{Sequence: pass.floor})
+	eventline.APIError("interestMarkerCollector.pass", "STREAM.PURGE", err)
+	if err != nil {
 		if !c.purgeRefused {
 			c.purgeRefused = true
 			c.logPass(slog.LevelWarn, "interest marker collection could not purge the bucket", &pass,
@@ -125,6 +129,7 @@ func (c *interestMarkerCollector) pass(js nats.JetStreamContext, afterScan func(
 	}
 	c.purgeRefused = false
 	purgedStream, err := kv.ReadStreamState(context.Background())
+	eventline.APIError("interestMarkerCollector.pass", "STREAM.INFO", err)
 	if err != nil {
 		c.logPass(slog.LevelWarn, "interest markers collected", &pass,
 			slog.String("error", fmt.Sprintf("read the purged stream: %v", err)))

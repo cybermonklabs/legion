@@ -8,7 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const verdictApp = 5341240
@@ -113,9 +114,19 @@ func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 		h.post("check_run", webhookBody("check_run", window), "d3")
 		for {
 			settled := h.settlement(settlements, "on the merge-window run")
-			if slices.ContainsFunc(settled.CheckRuns, func(ref cistore.CheckRunRef) bool { return ref.Name == "merge-window" }) {
+			if slices.ContainsFunc(settled.CheckRuns, func(ref cirecord.CheckRunRef) bool { return ref.Name == "merge-window" }) {
 				break
 			}
+		}
+		writer, err := h.reconciler.Open()
+		if err != nil {
+			t.Fatalf("bind the CI record writer: %v", err)
+		}
+		facts := contracts.SuiteEventObservation{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA,
+			SuiteID: "900", Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "5001", Attempt: 1, RunStartedAt: "2026-11-29T03:00:00Z"}
+		if _, err := writer.RecordWorkflowRuns(h.ctx, contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA},
+			[]contracts.SuiteEventObservation{facts}, nil); err != nil {
+			t.Fatalf("record the facts of the suite Actions' run names: %v", err)
 		}
 		_, before := h.settledRecord()
 		after := h.subscribe()

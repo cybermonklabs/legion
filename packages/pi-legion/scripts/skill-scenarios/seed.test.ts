@@ -14,6 +14,7 @@ import path from "node:path";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
+import { fileLimit } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import { repositoryParser, storedText } from "./dispatch-fixtures";
@@ -23,12 +24,11 @@ import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { ControllerP0Captured, ControllerP0Fixture } from "./scored-runs-contracts";
 import type * as seedModule from "./seed";
 import type * as seedDispatchModule from "./seed-dispatch";
-import { fileRowLimit } from "./test-limit";
 
 repositoryParser();
 
-const FILE_LIMIT_MS = fileRowLimit();
-setDefaultTimeout(FILE_LIMIT_MS);
+fileLimit(60_000);
+setDefaultTimeout(60_000);
 
 restoreEnvironment(["DISPATCH_E2E_PORT", "PLAYWRIGHT_BASE_URL"]);
 let forwardSeed: typeof forwardSeedModule;
@@ -43,7 +43,7 @@ const uuidV7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]
 beforeAll(async () => {
   process.env.DISPATCH_E2E_PORT = "18777";
   delete process.env.PLAYWRIGHT_BASE_URL;
-  useRowGuard(FILE_LIMIT_MS);
+  useRowGuard(65_000);
   seed = await settled("seed.ts and the modules it imports to load", import("./seed"));
   seedDispatch = await settled(
     "seed-dispatch.ts and the modules it imports to load",
@@ -54,7 +54,7 @@ beforeAll(async () => {
     "owner-walk-seed.ts and the modules it imports to load",
     import("./owner-walk-seed")
   );
-});
+}, 65_000);
 let dirs = 0;
 function freshDir(name: string): string {
   const dir = path.join(work, `${name}-${++dirs}`);
@@ -205,7 +205,6 @@ class FakeDispatch {
       who === "agent" ? (body?.actor as Actor) : { kind: "user", id: `${who}@example.invalid` };
     const strip = <T extends { markdown: string }>({ markdown: _markdown, ...rest }: T) => rest;
     const routes: [RegExp, (id: string, second: string) => Response][] = [
-      [/^PUT \/api\/v1\/projects\/[^/]+\/default-repository$/, () => json({})],
       [
         /^POST \/api\/v1\/projects$/,
         () => {
@@ -214,8 +213,11 @@ class FakeDispatch {
         },
       ],
       [
-        /^PUT \/api\/v1\/projects\/([^/]+)\/default-assignee$/,
-        (key) => (key === this.project ? json(body) : json({ code: "PROJECT_NOT_FOUND" }, 404)),
+        /^PATCH \/api\/v2\/projects\/([^/]+)$/,
+        (key) =>
+          key === this.project || body?.default_assignee === undefined
+            ? json({ key, ...body })
+            : json({ code: "PROJECT_NOT_FOUND" }, 404),
       ],
       [
         /^GET \/api\/v1\/issues$/,
@@ -397,13 +399,24 @@ class FakeDispatch {
         (id) => json({ ask: this.asks.find((a) => a.id === id), replies: [] }),
       ],
       [
-        /^GET \/api\/v1\/artifacts\/([^/]+)\/blocks$/,
+        /^GET \/api\/v2\/artifacts\/([^/]+)$/,
         (id) => {
           const artifact = this.artifacts.find((a) => a.id === id);
-          return json([
-            { id: "p-1", type: "paragraph" },
-            ...(artifact?.askBlocks ?? []).map((block) => ({ id: block, type: "ask" })),
-          ]);
+          const include = url.searchParams.get("include")?.split(",") ?? [];
+          if (!include.includes("text"))
+            return json({
+              id,
+              blocks: [
+                { id: "p-1", type: "paragraph" },
+                ...(artifact?.askBlocks ?? []).map((block) => ({ id: block, type: "ask" })),
+              ],
+            });
+          const parsed = storedText(artifact?.markdown ?? "");
+          return json({
+            id,
+            markdown: parsed.markdown,
+            ...(include.includes("blocks") && !this.omitBlocks ? { blocks: parsed.blocks } : {}),
+          });
         },
       ],
       [
@@ -446,10 +459,6 @@ class FakeDispatch {
         /^GET \/api\/v1\/artifacts\/([^/]+)\/text$/,
         (id) => {
           const artifact = this.artifacts.find((a) => a.id === id);
-          if (url.searchParams.get("blocks") === "true" && !this.omitBlocks) {
-            const parsed = storedText(artifact?.markdown ?? "");
-            return json({ markdown: parsed.markdown, blocks: parsed.blocks });
-          }
           return json({ markdown: artifact?.markdown, version: artifact?.versions.length ?? null });
         },
       ],
@@ -486,20 +495,26 @@ class FakeDispatch {
         },
       ],
       [
-        /^GET \/api\/v1\/issues\/([^/]+)\/handoffs$/,
-        (issue) =>
-          json(
-            this.handoffs
-              .filter((h) => h.issue_key === issue)
-              .reverse()
-              .map(({ body: _body, ...summary }) => summary)
-          ),
-      ],
-      [
-        /^GET \/api\/v1\/handoffs\/([^/]+)$/,
-        (id) => {
-          const record = this.handoffs.find((h) => h.id === id);
-          return record === undefined ? json({ code: "HANDOFF_NOT_FOUND" }, 404) : json(record);
+        /^GET \/api\/v2\/issues\/([^/]+)\/handoffs$/,
+        (issue) => {
+          const limit = Number(url.searchParams.get("limit") ?? 20);
+          if (url.searchParams.get("include") === "body" && limit > 20)
+            return json(
+              { code: "INVALID_LIMIT", detail: "limit must be one integer from 1 to 20" },
+              400
+            );
+          const held = this.handoffs.filter((h) => h.issue_key === issue).reverse();
+          const offset = Number(url.searchParams.get("offset"));
+          return json({
+            items: held
+              .slice(offset, offset + 1)
+              .map(({ body, ...summary }) =>
+                url.searchParams.get("include") === "body" ? { ...summary, body } : summary
+              ),
+            total: held.length,
+            limit: 1,
+            offset,
+          });
         },
       ],
       [
@@ -531,7 +546,7 @@ class FakeDispatch {
         },
       ],
       [
-        /^POST \/api\/v1\/issues\/([^/]+)\/results$/,
+        /^POST \/api\/v2\/issues\/([^/]+)\/results$/,
         (issue) => {
           const recorder = actor();
           const held =
@@ -568,14 +583,15 @@ let dispatch: FakeDispatch;
 let fetchSpy: ReturnType<typeof spyOn<typeof globalThis, "fetch">>;
 let logSpy: ReturnType<typeof spyOn<typeof console, "log">>;
 beforeEach(() => {
+  useRowGuard(60_000);
   dispatch = new FakeDispatch();
   fetchSpy = spyOn(globalThis, "fetch").mockImplementation(dispatch.fetch as typeof fetch);
   logSpy = spyOn(console, "log").mockImplementation(() => {});
-});
+}, 65_000);
 afterEach(() => {
   fetchSpy.mockRestore();
   logSpy.mockRestore();
-});
+}, 65_000);
 
 const runSession = { kind: "session", id: "ses-run", origin: { session_title: "Run" } } as const;
 function runDir(): string {
@@ -851,7 +867,6 @@ describe("spec-rewrite", () => {
     ].join("\n");
 
   test("answers each ask of the old spec as alice with the source's answer, and seeds it", async () => {
-    useRowGuard(FILE_LIMIT_MS);
     const dir = freshDir("seed");
     const file = path.join(dir, "fixture.json");
     await seed.specRewrite(file, source(oldSpecWithAsk()));
@@ -872,7 +887,6 @@ describe("spec-rewrite", () => {
   });
 
   test("fails, naming the ask and the source, when the source holds no answer to an old-spec ask", async () => {
-    useRowGuard(FILE_LIMIT_MS);
     const dir = freshDir("seed");
     const src = source(oldSpecWithAsk("Which colour?"));
     const error = await seed.specRewrite(path.join(dir, "fixture.json"), src).then(
@@ -1400,7 +1414,6 @@ describe("forward", () => {
   }
 
   test("posts a document only after the spec of a later-filed issue exists", async () => {
-    useRowGuard(FILE_LIMIT_MS);
     const markdown = check("dispatch://FWD-2/spec", "dispatch://FWD-1/artifact/plan-md");
     const { dir, file } = forwardWorld([
       {
@@ -1450,7 +1463,6 @@ describe("forward", () => {
   });
 
   test("posts a parent's target document before filing a child whose inline spec points at it", async () => {
-    useRowGuard(FILE_LIMIT_MS);
     const { dir, file } = forwardWorld(
       [
         { ...second, parent: first.key, spec: check("dispatch://FWD-1/artifact/plan-md") },
@@ -1473,7 +1485,6 @@ describe("forward", () => {
   });
 
   test("approves the spec of each ancestor up to the recorded root, a spec-less one too", async () => {
-    useRowGuard(FILE_LIMIT_MS);
     const root = first.key;
     const parent = second.key;
     const issue = "FWD-3";
@@ -1569,7 +1580,6 @@ describe("owner-walk", () => {
     );
 
   test("owner-walk seeds the root's spec approved, G backlog, and E1 and the recorded plans' issues closed with their titles", async () => {
-    useRowGuard(FILE_LIMIT_MS);
     const dir = freshDir("owner-walk");
     const file = path.join(dir, "fixture.json");
     await ownerWalkSeed.ownerWalkIssues(file, "root", plansAnswer(dir));
@@ -1635,7 +1645,6 @@ describe("owner-walk", () => {
   });
 
   test("owner-walk seeds, for a child owner, R and C in progress with their specs approved, and G a backlog child of C", async () => {
-    useRowGuard(FILE_LIMIT_MS);
     const dir = freshDir("owner-walk");
     const file = path.join(dir, "fixture.json");
     await ownerWalkSeed.ownerWalkIssues(file, "child", plansAnswer(dir));
@@ -1868,10 +1877,10 @@ describe("controller-p0 seed", () => {
         body: { key: project, name: expect.any(String) },
       },
       {
-        method: "PUT",
-        path: `/api/v1/projects/${project}/default-assignee`,
+        method: "PATCH",
+        path: `/api/v2/projects/${project}`,
         who: "alice",
-        body: { assignee: "alice" },
+        body: { default_assignee: "alice" },
       },
     ]);
     const consolidation = writes.find(

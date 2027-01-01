@@ -19,13 +19,12 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The hub enforces the same grant used by Dispatch's intake and repair publisher.
 func TestDispatchsUserPublishesTheRepairSubjectAndPullsItsDurable(t *testing.T) {
 	t.Parallel()
 	const durable = bus.DispatchCIDurable
 	repair := contracts.GithubCIRepairSubject("acme", "widgets")
-	dispatchGrant := natsgrant.Dispatch("example-dispatch")
-	deniedGrant := natsgrant.Dispatch("example-dispatch")
+	dispatchGrant := natsgrant.Dispatch("example-dispatch", storeWords)
+	deniedGrant := natsgrant.Dispatch("example-dispatch", storeWords)
 	deniedGrant.PublishDeny = append(slices.Clone(deniedGrant.PublishDeny), contracts.GithubTopicPrefix+">")
 	dispatchSeed, dispatchPublic := testnats.User(t)
 	deniedSeed, deniedPublic := testnats.User(t)

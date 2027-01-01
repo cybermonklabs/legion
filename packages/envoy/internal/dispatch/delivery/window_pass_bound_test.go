@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -410,31 +410,6 @@ func (c windowPerHeadCI) Read(context.Context, string, string) (cievents.Head, e
 	return windowGreenRecord, nil
 }
 
-func TestFileReadsRecordListsWhenTheRepositoryReadsFillThePass(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name string
-		per  time.Duration
-	}{
-		{"repository reads leave a minute", 30 * time.Second},
-		{"repository reads fill the pass", 45 * time.Second},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			repos := []string{"acme/widgets", "acme/other"}
-			r, _ := newSlowFilesReconcile(t, repos, 9, 0)
-			r.ci = windowPerHeadCI{clock: r.clock.(*clocktest.Fake), per: row.per}
-			for pass := 1; pass <= 4; pass++ {
-				err := r.Pass(t.Context())
-				t.Logf("pass %d: error %v; complete reads %v; file lists recorded %v", pass, err, windowReviewsRead(t, r, repos...), windowFilesRead(t, r, repos...))
-			}
-			if files := windowFilesRead(t, r, repos...); len(files) == 0 {
-				t.Fatalf("after four passes no pull request's file list is recorded in either repository; complete reads %v", windowReviewsRead(t, r, repos...))
-			}
-		})
-	}
-}
-
 func TestEachRepositoryTakesItsTurnAtTheHeadOfAPass(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, "acme/widgets", "acme/other")
@@ -616,50 +591,33 @@ func TestMissingMergeabilityAliasesDoNotStarveLaterHeads(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestARepairTreatsEverySpellingOfAPullRequestAlike(t *testing.T) {
+func TestARepairStampsTheFactsOfARowInAnotherSpelling(t *testing.T) {
 	t.Parallel()
-	for _, firstOpen := range []bool{false, true} {
-		t.Run(fmt.Sprintf("first spelling open %t", firstOpen), func(t *testing.T) {
-			t.Parallel()
-			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-			ctx := t.Context()
-			if _, err := r.pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
-				values ('acme/WIDGETS', 7, 'head-7', 'branch-7', 'main', 'open')`); err != nil {
-				t.Fatal(err)
-			}
-			wantReads := 2
-			if !firstOpen {
-				var first string
-				if err := r.pool.QueryRow(ctx, `select repo from pull_request_heads where lower(repo) = 'acme/widgets' and number = 7 order by repo limit 1`).Scan(&first); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := r.pool.Exec(ctx, `update pull_request_heads set state = 'closed' where repo = $1 and number = 7`, first); err != nil {
-					t.Fatal(err)
-				}
-				wantReads = 1
-			}
-			if _, err := r.pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha) values ('acme/widgets', 7, 'head-7')
-				on conflict (repo, number) do update set head_sha = excluded.head_sha`); err != nil {
-				t.Fatal(err)
-			}
-			r.WithMergeableReadSince(time.Now().Add(time.Hour), time.Minute)
-			fake.mu.Lock()
-			fake.direct[7] = windowTestPull(7, "main")
-			fake.mu.Unlock()
-			if err := r.readStaleMergeability(ctx, &windowPassCost{}); err != nil {
-				t.Fatalf("the repair = %v; want no failure", err)
-			}
-			var stamped bool
-			if err := r.pool.QueryRow(ctx, `select mergeable_read_at is not null from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&stamped); err != nil {
-				t.Fatal(err)
-			}
-			fake.mu.Lock()
-			reads := fake.initialReads[7]
-			fake.mu.Unlock()
-			if !stamped || reads != wantReads {
-				t.Fatalf("the repair read #7 %d times and stamped it fresh %t; want %d reads, one per open spelling, and the stamp, as main does", reads, stamped, wantReads)
-			}
-		})
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	if _, err := r.pool.Exec(ctx, `update pull_request_heads set repo = 'acme/WIDGETS' where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha) values ('acme/widgets', 7, 'head-7')
+		on conflict (repo, number) do update set head_sha = excluded.head_sha`); err != nil {
+		t.Fatal(err)
+	}
+	r.WithMergeableReadSince(time.Now().Add(time.Hour), time.Minute)
+	fake.mu.Lock()
+	fake.direct[7] = windowTestPull(7, "main")
+	fake.mu.Unlock()
+	if err := r.readStaleMergeability(ctx, &windowPassCost{}); err != nil {
+		t.Fatalf("the repair = %v; want no failure", err)
+	}
+	var stamped bool
+	if err := r.pool.QueryRow(ctx, `select mergeable_read_at is not null from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&stamped); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	reads := fake.initialReads[7]
+	fake.mu.Unlock()
+	if !stamped || reads != 1 {
+		t.Fatalf("the repair read #7 %d times and stamped it fresh %t; want 1 read and the stamp", reads, stamped)
 	}
 }
 

@@ -1,12 +1,34 @@
 import fs from "node:fs";
 import path from "node:path";
 import { messageFor } from "@legion/envoy-client/errors";
-import * as host from "@oh-my-pi/pi-coding-agent";
+import type { AgentRef } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { logger } from "@oh-my-pi/pi-utils";
+import { hostAgentRegistry } from "./host-agent-registry";
 import { envoyPluginInterface } from "./interface";
 import type { CommandContext, SessionContext } from "./pi-types";
 
 export type SessionIdentityContext = Pick<SessionContext | CommandContext, "sessionManager">;
+
+export async function confirmSessionSave(
+  manager: Pick<SessionContext["sessionManager"], "ensureOnDisk" | "flushSyncThenConfirm">,
+  save: () => Promise<void> = async () => {
+    await manager.ensureOnDisk();
+    await manager.flushSyncThenConfirm?.();
+  }
+): Promise<void> {
+  if (manager.flushSyncThenConfirm === undefined) return;
+  const limit = Promise.withResolvers<never>();
+  const limitMs = 10_000;
+  const timer = setTimeout(
+    () => limit.reject(new Error(`no save within ${limitMs / 1_000} seconds`)),
+    limitMs
+  );
+  try {
+    await Promise.race([save(), limit.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export function recordBootstrappedSession(sessionFile: string): void {
   envoyPluginInterface().bootstrappedSession.file = sessionFile;
@@ -44,33 +66,30 @@ function transcriptSaysSubagent(context: SessionIdentityContext): boolean {
 }
 
 function registeredSubagent(context: SessionIdentityContext): boolean | undefined {
-  const registry = host.AgentRegistry?.global();
-  if (registry === undefined) return undefined;
+  const roster = hostAgentRegistry?.global().list();
+  if (roster === undefined) return undefined;
   const sessionID = context.sessionManager.getSessionId();
   const sessionFile = context.sessionManager.getSessionFile();
-  const own = registry
-    .list()
-    .filter((ref) =>
-      ref.session === null
-        ? sessionFile !== undefined && ref.sessionFile === sessionFile
-        : ref.session.sessionManager.getSessionId() === sessionID
-    );
+  const own = roster.filter((ref) =>
+    ref.session === null
+      ? sessionFile !== undefined && ref.sessionFile === sessionFile
+      : ref.session.sessionManager.getSessionId() === sessionID
+  );
   if (own.length === 0) return undefined;
   return own.some((ref) => ref.kind !== "main");
 }
 
-export type LiveAgentSession = NonNullable<host.AgentRef["session"]>;
+export type LiveAgentSession = NonNullable<AgentRef["session"]>;
 
 export function liveAgentSession(session: string): LiveAgentSession | undefined {
   return (
-    host.AgentRegistry?.global()
-      .list()
-      .find((ref) => ref.session?.sessionManager.getSessionId() === session)?.session ?? undefined
+    hostAgentRoster()?.find((ref) => ref.session?.sessionManager.getSessionId() === session)
+      ?.session ?? undefined
   );
 }
 
-export function hostAgentRoster(): readonly host.AgentRef[] {
-  return host.AgentRegistry?.global().list() ?? [];
+export function hostAgentRoster(): readonly AgentRef[] {
+  return hostAgentRegistry?.global().list() ?? [];
 }
 
 export function liveSessionCompacting(session: string): boolean {

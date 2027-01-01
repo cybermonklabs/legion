@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -47,18 +47,9 @@ func TestATakeoverRecordWriteTheBusDidNotAnswerIsAnsweredAsTheBusUnanswered(t *t
 	recordClock.AwaitArmedAt(t, "the takeover record's write window (takeoverRecordWindow) armed on the listener's clock", recordClock.Now().Add(takeoverRecordWindow))
 	recordClock.Advance(takeoverRecordWindow)
 	recorder := testwait.Receive(t, "the takeover claim's answer once its record's write window ended", answered)
-	var answer listenerwire.APIError
-	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
-		t.Fatalf("decode the claim's answer %s: %v", recorder.Body.String(), err)
-	}
-	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" || answer.Code != listenerwire.CodeRoleClaimNotWritten {
-		t.Fatalf("the takeover claim whose record nothing answered: %d (Retry-After %q, code %q) %s; want 503 marking no claim written",
-			recorder.Code, recorder.Header().Get("Retry-After"), answer.Code, recorder.Body.String())
-	}
-	if want := busUnansweredPrefix + ": " + errTakeoverUnrecorded.Error(); !strings.HasPrefix(answer.Error, want) {
-		t.Fatalf("the claim's error reads %q, want it to begin %q", answer.Error, want)
-	}
-	t.Logf("the claim's answer: %d %s", recorder.Code, answer.Error)
+	requireClaimFaultAnswered(t, recorder, rig.harness.logs.String(), listenerwire.CodeRoleClaimNotWritten,
+		busUnansweredPrefix+": "+errTakeoverUnrecorded.Error()+" (role "+role+")", role, previous, claimant, bus.TakeoverSubjectPrefix+role+"."+previous)
+	t.Logf("the claim's answer: %d %s", recorder.Code, recorder.Body.String())
 
 	if got, err := rig.harness.registry.RoleHolder(role); err != nil || got != previous {
 		t.Fatalf("role %s is held by %q (%v), want %q: the claim wrote nothing", role, got, err, previous)
@@ -70,4 +61,23 @@ func TestATakeoverRecordWriteTheBusDidNotAnswerIsAnsweredAsTheBusUnanswered(t *t
 	if len(records) != 0 {
 		t.Fatalf("the stream holds %d takeover records of %s, want none: the relay dropped the record's write", len(records), role)
 	}
+}
+
+func requireClaimFaultAnswered(t *testing.T, recorder *httptest.ResponseRecorder, logs, code, text, role, previous, claimant, failure string) {
+	t.Helper()
+	if answer := requireRoleNamedAlone(t, recorder, http.StatusServiceUnavailable, text, previous, claimant); answer.Code != code {
+		t.Errorf("the claim answered the code %q, want %s", answer.Code, code)
+	}
+	for line := range strings.Lines(logs) {
+		var record struct {
+			Role     string `json:"role"`
+			Previous string `json:"previous_session_id"`
+			Claimant string `json:"session_id"`
+			Error    string `json:"error"`
+		}
+		if json.Unmarshal([]byte(line), &record) == nil && record.Role == role && record.Previous == previous && record.Claimant == claimant && strings.Contains(record.Error, failure) {
+			return
+		}
+	}
+	t.Errorf("no log line names role %s, the session %s it is taken from, the claimant %s and %q, so nobody can tell what failed:\n%s", role, previous, claimant, failure, logs)
 }

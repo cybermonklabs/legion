@@ -1,16 +1,19 @@
 import { afterAll, afterEach, beforeEach, expect, jest } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { themeTokenDeclarations } from "@legion/design/checks/built-css-tokens";
 import { resetUnsavedInput } from "@legion/proof-editor/editing-session";
+import { deadlineFor } from "@legion/test-fixtures/deadline";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { configure, getConfig } from "@testing-library/react";
 import "fake-indexeddb/auto";
 import { notifyManager } from "@tanstack/react-query";
 import { resetPageGoing } from "../api/client";
+import { resetDispatchClock } from "../api/dispatch-clock";
 import { setDispatchOrigins } from "../api/origins";
 import { resetReachability } from "../api/reachability";
+import { resetTimestampTick } from "../components/list/age";
+import { loadPanelParts } from "../components/panel-parts-store";
 import { resetSendTakes } from "../features/agent-view/send-takes";
+import { resetTreeLineStores } from "../features/conversation-tree/tree-line-store";
 import { resetFormRefusals } from "../features/doc/form-refusals";
 import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
 import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
@@ -18,13 +21,15 @@ import { resetDraftStorage } from "../features/inbox/draft-store";
 import { resetReplyDrafts } from "../features/inbox/reply-drafts";
 import { resetPinState } from "../features/issue/pin-write";
 import { resetRowReferenceReadings } from "../features/issue-page/row-references";
-import { resetTimestampTick } from "../features/refs/Timestamp";
+import { resetKnownSessions } from "../features/refs/known-sessions";
 import { resetOpenedHits } from "../features/search/opened-hits";
+import { loadDialogParts } from "../features/shell/dialog-parts-store";
 import { resetQuotes } from "../features/threads/quote-reply";
 import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
 import { resetFirstLoads } from "../lib/first-load";
 import { resetReadObservation } from "../lib/read-observation";
+import { readAppStyles } from "../theme/read-app-styles";
 import {
   failOnActMessages,
   installActMessageRecorder,
@@ -35,6 +40,9 @@ import { forgetTestAnswers, requestsThatReachedNetwork } from "./network";
 import { resetRouteAnswers } from "./send-answers";
 
 expect.extend(reportableJestDomMatchers());
+
+await loadPanelParts();
+await loadDialogParts();
 
 (globalThis as unknown as { jest: typeof jest }).jest = jest;
 
@@ -48,10 +56,11 @@ configure({
     }
     const left = timeLeft();
     if (left === 0) {
+      const { source } = deadlineFor(performance.now(), "setup.ts's wait guard");
       return Promise.reject(
         new Error(
-          "a wait or user action began with no time left before its row's deadline, a margin " +
-            "before the row's --timeout: refused, so the row ends here, at this line, inside its guard"
+          `a wait or user action began with no time left before its deadline, ${source}: ` +
+            "refused, so the row ends here, at this line, inside its guard"
         )
       );
     }
@@ -62,6 +71,22 @@ configure({
 
 afterEach(resetRouteAnswers);
 afterEach(forgetTestAnswers);
+afterEach(() => {
+  for (const key of Object.keys(window.localStorage)) {
+    if (key.startsWith("dispatch.inbox.view:")) window.localStorage.removeItem(key);
+  }
+});
+
+const TODAYS_CONVERSATION_KEYS = ["alice", "bob", "carol"].map(
+  (login) => `dispatch.conversation.page:${login}`
+);
+
+beforeEach(() => {
+  for (const key of TODAYS_CONVERSATION_KEYS) window.localStorage.setItem(key, "today");
+});
+afterEach(() => {
+  for (const key of TODAYS_CONVERSATION_KEYS) window.localStorage.removeItem(key);
+});
 
 class WebSocketStub {
   binaryType = "arraybuffer";
@@ -82,7 +107,7 @@ class WebSocketStub {
 globalThis.WebSocket = WebSocketStub as unknown as typeof WebSocket;
 
 const STATIC_COLOR_TOKENS: readonly (readonly [property: string, value: string])[] =
-  themeTokenDeclarations(readFileSync(join(import.meta.dir, "..", "styles.css"), "utf8"))
+  themeTokenDeclarations(readAppStyles())
     .filter(({ block }) => block === "@theme static")
     .map(({ property, value }) => [property, value] as const);
 function setStaticColorTokens(): void {
@@ -104,6 +129,18 @@ Object.defineProperty(Node.prototype, Bun.inspect.custom, {
   writable: true,
 });
 
+const INTERACTIVE_CONTENT =
+  'a[href], audio[controls], button, details, embed, iframe, img[usemap], input:not([type="hidden"]), label, select, textarea, video[controls]';
+const activatingDispatch = HTMLLabelElement.prototype.dispatchEvent;
+const plainDispatch: typeof activatingDispatch = Object.getPrototypeOf(
+  HTMLLabelElement.prototype
+).dispatchEvent;
+HTMLLabelElement.prototype.dispatchEvent = function (this: HTMLLabelElement, event: Event) {
+  const inner = event.target instanceof Element ? event.target.closest(INTERACTIVE_CONTENT) : null;
+  const ownContent = inner !== null && inner !== this && this.contains(inner);
+  return (ownContent ? plainDispatch : activatingDispatch).call(this, event);
+};
+
 notifyManager.setScheduler((callback) => callback());
 
 afterEach(resetReplyDrafts);
@@ -111,6 +148,7 @@ afterEach(resetAnswerDrafts);
 afterEach(resetDraftStorage);
 afterEach(resetSendTakes);
 afterEach(resetFormRefusals);
+afterEach(resetTreeLineStores);
 
 const madeStores = new Set<Writes>();
 watchWriteStores((store) => madeStores.add(store));
@@ -121,7 +159,9 @@ afterEach(() => {
 afterEach(resetWriteStorage);
 afterEach(resetPinState);
 afterEach(resetReachability);
+afterEach(resetKnownSessions);
 afterEach(resetPageGoing);
+afterEach(resetDispatchClock);
 afterEach(resetUnsavedInput);
 afterEach(resetOpenedHits);
 afterEach(() => setDispatchOrigins([]));

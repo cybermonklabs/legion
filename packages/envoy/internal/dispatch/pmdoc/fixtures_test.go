@@ -3,7 +3,6 @@ package pmdoc
 import (
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -64,27 +63,7 @@ func loadFixtureFile(t *testing.T, name string) []fixture {
 }
 
 func FromJSON(b []byte) (*Node, error) {
-	var j jsonNode
-	if err := json.Unmarshal(b, &j); err != nil {
-		return nil, fmt.Errorf("pmdoc: decode json: %w", err)
-	}
-	n := j.toNode()
-	sortNodeMarks(n)
-	if err := n.Validate(); err != nil {
-		return nil, err
-	}
-	return n, nil
-}
-
-func (j *jsonNode) toNode() *Node {
-	n := &Node{Type: j.Type, Attrs: decodeNodeAttrs(j.Type, j.Attrs, false, false), Text: j.Text}
-	for _, m := range j.Marks {
-		n.Marks = append(n.Marks, Mark{Type: m.Type, Attrs: decodeMarkAttrs(m.Type, m.Attrs, false)})
-	}
-	for _, c := range j.Content {
-		n.Children = append(n.Children, c.toNode())
-	}
-	return n
+	return JSONTreeDecoder{}.FromJSON(b)
 }
 
 func loadSpliceFixtures(t *testing.T) []spliceFixture {
@@ -176,8 +155,8 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"item-opening-with-an-empty-definition-line", "item-unclosed-callout-code-ending-in-a-short-whitespace-line",
 		"item-unclosed-callout-paragraph-ending-in-a-blank-line", "items-spaced-around-callouts-holding-an-unclosed-fence",
 		"lazy-lines-holding-only-an-html-tag", "leaf-marks-in-one-document",
-		"link-addresses-after-a-bracket-no-link-opens", "link-delimiters",
-		"links-after-an-address-written-in-full", "links-followed-by-a-word-or-an-email", "links-holding-an-autolink",
+		"link-addresses-after-a-bracket-no-link-opens", "link-delimiters", "linked-images",
+		"links-after-an-address-written-in-full", "links-around-more-than-one-image", "links-followed-by-a-word-or-an-email", "links-holding-an-autolink",
 		"links", "list-item-code-blank-lines",
 		"list-item-headings-with-hard-breaks", "list-item-opening-with-a-code-block-after-words",
 		"list-item-opening-with-a-quote-after-words", "list-item-with-lazy-lines-and-brackets",

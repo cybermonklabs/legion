@@ -7,17 +7,18 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -366,41 +367,37 @@ func (w *keptWorld) refused(statements ...string) {
 
 func (w *keptWorld) dump(args ...string) string {
 	w.t.Helper()
-	program, err := exec.LookPath("pg_dump")
-	if err != nil {
+	if _, err := exec.LookPath("pg_dump"); err != nil {
 		testdb.SkipOutsideCI(w.t, "pg_dump is not on PATH, and this case dumps the database with it: install PostgreSQL 18's client (postgresql-client-18)")
 	}
 	path := filepath.Join(w.t.TempDir(), "dump")
-	output, err := exec.Command(program, append([]string{"--format=custom", "--file=" + path, "--dbname=" + w.pools[0].Config().ConnString()}, args...)...).CombinedOutput()
-	if err != nil {
-		w.t.Fatalf("pg_dump %v: %v: %s", args, err, output)
+	if _, err := dbcompare.Client(w.t.Context(), dbcompare.Command{
+		Program:     "pg_dump",
+		Shown:       strings.Join(append([]string{"--format=custom"}, args...), " "),
+		DatabaseURL: w.pools[0].Config().ConnString(),
+		Args:        append([]string{"--format=custom", "--file=" + path}, args...),
+	}); err != nil {
+		w.t.Fatal(err)
 	}
 	return path
 }
 
 func (w *keptWorld) restore(path string, args ...string) {
 	w.t.Helper()
-	program, err := exec.LookPath("pg_restore")
-	if err != nil {
+	if _, err := exec.LookPath("pg_restore"); err != nil {
 		testdb.SkipOutsideCI(w.t, "pg_restore is not on PATH, and this case restores the database with it: install PostgreSQL 18's client (postgresql-client-18)")
 	}
-	output, err := exec.Command(program, append(append([]string{"--exit-on-error", "--dbname=" + w.pools[0].Config().ConnString()}, args...), path)...).CombinedOutput()
-	if err != nil {
-		w.t.Fatalf("pg_restore %v: %v: %s", args, err, output)
+	if _, err := dbcompare.Client(w.t.Context(), dbcompare.Command{
+		Program:     "pg_restore",
+		Shown:       strings.Join(append([]string{"--exit-on-error"}, args...), " "),
+		DatabaseURL: w.pools[0].Config().ConnString(),
+		Args:        append(append([]string{"--exit-on-error"}, args...), path),
+	}); err != nil {
+		w.t.Fatal(err)
 	}
 	if _, err := os.Stat(path); err != nil {
 		w.t.Fatal(err)
 	}
-}
-
-func (w *keptWorld) restoreTolerant(path string, args ...string) {
-	w.t.Helper()
-	program, err := exec.LookPath("pg_restore")
-	if err != nil {
-		testdb.SkipOutsideCI(w.t, "pg_restore is not on PATH, and this case restores the database with it: install PostgreSQL 18's client (postgresql-client-18)")
-	}
-	output, err := exec.Command(program, append(append([]string{"--dbname=" + w.pools[0].Config().ConnString()}, args...), path)...).CombinedOutput()
-	w.t.Logf("pg_restore %v: %v: %s", args, err, output)
 }
 
 func (w *keptWorld) functionDefinition(signature string) string {
@@ -420,56 +417,5 @@ func (w *keptWorld) exec(statement string) {
 }
 
 func keptRetryable(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && slices.Contains([]string{"40001", "40P01"}, pgErr.Code)
-}
-
-func (w *keptWorld) truncateAndCopy(table, keeps string) {
-	w.t.Helper()
-	tx, err := w.pools[0].Begin(w.ctx)
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(w.ctx) }()
-	rows, err := tx.Query(w.ctx, `select * from `+table+` where `+keeps)
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	var columns []string
-	for _, field := range rows.FieldDescriptions() {
-		columns = append(columns, field.Name)
-	}
-	var kept [][]any
-	for rows.Next() {
-		values, err := rows.Values()
-		if err != nil {
-			w.t.Fatal(err)
-		}
-		kept = append(kept, values)
-	}
-	if err := rows.Err(); err != nil {
-		w.t.Fatal(err)
-	}
-	if _, err := tx.Exec(w.ctx, `truncate `+table); err != nil {
-		w.t.Fatal(err)
-	}
-	if _, err := tx.CopyFrom(w.ctx, pgx.Identifier{table}, columns, pgx.CopyFromRows(kept)); err != nil {
-		w.t.Fatalf("copy %d rows back into %s: %v", len(kept), table, err)
-	}
-	if err := tx.Commit(w.ctx); err != nil {
-		w.t.Fatal(err)
-	}
-}
-
-func (w *keptWorld) reopen() {
-	w.t.Helper()
-	for process := range w.pools {
-		reopened, err := store.Open(w.ctx, w.database.Pool.Config().ConnString())
-		if err != nil {
-			w.t.Fatalf("reopen process %d's pool: %v", process+1, err)
-		}
-		w.t.Cleanup(reopened.Pool.Close)
-		w.pools[process] = reopened.Pool
-		w.workers[process] = &KeptCounts{Pool: reopened.Pool}
-	}
+	return store.ReadSQLState(err).Is(pgerrcode.SerializationFailure, pgerrcode.DeadlockDetected)
 }

@@ -1,26 +1,27 @@
 package main
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func healthzRoleViewRig(t *testing.T, consumer string) (func() (int, map[string]any), *store.Registry, *bus.Client) {
+func healthzRoleViewRig(t *testing.T, machineID string) (func() (int, map[string]any), *store.Registry, *bus.Client, string) {
 	t.Helper()
 	client := setupTestNATS(t)
-	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+	rig := startReceiverRigOnHeldLeaseClock(t, client.Conn.ConnectedUrl(), machineID, "pod-a", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), productionLeaseConfig())
+	rig.awaitState(t, receiveActive, 10*time.Second)
 	ctx := testwait.Context(t)
 	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1))
 	if err != nil {
@@ -38,28 +39,21 @@ func healthzRoleViewRig(t *testing.T, consumer string) (func() (int, map[string]
 	if err := sessions.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("wait for the session cache: %v", err)
 	}
+	subscribeRoleLane(t, client)
 	var state atomic.Pointer[listenerDeps]
-	state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil, nil), consumer: consumer})
-	handler := healthzHandler(&state, nil, nil, nil)
-	get := func() (int, map[string]any) {
-		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
-		var body map[string]any
-		_ = json.Unmarshal(recorder.Body.Bytes(), &body)
-		return recorder.Code, body
-	}
+	state.Store(&listenerDeps{client: client, roleLane: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil, nil), receiver: rig.receiver})
+	get := func() (int, map[string]any) { return serveHealthz(&state) }
 	if code, body := get(); code != http.StatusOK || body["status"] != "healthy" {
 		t.Fatalf("the rig's own /healthz = %d %v, want 200 healthy", code, body)
 	}
-	return get, registry, client
+	return get, registry, client, rig.consumer
 }
 
+//nolint:paralleltest // A delayed renewal can lapse the test lease before the durable is removed.
 func TestHealthzReportsTheConsumerNamesUnknownWhenTheDurableReadFails(t *testing.T) {
-	t.Parallel()
-	const consumer = "listener-healthz-names-unknown"
-	get, _, client := healthzRoleViewRig(t, consumer)
-	if code, body := get(); code != http.StatusOK || body["consumer_names"] != "fixed" {
-		t.Fatalf("control: /healthz = %d %v; want 200 with consumer_names fixed", code, body)
+	get, _, client, consumer := healthzRoleViewRig(t, "healthz-names-unknown")
+	if code, body := get(); code != http.StatusOK || body["consumer_names"] != "fixed" || string(client.ConsumerNames()) != "fixed" {
+		t.Fatalf("control: /healthz = %d %v (client mode %s); want 200 with consumer_names fixed", code, body, client.ConsumerNames())
 	}
 	if err := client.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
 		t.Fatal(err)
@@ -80,8 +74,7 @@ func breakRoleClaimView(t *testing.T, registry *store.Registry) {
 }
 
 func TestHealthzReportsARoleClaimViewThatCompletesNoScanDegraded(t *testing.T) {
-	t.Parallel()
-	get, registry, _ := healthzRoleViewRig(t, "listener-healthz-role-view")
+	get, registry, _, _ := healthzRoleViewRig(t, "healthz-role-view")
 	breakRoleClaimView(t, registry)
 
 	code, body := get()
@@ -100,9 +93,7 @@ func TestHealthzReportsARoleClaimViewThatCompletesNoScanDegraded(t *testing.T) {
 }
 
 func TestHealthzStillReportsALostDurableWhileTheRoleClaimViewIsIncomplete(t *testing.T) {
-	t.Parallel()
-	const consumer = "listener-healthz-role-view-durable"
-	get, registry, client := healthzRoleViewRig(t, consumer)
+	get, registry, client, consumer := healthzRoleViewRig(t, "healthz-role-view-durable")
 	breakRoleClaimView(t, registry)
 	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
 	defer cancel()

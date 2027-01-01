@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -30,8 +31,9 @@ var (
 	renderedVolumeVariables = map[runtime.Backend][]string{
 		runtime.BackendOmp:    ompVolumeVariables,
 		runtime.BackendClaude: append(slices.Clone(ompVolumeVariables), "CLAUDE_CONFIG_DIR"),
+		runtime.BackendCodex:  append(slices.Clone(ompVolumeVariables), "CODEX_HOME", "LEGION_CODEX_THREAD_FILE", "LEGION_CODEX_WORK_DIR"),
 	}
-	renderedIssueVolumePathsOf = map[runtime.Backend]int{runtime.BackendOmp: 12, runtime.BackendClaude: 13}
+	renderedIssueVolumePathsOf = map[runtime.Backend]int{runtime.BackendOmp: 12, runtime.BackendClaude: 13, runtime.BackendCodex: 15}
 )
 
 func TestEveryPathTheRendererPutsOnTheIssueVolumeIsNamedByTheTrimmersLists(t *testing.T) {
@@ -123,7 +125,7 @@ func issueVolumePaths(t *testing.T, issue string, role claim.Role, backend runti
 
 func issueVolumeDirectories(t *testing.T, issue string, role claim.Role, backend runtime.Backend) []string {
 	t.Helper()
-	r, err := configure(goldenOptions())
+	r, err := configure(volumePathOptions(backend))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,6 +145,14 @@ func issueVolumeDirectories(t *testing.T, issue string, role claim.Role, backend
 	return dirs
 }
 
+func volumePathOptions(backend runtime.Backend) Options {
+	opts := goldenOptions()
+	if backend == runtime.BackendCodex {
+		codexSandboxOptions(&opts)
+	}
+	return opts
+}
+
 func backendsRunning(t *testing.T, role claim.Role) []runtime.Backend {
 	t.Helper()
 	var backends []runtime.Backend
@@ -159,7 +169,7 @@ func backendsRunning(t *testing.T, role claim.Role) []runtime.Backend {
 
 func volumeVariableNames(t *testing.T, issue string, role claim.Role, backend runtime.Backend, values []string) []string {
 	t.Helper()
-	r, err := configure(goldenOptions())
+	r, err := configure(volumePathOptions(backend))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,8 +257,9 @@ func roleCacheHome(t *testing.T, role claim.Role) string {
 func renderedStartWrapper(t *testing.T, role claim.Role) string {
 	t.Helper()
 	r := sandboxRuntime(t, SandboxConfig{})
-	return startScript(roleStateHome(claim.Agent(role)), 3, testPlugins(), claudeConfigDir(claim.Agent(role)),
-		installLockWait(r.bootTimeout, r.registrationIntervals))
+	argv := rolestart.StartArgv(launcher.RoleStateHome(string(role)), 3, testPlugins(), rolestart.ClaudeConfigDir(claim.Agent(role)),
+		nil, []string{"agent"}, rolestart.InstallLockWait(r.bootTimeout, r.registrationIntervals))
+	return argv[2]
 }
 
 func reportsOnly(t *testing.T, control string, base, complaints []string, added string) {

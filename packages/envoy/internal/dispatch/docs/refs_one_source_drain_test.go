@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -7,17 +9,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// storedBeforeTheRelease puts the one source seed's cursor back at the start of every kind, as the
-// migration leaves it on a database whose texts were stored before the release: a tick of this
-// build's duty, which the fixture runs to index its texts, has seeded and finished it.
-const storedBeforeTheRelease = `update refs_one_source_seed_cursor set after_id = null, done_at = null`
 
 // oneSourceOwedRows is every row of the one source rule's live queue as "kind id", with its
 // enqueued_at.
@@ -48,12 +46,6 @@ func (stored oneSourceStored) texts(message string) oneSourceTexts {
 	return oneSourceTexts{notes: stored.notes, ask: stored.ask, comment: stored.comment, plain: stored.plain, message: message}
 }
 
-// storeTextByTheRuleBefore writes oneSourceStored's texts and their edges as they stand once the
-// release before has indexed them and settled every queue: this build's own edges, which its
-// tick over the rows the writes owe writes, and beside them each row the rule before writes and
-// this rule does not. The ask's own edge to CORE-2 and its question part's, the document's edge
-// to CORE-3 and its paragraph's, and the comment's edge to CORE-3 and its block's. Those inserts
-// owe no queue, as nothing owes a text an index for its edges alone.
 func storeTextByTheRuleBefore(t *testing.T) oneSourceStored {
 	t.Helper()
 	database, service := blockIndexService(t)
@@ -74,7 +66,7 @@ func storeTextByTheRuleBefore(t *testing.T) oneSourceStored {
 	stored.comment = createRawComment(t, database, "Run `CORE-3` first.\n\n```\ndispatch://CORE-4\n```\n")
 	stored.plain = createRawComment(t, database, "Blocked on CORE-4.")
 
-	service.refsFormsTick(ctx, newFormsDuty())
+	runFormsDutyToItsEnd(ctx, t, service)
 	requireFormsQueuesEmpty(t, database, "after this build indexed the texts")
 	if refs := refsFrom(t, database, "ask", stored.ask); len(refs) != 0 {
 		t.Fatalf("this build's index of the block's ask wrote the edges %#v, want none: the document is its question's one source", refs)
@@ -122,17 +114,32 @@ func storeTextByTheRuleBefore(t *testing.T) oneSourceStored {
 	return stored
 }
 
+// runFormsDutyToItsEnd ticks the forms duty until a tick asks for its idle wait. The parts of the one source step share
+// 500 ms of real time, so on a busy machine a tick can leave texts owed and asks for the next one at once.
+func runFormsDutyToItsEnd(ctx context.Context, t *testing.T, service *Service) {
+	t.Helper()
+	duty := newFormsDuty()
+	testwait.Until(t, "the forms duty to index every text that it owes", func() (time.Duration, bool) {
+		wait := service.refsFormsTick(ctx, duty)
+		return wait, wait == BlockIndexReconcileInterval
+	})
+}
+
 // requireFormsQueuesEmpty fails unless each queue the forms duty drains is empty. The queues are
 // named here rather than read from newFormsDuty, so a queue the duty stops draining stays checked.
 func requireFormsQueuesEmpty(t *testing.T, database *store.Store, when string) {
 	t.Helper()
+	owed := map[string]map[string]time.Time{}
 	for _, queue := range []string{
 		"refs_forms_owed", "refs_decisions_forms_owed", "refs_store_forms_owed", "refs_result_forms_owed",
 		"refs_one_source_owed", "refs_decisions_forms_seed_owed", "refs_one_source_seed_owed",
 	} {
-		if owed := owedRowsOf(t, database, queue); len(owed) != 0 {
-			t.Fatalf("%s holds %v %s, want it empty", queue, owed, when)
+		if rows := owedRowsOf(t, database, queue); len(rows) != 0 {
+			owed[queue] = rows
 		}
+	}
+	if len(owed) != 0 {
+		t.Fatalf("the forms queues hold %v %s, want each empty", owed, when)
 	}
 }
 
@@ -197,24 +204,6 @@ func writeMessageByTheRuleBefore(t *testing.T, stored oneSourceStored) string {
 	return message
 }
 
-// Edges stored by the rule before converge to the one source rule with no command run (INFRA-7366
-// R2): the forms duty's seed owes the bootstrap queue the text stored before the release, in
-// batches by primary key (seedOneSource), the relay owes the live queue a message the release
-// before writes and settles during the roll, and one tick of the forms duty indexes each again.
-// After it every source holds the one source rule's edges and no other (oneSourceEdges.head): the
-// key a block ask's question cites has one edge and one backlink, from the document; the key
-// written bare in a code span has no edge, and no block edge, in the document, the comment or the
-// message; the address written in a fenced block keeps its edges; the comment with no code marker
-// was owed nothing and keeps its edge; and every queue is empty. In the first row the seed runs to
-// its end before the message is written, so the message is owed by the relay alone; in the last
-// the tick seeds by itself, the message among the texts it reads.
-//
-// The controls take one way of converging away. Without the seed, its cursor marked finished, the
-// text stored before the release is owed nothing and keeps every edge of the rule before, while the
-// relayed message converges. Without the relay, as a database that never ran its migration, the
-// message keeps its code key's edge and its block's, while the seeded text converges. Without the
-// one source drain - the tick's other drains run, and the one source step does not - the seed and
-// the relay have owed every text, and every edge of the rule before stays.
 func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -263,9 +252,7 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 			}
 
 			if row.drain {
-				if wait := service.refsFormsTick(ctx, newFormsDuty()); wait != BlockIndexReconcileInterval {
-					t.Fatalf("the tick asks to wait %v, want the interval %v: no queue was full", wait, BlockIndexReconcileInterval)
-				}
+				runFormsDutyToItsEnd(ctx, t, service)
 			} else {
 				for _, drain := range newFormsDuty().drains {
 					service.formsDrainPass(ctx, drain, 0, clock.Real())
@@ -293,7 +280,7 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 				t.Fatalf("after the drain CORE-2 counts %d backlinks, want %d", counts["CORE-2"], wantCORE2)
 			}
 			if row.seed && row.relay && row.drain && counts["CORE-3"] != 0 {
-				t.Fatalf("after the tick CORE-3 counts %d backlinks, want none: every source writes it bare in code", counts["CORE-3"])
+				t.Fatalf("after the ticks CORE-3 counts %d backlinks, want none: every source writes it bare in code", counts["CORE-3"])
 			}
 			fence := holderOf(t, service, stored.notes, "dispatch://CORE-4")
 			if !slices.ContainsFunc(blockPairsOf(t, database, stored.notes), func(pair blockPair) bool {
@@ -302,7 +289,16 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 				t.Fatalf("the document's blocks hold %#v, want the fenced block %s citing CORE-4: an address in code is a reference", blockPairsOf(t, database, stored.notes), fence)
 			}
 			if row.drain {
-				requireFormsQueuesEmpty(t, database, "after the tick")
+				requireFormsQueuesEmpty(t, database, "after the ticks")
+				return
+			}
+			live := slices.Sorted(maps.Keys(oneSourceOwedRows(t, database)))
+			bootstrap := slices.Sorted(maps.Keys(oneSourceSeedOwedRows(t, database)))
+			wantBootstrap := []string{"artifact " + stored.notes, "ask " + stored.ask, "comment " + stored.comment}
+			slices.Sort(wantBootstrap)
+			if !slices.Equal(live, []string{"message " + message}) || !slices.Equal(bootstrap, wantBootstrap) {
+				t.Fatalf("without the one source drain the live queue owes %v and the bootstrap queue %v, want the relayed message (%s) and the seeded texts (%v) still owed",
+					live, bootstrap, message, wantBootstrap)
 			}
 		})
 	}

@@ -9,12 +9,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, normalize } from "node:path";
+import { dirname, join, normalize, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { Subprocess } from "bun";
 
 import { readBep as readEvents } from "./bep";
 import { type PopulationTarget, readPopulation } from "./population-index";
+import { reportRows } from "./row-identity";
 
 export interface Change {
   readonly set: string;
@@ -105,27 +106,29 @@ export function classify(
   return { executed, missing, reused };
 }
 
-export function reportRowSeconds(report: unknown): number {
+export function reportRowSeconds(report: unknown): number | undefined {
+  if (!isPlaywrightReport(report)) return undefined;
   let milliseconds = 0;
-  const walk = (value: unknown): void => {
-    if (Array.isArray(value)) {
-      for (const item of value) walk(item);
-      return;
-    }
-    if (typeof value !== "object" || value === null) return;
-    const node = value as Record<string, unknown>;
-    if (Array.isArray(node.tests) && typeof node.file === "string") {
-      for (const row of node.tests as { results?: { status?: string; duration?: number }[] }[]) {
-        for (const attempt of row.results ?? []) {
-          if (attempt.status !== "skipped") milliseconds += attempt.duration ?? 0;
-        }
+  let ran = false;
+  try {
+    for (const row of reportRows(report)) {
+      if (row.results.length === 0 && row.status !== "skipped") return undefined;
+      for (const attempt of row.results) {
+        if (attempt.status === "skipped") continue;
+        if (!attempt.status || !Number.isFinite(attempt.duration) || attempt.duration < 0)
+          return undefined;
+        ran = true;
+        milliseconds += attempt.duration;
       }
-      return;
     }
-    for (const child of Object.values(node)) walk(child);
-  };
-  walk(report);
-  return milliseconds / 1000;
+  } catch {
+    return undefined;
+  }
+  return ran ? milliseconds / 1000 : undefined;
+}
+
+function hasPositiveDuration(seconds: number | undefined): seconds is number {
+  return seconds !== undefined && Number.isFinite(seconds) && seconds > 0;
 }
 
 const importPattern =
@@ -268,26 +271,24 @@ export function resolveChange(run: RunRecord): ChangeResult {
       `the run left ${missing.length} selected target${missing.length === 1 ? "" : "s"} with no result: ${missing.join(" ")}`
     );
   }
-  const unreported = executed.filter(
-    (label) => !isPlaywrightReport(run.reports[label.slice(label.indexOf(":") + 1)])
-  );
-  if (unreported.length > 0) {
-    return unknown(
-      `the run executed ${unreported.length} target${unreported.length === 1 ? "" : "s"} and left no Playwright report for ${unreported.length === 1 ? "it" : "them"}, so ${unreported.length === 1 ? "its" : "their"} row-seconds are unknown: ${unreported.join(" ")}`
-    );
-  }
   const rowSeconds: Record<string, number> = {};
-  const noRows: string[] = [];
+  const unmeasured: string[] = [];
   for (const label of executed) {
-    rowSeconds[label] = reportRowSeconds(run.reports[label.slice(label.indexOf(":") + 1)]);
-    if (rowSeconds[label] === 0) noRows.push(label);
+    const seconds = reportRowSeconds(run.reports[label.slice(label.indexOf(":") + 1)]);
+    if (seconds === undefined) unmeasured.push(label);
+    else rowSeconds[label] = seconds;
+  }
+  if (unmeasured.length > 0) {
+    return unknown(
+      `the run executed ${unmeasured.length} target${unmeasured.length === 1 ? "" : "s"} without a readable timed Playwright attempt: ${unmeasured.join(" ")}`
+    );
   }
   const executedSeconds = Object.values(rowSeconds).reduce((sum, seconds) => sum + seconds, 0);
   return {
     executed,
     executedSeconds,
     kind: "resolved",
-    noRows,
+    noRows: [],
     onlyBase,
     onlyHead,
     reused,
@@ -379,9 +380,9 @@ export function summarize(
       ).length,
       executedSeconds,
       executedShare:
-        laneSeconds === undefined || resolved.length === 0
-          ? undefined
-          : executedSeconds / (resolved.length * laneSeconds),
+        hasPositiveDuration(laneSeconds) && resolved.length > 0
+          ? executedSeconds / (resolved.length * laneSeconds)
+          : undefined,
       forward: mine.filter((outcome) => outcome.mode === "forward").length,
       planned: count,
       resolved: resolved.length,
@@ -534,7 +535,7 @@ export function controlEdit(
 }
 
 const usage =
-  "usage: bun e2e/tools/selection-replay.ts --base <sha> --changes <json> [--via job|local] [--suite <label>]\n" +
+  "usage: bun e2e/tools/selection-replay.ts --base <sha> --changes <json> --driver <path> [--via job|local] [--suite <label>]\n" +
   "  [--population <json>] [--control-spec <spec>] [--set <name>]... [--first <n>] [--parallel <n>]\n" +
   "  [--deadline <seconds>] [--change-deadline <seconds>] [--out <dir>]";
 
@@ -650,6 +651,7 @@ async function main(argv: readonly string[]): Promise<number> {
         "control-spec": { type: "string" },
         "change-deadline": { type: "string" },
         deadline: { type: "string" },
+        driver: { type: "string" },
         first: { type: "string" },
         out: { type: "string" },
         parallel: { type: "string" },
@@ -671,11 +673,15 @@ async function main(argv: readonly string[]): Promise<number> {
   };
   const base = option("base");
   const changesPath = option("changes");
-  if (base === undefined || changesPath === undefined) {
+  const driver = option("driver");
+  if (base === undefined || changesPath === undefined || driver === undefined) {
     console.error(usage);
     return 2;
   }
   if (!fullSha.test(base)) return refuse(`--base ${base} is not a 40-hex commit`);
+  const script = resolve(driver);
+  if (!existsSync(script) || !statSync(script).isFile())
+    return refuse(`--driver ${driver}: not a file`);
   const via = option("via") ?? "job";
   if (via !== "job" && via !== "local") return refuse(`--via is job or local, not ${via}`);
   const suite = option("suite") ?? "//packages/dispatch:e2e_all";
@@ -709,7 +715,6 @@ async function main(argv: readonly string[]): Promise<number> {
   for (const set of sets) plannedBySet[set] = planned.filter((change) => change.set === set).length;
 
   const tools = dirname(new URL(import.meta.url).pathname);
-  const script = join(tools, "browser-job.sh");
   const repo = Bun.spawnSync(["git", "-C", tools, "rev-parse", "--show-toplevel"], {
     stdout: "pipe",
   })
@@ -810,7 +815,7 @@ async function main(argv: readonly string[]): Promise<number> {
       {
         cacheFlags: ["--cache", cache, "--cache-read-only"],
         name: "witness",
-        path: "e2e/witness/run.ts",
+        path: "e2e/witness/shadow.ts",
       },
       { cacheFlags: ["--cache", cache, "--cache-read-only"], name: "test", path: "e2e/test.ts" },
       { cacheFlags: ["--cache", cache, "--cache-read-only"], name: "spec", path: controlSpec },
@@ -855,12 +860,12 @@ async function main(argv: readonly string[]): Promise<number> {
         .map((target) => target.label);
     const runSpecs = [...new Set(population.flatMap((target) => target.specs))];
     const witnessTargets = targetsHolding(
-      importersOf(dispatchRoot, "e2e/witness/run.ts", runSpecs)
+      importersOf(dispatchRoot, "e2e/witness/shadow.ts", runSpecs)
     );
     const specTargets = targetsHolding([controlSpec]);
     const judged: [string, ChangeResult, string[]][] = [
       [
-        "the e2e/witness/run.ts edit",
+        "the e2e/witness/shadow.ts edit",
         witness,
         testSelected === undefined
           ? [
@@ -919,13 +924,17 @@ async function main(argv: readonly string[]): Promise<number> {
     }
     let laneSeconds: number | undefined;
     if (testSelected !== undefined) {
-      const lane = testSelected.map((label) => fillRecord.reports[short(label)]);
-      const missing = testSelected.filter((_, index) => !isPlaywrightReport(lane[index]));
-      if (missing.length > 0)
+      const lane = testSelected.map((label) => reportRowSeconds(fillRecord.reports[short(label)]));
+      if (lane.every((seconds): seconds is number => seconds !== undefined)) {
+        const seconds = lane.reduce((sum, value) => sum + value, 0);
+        if (hasPositiveDuration(seconds)) laneSeconds = seconds;
+        else say("lane: UNKNOWN: the fill did not measure a positive duration");
+      } else {
+        const missing = testSelected.filter((_, index) => lane[index] === undefined);
         say(
-          `lane: UNKNOWN: the fill wrote no Playwright report for ${missing.map(short).join(" ")}`
+          `lane: UNKNOWN: the fill has no readable timed Playwright attempt for ${missing.map(short).join(" ")}`
         );
-      else laneSeconds = lane.reduce((sum: number, report) => sum + reportRowSeconds(report), 0);
+      }
       if (laneSeconds !== undefined)
         say(
           `lane: ${laneSeconds.toFixed(1)} row-seconds, the fill's report of the ${testSelected.length} targets the e2e/test.ts edit selects${

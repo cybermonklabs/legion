@@ -1,7 +1,11 @@
 import { afterEach, expect, jest, mock, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { slackMentionTopic } from "@legion/contracts";
+import {
+  createEnvoyClient,
+  EnvoyUnreachedError,
+  type RoleClaimRetryState,
+} from "@legion/envoy-client/transport";
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client";
 import { resetEnvoyPluginInterfaceForTests } from "@legion/pi-shared/interface";
 import type { CommandContext, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
@@ -17,12 +21,11 @@ import { settledInRealTime } from "../test/settled-in-real-time";
 import type { ControllerSession } from "./controller-session";
 import { HOST_STOP_GRACE_MS } from "./host-stop";
 
-mock.module("@oh-my-pi/pi-coding-agent", () => ({
-  copyToClipboard: async () => undefined,
-  ...hostAgentRegistryMock,
-}));
+mock.module("@oh-my-pi/pi-coding-agent/registry/agent-registry", () => hostAgentRegistryMock);
 
-const { createControllerSession } = await import("./controller-session");
+const { CONTROLLER_CLAIM_BUSY_ATTEMPTS, createControllerSession } = await import(
+  "./controller-session"
+);
 
 restoreEnvironment([
   "LEGION_CONTROLLER",
@@ -30,7 +33,6 @@ restoreEnvironment([
   "LEGION_BOOT_TOKEN",
   "LEGION_BOOT_TOKEN_FILE",
   "LEGION_PROJECT",
-  "LEGION_SLACK_CHANNELS",
   "LEGION_DAEMON_URL",
   "LEGION_CONTROLLER_START_MESSAGE",
   "LEGION_CONTROLLER_SECRET",
@@ -57,7 +59,7 @@ class ListenerAskedToClaimAgain extends Error {
   readonly details = { status: 503 };
 }
 
-type EnvoyStep = () => Promise<void>;
+type EnvoyStep = (retryState?: RoleClaimRetryState) => Promise<void>;
 
 interface Told {
   readonly message: { readonly customType?: string; readonly content?: unknown };
@@ -67,7 +69,6 @@ interface Told {
 interface DaemonAnswers {
   readonly claims?: readonly EnvoyStep[];
   readonly subscribe?: (topic: string, sessionID: string) => Promise<void>;
-  readonly slackChannels?: string;
   readonly ready?: () => Response;
   readonly register?: () => Response | Promise<Response>;
   readonly hostStop?: () => Promise<void> | undefined;
@@ -82,7 +83,6 @@ function daemonLaunchedController(answers: DaemonAnswers) {
   delete process.env.LEGION_CONTROLLER_START_MESSAGE;
   process.env.LEGION_BOOT_TOKEN = fixtureSecret("boot");
   process.env.LEGION_PROJECT = "legion";
-  process.env.LEGION_SLACK_CHANNELS = answers.slackChannels ?? "";
   process.env.LEGION_DAEMON_URL = "http://daemon.test";
   if (answers.firstDelayMs === undefined) delete process.env.LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS;
   else process.env.LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS = String(answers.firstDelayMs);
@@ -111,9 +111,9 @@ function daemonLaunchedController(answers: DaemonAnswers) {
   const claims: string[] = [];
   const subscriptions: string[] = [];
   legionRoleClaimBridge().instances.push({
-    claim: async (_sessionID, role) => {
+    claim: async (_sessionID, role, _context, _replaces, retryState) => {
       claims.push(role);
-      await (answers.claims?.[claims.length - 1] ?? (async () => undefined))();
+      await (answers.claims?.[claims.length - 1] ?? (async () => undefined))(retryState);
     },
     subscribe: async (sessionID, topic) => {
       subscriptions.push(topic);
@@ -185,6 +185,123 @@ test("a daemon-launched controller whose role claim Envoy refuses for another re
 
     expect(run.exits).toEqual([1]);
     expect(run.lines.filter(({ level }) => level === "error")).toHaveLength(1);
+  } finally {
+    run.stopSink();
+  }
+});
+
+const unregistered: EnvoyStep = async () => {
+  throw new Error("this session is not registered", {
+    cause: new EnvoyUnreachedError("POST http://listener.test got no answer: ECONNREFUSED"),
+  });
+};
+
+function listenerHoldingTheRole() {
+  const asked: string[] = [];
+  const named: unknown[] = [];
+  let holder: string | undefined;
+  const client = createEnvoyClient({
+    baseUrl: "http://listener.test",
+    fetch: async (input, init) => {
+      const { pathname } = new URL(input.toString());
+      const claim = JSON.parse(String(init?.body));
+      asked.push(pathname);
+      named.push(claim.previous_session_id);
+      if (
+        pathname === "/v1/roles/set-if-holder" &&
+        holder !== undefined &&
+        holder !== claim.session_id &&
+        holder !== claim.previous_session_id
+      ) {
+        return Response.json(
+          { error: "the role is held", role: claim.role, holder },
+          { status: 409 }
+        );
+      }
+      holder = claim.session_id;
+      return Response.json({
+        session_id: claim.session_id,
+        machine_id: "test",
+        dir: "/work",
+        topics: [`notifications.role.${claim.role}`],
+      });
+    },
+  });
+  return {
+    asked,
+    named,
+    holder: () => holder,
+    takeRole: (sessionID: string) => {
+      holder = sessionID;
+    },
+    claim: async (
+      sessionID: string,
+      replaces: string | undefined,
+      retryState: RoleClaimRetryState | undefined
+    ): Promise<void> => {
+      const role = "legion-legion-controller";
+      const result = await client.setRole({
+        sessionID,
+        role,
+        ...(replaces === undefined ? {} : { previousSessionID: replaces }),
+        ...(retryState === undefined ? {} : { retryUnansweredConditionally: true, retryState }),
+      });
+      if (!result.claimed) throw new Error(`role ${role} is held by session ${result.holder}`);
+    },
+  };
+}
+
+test("a daemon-launched controller whose registration failed leaves its role with a session that took it meanwhile, and exits", async () => {
+  const listener = listenerHoldingTheRole();
+  const claimAtListener: EnvoyStep = (retryState) =>
+    listener.claim(CONTROLLER_SESSION, undefined, retryState);
+  const takenMeanwhile: EnvoyStep = async () => {
+    listener.takeRole("ses_other");
+    await unregistered();
+  };
+  const run = daemonLaunchedController({
+    claims: [takenMeanwhile, claimAtListener],
+    firstDelayMs: 1,
+  });
+  try {
+    await run.controller.handleSessionStart(run.context);
+
+    expect(listener.asked).toEqual(["/v1/roles/set-if-holder"]);
+    expect(listener.holder()).toBe("ses_other");
+    expect(run.exits).toEqual([1]);
+    expect(run.posted).not.toContain("/legion/v1/claims/ready");
+  } finally {
+    run.stopSink();
+  }
+});
+
+test("a daemon-launched controller whose claims cannot register claims past a typed claim's bound, then reports ready", async () => {
+  const run = daemonLaunchedController({
+    claims: Array.from({ length: CONTROLLER_CLAIM_BUSY_ATTEMPTS + 1 }, () => unregistered),
+    firstDelayMs: 1,
+  });
+  try {
+    await run.controller.handleSessionStart(run.context);
+
+    expect(run.claims).toHaveLength(CONTROLLER_CLAIM_BUSY_ATTEMPTS + 2);
+    expect(run.exits).toEqual([]);
+    expect(run.posted).toContain("/legion/v1/claims/ready");
+  } finally {
+    run.stopSink();
+  }
+});
+
+test("a claim typed in a daemon-launched controller that cannot register fails after the counted tries, and the process stays", async () => {
+  const run = daemonLaunchedController({
+    claims: Array.from({ length: CONTROLLER_CLAIM_BUSY_ATTEMPTS + 1 }, () => unregistered),
+    firstDelayMs: 1,
+  });
+  try {
+    await expect(run.controller.claim(run.context)).rejects.toThrow(
+      "this session is not registered"
+    );
+    expect(run.claims).toHaveLength(CONTROLLER_CLAIM_BUSY_ATTEMPTS);
+    expect(run.exits).toEqual([]);
   } finally {
     run.stopSink();
   }
@@ -383,44 +500,6 @@ test("a daemon-launched controller whose ready the daemon refuses while the host
   }
 });
 
-test.each([false, true])(
-  "a controller follows no watched workflow, including an older registration: %s",
-  async (older) => {
-    const registration = JSON.parse(daemonFixture("register-controller.json")) as Record<
-      string,
-      unknown
-    >;
-    registration.watchedWorkflows = older
-      ? [
-          {
-            owner: "acme",
-            repo: "widgets",
-            workflow: "nightly.yaml",
-            events: ["schedule", "workflow_dispatch"],
-          },
-        ]
-      : [];
-    const channel = "C00000000";
-    const run = daemonLaunchedController({
-      slackChannels: channel,
-      register: () => Response.json(registration),
-    });
-    try {
-      await run.controller.handleSessionStart(run.context);
-      await turn();
-      expect(run.subscriptions).toEqual([
-        "notifications.legion.legion.controller",
-        slackMentionTopic(channel),
-      ]);
-      expect(run.posted).toContain("/legion/v1/claims/ready");
-      expect(run.told).toEqual([]);
-      expect(run.exits).toEqual([]);
-    } finally {
-      run.stopSink();
-    }
-  }
-);
-
 function operatorLaunchedController(answers: {
   readonly register: () => Response | Promise<Response>;
 }) {
@@ -446,11 +525,15 @@ function operatorLaunchedController(answers: {
       return new Response(null, { status: 204 });
     }) as typeof fetch,
   });
+  const exits: number[] = [];
   const controller = createControllerSession({
     daemon: () => daemon,
     persistedTranscript: async () => ({ sessionFile: TRANSCRIPT, agentId: CONTROLLER_SESSION }),
-    pi: {} as PiApi,
-    exitProcess: () => undefined as never,
+    pi: { sendUserMessage: () => undefined } as unknown as PiApi,
+    exitProcess: (code) => {
+      exits.push(code);
+      return undefined as never;
+    },
     hostStop: () => undefined,
   });
   const shown: string[] = [];
@@ -470,7 +553,7 @@ function operatorLaunchedController(answers: {
   const stopSink = logger.registerLogSink((entry) => {
     lines.push(entry.message);
   });
-  return { controller, context, shown, lines, stopSink };
+  return { controller, context, exits, shown, lines, stopSink };
 }
 
 for (const { name, run, failed } of [
@@ -526,4 +609,86 @@ for (const { name, run, failed } of [
       operator.stopSink();
     }
   });
+
+  test(`an operator-launched controller's ${name} whose claims cannot register shows the failure after the counted tries, and the process stays`, async () => {
+    process.env.LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS = "1";
+    let claims = 0;
+    legionRoleClaimBridge().instances.push({
+      claim: async () => {
+        claims += 1;
+        await unregistered();
+      },
+      subscribe: async () => undefined,
+      sessionID: () => CONTROLLER_SESSION,
+    });
+    const operator = operatorLaunchedController({
+      register: () => Response.json(JSON.parse(daemonFixture("register-controller.json"))),
+    });
+    try {
+      await run(operator.controller, operator.context);
+      await turn();
+
+      expect(claims).toBe(CONTROLLER_CLAIM_BUSY_ATTEMPTS);
+      expect(operator.exits).toEqual([]);
+      expect(operator.shown.at(-1)).toContain("this session is not registered");
+    } finally {
+      operator.stopSink();
+    }
+  });
 }
+
+const CHANGED_TO = "ses_controller_after_change";
+
+async function reclaimAfterChange(
+  beforeTry: (
+    attempt: number,
+    takeRole: ReturnType<typeof listenerHoldingTheRole>["takeRole"]
+  ) => Promise<void>
+) {
+  process.env.LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS = "1";
+  const listener = listenerHoldingTheRole();
+  let tries = 0;
+  legionRoleClaimBridge().instances.push({
+    claim: async (sessionID, _role, _context, replaces, retryState) => {
+      if (sessionID === CHANGED_TO) await beforeTry(++tries, listener.takeRole);
+      await listener.claim(sessionID, replaces, retryState);
+    },
+    subscribe: async () => undefined,
+    sessionID: () => CONTROLLER_SESSION,
+  });
+  const operator = operatorLaunchedController({
+    register: () => Response.json(JSON.parse(daemonFixture("register-controller.json"))),
+  });
+  try {
+    await operator.controller.startCommand(operator.context);
+    expect(listener.holder()).toBe(CONTROLLER_SESSION);
+    await operator.controller.reclaimAfterSessionChange({
+      ...operator.context,
+      sessionManager: { ...operator.context.sessionManager, getSessionId: () => CHANGED_TO },
+    });
+  } finally {
+    operator.stopSink();
+  }
+  return { listener, tries, exits: operator.exits, shown: operator.shown };
+}
+
+test("an operator-launched controller whose claim after a session change works at once names no session it replaces", async () => {
+  const { listener } = await reclaimAfterChange(async () => undefined);
+
+  expect(listener.asked).toEqual(["/v1/roles/set", "/v1/roles/set"]);
+  expect(listener.named).toEqual([undefined, undefined]);
+  expect(listener.holder()).toBe(CHANGED_TO);
+});
+
+test("an operator-launched controller whose claim after a session change first fails leaves its role with another session that took it meanwhile", async () => {
+  const { listener, tries, exits, shown } = await reclaimAfterChange(async (attempt, takeRole) => {
+    if (attempt > 1) return;
+    takeRole("ses_other");
+    await unregistered();
+  });
+
+  expect(tries).toBe(2);
+  expect(listener.holder()).toBe("ses_other");
+  expect(shown.at(-1)).toContain("ses_other");
+  expect(exits).toEqual([]);
+});

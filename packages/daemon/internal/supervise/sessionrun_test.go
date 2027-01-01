@@ -75,8 +75,8 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 	t.Parallel()
 	t.Run("a: a resumed session dies before ready twice", func(t *testing.T) {
 		h := controllerUp(t)
-		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-		h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestEnd{Claim: h.token})
+		h.must(RequestSpawn{Claim: h.token, Exempt: true})
 		h.wantState(StateLaunching)
 		h.wantEnds(0)
 
@@ -136,7 +136,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h.wantEnds(1)
 	})
 
-	t.Run("e: the stale-plugin relaunch and an operator's suspension are not counted", func(t *testing.T) {
+	t.Run("e: the stale-plugin relaunch and the daemon's end of the session are not counted", func(t *testing.T) {
 		h := controllerUp(t)
 		h.deps.PluginRelaunchable = true
 		h.restart()
@@ -153,10 +153,10 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h.wantEnds(1)
 
 		h.relaunched()
-		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-		h.wantState(StateSuspended)
+		h.must(RequestEnd{Claim: h.token})
+		h.wantState(StateQueued)
 		resumes, spawns = h.startsSoFar()
-		h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestSpawn{Claim: h.token, Exempt: true})
 
 		h.wantResumedSince(resumes, spawns, session)
 		h.wantEnds(1)
@@ -201,7 +201,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 			t.Errorf("the Error line names oldSession %q (present %t), want %q", got, ok, session)
 		}
 
-		for h.state() != StateFailed {
+		for !IsGone(h.state()) {
 			h.dies()
 		}
 		h.advance(time.Hour)
@@ -240,7 +240,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 			t.Errorf("the Error line names oldSession %q (present %t), want it empty: %q replaced none", got, ok, session)
 		}
 
-		for h.state() != StateFailed {
+		for !IsGone(h.state()) {
 			h.dies()
 		}
 		h.advance(time.Hour)

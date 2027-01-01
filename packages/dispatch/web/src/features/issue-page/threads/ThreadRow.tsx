@@ -1,6 +1,6 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { Link } from "react-router-dom";
-
+import { Timestamp } from "../../../components/list/age";
 import { pageHairBorder, pageRowHoverBg, pageWaitingChip } from "../../../theme/classes";
 import {
   focusVisibleRing,
@@ -8,7 +8,6 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
-import { Timestamp } from "../../refs/Timestamp";
 import { textSourceOf } from "../../refs/text-references";
 import { useNodeLine } from "../node-line";
 import { authorText, pageChrome } from "../page-structure";
@@ -25,10 +24,16 @@ function FirstLine({
 }): ReactNode {
   const ask = record.kind === "ask" ? record.root : undefined;
   const post = record.kind === "ask" ? undefined : record.root;
-  const { line, reads } = useNodeLine(
+  const { reads, rendered } = useNodeLine(
     {
       id: record.id,
-      source: textSourceOf(record.kind, record.root.id, issueKey),
+      source: textSourceOf(
+        record.kind,
+        record.root.id,
+        issueKey,
+        record.root.question_document,
+        record.root.author.kind
+      ),
       text: ask?.question ?? post?.body ?? "",
       tree: ask?.question_tree ?? post?.body_tree,
       type: record.kind,
@@ -42,7 +47,7 @@ function FirstLine({
       {...authorText}
     >
       {reads}
-      {line ?? ""}
+      {rendered}
     </span>
   );
 }
@@ -52,12 +57,14 @@ export function ThreadRow({
   issueKey,
   mark,
   record,
+  ref,
   text,
 }: {
   readonly href: string;
   readonly issueKey: string;
   readonly mark: string | undefined;
   readonly record: ThreadRecord;
+  readonly ref?: Ref<HTMLAnchorElement>;
   readonly text: RowText;
 }): ReactNode {
   return (
@@ -65,6 +72,7 @@ export function ThreadRow({
       {}
       <Link
         className={`flex w-full min-w-0 rounded-md px-2 py-2 ${pageRowHoverBg} ${focusVisibleRing}`}
+        ref={ref}
         to={href}
       >
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -78,6 +86,7 @@ export function ThreadRow({
             </span>
             {mark === undefined ? null : (
               <span
+                // biome-ignore lint/plugin/literal-style: header without a reviewed design keeps its spacing (INFRA-8370 R3)
                 className={`rounded-full border px-1.5 font-semibold tabular-nums ${pageWaitingChip}`}
                 data-thread-mark=""
                 {...authorText}

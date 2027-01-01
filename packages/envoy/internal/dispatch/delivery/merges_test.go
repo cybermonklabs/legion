@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -309,7 +310,7 @@ func TestACommitHoldsAMergeIsReadOnceAndKeptForGood(t *testing.T) {
 		commit string
 		want   HoldAnswer
 	}{{after, Holds}, {before, DoesNotHold}, {unread, HoldUnknown}} {
-		if got := branches.CommitHolds(ctx, pool, client, "acme/widgets", row.commit, merge, now, false); got != row.want {
+		if got, _ := branches.CommitHolds(ctx, pool, client, "acme/widgets", row.commit, merge, now, false); got != row.want {
 			t.Fatalf("CommitHolds(%s, %s) = %v, want %v", row.commit, merge, got, row.want)
 		}
 	}
@@ -337,14 +338,23 @@ func TestACommitHoldsAMergeIsReadOnceAndKeptForGood(t *testing.T) {
 	}
 
 	later := now.Add(24 * time.Hour)
-	if got := branches.CommitHolds(ctx, pool, client, "Acme/Widgets", after, merge, later, false); got != Holds {
+	if got, _ := branches.CommitHolds(ctx, pool, client, "Acme/Widgets", after, merge, later, false); got != Holds {
 		t.Fatalf("CommitHolds(%s) a day later = %v, want Holds", after, got)
 	}
-	if got := branches.CommitHolds(ctx, pool, client, "acme/widgets", before, merge, later, false); got != DoesNotHold {
+	if got, _ := branches.CommitHolds(ctx, pool, client, "acme/widgets", before, merge, later, false); got != DoesNotHold {
 		t.Fatalf("CommitHolds(%s) a day later = %v, want DoesNotHold", before, got)
 	}
-	if got := branches.CommitHolds(ctx, pool, client, "acme/widgets", unread, merge, later, false); got != HoldUnknown {
-		t.Fatalf("CommitHolds(%s) again = %v, want HoldUnknown", unread, got)
+	if got, err := branches.CommitHolds(ctx, pool, client, "acme/widgets", unread, merge, later, false); got != HoldUnknown || err == nil {
+		t.Fatalf("CommitHolds(%s) again = %v, %v; want HoldUnknown and the read's error", unread, got, err)
+	}
+	if got, err := branches.CommitHolds(ctx, pool, nil, "acme/widgets", unread, merge, later, false); got != HoldUnknown || !errors.Is(err, githubapp.ErrNoAppKey) {
+		t.Fatalf("CommitHolds(%s) with no reader = %v, %v; want HoldUnknown and %v", unread, got, err, githubapp.ErrNoAppKey)
+	}
+	failed, cancel := context.WithCancel(ctx)
+	cancel()
+	if got, err := branches.CommitHolds(failed, pool, nil, "acme/widgets", unread, merge, later, false); got != HoldUnknown ||
+		!errors.Is(err, context.Canceled) || errors.Is(err, githubapp.ErrNoAppKey) {
+		t.Fatalf("CommitHolds(%s) with a failed store read and no reader = %v, %v; want HoldUnknown and the store read's error", unread, got, err)
 	}
 	for commit, want := range map[string]int32{after: 1, before: 1, unread: 2} {
 		if got := reads[commit].Load(); got != want {
@@ -457,7 +467,7 @@ func TestTheMergeRankNamesTheNewestMergeInTheIssueAndInEachRepository(t *testing
 	write("acme/tools", 9, headOfNine, "merged", "2026-03-04T10:00:00Z")
 	write("acme/tools", 10, headOfTen, "open", "")
 
-	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
 	if err != nil {
 		t.Fatalf("HeadsAttributedTo(%s): %v", issue, err)
 	}

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -17,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -221,7 +219,7 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 		}
 		orderedSubs = append(orderedSubs, sub)
 	}
-	if err := admin.FlushWithContext(ctx); err != nil {
+	if err := admin.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	hold.Restore()
@@ -287,6 +285,106 @@ func TestTheFreshSweepDeletesALiveSessionsRetiredNameAndKeepsItsCurrent(t *testi
 	}
 	if after, _ := freshSessionRecord(t, admin, sessionID); after.Current != current || len(after.Retired) != 0 {
 		t.Fatalf("after the sweep's pass the record is %+v; want %s current and no retired name", after, current)
+	}
+}
+
+func TestTheFreshSweepKeepsReplayAndItsCauseUntilACompleteScan(t *testing.T) {
+	t.Parallel()
+	for _, missing := range []bool{true, false} {
+		t.Run(map[bool]string{true: "answered and missing", false: "answered and offline"}[missing], func(t *testing.T) {
+			t.Parallel()
+			uri, server := newSweepConsumerListServer(t)
+			admin := testnats.Connect(t, uri)
+			t.Cleanup(admin.Close)
+			ctx := testwait.Context(t)
+			store, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			delivery, register := freshDelivery(t, uri)
+			const sessionID = "ses_fresh_sweep_partial"
+			current := registerFresh(t, admin, register, sessionID)
+			js, err := jetstream.New(admin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			consumer, err := js.Consumer(ctx, bus.Stream, current)
+			if err != nil {
+				t.Fatal(err)
+			}
+			config := consumer.CachedInfo().Config
+			config.Name = consumernames.FreshName(consumernames.SessionPrefix)
+			config.Durable = config.Name
+			orphan, err := js.CreateConsumer(ctx, bus.Stream, config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bucket, err := js.KeyValue(ctx, consumernames.SessionBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sentinel, err := bucket.Get(ctx, consumernames.SentinelKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, err := store.State(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.ReplayFrom, state.Orphans = 4, []string{config.Name}
+			if _, err := store.WriteSentinel(ctx, state, sentinel.Revision()); err != nil {
+				t.Fatal(err)
+			}
+			page := &sweepConsumerListPage{
+				Total: 2, Consumers: []*jetstream.ConsumerInfo{consumer.CachedInfo(), orphan.CachedInfo()},
+			}
+			if missing {
+				page.Missing = []string{config.Name}
+			} else {
+				page.Offline = map[string]string{config.Name: "consumer peers offline"}
+			}
+			server.page.Store(page)
+			listed, complete, err := delivery.consumers.ListSessionConsumers(ctx)
+			if err != nil || complete || len(listed) != 1 || listed[sessionID] == nil || listed[sessionID].Name != current {
+				t.Fatalf("the partial relay list = %v, complete %t, %v; want the usable current %s alone", listed, complete, err, current)
+			}
+			if _, kept, err := delivery.consumers.KeepListed(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, listed[sessionID]); err != nil || !kept {
+				t.Fatalf("KeepListed of the partial list's usable current = %t, %v; want it kept", kept, err)
+			}
+			relays := &sessionRelays{}
+			relays.owned.Store(true)
+			sweep := newSessionConsumerSweep(nil, delivery, liveSessions{}, nil, relays, logging.NewWithWriter("test", io.Discard))
+			sweep.pass(ctx)
+			state, err = store.State(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sweep.mu.Lock()
+			pending := sweep.pendingLocked()
+			sweep.mu.Unlock()
+			if state.ReplayFrom != 4 || !slices.Equal(state.Orphans, []string{config.Name}) || !pending {
+				t.Fatalf("after the incomplete scan replay_from = %d, orphans = %v, pending cause = %t; want replay and its orphan unchanged and a pending cause", state.ReplayFrom, state.Orphans, pending)
+			}
+			if _, err := js.Consumer(ctx, bus.Stream, config.Name); err != nil {
+				t.Fatalf("the orphan must still exist while its listing is partial: %v", err)
+			}
+
+			if err := js.DeleteConsumer(ctx, bus.Stream, config.Name); err != nil {
+				t.Fatal(err)
+			}
+			server.page.Store(&sweepConsumerListPage{Total: 1, Consumers: []*jetstream.ConsumerInfo{consumer.CachedInfo()}})
+			sweep.pass(ctx)
+			state, err = store.State(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sweep.mu.Lock()
+			pending = sweep.pendingLocked()
+			sweep.mu.Unlock()
+			if state.ReplayFrom != 0 || len(state.Orphans) != 0 || pending {
+				t.Fatalf("after the complete scan replay_from = %d, orphans = %v, pending cause = %t; want replay ended and the cause settled", state.ReplayFrom, state.Orphans, pending)
+			}
+		})
 	}
 }
 
@@ -396,86 +494,38 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 	})
 }
 
-// The server's performed delete is evidence even when the selection record's later clear
-// fails. A retry must not count the same owed messages twice. By contrast, a delete whose
-// answer was lost proves no performed deletion, even when this test knows the server applied it.
-func TestAConsumerDeleteCountsPerformedExpiryEvenWhenSelectionClearFails(t *testing.T) {
+func TestAFreshRegistrationThatAdoptedAConsumerDidNotMakeIt(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name       string
-		clearFails bool
-		want       float64
-	}{
-		{"the selection record refuses its clear", true, 2},
-		{"control: the delete answer was lost", false, 0},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			uri, admin := selectionHub(t)
-			client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, bus.WithConsumerNames(consumernames.ModeFresh))...)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(client.Close)
-			rig := newSessionConsumerRigOn(t, client, uri)
-			met := metrics.New()
-			delivery := rig.deps.consumers
-			delivery.outcomes = newDeliveryOutcomes(met)
-			freezeRegistrationBudgets(rig.deps)
-			const sessionID = "ses_delete_clear_error"
-			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-			current, _ := freshSessionRecord(t, admin, sessionID)
-			for range 2 {
-				publish(t, client, newEnvelope("agent", contracts.LegacyAgentSubject(sessionID), "owed"))
-			}
-			testwait.Eventually(t, "the fresh consumer to owe both messages", func() bool {
-				info, err := delivery.consumers.Info(testwait.Context(t), sessionID)
-				return err == nil && info.NumPending == 2
-			})
-			if err := rig.harness.sessions.Delete(testwait.Context(t), sessionID); err != nil {
-				t.Fatal(err)
-			}
-			js, err := admin.JetStream()
-			if err != nil {
-				t.Fatal(err)
-			}
-			selection, err := js.StreamInfo("KV_"+consumernames.SessionBucket, natsgo.Context(testwait.Context(t)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			original := selection.Config
-			faultReached := false
-			delivery.consumers.SetDeleteAnswerFault(func(name string) error {
-				if name != current.Current {
-					return errors.New("the delete named another consumer")
-				}
-				faultReached = true
-				if !row.clearFails {
-					return errors.New("the delete answer was lost")
-				}
-				selection.Config.MaxMsgSize = 1
-				_, err := js.UpdateStream(&selection.Config, natsgo.Context(testwait.Context(t)))
-				return err
-			})
-			t.Cleanup(func() { delivery.consumers.SetDeleteAnswerFault(nil) })
-			if gone := delivery.deleteConsumer(testwait.Context(t), rig.deps, sessionID, nil); gone {
-				t.Fatal("a delete with an error was reported successful")
-			}
-			if !faultReached || len(consumersOf(t, admin, sessionID)) != 0 || !strings.Contains(rig.harness.logs.String(), "session consumer delete failed") {
-				t.Fatalf("the delete fault was reached %t, remaining consumers %v, logs:\n%s",
-					faultReached, consumersOf(t, admin, sessionID), rig.harness.logs.String())
-			}
-			requireCounts(t, met, outcomeCounts{outcomeSeries(outcomeExpired): row.want, expirySeries(expirySessionGone): row.want})
-			delivery.consumers.SetDeleteAnswerFault(nil)
-			if row.clearFails {
-				if _, err := js.UpdateStream(&original, natsgo.Context(testwait.Context(t))); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if !delivery.deleteConsumer(testwait.Context(t), rig.deps, sessionID, nil) {
-				t.Fatal("the retry did not clear the selection of the absent consumer")
-			}
-			requireCounts(t, met, outcomeCounts{outcomeSeries(outcomeExpired): row.want, expirySeries(expirySessionGone): row.want})
-		})
+	uri, admin := selectionHub(t)
+	_, register := freshDelivery(t, uri)
+	const own, adopts, candidate = "ses_fresh_made", "ses_fresh_adopts", bus.SessionConsumerNamePrefix + "~MADEBYANOTHERLISTENER"
+	if refusal, outcome := register(own); refusal != nil || !outcome.made {
+		t.Fatalf("the registration of %s = %+v, made %t; want the consumer that it created counted as made here", own, refusal, outcome.made)
+	}
+
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+		Durable:        candidate,
+		DeliverPolicy:  natsgo.DeliverByStartSequencePolicy,
+		OptStartSeq:    1,
+		AckPolicy:      natsgo.AckExplicitPolicy,
+		FilterSubjects: []string{contracts.LegacyAgentSubject(adopts)},
+		Metadata:       map[string]string{consumernames.LogicalMetadataKey: adopts, bus.SessionIDMetadataKey: adopts},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	op := &consumernames.Op{Kind: consumernames.OpCreate, Owner: "another process", Candidate: candidate, ReservedAt: time.Now().Add(-time.Minute)}
+	if _, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).Write(testwait.Context(t), adopts, consumernames.Record{Start: 1, Op: op}, 0); err != nil {
+		t.Fatal(err)
+	}
+	refusal, outcome := register(adopts)
+	if names := consumersOf(t, admin, adopts); refusal != nil || !slices.Equal(names, []string{candidate}) {
+		t.Fatalf("the plant did not take: the registration of %s = %+v and left its consumers %q, want %s adopted", adopts, refusal, names, candidate)
+	}
+	if outcome.made {
+		t.Fatalf("the registration that adopted %s counts it as made here: another listener's late update can still change its filter", candidate)
 	}
 }

@@ -15,13 +15,16 @@ approve_allow_list() {
       {"method": "DELETE", "pathPrefix": "/api/"}]'
     return
   fi
-  printf '%s' '[{"method": "POST", "pathPrefix": "/api/v1/artifacts/"},
+  printf '%s' '[{"method": "POST", "pathPrefix": "/api/v2/artifacts/"},
     {"method": "POST", "pathPrefix": "/api/v1/credential-requests/"},
-    {"method": "POST", "pathPrefix": "/api/v1/credential-grants/"},
-    {"method": "POST", "pathPrefix": "/api/v1/machine-logins/"},
-    {"method": "POST", "pathPrefix": "/api/v1/signins/"},
-    {"method": "DELETE", "pathPrefix": "/api/v1/me/agent-tokens/"},
-    {"method": "POST", "pathPrefix": "/api/v1/asks/"}]'
+    {"method": "PUT", "pathPrefix": "/api/v2/credential-requests/"},
+    {"method": "POST", "pathPrefix": "/api/v2/machine-login-lookups"},
+    {"method": "DELETE", "pathPrefix": "/api/v2/credential-grants/"},
+    {"method": "DELETE", "pathPrefix": "/api/v2/machine-logins/"},
+    {"method": "DELETE", "pathPrefix": "/api/v2/me/signins/"},
+    {"method": "DELETE", "pathPrefix": "/api/v2/me/agent-tokens/"},
+    {"method": "POST", "pathPrefix": "/api/v1/asks/"},
+    {"method": "PUT", "pathPrefix": "/api/v2/asks/"}]'
 }
 
 # shellcheck disable=SC2034 # both are the caller's: dev-stack.sh starts Dispatch with them
@@ -71,7 +74,7 @@ approve_proxy_check() {
     return 1
   fi
   local state
-  state="$(jq -Rnr '[inputs | fromjson? | select(.message == "broker: the approve capability") | .state][0] // empty' "$BROKER_LOG")"
+  state="$(jq -Rnr '[inputs | fromjson? | objects | select(.message == "broker: the approve capability") | .state][0] // empty' "$BROKER_LOG")"
   if [ "$state" != on ]; then
     echo "dev-stack: the broker serves no approve capability (state '${state}'); see $BROKER_LOG" >&2
     return 1

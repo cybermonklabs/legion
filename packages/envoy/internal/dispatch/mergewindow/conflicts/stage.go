@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 type StageMember struct {
@@ -72,11 +74,12 @@ type stagingRefusal struct {
 	Number int    `json:"number"`
 }
 
-var stagingRefRule = regexp.MustCompile(`^automation/merge-bot/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/[1-9][0-9]*$`)
+var stagingRefRule = regexp.MustCompile(`^(` + regexp.QuoteMeta(GitHubStagingRefs) + `|` + regexp.QuoteMeta(BuildStagingRefs) + `|` + regexp.QuoteMeta(ShadowStagingRefs) +
+	`)[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/[1-9][0-9]*$`)
 
 func parseStagingRef(ref string) (string, error) {
 	if !stagingRefRule.MatchString(ref) {
-		return "", fmt.Errorf("ref must be automation/merge-bot/<lowercase UUIDv7>/<positive push number>")
+		return "", fmt.Errorf("ref must be %s, %s or %s, then <lowercase UUIDv7>/<positive push number>", GitHubStagingRefs, BuildStagingRefs, ShadowStagingRefs)
 	}
 	return ref, nil
 }
@@ -86,7 +89,7 @@ func parseStage(req StageRequest) (StageRequest, error) {
 		return StageRequest{}, fmt.Errorf("a staging request carries 1 to %d members", maxQuestions)
 	}
 	var err error
-	if req.Repo, err = parseRepo(req.Repo); err != nil {
+	if req.Repo, err = ParseRepo(req.Repo); err != nil {
 		return StageRequest{}, err
 	}
 	if req.Base, err = parseCommit("base", req.Base); err != nil {
@@ -231,7 +234,7 @@ func (h *handler) deleteStagingRefs(w http.ResponseWriter, request *http.Request
 		return
 	}
 	var err error
-	if req.Repo, err = parseRepo(req.Repo); err != nil {
+	if req.Repo, err = ParseRepo(req.Repo); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -277,29 +280,40 @@ func gitWorkErrorStatus(err error) int {
 }
 
 func (r *repository) deleteStagingRefs(ctx context.Context, req DeleteRefsRequest) error {
-	if err := r.prepare(ctx, req.remote(), nil); err != nil {
+	if err := r.refuseWithoutSpace(ctx); err != nil {
+		return err
+	}
+	if err := r.makeDirs(); err != nil {
+		return err
+	}
+	names := make([]string, len(req.Refs))
+	for i, ref := range req.Refs {
+		names[i] = "refs/heads/" + ref
+	}
+	refs, err := (&gitRunner{repo: r, dir: r.home, via: req.remote()}).remoteStagingRefs(ctx, names)
+	if err != nil {
+		return err
+	}
+	args := []string{"push", "--", "origin"}
+	format := ""
+	for _, ref := range names {
+		if sha := refs[ref]; sha != "" {
+			args = append(args, ":"+ref)
+			format = commitid.FormatName(sha)
+		}
+	}
+	if format == "" {
+		return nil
+	}
+	r.fetch.Lock()
+	err = r.create(ctx, format)
+	r.fetch.Unlock()
+	if err != nil {
 		return err
 	}
 	r.objects.RLock()
 	defer r.objects.RUnlock()
 	g := &gitRunner{repo: r, dir: r.dir, via: req.remote()}
-	names := make([]string, len(req.Refs))
-	for i, ref := range req.Refs {
-		names[i] = "refs/heads/" + ref
-	}
-	refs, err := g.remoteStagingRefs(ctx, names)
-	if err != nil {
-		return err
-	}
-	args := []string{"push", "--", "origin"}
-	for _, ref := range names {
-		if refs[ref] != "" {
-			args = append(args, ":"+ref)
-		}
-	}
-	if len(args) == 3 {
-		return nil
-	}
 	if _, err := g.run(ctx, nil, args...); err != nil {
 		remaining, readErr := g.remoteStagingRefs(ctx, names)
 		if readErr != nil || len(remaining) != 0 {
@@ -317,7 +331,7 @@ func (g *gitRunner) remoteStagingRefs(ctx context.Context, names []string) (map[
 	refs := make(map[string]string)
 	for line := range strings.Lines(string(out)) {
 		sha, ref, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
-		if !ok || !shaRule.MatchString(sha) {
+		if !ok || !commitid.Valid(sha) {
 			return nil, fmt.Errorf("git ls-remote returned an unread staging ref")
 		}
 		for _, name := range names {

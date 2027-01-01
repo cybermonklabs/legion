@@ -1,0 +1,13 @@
+kind: Fixed
+body: >-
+  A task worker whose launches failed `launch_failure_limit` times within the
+  hour is launched again at once on the task attempt Dispatch makes after a
+  person moves its stopped root back to `todo`, as a re-admission did before
+  the task workflow. Before, the task launch carried no re-admission, so it
+  refused the failed worker with `the task claim is failed` and the root's
+  work never started again. A worker takes each re-admission once: a later
+  attempt of the same run with no `todo` between leaves the failed launches
+  of its hour counted.
+time: 2026-12-28T12:33:57Z
+custom:
+    Issue: INFRA-3570

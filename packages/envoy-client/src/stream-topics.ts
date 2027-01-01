@@ -83,6 +83,7 @@ const PRIVATE_STREAM_SUBJECTS = [
   "notifications.envoy.resume.>",
   "notifications.envoy.takeover.>",
   "envoy.private.direct_send.>",
+  "notifications.envoy.list.>",
 ];
 
 const CONTROLLER_NOTICE_SUFFIX = ".controller";
@@ -136,6 +137,15 @@ export function registrationTopics(
       ),
     ]),
   ];
+}
+
+export function refusingEmptyTopics(topics: readonly string[]): {
+  readonly named: readonly string[];
+  readonly refusals: readonly string[];
+} {
+  const named = topics.filter((topic) => topic !== "");
+  const refusals = named.length === topics.length ? [] : ['Envoy refused the empty topic ""'];
+  return { named, refusals };
 }
 
 export function warningsForNamedTopics(

@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 const deploymentChecker claim.Role = "checker"
@@ -39,104 +37,6 @@ func standAtStep(t *testing.T, pool *pgxpool.Pool, issue record.Issue, held bool
 func checkerRunning(issue record.Issue) []record.RunningStep {
 	return record.RunningOf(record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}, true,
 		[]pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 2, Role: string(deploymentChecker), At: 2}})
-}
-
-func TestTheResumePathsGiveTheRunningPlanRoleItsWork(t *testing.T) {
-	t.Parallel()
-	for _, held := range []bool{false, true} {
-		name := "at step"
-		if held {
-			name = "held from step"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Run("the ready of a claim", func(t *testing.T) {
-				pool := migratedPool(t)
-				const key = "LEGION-209"
-				standAtStep(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-					Tree: key, Project: "LEGION", Title: "a root", Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true}, held)
-				seedSlot(t, pool, record.Slot{Issue: key, Index: 0})
-				seedPhaseWorker(t, pool, key, deploymentChecker, "")
-
-				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:ready", intake.ClaimReady{Issue: key, Role: deploymentChecker, Launch: 2},
-					testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-					t.Fatalf("apply the ready: %v", err)
-				}
-				want := map[string]int{key + "/" + string(deploymentChecker): 1}
-				if held {
-					want = map[string]int{}
-				}
-				if got := superviseRequests(t, pool, "start"); !sameCounts(got, want) || !sameCounts(want, got) {
-					t.Fatalf("the ready of the checker queued starts %v, want %v", got, want)
-				}
-			})
-
-			t.Run("the boot's resume by rule", func(t *testing.T) {
-				pool := migratedPool(t)
-				project, err := claim.ProjectToken("LEGION")
-				if err != nil {
-					t.Fatal(err)
-				}
-				const key = "LEGION-212"
-				standAtStep(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-					Tree: key, Project: "LEGION", Title: "a root", Generation: 1, Status: "in_progress", Rank: "U"}, held)
-				seedTreeLifecycle(t, pool, key)
-				seedRuleSuspendedOwner(t, pool, project, key, deploymentChecker)
-				engine := testEngine(config.DesignGateRootIssues, nil)
-
-				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
-					t.Fatalf("apply the boot: %v", err)
-				}
-				rows := oneStartRowsOf(t, pool, key, engine.now())
-				if held && len(rows) != 0 {
-					t.Fatalf("the start rows of %s after the boot = %+v, want none", key, rows)
-				}
-				if !held && (len(rows) != 1 || rows[0].role != deploymentChecker || rows[0].task == "") {
-					t.Fatalf("the start rows of %s after the boot = %+v, want the one resume of its checker carrying its task", key, rows)
-				}
-			})
-
-			t.Run("the CI settlement's wake of a released pod", func(t *testing.T) {
-				rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
-					standAtStep(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-						Tree: "LEGION-208", Project: "LEGION", Title: "root", Generation: wakeIssueGeneration, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, held)
-				})
-				seedReleasedClaim(t, rig.pool, deploymentChecker, "session-checker")
-
-				rig.apply("settled", settlement("head1", "build"))
-				if !held {
-					oneWake(t, rig.pool, deploymentChecker, pods.WakeChecks, "head1", "build")
-					return
-				}
-				if starts, resumes := wakeStarts(t, rig.pool), wakeResumes(t, rig.pool); len(starts) != 0 || len(resumes) != 0 {
-					t.Fatalf("the settlement wrote starts %+v and resumes %v, want no wake", starts, resumes)
-				}
-			})
-		})
-	}
-
-	t.Run("Stranded", func(t *testing.T) {
-		atStep := strandedIssue("LEGION-30", "LEGION-30", phase.Step)
-		atStep.Running = checkerRunning(atStep)
-		heldFromStep := strandedIssue("LEGION-31", "LEGION-31", phase.Held)
-		heldFromStep.Hold = &record.Hold{From: phase.Step}
-		heldFromStep.Running = checkerRunning(heldFromStep)
-		failedAtStep := strandedClaim(t, "LEGION-30", "LEGION-30", deploymentChecker, supervise.StateFailed)
-		failedHeld := strandedClaim(t, "LEGION-31", "LEGION-31", deploymentChecker, supervise.StateFailed)
-		claims := []supervise.Claim{failedAtStep, failedHeld}
-		stored := map[claim.Token]supervise.Claim{}
-		for _, c := range claims {
-			stored[c.Token] = c
-		}
-		s := &strandedStore{issues: []record.Issue{atStep, heldFromStep}, slots: slotsOf("LEGION-30", "LEGION-31"), claims: stored}
-
-		got, err := Stranded(t.Context(), nil, s, "LEGION", nil, claims, nil, strandedNow)
-		if err != nil {
-			t.Fatalf("Stranded: %v", err)
-		}
-		if want := claims; !reflect.DeepEqual(got, want) {
-			t.Fatalf("stranded = %v, want the failed checker of the issue at step and of the issue held from it, %v", names(got), names(want))
-		}
-	})
 }
 
 func TestTheWorkflowsOtherReadersNameTheRunningPlanRole(t *testing.T) {
@@ -170,25 +70,6 @@ func TestTheWorkflowsOtherReadersNameTheRunningPlanRole(t *testing.T) {
 		})
 		assertRoleMessages(t, pool, "LEGION-209", []record.RoleMessage{
 			{Role: treeRoleToken(t, "LEGION-209", deploymentChecker), Body: closed},
-		})
-	})
-
-	t.Run("a CI settlement", func(t *testing.T) {
-		pool := migratedPool(t)
-		standAtStep(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
-			Project: "LEGION", Title: "root", Generation: 1, Status: "in_progress", Rank: "U"}, false)
-		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
-			Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
-		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
-		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: deploymentChecker, Claim: "checker-claim"})
-
-		applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
-
-		body := toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")
-		assertRoleMessages(t, pool, "LEGION-208", []record.RoleMessage{
-			{Role: roleToken(t, claim.RoleArchitect), Body: body},
-			{Role: roleToken(t, deploymentChecker), Body: body},
-			{Role: roleToken(t, claim.RoleImplementer), Body: body},
 		})
 	})
 

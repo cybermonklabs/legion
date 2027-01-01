@@ -1,0 +1,15 @@
+# nats-verify-closed-list-alias-counts: closed-list-crossed counts an import under another name as carrying the family.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/closed-list-family-under-another-name
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -1185,8 +1185,7 @@
+ 	for _, family := range slices.Concat(j.rows.closed, j.rows.lanes) {
+ 		account := j.closedListAccount(family)
+ 		if !slices.ContainsFunc(j.arrivals, func(x arrival) bool {
+-			return x.Account == account && x.From == natslayout.ClientsAccount && subjectUnder(family, x.Subject) &&
+-				(x.Service == nil || subjectUnder(family, x.Service.LocalSubject()))
++			return x.Account == account && x.From == natslayout.ClientsAccount && subjectUnder(family, x.Subject)
+ 		}) {
+ 			j.refuse(RuleClosedListCrossed, account, family, "no crossing from %s carries this closed-list family", natslayout.ClientsAccount)
+ 		}

@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -10,8 +9,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -182,7 +181,7 @@ func TestAMigrationUsesItsOwnBoundAndRestoresTheRolesDefault(t *testing.T) {
 				t.Fatalf("open the pool: %v", err)
 			}
 			t.Cleanup(pool.Close)
-			s := &Store{Pool: NewPool(pool)}
+			s := withTestDeadline(t, &Store{Pool: NewPool(pool)})
 			requireStatementTimeout(t, "a pooled connection before the migrations", shownStatementTimeout(roleDefault), s.Pool.QueryRow)
 
 			if row.behindAHolder {
@@ -190,12 +189,11 @@ func TestAMigrationUsesItsOwnBoundAndRestoresTheRolesDefault(t *testing.T) {
 			} else {
 				err = s.migrate(ctx, row.set)
 			}
-			var pgErr *pgconn.PgError
 			switch {
 			case row.refused == "" && err != nil:
 				t.Errorf("migrate = %v, want every migration applied", err)
-			case row.refused != "" && (!errors.As(err, &pgErr) || pgErr.Code != "57014" || !strings.Contains(err.Error(), row.refused)):
-				t.Errorf("migrate = %v, want %s ended by its declared statement_timeout (SQLSTATE 57014), naming it", err, row.refused)
+			case row.refused != "" && (!ReadSQLState(err).Is(pgerrcode.QueryCanceled) || !strings.Contains(err.Error(), row.refused)):
+				t.Errorf("migrate = %v, want %s ended by its declared statement_timeout (SQLSTATE %s), naming it", err, row.refused, pgerrcode.QueryCanceled)
 			}
 
 			var conns []*pgxpool.Conn
@@ -216,13 +214,26 @@ func TestAMigrationUsesItsOwnBoundAndRestoresTheRolesDefault(t *testing.T) {
 	}
 }
 
+func connectPastTheRolesDefault(t *testing.T, ctx context.Context, s *Store) *pgx.Conn {
+	t.Helper()
+	config := s.Pool.Config().ConnConfig
+	config.RuntimeParams["statement_timeout"] = "0"
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("connect with no statement_timeout: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	requireStatementTimeout(t, "a connection that asks for no bound", "0", conn.QueryRow)
+	return conn
+}
+
 func migrateBehindAHolder(t *testing.T, s *Store, set fstest.MapFS, held time.Duration) error {
 	t.Helper()
 	ctx := context.Background()
 	if err := s.migrate(ctx, fstest.MapFS{"migrations/0001_things.up.sql": set["migrations/0001_things.up.sql"]}); err != nil {
 		t.Fatalf("migrate to 0001: %v", err)
 	}
-	holder, err := connectForTest(t, ctx, s).Begin(ctx)
+	holder, err := connectPastTheRolesDefault(t, ctx, s).Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the holder's transaction: %v", err)
 	}
@@ -231,7 +242,7 @@ func migrateBehindAHolder(t *testing.T, s *Store, set fstest.MapFS, held time.Du
 	if err := holder.QueryRow(ctx, "insert into things values (1) returning pg_backend_pid()").Scan(&pid); err != nil {
 		t.Fatalf("hold a write on things: %v", err)
 	}
-	watcher := connectForTest(t, ctx, s)
+	watcher := connectPastTheRolesDefault(t, ctx, s)
 	done := make(chan error, 1)
 	go func() { done <- s.migrate(ctx, set) }()
 	testwait.Until(t, "a migration to wait behind the transaction that writes things", func() (struct{}, bool) {
@@ -259,10 +270,12 @@ func migrateBehindAHolder(t *testing.T, s *Store, set fstest.MapFS, held time.Du
 // runner's Exec in a transaction of its own. A role may give itself a default in a database, so the
 // migration needs no privilege the server's role lacks: pg_db_role_setting then holds the setting
 // for that role in that database, and a new session of the role answers it. Before the migration
-// the role's session answers 0, the server's default, so the setting is the migration's. The role
-// spans the cluster, so it takes a random name and is dropped with the test's database when the
-// test ends (dropRoleAfterTestDatabase), once none of its sessions is left. A server whose login
-// cannot create a role skips the test outside CI, saying so.
+// the role's session answers 0, the server's default, so the setting is the migration's. The down
+// file, run by the role as an operator runs it (runDownFileAs), takes the setting away, so a new
+// session answers 0 again, and deletes the migration's version row. The role spans the cluster,
+// so it takes a random name and is dropped with the test's database when the test ends
+// (dropRoleAfterTestDatabase), once none of its sessions is left. A server whose login cannot
+// create a role skips the test outside CI, saying so.
 func TestTheRoleDefaultMigrationAppliesAsTheRoleItself(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -271,8 +284,7 @@ func TestTheRoleDefaultMigrationAppliesAsTheRoleItself(t *testing.T) {
 	role := "role_default_" + randomDatabaseSuffix(t)
 	password := randomDatabaseSuffix(t)
 	if _, err := s.Pool.Exec(ctx, "create role "+role+" login nosuperuser nocreaterole password '"+password+"'"); err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "42501" {
+		if ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 			testdb.SkipOutsideCI(t, "the test server's login cannot create the role the migration runs as (it needs CREATEROLE or superuser): %v", err)
 		}
 		t.Fatalf("create the role the migration runs as: %v", err)
@@ -346,4 +358,6 @@ func TestTheRoleDefaultMigrationAppliesAsTheRoleItself(t *testing.T) {
 		t.Errorf("pg_db_role_setting holds %q for the role in its database, want statement_timeout=%s among them", settings, want)
 	}
 	requireStatementTimeout(t, "a new session of the role after the migration", want, after.QueryRow)
+	runDownFileAs(t, s, runner, role, migrations[at])
+	requireStatementTimeout(t, "a new session of the role after the down file", "0", asTheRole("the reading after the down file").QueryRow)
 }

@@ -7,16 +7,17 @@ import {
   AnswerNotKeptError,
   ApiError,
   apiErrorMessage,
+  askSnoozeRequest,
   commentBodyRequest,
   createApiClient,
   type FetchImplementation,
   isArtifactDeleted,
   isCredentialFeatureOff,
-  isDeliveryNotConfigured,
   isDocumentNewerContent,
   isDocumentRemoved,
   isDocumentSchemaError,
   isPreconditionFailed,
+  isReadRefusal,
   isReferencesTimeout,
   isRetryableQueryError,
   isSearchTimeout,
@@ -26,10 +27,14 @@ import {
   RequestTimeoutError,
   UnreadableAnswerError,
   type UploadImplementation,
+  type WriteBounds,
 } from "../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
+import type { BroadcastRead, BroadcastSummary } from "../api/types";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { onFakeClock, settle } from "./fake-clock";
+
+type Api = ReturnType<typeof createApiClient>;
 
 interface RecordedRequest {
   body?: BodyInit | null;
@@ -599,6 +604,29 @@ test("an upload whose progress events keep coming asks nothing", async () => {
   });
 });
 
+test("a 4xx refuses a read, but for the 408 and the 429 of a slow or busy server", () => {
+  const refuses = (status: number) => isReadRefusal(new ApiError(status, { error: "no" }));
+  expect([400, 403, 404, 408, 409, 429, 500, 503].filter(refuses)).toEqual([400, 403, 404, 409]);
+  expect(isReadRefusal(new NetworkError("/", new Error("lost")))).toBe(false);
+});
+
+test("a read whose body breaks off, or is a page and not JSON, is no refusal", async () => {
+  const breaking = () =>
+    new Response(
+      new ReadableStream({
+        pull: (body) => body.error(new TypeError("network lost")),
+      }),
+      { headers: { "Content-Type": "application/json" }, status: 200 }
+    );
+  const page = () =>
+    new Response("<html>proxy</html>", { headers: { "Content-Type": "text/html" }, status: 200 });
+  for (const answer of [breaking, page]) {
+    const error = await outcome(createApiClient(async () => answer()).getIssue("CORE-1"));
+    expect(error).toHaveProperty("message");
+    expect(isReadRefusal(error)).toBe(false);
+  }
+});
+
 test("a write's failures are classified by kind", async () => {
   const failing = createApiClient(async () => {
     throw new TypeError("Failed to fetch");
@@ -673,6 +701,124 @@ test("a 2xx whose body read fails is a NetworkError, retried under its key", asy
     expect(attempts).toBe(2);
   });
 });
+
+for (const [write, method, path, body, missing, send] of [
+  [
+    "a revoke of a machine login",
+    "DELETE",
+    "/api/v2/machine-logins/one",
+    undefined,
+    "MACHINE_LOGIN_NOT_FOUND",
+    (api, bounds) => api.revokeMachineLogin("one", bounds),
+  ],
+  [
+    "a revoke of a sign-in",
+    "DELETE",
+    "/api/v2/me/signins/one",
+    undefined,
+    "SIGNIN_NOT_FOUND",
+    (api, bounds) => api.revokeSignIn("one", bounds),
+  ],
+  [
+    "a revoke of a grant",
+    "DELETE",
+    "/api/v2/credential-grants/one",
+    undefined,
+    "CREDENTIAL_GRANT_NOT_FOUND",
+    (api, bounds) => api.revokeCredentialGrant("one", bounds),
+  ],
+  [
+    "a denial of a machine login",
+    "PUT",
+    "/api/v2/credential-requests/one/state",
+    { code: "ABCD-1234", state: "denied" },
+    "CREDENTIAL_REQUEST_NOT_FOUND",
+    (api, bounds) => api.denyCredentialRecord("one", { code: "ABCD-1234" }, bounds),
+  ],
+  [
+    "a dismissal of an expired request",
+    "PUT",
+    "/api/v2/credential-requests/one/state",
+    { state: "dismissed" },
+    "CREDENTIAL_REQUEST_NOT_FOUND",
+    (api, bounds) => api.dismissCredentialRequest("one", bounds),
+  ],
+  [
+    "a lookup of a machine login's code",
+    "POST",
+    "/api/v2/machine-login-lookups",
+    { code: "ABCD-1234" },
+    "NO_SUCH_CODE",
+    (api, bounds) => api.lookupMachineCredential("ABCD-1234", bounds),
+  ],
+] satisfies [
+  string,
+  string,
+  string,
+  object | undefined,
+  string,
+  (api: Api, bounds: WriteBounds) => Promise<unknown>,
+][]) {
+  test(`${write} whose first send got no answer goes again as it was, under the same key`, async () => {
+    await onFakeClock(async () => {
+      const stub = stubFetch(() => {
+        if (stub.requests.length === 1) throw new TypeError("Failed to fetch");
+        return Response.json({ state: "answered" });
+      });
+      const api = createApiClient(stub.fetch);
+
+      const ended = outcome(
+        writeUnderKey<unknown>((bounds) => send(api, bounds), "press-1", { carried: null })
+      );
+      await settle();
+      jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+      await ended;
+
+      const sent = {
+        body,
+        key: "press-1",
+        method,
+        path,
+      };
+      expect(
+        stub.requests.map(({ init, path: address }) => ({
+          body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
+          key: new Headers(init?.headers).get("Idempotency-Key"),
+          method: init?.method,
+          path: address,
+        }))
+      ).toEqual([sent, sent]);
+    });
+  });
+
+  test(`${write} whose first send got no answer is not done when the next answers 404`, async () => {
+    await onFakeClock(async () => {
+      const stub = stubFetch(() => {
+        if (stub.requests.length === 1) throw new TypeError("Failed to fetch");
+        return Response.json({ code: missing, error: "no such row" }, { status: 404 });
+      });
+      const api = createApiClient(stub.fetch);
+
+      const ended = outcome(
+        writeUnderKey<unknown>((bounds) => send(api, bounds), "press-1", { carried: null })
+      );
+      await settle();
+      jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+
+      expect(await ended).toMatchObject({ code: missing, status: 404 });
+      expect(
+        stub.requests.map(({ init, path }) => [
+          init?.method,
+          path,
+          new Headers(init?.headers).get("Idempotency-Key"),
+        ])
+      ).toEqual([
+        [method, path, "press-1"],
+        [method, path, "press-1"],
+      ]);
+    });
+  });
+}
 
 test("a write carries the login of the person who pressed it", async () => {
   const stub = stubFetch();
@@ -1046,6 +1192,28 @@ test("API client does not invoke its default fetch as a client method", async ()
   }
 });
 
+test("API client's default fetch starts the request after its caller's synchronous work", async () => {
+  const originalFetch = globalThis.fetch;
+  let started = false;
+
+  globalThis.fetch = (() => {
+    started = true;
+    return Promise.resolve(Response.json({ login: "alice" }));
+  }) as unknown as typeof fetch;
+
+  try {
+    const { fetchImpl } = createApiClient() as unknown as {
+      fetchImpl: (path: string, init?: RequestInit) => Promise<Response>;
+    };
+    const answer = fetchImpl("/api/v1/whoami");
+    expect(started).toBe(false);
+    await answer;
+    expect(started).toBe(true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("API client uploads inline artifact content as JSON and files as multipart", async () => {
   const stub = stubFetch(() => Response.json({ artifact: {}, version: {} }));
   const api = createApiClient(stub.fetch);
@@ -1142,7 +1310,7 @@ test("API client saves a comment's body held to its ETag, and sends the reopen w
   }).toEqual({
     body: { blocks: [{ from: 0, id: "b1" }], body: "Revised comment" },
     ifMatch: '"7"',
-    key: null,
+    key: "write-1",
   });
   expect(stub.requests[1]?.body).toBeUndefined();
   expect(stub.requests[1]?.init?.headers).not.toHaveProperty("Content-Type");
@@ -1156,8 +1324,8 @@ test("API client sends a Rewrite's instructions to their own route, and a Rewrit
   await api.rewriteAsk("ask-1", keyed("write-2"));
 
   expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
-    ["POST", "/api/v1/asks/ask-1/instructed-rewrites"],
-    ["POST", "/api/v1/asks/ask-1/rewrites"],
+    ["POST", "/api/v2/asks/ask-1/instructed-rewrites"],
+    ["POST", "/api/v2/asks/ask-1/rewrites"],
   ]);
   expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
     instructions: "Make it shorter.",
@@ -1209,19 +1377,45 @@ test("API client names a stale If-Match refusal of a comment body save", async (
   }).toEqual({ named: true, other: false });
 });
 
-test("API client sends project default repository requests to their route", async () => {
-  const stub = stubFetch(() => Response.json({ project: "CORE", repo: "owner/repo" }));
+test("API client patches a project's default repository and default assignee under the write's key", async () => {
+  const stub = stubFetch(() => Response.json({ key: "CORE" }));
   const settingsApi = createApiClient(stub.fetch);
 
-  await settingsApi.putProjectDefaultRepository("CORE", { repo: "owner/repo" }, keyed("put-1"));
-  await settingsApi.putProjectDefaultRepository("CORE", { repo: null }, keyed("put-2"));
+  await settingsApi.patchProject("CORE", { default_repository: "owner/repo" }, keyed("patch-1"));
+  await settingsApi.patchProject("CORE", { default_repository: null }, keyed("patch-2"));
+  await settingsApi.patchProject(
+    "CORE",
+    { default_assignee: "alice@example.com" },
+    keyed("patch-3")
+  );
 
-  expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["PUT", "/api/v1/projects/CORE/default-repository"],
-    ["PUT", "/api/v1/projects/CORE/default-repository"],
+  expect(
+    stub.requests.map(({ body, init, path }) => ({
+      body: JSON.parse(body as string),
+      key: new Headers(init?.headers).get("Idempotency-Key"),
+      method: init?.method,
+      path,
+    }))
+  ).toEqual([
+    {
+      body: { default_repository: "owner/repo" },
+      key: "patch-1",
+      method: "PATCH",
+      path: "/api/v2/projects/CORE",
+    },
+    {
+      body: { default_repository: null },
+      key: "patch-2",
+      method: "PATCH",
+      path: "/api/v2/projects/CORE",
+    },
+    {
+      body: { default_assignee: "alice@example.com" },
+      key: "patch-3",
+      method: "PATCH",
+      path: "/api/v2/projects/CORE",
+    },
   ]);
-  expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({ repo: "owner/repo" });
-  expect(JSON.parse(stub.requests[1]?.body as string)).toEqual({ repo: null });
 });
 
 test("API client sends architecture source requests to their routes", async () => {
@@ -1230,7 +1424,6 @@ test("API client sends architecture source requests to their routes", async () =
   );
   const settingsApi = createApiClient(stub.fetch);
 
-  await settingsApi.listArchitectureSources();
   await settingsApi.listProjectArchitectureSources("CORE");
   await settingsApi.putArchitectureSource(
     "CORE",
@@ -1244,33 +1437,166 @@ test("API client sends architecture source requests to their routes", async () =
   await settingsApi.deleteArchitectureSource("CORE", "owner/x.git", keyed("write-5"));
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["GET", "/api/v1/settings/architecture-sources"],
     ["GET", "/api/v1/projects/CORE/architecture-sources"],
-    ["PUT", "/api/v1/projects/CORE/architecture-sources/legion/arch"],
-    ["POST", "/api/v1/projects/CORE/architecture-sources/legion/arch/sync"],
-    ["DELETE", "/api/v1/projects/CORE/architecture-sources/acme/infra"],
-    ["POST", "/api/v1/projects/CORE/architecture-sources/owner/x.git.git/sync"],
-    ["DELETE", "/api/v1/projects/CORE/architecture-sources/owner/x.git.git"],
+    ["PUT", "/api/v2/projects/CORE/architecture-sources/legion/arch"],
+    ["POST", "/api/v2/projects/CORE/architecture-syncs"],
+    ["DELETE", "/api/v2/projects/CORE/architecture-sources/acme/infra"],
+    ["POST", "/api/v2/projects/CORE/architecture-syncs"],
+    ["DELETE", "/api/v2/projects/CORE/architecture-sources/owner/x.git.git"],
   ]);
-  expect(JSON.parse(stub.requests[2]?.body as string)).toEqual({ branch: "main" });
+  expect([1, 2, 4].map((request) => JSON.parse(stub.requests[request]?.body as string))).toEqual([
+    { branch: "main" },
+    { repos: ["legion/arch"] },
+    { repos: ["owner/x.git.git"] },
+  ]);
 });
 
-test("API client sends project default assignee requests to their routes", async () => {
-  const stub = stubFetch(() => Response.json({ assignee: "alice@example.com", project: "CORE" }));
-  const settingsApi = createApiClient(stub.fetch);
+test("API client reads the default assignee of every project, page by page", async () => {
+  const projects = Array.from({ length: 201 }, (_, index) => ({
+    default_assignee: `person-${index}@example.com`,
+    key: `P${index}`,
+  }));
+  const stub = stubFetch(({ path }) => {
+    const query = new URL(path, "http://dispatch.test").searchParams;
+    const offset = Number(query.get("offset"));
+    const limit = Number(query.get("limit"));
+    return Response.json({
+      items: projects.slice(offset, offset + limit),
+      limit,
+      offset,
+      total: projects.length,
+    });
+  });
 
-  await settingsApi.listProjectDefaultAssignees();
-  await settingsApi.putProjectDefaultAssignee(
-    "CORE",
-    { assignee: "alice@example.com" },
-    keyed("put-1")
+  expect(await createApiClient(stub.fetch).listProjectDefaultAssignees()).toEqual(
+    projects.map((row) => ({ assignee: row.default_assignee, project: row.key }))
   );
+  expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
+    ["GET", "/api/v2/projects?include=default_assignee&limit=200&offset=0"],
+    ["GET", "/api/v2/projects?include=default_assignee&limit=200&offset=199"],
+  ]);
+});
+
+test("API client reads every agent token of the reader, page by page", async () => {
+  const tokens = Array.from({ length: 201 }, (_, index) => ({ id: `token-${index}` }));
+  const stub = stubFetch(({ path }) => {
+    const query = new URL(path, "http://dispatch.test").searchParams;
+    const offset = Number(query.get("offset"));
+    const limit = Number(query.get("limit"));
+    return Response.json({
+      items: tokens.slice(offset, offset + limit),
+      limit,
+      offset,
+      total: tokens.length,
+    });
+  });
+
+  const listed = await createApiClient(stub.fetch).listAgentTokens();
+  expect(listed.map(({ id }) => id)).toEqual(tokens.map(({ id }) => id));
+  expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
+    ["GET", "/api/v2/me/agent-tokens?limit=200&offset=0"],
+    ["GET", "/api/v2/me/agent-tokens?limit=200&offset=199"],
+  ]);
+});
+
+test("API client reads every live grant of the reader, page by page", async () => {
+  const grants = Array.from({ length: 201 }, (_, index) => ({ grant_id: `grant-${index}` }));
+  const stub = stubFetch(({ path }) => {
+    const query = new URL(path, "http://dispatch.test").searchParams;
+    const offset = Number(query.get("offset"));
+    const limit = Number(query.get("limit"));
+    return Response.json({
+      items: grants.slice(offset, offset + limit),
+      limit,
+      offset,
+      total: grants.length,
+    });
+  });
+
+  const listed = await createApiClient(stub.fetch).getCredentialGrants();
+  expect(listed.map(({ grant_id }) => grant_id)).toEqual(grants.map(({ grant_id }) => grant_id));
+  expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
+    ["GET", "/api/v2/credential-grants?limit=200&offset=0"],
+    ["GET", "/api/v2/credential-grants?limit=200&offset=199"],
+  ]);
+});
+
+test("API client reads what the secrets broker serves from its v2 settings", async () => {
+  const broker = { dispatch_sign_in: true, machine_code_page: false };
+  const stub = stubFetch(() => Response.json(broker));
+
+  expect(await createApiClient(stub.fetch).getCredentialCapabilities()).toEqual(broker);
+  expect(stub.requests.map(({ path }) => path)).toEqual(["/api/v2/settings/credential-broker"]);
+});
+
+test("API client mints an agent token and sets its scopes on v2 under the write's key", async () => {
+  const stub = stubFetch(() => Response.json({ id: "token-1", token: "dsp_shown-once" }));
+  const api = createApiClient(stub.fetch);
+
+  const minted = await api.createAgentToken(
+    { name: "planner", projects: ["CORE"], scopes: ["person"] },
+    keyed("mint-1")
+  );
+  await api.setAgentTokenScopes("token-1", ["person", "approve"], keyed("scopes-1"));
+
+  expect(minted.token).toBe("dsp_shown-once");
+  expect(
+    stub.requests.map(({ body, init, path }) => ({
+      body: JSON.parse(body as string),
+      key: new Headers(init?.headers).get("Idempotency-Key"),
+      method: init?.method,
+      path,
+    }))
+  ).toEqual([
+    {
+      body: { name: "planner", projects: ["CORE"], scopes: ["person"] },
+      key: "mint-1",
+      method: "POST",
+      path: "/api/v2/me/agent-tokens",
+    },
+    {
+      body: { scopes: ["person", "approve"] },
+      key: "scopes-1",
+      method: "PATCH",
+      path: "/api/v2/me/agent-tokens/token-1",
+    },
+  ]);
+});
+
+test("API client reads every person who can sign in, page by page", async () => {
+  const people = Array.from({ length: 201 }, (_, index) => ({
+    login: `person-${index}@example.com`,
+  }));
+  const stub = stubFetch(({ path }) => {
+    const query = new URL(path, "http://dispatch.test").searchParams;
+    const offset = Number(query.get("offset"));
+    const limit = Number(query.get("limit"));
+    return Response.json({
+      items: people.slice(offset, offset + limit),
+      limit,
+      offset,
+      total: people.length,
+    });
+  });
+
+  expect(await createApiClient(stub.fetch).listUsers()).toEqual(people);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/users?limit=200&offset=0",
+    "/api/v2/users?limit=200&offset=199",
+  ]);
+});
+
+test("API client reads a project's architecture and a person's nodes from their routes", async () => {
+  const stub = stubFetch();
+  const client = createApiClient(stub.fetch);
+
+  await client.getArchitecture("CORE");
+  await client.listPersonNodes("a&b@example.com", { limit: 50, offset: 100 });
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["GET", "/api/v1/settings/project-default-assignees"],
-    ["PUT", "/api/v1/projects/CORE/default-assignee"],
+    ["GET", "/api/v2/projects/CORE/architecture"],
+    ["GET", "/api/v2/nodes?person=a%26b%40example.com&limit=50&offset=100"],
   ]);
-  expect(JSON.parse(stub.requests[1]?.body as string)).toEqual({ assignee: "alice@example.com" });
 });
 
 test("API client sends inline artifacts as JSON", async () => {
@@ -1294,7 +1620,7 @@ test("API client sends inline artifacts as JSON", async () => {
     ["Idempotency-Key", "upload-1"],
     ["Content-Type", "application/json"],
     ["Dispatch-Trees", "1"],
-    ["Dispatch-Web-Capabilities", "document-delete"],
+    ["Dispatch-Web-Capabilities", "document-delete,send-at-commit,unsubscribe-request"],
   ]);
   expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
     content: "# Draft",
@@ -1312,7 +1638,10 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
   await api.ownerArtifactText({ project: "CORE" }, "guide-md");
   await api.getArtifact("artifact-1");
 
-  const capabilities: [string, string] = ["Dispatch-Web-Capabilities", "document-delete"];
+  const capabilities: [string, string] = [
+    "Dispatch-Web-Capabilities",
+    "document-delete,send-at-commit,unsubscribe-request",
+  ];
   const readsAsks: [string, string][] = [
     ["Dispatch-Asks", "1"],
     ["Dispatch-Trees", "1"],
@@ -1352,41 +1681,82 @@ test("API client encodes list filters and artifact version query parameters", as
     "/api/v1/issues/CORE-1/comments?artifact=spec",
   ]);
 });
-test("API client searches with the documented query parameters", async () => {
-  const stub = stubFetch(() => Response.json({ results: [], took_ms: 1 }));
-  const api = createApiClient(stub.fetch);
 
-  await api.search("astrolabe", { project: "LEGION", limit: 5 });
-
-  expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v1/search?q=astrolabe&project=LEGION&limit=5",
-  ]);
-});
-test("a search of the members every build reads goes to /api/v1/search", async () => {
-  const stub = stubFetch(() => Response.json({ results: [], took_ms: 1 }));
+test("every search goes to /api/v2/search-results, whatever narrows it", async () => {
+  const stub = stubFetch(() => Response.json({ items: [], took_ms: 1 }));
   const api = createApiClient(stub.fetch);
 
   await api.search("astrolabe");
-  await api.search("astrolabe", { project: "LEGION", limit: 5, offset: 10 });
-
-  expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v1/search?q=astrolabe",
-    "/api/v1/search?q=astrolabe&project=LEGION&limit=5&offset=10",
-  ]);
-});
-test("a search carrying a member everyBuildReadsSearch drops goes to /api/v1/search/results", async () => {
-  const stub = stubFetch(() => Response.json({ results: [], took_ms: 1 }));
-  const api = createApiClient(stub.fetch);
-
+  await api.search("astrolabe", { project: ["LEGION"], limit: 5, offset: 10 });
   await api.search("astrolabe", { status: "in_progress" });
   await api.search("astrolabe", { number_project: "INFRA", keywords_only: true });
-  await api.search("astrolabe", { author: "sami@example.com", updated_since: "2026-11-01" });
+  await api.search("astrolabe", { author: "sami@example.com", from: "2026-11-01T00:00:00Z" });
+  await api.search("astrolabe", { kind: ["issue", "document"] });
 
   expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v1/search/results?q=astrolabe&status=in_progress",
-    "/api/v1/search/results?q=astrolabe&number_project=INFRA&keywords_only=true",
-    "/api/v1/search/results?q=astrolabe&author=sami%40example.com&updated_since=2026-11-01",
+    "/api/v2/search-results?q=astrolabe",
+    "/api/v2/search-results?q=astrolabe&project=LEGION&limit=5&offset=10",
+    "/api/v2/search-results?q=astrolabe&status=in_progress",
+    "/api/v2/search-results?q=astrolabe&number_project=INFRA&keywords_only=true",
+    "/api/v2/search-results?q=astrolabe&author=sami%40example.com&from=2026-11-01T00%3A00%3A00Z",
+    "/api/v2/search-results?q=astrolabe&kind=issue&kind=document",
   ]);
+});
+
+test("a related-item check posts its title under no key and outside every write", async () => {
+  const stub = stubFetch(() => Response.json({ outcome: "none", related: [] }));
+  const api = createApiClient(stub.fetch);
+
+  expect(await api.relatedItems("CORE", "Broadcast send order")).toEqual({
+    outcome: "none",
+    related: [],
+  });
+
+  expect(
+    stub.requests.map(({ body, init, path }) => {
+      const headers = new Headers(init?.headers);
+      return {
+        body: JSON.parse(String(body)),
+        contentType: headers.get("Content-Type"),
+        key: headers.get("Idempotency-Key"),
+        login: headers.get("Dispatch-Login"),
+        method: init?.method,
+        path,
+      };
+    })
+  ).toEqual([
+    {
+      body: { title: "Broadcast send order" },
+      contentType: "application/json",
+      key: null,
+      login: null,
+      method: "POST",
+      path: "/api/v2/projects/CORE/related-searches",
+    },
+  ]);
+});
+
+test("a related-item check ends on its caller's abort, and at a read's deadline without one", async () => {
+  await onFakeClock(async () => {
+    const stub = heldFetch();
+    const api = createApiClient(stub.fetch);
+    const caller = new AbortController();
+
+    const superseded = outcome(
+      api.relatedItems("CORE", "Broadcast send", { signal: caller.signal })
+    );
+    const reason = new Error("the title changed");
+    caller.abort(reason);
+    expect(await superseded).toBe(reason);
+    expect(stub.requests[0]?.init?.signal?.aborted).toBe(true);
+
+    const unanswered = outcome(api.relatedItems("CORE", "Broadcast send order"));
+    await settle();
+    jest.advanceTimersByTime(REQUEST_DEADLINE_MS - 1);
+    expect(stub.requests[1]?.init?.signal?.aborted).toBe(false);
+    jest.advanceTimersByTime(1);
+    expect(await unanswered).toBeInstanceOf(RequestTimeoutError);
+  });
 });
 test("API client reaches project artifact and owner-scoped document endpoints", async () => {
   const stub = stubFetch((request) =>
@@ -1396,9 +1766,14 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   );
   const api = createApiClient(stub.fetch);
 
-  await api.listProjectArtifacts("CORE");
-  await api.listProjectArtifacts("CORE", { unlinked: true });
-  await api.listProjectArtifacts("CORE", { include_deleted: true });
+  await api.listProjectArtifacts("CORE", { issue: "none", limit: 200, offset: 0 });
+  await api.listProjectArtifacts("CORE", { issue: "none", limit: 200, offset: 200 });
+  await api.listProjectArtifacts("CORE", {
+    issue: "none",
+    include_deleted: true,
+    limit: 200,
+    offset: 0,
+  });
   await api.uploadArtifact(
     { project: "CORE" },
     { content: "# Design notes\n", name: "Design notes" },
@@ -1415,9 +1790,9 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   await api.getIssueReferences("CORE-1");
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["GET", "/api/v1/projects/CORE/artifacts"],
-    ["GET", "/api/v1/projects/CORE/artifacts?unlinked=true"],
-    ["GET", "/api/v1/projects/CORE/artifacts?include_deleted=true"],
+    ["GET", "/api/v2/projects/CORE/artifacts?issue=none&limit=200&offset=0"],
+    ["GET", "/api/v2/projects/CORE/artifacts?issue=none&limit=200&offset=200"],
+    ["GET", "/api/v2/projects/CORE/artifacts?issue=none&include_deleted=true&limit=200&offset=0"],
     ["POST", "/api/v1/projects/CORE/artifacts"],
     ["GET", "/api/v1/projects/CORE/artifacts/design-notes"],
     ["GET", "/api/v1/projects/CORE/artifacts/design%20notes.md/summary"],
@@ -1464,6 +1839,31 @@ test("API client reaches an agent conversation's artifacts under the agent's ses
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["POST", "/api/v1/agents/ses%2F1/artifacts"],
     ["GET", "/api/v1/agents/ses%2F1/artifacts/shot-png"],
+  ]);
+});
+
+test("API client reads the broadcasts' page as its rows, and one broadcast by its id", async () => {
+  const sent = {
+    author: { id: "alice", kind: "user" },
+    body: "The build is green.",
+    created_at: "2026-09-10T00:00:00Z",
+    delivery: "steer",
+    id: "broadcast-1",
+  };
+  const listed: BroadcastSummary = { ...sent, recipients: 2, replies: 1 };
+  const opened: BroadcastRead = { ...sent, recipients: [] };
+  const stub = stubFetch(({ path }) =>
+    Response.json(
+      path === "/api/v2/broadcasts" ? { items: [listed], total: 1, limit: 50, offset: 0 } : opened
+    )
+  );
+  const api = createApiClient(stub.fetch);
+
+  expect(await api.listBroadcasts()).toEqual([listed]);
+  expect(await api.getBroadcast("broadcast-1")).toEqual(opened);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/broadcasts",
+    "/api/v2/broadcasts/broadcast-1",
   ]);
 });
 
@@ -1542,14 +1942,6 @@ test(
       ).fetch
     );
     const serverError = createApiClient(stubFetch(() => new Response(null, { status: 503 })).fetch);
-    const deliveryUnset = createApiClient(
-      stubFetch(() =>
-        Response.json(
-          { error: "delivery is not configured", code: "DELIVERY_NOT_CONFIGURED" },
-          { status: 404 }
-        )
-      ).fetch
-    );
     const referencesTimeout = createApiClient(
       stubFetch(() =>
         Response.json(
@@ -1561,15 +1953,20 @@ test(
         )
       ).fetch
     );
+    const searchTimeoutMessage =
+      "the search did not finish within its 15s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound";
     const searchTimeout = createApiClient(
       stubFetch(() =>
         Response.json(
           {
-            error:
-              "the search did not finish within its 15s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound",
             code: "SEARCH_TIMEOUT",
+            detail: searchTimeoutMessage,
+            error: searchTimeoutMessage,
+            status: 503,
+            title: "Service Unavailable",
+            type: "about:blank",
           },
-          { status: 503 }
+          { headers: { "Content-Type": "application/problem+json" }, status: 503 }
         )
       ).fetch
     );
@@ -1579,7 +1976,6 @@ test(
       featureOffError,
       documentSchemaError,
       serverErrorResult,
-      deliveryUnsetError,
       referencesTimeoutError,
       searchTimeoutError,
     ] = await Promise.all([
@@ -1587,7 +1983,6 @@ test(
       featureOff.getCredentialGrants().catch((error: unknown) => error),
       documentSchema.getArtifactText("artifact-1").catch((error: unknown) => error),
       serverError.whoAmI().catch((error: unknown) => error),
-      deliveryUnset.getDeliveryRun(7).catch((error: unknown) => error),
       referencesTimeout.getIssueReferences("CORE-1").catch((error: unknown) => error),
       searchTimeout.search("astrolabe").catch((error: unknown) => error),
     ]);
@@ -1597,8 +1992,6 @@ test(
     expect(isRetryableQueryError(featureOffError)).toBe(false);
     expect(isRetryableQueryError(documentSchemaError)).toBe(false);
     expect(isRetryableQueryError(serverErrorResult)).toBe(true);
-    expect(isDeliveryNotConfigured(deliveryUnsetError)).toBe(true);
-    expect(isRetryableQueryError(deliveryUnsetError)).toBe(false);
     expect(isReferencesTimeout(referencesTimeoutError)).toBe(true);
     expect(isRetryableQueryError(referencesTimeoutError)).toBe(false);
     expect(isSearchTimeout(searchTimeoutError)).toBe(true);
@@ -1782,7 +2175,6 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.createIssue({ project: "CORE", title: "Ship it" }, keyed("write-1"));
   await api.getIssue("CORE-1");
   await api.getInbox();
-  await api.getAsksWaitingCount();
   await api.getProjectAsksWaitingCount("CORE");
   await api.getSessionAskCounts();
   await api.createAsk("CORE-1", { question: "Ship?" }, keyed("write-2"));
@@ -1836,7 +2228,11 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.getArtifactVersion("artifact-1", 3);
   await api.createArtifactVersion("artifact-1", { summary: "Save" }, keyed("write-9"));
   await api.listArtifactReviews("artifact-1");
-  await api.createArtifactReview("artifact-1", { state: "approved" }, keyed("write-10"));
+  await api.createArtifactReview(
+    "artifact-1",
+    { state: "approved", version: 3 },
+    keyed("write-10")
+  );
   await api.getMyState();
   await api.putIssueState("CORE-1", { pinned: true }, keyed("put-2"));
   await api.getMyAgentState();
@@ -1864,11 +2260,10 @@ test("API client reaches every remaining documented endpoint", async () => {
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v1/projects"],
     ["GET", "/api/v1/issues"],
-    ["GET", "/api/v1/search?q=astrolabe"],
+    ["GET", "/api/v2/search-results?q=astrolabe"],
     ["POST", "/api/v1/issues"],
     ["GET", "/api/v1/issues/CORE-1"],
     ["GET", "/api/v1/inbox"],
-    ["GET", "/api/v1/me/asks/waiting-count"],
     ["GET", "/api/v1/projects/CORE/asks/waiting-count"],
     ["GET", "/api/v1/me/asks/by-session"],
     ["POST", "/api/v1/issues/CORE-1/asks"],
@@ -1901,7 +2296,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/artifacts/artifact-1/versions/3"],
     ["POST", "/api/v1/artifacts/artifact-1/versions"],
     ["GET", "/api/v1/artifacts/artifact-1/reviews"],
-    ["POST", "/api/v1/artifacts/artifact-1/reviews"],
+    ["POST", "/api/v1/artifacts/artifact-1/versions/3/reviews"],
     ["GET", "/api/v1/me/state"],
     ["PUT", "/api/v1/me/issues/CORE-1/state"],
     ["GET", "/api/v1/me/agents/state"],
@@ -1909,8 +2304,8 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/auth/whoami"],
     ["POST", "/auth/logout"],
     ["GET", "/api/github/rest/repos/acme/dispatch"],
-    ["GET", "/api/v1/settings/delivery"],
-    ["PUT", "/api/v1/settings/delivery"],
+    ["GET", "/api/v2/settings/delivery"],
+    ["PUT", "/api/v2/settings/delivery"],
   ]);
 });
 
@@ -2242,9 +2637,18 @@ test("API client keeps only small idempotent /me/ writes alive during navigation
   await api.revokeAgentToken("token-1", keyed("delete-1"));
   await api.createAgentToken({ name: "planner" }, keyed("write-1"));
   await api.putIssueState("CORE-1", { dismissed: oversizedDismissed }, keyed("put-3"));
+  await api.send(askSnoozeRequest("ask-1", "2027-06-01T09:00:00.000Z"), keyed("patch-1"));
+  await api.send(askSnoozeRequest("ask-1", null), keyed("patch-2"));
 
-  const [smallIssueState, agentState, revokedToken, createdToken, oversizedIssueState] =
-    stub.requests;
+  const [
+    smallIssueState,
+    agentState,
+    revokedToken,
+    createdToken,
+    oversizedIssueState,
+    snooze,
+    unsnooze,
+  ] = stub.requests;
   expect(smallIssueState?.init?.keepalive).toBe(true);
   expect(agentState?.init?.keepalive).toBe(true);
   expect(revokedToken?.init?.keepalive).toBe(true);
@@ -2254,6 +2658,54 @@ test("API client keeps only small idempotent /me/ writes alive during navigation
     64 * 1024
   );
   expect(oversizedIssueState?.init?.keepalive).toBeUndefined();
+  expect(snooze?.init).toMatchObject({ keepalive: true, method: "PATCH" });
+  expect(unsnooze?.init).toMatchObject({ keepalive: true, method: "PATCH" });
+});
+
+test("API client sends each DELETE to v2 under its key, and one to v1 without one", async () => {
+  const stub = stubFetch(() => new Response(null, { status: 202 }));
+  const api = createApiClient(stub.fetch);
+
+  await api.unsubscribeIssueSession("CORE-1", "planner/1", keyed("press-1"));
+  await api.unsubscribeArtifactSession("artifact-1", "planner/1", keyed("press-2"));
+  await api.removeAskFollower("ask-1", "planner/1", keyed("press-3"));
+  await api.disconnectGitHubAccount(keyed("press-4"));
+  await api.revokeAgentToken("token-1", keyed("press-5"));
+
+  expect(
+    stub.requests.map(({ init, path }) => ({
+      keepalive: init?.keepalive,
+      key: new Headers(init?.headers).get("Idempotency-Key"),
+      method: init?.method,
+      path,
+    }))
+  ).toEqual([
+    {
+      keepalive: true,
+      key: "press-1",
+      method: "DELETE",
+      path: "/api/v2/issues/CORE-1/subscribers/planner%2F1",
+    },
+    {
+      keepalive: true,
+      key: "press-2",
+      method: "DELETE",
+      path: "/api/v2/artifacts/artifact-1/subscribers/planner%2F1",
+    },
+    {
+      keepalive: true,
+      key: null,
+      method: "DELETE",
+      path: "/api/v1/asks/ask-1/followers/planner%2F1",
+    },
+    { keepalive: true, key: "press-4", method: "DELETE", path: "/api/v2/me/github-account" },
+    {
+      keepalive: true,
+      key: "press-5",
+      method: "DELETE",
+      path: "/api/v2/me/agent-tokens/token-1",
+    },
+  ]);
 });
 
 test("API client exposes the current state with a stale state-write conflict", async () => {

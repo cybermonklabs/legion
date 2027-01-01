@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -114,10 +114,7 @@ func TestProjectRepositoriesClientRefusesWhatIsNoWholeAnswer(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestProjectRepositoriesClientGivesUpAfterTwoSeconds(t *testing.T) {
-	if projectrepos.Timeout != 2*time.Second {
-		t.Fatalf("Timeout = %s, want 2s", projectrepos.Timeout)
-	}
+func TestProjectRepositoriesClientGivesUpAtItsTimeout(t *testing.T) {
 	arrived := make(chan struct{}, 1)
 	stalled := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		select {
@@ -180,5 +177,32 @@ func TestProjectRepositoriesClientCallsARefusedTokenTheBrokersOwn(t *testing.T) 
 	server.SetAnswer(http.StatusServiceUnavailable, `{"code":"REPOSITORIES_UNRESOLVED","error":"too deep"}`)
 	if _, err := clientOf(server).Repositories(t.Context(), "PRIV"); err == nil || errors.Is(err, dispatchread.ErrBrokerRefused) {
 		t.Fatalf("Repositories answered 503 = %v; want an error that is not ErrBrokerRefused", err)
+	}
+}
+
+func TestAProblemsCodeIsTheRefusalsCode(t *testing.T) {
+	for _, answer := range []struct {
+		contentType string
+		body        string
+	}{
+		{contentType: "application/json",
+			body: `{"code":"PROJECT_NOT_FOUND","error":"project PRIV not found"}` + "\n"},
+		{contentType: "application/problem+json",
+			body: `{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#project_not_found",` +
+				`"title":"Not Found","status":404,"detail":"project PRIV not found","code":"PROJECT_NOT_FOUND","error":"project PRIV not found"}` + "\n"},
+	} {
+		t.Run(answer.contentType, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", answer.contentType)
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(answer.body))
+			}))
+			t.Cleanup(server.Close)
+			client := projectrepos.New(server.URL, projectaccesstest.StaticAccount("token"), nil)
+			got, err := client.Repositories(t.Context(), "PRIV")
+			if err == nil || got != nil || !strings.Contains(err.Error(), `the code "PROJECT_NOT_FOUND"`) {
+				t.Fatalf("Repositories(PRIV) under %s = %q, %v; want an error naming the code PROJECT_NOT_FOUND", answer.contentType, got, err)
+			}
+		})
 	}
 }

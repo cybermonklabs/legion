@@ -1,17 +1,22 @@
 package asof
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 // shadow is the definition of one table at a cut. Definition gives a statement that answers
 // every column of Table, by name and type, as the table stood at the cut whose timestamptz
 // literal it is given. Inside a definition every base table has its schema (public.events), so
-// no shadow reads another shadow of the same WITH list by its name.
+// no shadow reads another shadow of the same WITH list by its name. Definition writes that
+// literal as it is given, or not at all, since shadowList calls no Definition: it writes each
+// shadow from its template (shadowTemplates), made once from Definition's text.
 type shadow struct {
 	Table      string
 	Definition func(cut string) string
 }
 
-// shadows are the shadowed tables, in the order Shadows writes them. Each one is the plan's
+// shadows are the shadowed tables, in the order Bind writes them. Each one is the plan's
 // decision 2 for its table. No definition reads another shadow: each reads public.<table>, and
 // what it needs of another table at the cut it reads from public.events itself. It is an array,
 // so that Bind marks the tables a statement names in an array of its length, with no allocation.
@@ -48,24 +53,59 @@ var shadows = [...]shadow{
 	{Table: "artifact_reviews", Definition: createdByTheCut("artifact_reviews")},
 	{Table: "check_results", Definition: createdByTheCut("check_results")},
 	{Table: "check_result_retractions", Definition: createdByTheCut("check_result_retractions")},
+	{Table: "check_result_supersessions", Definition: createdByTheCut("check_result_supersessions")},
+	// Delivery evidence outside the retained event history has no row at a historical cut.
+	// The blocker query still reads the issue and its recorded close at that cut.
+	{Table: "pull_request_heads", Definition: noRowAtAnyCut("pull_request_heads")},
+	{Table: "merge_window_repositories", Definition: noRowAtAnyCut("merge_window_repositories")},
+	{Table: "workflow_task_slots", Definition: noRowAtAnyCut("workflow_task_slots")},
+	{Table: "workflow_task_pull_requests", Definition: noRowAtAnyCut("workflow_task_pull_requests")},
+	{Table: "workflow_run_reports", Definition: noRowAtAnyCut("workflow_run_reports")},
+	{Table: "workflow_run_launches", Definition: noRowAtAnyCut("workflow_run_launches")},
+	{Table: "workflow_tuples", Definition: noRowAtAnyCut("workflow_tuples")},
+	{Table: "workflow_nodes", Definition: noRowAtAnyCut("workflow_nodes")},
 	// A read at a cut takes no fact off a tuple. It takes each ask's answer state off the asks
 	// shadow, which names no ask node (asksShadow's node_kind, which says why the tuples cannot
 	// give that state), so a statement that reads an ask's node behind its row's node_kind reads no
 	// tuple at a cut; and no other read at a cut reads the store. With no row here, that holds of
 	// every statement that names graph_tuples at a cut, a later one that reads a tuple included: it
 	// reads no tuple, never the present store. A statement that names public.graph_tuples reads the
-	// present store outside the shadows, which the relation inventory test of the shadows refuses,
-	// since neither MachineryTables nor CutReadTables lists the table.
+	// present store outside the shadows.
 	{Table: "graph_tuples", Definition: noRowAtAnyCut("graph_tuples")},
 }
 
-// ShadowedTables are the names of the shadowed tables, in the order Shadows writes them.
-func ShadowedTables() []string {
-	tables := make([]string, len(shadows))
+const cutSentinel = "\x00cut\x00"
+
+type shadowTemplate struct {
+	parts  []string
+	length int
+}
+
+var shadowTemplates = func() (templates [len(shadows)]shadowTemplate) {
 	for index := range shadows {
-		tables[index] = shadows[index].Table
+		templates[index] = templateOf(shadows[index])
 	}
-	return tables
+	return templates
+}()
+
+func templateOf(s shadow) shadowTemplate {
+	parts := strings.Split(s.Definition(cutSentinel), cutSentinel)
+	for _, part := range parts {
+		if strings.IndexByte(part, 0) >= 0 {
+			panic("asof: the shadow of " + s.Table + " writes its cut in a form other than the literal it is given")
+		}
+	}
+	first := CutAt(time.Time{}).Literal()
+	if strings.Join(parts, first) != s.Definition(first) {
+		panic("asof: the shadow of " + s.Table + " at " + first + " is not its template at that cut")
+	}
+	parts[0] = s.Table + " as not materialized (" + parts[0]
+	parts[len(parts)-1] += ")"
+	template := shadowTemplate{parts: parts}
+	for _, part := range parts {
+		template.length += len(part)
+	}
+	return template
 }
 
 // createdByTheCut is the shadow of an append-only table: each row whose insert began at or before
@@ -73,10 +113,10 @@ func ShadowedTables() []string {
 // keep. Every column of the table is the row's own, so a column added later is answered with no
 // change here. These writers change such a row after its insert, and the row as it stands is
 // right at the cut too:
-//   - artifact_reviews.event_seq: the transaction of the review's insert writes it (docs.QueueReview).
+//   - artifact_reviews.event_seq: the transaction of the review's insert writes it (docs.Ledger.QueueReview).
 //   - artifact_reviews.carries_version: the back-fill 20261130181734 writes it, with no event, into
 //     a review written before migration 20261130181700, which left it null. Every later review
-//     holds it from its insert, which names it (docs.QueueReview) or, an insert of the release
+//     holds it from its insert, which names it (docs.Ledger.QueueReview) or, an insert of the release
 //     before, which names none, takes it from that migration's insert trigger. Each writes the
 //     version the review's carry followed, or nothing, and a carry was a carry from its insert,
 //     so the row as it stands is right at every cut.
@@ -86,6 +126,10 @@ func ShadowedTables() []string {
 //     that its accepted suggestion named (renameAcceptedVersion, api/comment_delete.go). A post
 //     deleted after the cut reads at the cut as deleted, with no part of its body (decision 14),
 //     so the version reads renamed at the cut too, as the present read gives it.
+//   - artifact_versions.markdown: the version pass's demotion (versions.DemoteStatement) sets it
+//     null where it stores the version's text as a delta in artifact_version_forms. A delta changes
+//     no version's text, which the accessor reads the same from either form, so the row as it
+//     stands reads right at the cut too.
 //
 // One writer changes a row with no record of when. The boot fill (docs.FillReviewContentHashes)
 // writes artifact_reviews.content_sha256, and its source backfill, into a review written before
@@ -138,19 +182,6 @@ func jsonValue(expr string) string {
 	return "nullif(" + expr + ", 'null'::jsonb)"
 }
 
-// ownedBy is true of an event row whose owner is the issue or the document that owns row: an
-// event of a comment names its owner as the comment does (one of issue_key and artifact_id,
-// events_one_owner). It lets a per-row read of a comment's events that no index of events keys by
-// the comment take the owner's index: its delivery receipts, which name the comment as
-// comment_id. A read of an ask's, a comment's or a message's own events reads them by the id in
-// their payload alone, through the partial index of its types (events_ask_state,
-// events_comment_state, events_message_state, events_ask_follower): the id is the item's, and
-// with the owner beside it the planner reads every event of the owner to intersect them with the
-// few events of the item.
-func ownedBy(event, row string) string {
-	return "(" + event + ".issue_key = " + row + ".issue_key or " + event + ".artifact_id = " + row + ".artifact_id)"
-}
-
 // postHistoryMigration is INFRA-1523's migration 20261110224508. From the time schema_migrations
 // records for it, every edit and delete of a comment or a message writes a post_body_history row
 // in its own transaction.
@@ -181,18 +212,18 @@ func historyEventsCount(post, states, rewrites, cut string) string {
 // ownEvents is the select of the id, the type, the created_at, the payload and the actor of each
 // event of the types that the SQL list types holds whose payload names, under key, the item whose
 // id the expression id gives (id for a comment's, a message's or an ask's own events, ask_id for
-// the follows of an ask), read from public.events in a subquery that OFFSET 0 keeps its own. A read
-// of one item's events by that id whose where clause tests their time, or that orders or limits
-// them, reads them through it and does that outside it, so the subquery names nothing but what
-// the item's own index serves, keyed by the id, whose predicate the types imply:
-// events_comment_state, events_message_state, events_ask_state or events_ask_follower. Where the
-// index's predicate also holds created_at is not null (events_ask_state), dated is true and the
-// subquery tests created_at > '-infinity', which every event passes: only a comparison of
-// created_at in the where clause proves that predicate to the planner (migration
-// 20261120004316). Written as created_at is not null, the test of a column that is not null,
-// PostgreSQL 18.7 dropped it and read all of events for each ask. The range > '-infinity' is the
-// whole log, which is no cheaper read through events_created_at than the item's own index. Two
-// other indexes can serve a read that names more:
+// the follows of an ask, comment_id for the delivery receipts of a comment), read from
+// public.events in a subquery that OFFSET 0 keeps its own. A read of one item's events by that id
+// whose where clause tests their time, or that orders or limits them, reads them through it and
+// does that outside it, so the subquery names nothing but what the item's own index serves, keyed
+// by the id, whose predicate the types imply: events_comment_state, events_message_state,
+// events_ask_state, events_ask_follower or events_comment_receipts. Where the index's predicate
+// also holds created_at is not null (events_ask_state), dated is true and the subquery tests
+// created_at > '-infinity', which every event passes: only a comparison of created_at in the where
+// clause proves that predicate to the planner (migration 20261120004316). Written as created_at is
+// not null, the test of a column that is not null, PostgreSQL 18.7 dropped it and read all of
+// events for each ask. The range > '-infinity' is the whole log, which is no cheaper read through
+// events_created_at than the item's own index. Two other indexes can serve a read that names more:
 //   - The edit and delete types alone imply the predicate of events_post_text_changes, the index
 //     of every post's text changes in event id order. A read that named them beside the order by
 //     id and the limit could be planned on that index in id order, testing each event for the
@@ -206,14 +237,14 @@ func historyEventsCount(post, states, rewrites, cut string) string {
 //     of the log, where few events are before the cut, a test of the events at the cut, and near
 //     its end, where few are after it, a test of the events after it.
 //
-// The item's own index holds created_at, and a scan of it reads each event's row for its type or
-// its payload anyway, so the tests outside the subquery read the rows a test inside it would. An
-// order and a limit outside it do not stop that scan early: PostgreSQL pushes neither into a
-// subquery it cannot flatten. So a read of the newest event at the cut or the first after it
-// (commentsShadow, messagesShadow, asksShadow, anchorsAroundTheCut, AsksWordingUnknownStatement,
-// CommentBodiesNotGivenStatement) fetches each of the item's state events, a few for each item,
-// and sorts them, where with the tests inside, a scan of the index in id order could stop at the
-// first event that passes the test of the cut.
+// A scan of the item's own index reads each event's row for its type or its payload anyway, so the
+// tests outside the subquery read the rows a test inside it would. An order and a limit outside it
+// do not stop that scan early: PostgreSQL pushes neither into a subquery it cannot flatten. So a
+// read of the newest event at the cut or the first after it (commentsShadow, messagesShadow,
+// asksShadow, anchorsAroundTheCut, AsksWordingUnknownStatement, CommentBodiesNotGivenStatement)
+// fetches each of the item's state events, a few for each item, and sorts them, where with the
+// tests inside, a scan of the index in id order could stop at the first event that passes the test
+// of the cut.
 func ownEvents(key, id, types string, dated bool) string {
 	proof := ""
 	if dated {
@@ -269,32 +300,23 @@ func postBodyAtCut(post, column, newest, later, states, rewrites, cut string) st
 		end`
 }
 
-// Shadows is the body of a WITH list that holds one member for each shadowed table that tables
-// names, `<table> as not materialized (<definition>)`, in the order of shadows, the cut written in
-// each as a timestamptz literal. A name that is not a shadowed table adds no member, so with no
-// shadowed table named the body is empty. Bind puts the shadows of the tables a statement names
-// in front of it. NOT MATERIALIZED lets PostgreSQL push the statement's own filters into each
-// definition, as it does for the table, and drop each column of a definition that the statement
-// does not read. It stays so where a statement names a table many times (the issue listing names
-// issues in eleven places): a materialized shadow is read once, but for every row of the table
-// and with every column, a search vector and a claim included. On a copy of production's event
-// log the issues shadow materialized made each statement measured slower: the issue listing 6.7 s
-// against 8.5 s, the issue read's row 0.15 s against 7.5 s, an issue's asks 0.4 s against 11 s.
-func Shadows(cut Cut, tables ...string) string {
-	var named [len(shadows)]bool
-	for _, table := range tables {
-		if index := shadowNamed(table, true); index >= 0 {
-			named[index] = true
-		}
-	}
-	return shadowList(cut, &named)
-}
-
 // shadowList is the body of a WITH list that holds the shadow of each table that named marks, by
 // its place in shadows.
 func shadowList(cut Cut, named *[len(shadows)]bool) string {
 	literal := cut.Literal()
+	length := 0
+	for index := range shadows {
+		if !named[index] {
+			continue
+		}
+		if length > 0 {
+			length += len(",\n")
+		}
+		template := &shadowTemplates[index]
+		length += template.length + (len(template.parts)-1)*len(literal)
+	}
 	var list strings.Builder
+	list.Grow(length)
 	for index := range shadows {
 		if !named[index] {
 			continue
@@ -302,10 +324,12 @@ func shadowList(cut Cut, named *[len(shadows)]bool) string {
 		if list.Len() > 0 {
 			list.WriteString(",\n")
 		}
-		list.WriteString(shadows[index].Table)
-		list.WriteString(" as not materialized (")
-		list.WriteString(shadows[index].Definition(literal))
-		list.WriteString(")")
+		parts := shadowTemplates[index].parts
+		list.WriteString(parts[0])
+		for _, part := range parts[1:] {
+			list.WriteString(literal)
+			list.WriteString(part)
+		}
 	}
 	return list.String()
 }
@@ -340,79 +364,4 @@ func equalFoldASCII(word, name string) bool {
 		}
 	}
 	return true
-}
-
-// MachineryTables are the tables that a past-time read reads as they are now, each with its
-// reason. Such a table holds no Dispatch content. It holds only the state of Dispatch's own
-// machinery, which decides how a read runs. The relation inventory test of the shadows admits
-// these tables with no shadow.
-var MachineryTables = map[string]string{
-	"embeddings_project_key_backfill": "It records how far the fill of embeddings.project_key went. " +
-		"That progress selects the statement of a meaning search, at the present and at a cut " +
-		"(api/search.go, meaningStatementFor and meaningStatementAtACut), and whether the present's issue arm " +
-		"reads the issue vectors the fill has not labelled (api/search.go, searchLabelFillDone). " +
-		"It holds no Dispatch content.",
-	"issue_task_progress_rules": "It holds, for each issue, the version and the rule its present stored task count was read by. " +
-		"That stamp validates the reading rule of the present cached count, at the present and at a cut " +
-		"(docs.TaskProgressDrift, which api's tasksAtTheCutStatement reads), where the shadows of artifacts and artifact_versions " +
-		"and the test of the latest version at the cut still decide which version the cut holds, " +
-		"so a stamp of a later version never makes a cut trust that version's count. " +
-		"It holds no Dispatch content.",
-	"search_text_versions_fill": "It holds the cursor of the keyword table's fill, the time the fill reached and the token its pass's marks carry. " +
-		"That reach decides whether a search at a cut is answered or refused (store.TextVersionsAt), " +
-		"and that token which marks the keyword relation counts (store.TextVersions.SQL). " +
-		"It holds no Dispatch content.",
-	"session_projects_filled": "It records that the fill of session_projects finished, which decides whether the session rule " +
-		"(access.SessionClause) reads a session's project pairs. A search's owner rule for a comment or an ask of no project " +
-		"binds that rule, at the present and at a cut (api/search.go, searchOwnedReadable), and reads who may see what as " +
-		"it stands now. It holds no Dispatch content.",
-}
-
-// CutReadTables records why a read at a cut may use a table with no shadow. Content must
-// still be restricted to the cut. Access predicates use present grants so an earlier cut
-// cannot restore the right to read content.
-var CutReadTables = map[string]string{
-	"access_group_members": "Only current group membership, for project authorization at the cut.",
-	"artifact_version_forms": "Only the form rows of the versions that the artifact_versions shadow gives at the cut, each read by its version's id: " +
-		"a version's form row is written in the statement that writes the version, and a later write that turns a version into a delta " +
-		"changes no version's text.",
-	"ask_block_texts": "Only the texts of the parts that a meaning hit covers, of an ask whose text did not change after the cut.",
-	"ask_blocks": "Only the node and the id of the part that a reply names, which the reply's own row names: " +
-		"an answer leaves out the part ids of every ask (reason P, api's leaveOutAskParts), " +
-		"and the text of each part that a reply names, and whether it is removed.",
-	"comment_block_texts": "Only the texts of the blocks that a meaning hit covers, of a comment whose text did not change after the cut.",
-	"comment_blocks": "Only the node and the id of the block that a reply names, which the reply's own row names, " +
-		"and the blocks of a comment deleted at any time, whose blocks read removed with no text as the comment reads deleted at the cut: " +
-		"the block index rewrites a comment's blocks with no event, so an answer leaves out the text of every other block that a reply names, and whether it is removed.",
-	"comment_mentions": "Only the mentions of a comment that the comments shadow gives at the cut, " +
-		"where added_at is null (written with the comment) or at or before the cut (added by an edit at or before it).",
-	"message_blocks": "Only the node and the id of the block that a reply names, which the reply's own row names, " +
-		"and the blocks of a message deleted at any time, whose blocks read removed with no text as the message reads deleted at the cut: " +
-		"the block index rewrites a message's blocks with no event, so an answer leaves out the text of every other block that a reply names, and whether it is removed.",
-	"message_send_request_keys": "Only the key of a message that the messages shadow gives at the cut, joined to it by the message's id: " +
-		"the transaction that stores a direct Send writes its key, and no write changes or deletes it after it.",
-	"document_blocks": "Only the nodes of a document whose newest version at the cut is its present newest version: " +
-		"a search at a cut leaves out the href of an ask hit whose typed block is in a document that changed after the cut.",
-	"document_block_texts": "Only the rows of the document's version at the cut, " +
-		"for a version that document_indexed_versions holds.",
-	"document_indexed_versions": "Only the rows of the document's version at the cut.",
-	"document_search":           "Only the documents whose newest version at the cut is their present newest version.",
-	"embeddings": "Only the windows of items that did not change after the cut, " +
-		"embedded at or before the cut.",
-	"graph_nodes": "Only a node's visibility, through the predicate refs.VisibleKind and refs.VisibleEnd bind: " +
-		"which nodes the acting person may see is read as it stands now, so an answer at a cut gives no node " +
-		"that person may not see today. The node and tuple store keeps no history of a node's visibility.",
-	"people":         "Only current membership status, for project authorization at the cut.",
-	"project_access": "Only current project grants, for project authorization at the cut.",
-	"post_body_history": "Only the body that the first comment.edited, comment.deleted, message.edited or message.deleted event " +
-		"of the post after the cut replaced, for an event at or after the time schema_migrations records for 20261110224508: " +
-		"the row of the post, in edited_at and id order, after as many rows as the post has such events at the cut at or after that time. " +
-		"In the history read of one post, only the rows that the post's edit and delete events at the cut wrote: " +
-		"the first rows in edited_at and id order, as many as the post has such events at or after that time " +
-		"(CommentHistoryRowsAtCut, MessageHistoryRowsAtCut).",
-	"search_text_versions": "Only the version of each item that held at the cut, which store.TextVersionsAt gives only for a cut " +
-		"the keyword table's fill has reached: through store.TextVersions.SQL(), or, in a meaning arm at a cut, " +
-		"as the version of the highest event_seq of those that started at or before the cut, the same version " +
-		"(api's searchAsOfVersionThen).",
-	"search_text_versions_spec": "Only through store.TextVersions.SQL(), for the rows of search_text_versions it names.",
 }

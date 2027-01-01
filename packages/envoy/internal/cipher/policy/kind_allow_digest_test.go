@@ -104,3 +104,42 @@ func TestAKindsAllowIsInTheFingerprintOfEachNameBehindIt(t *testing.T) {
 		})
 	}
 }
+
+func TestExactAllowChangesThePolicyDigest(t *testing.T) {
+	const (
+		prefix  = `{"method":"GET","pathPrefix":"/v1/item"}`
+		exact   = `{"method":"GET","pathExact":"/v1/item"}`
+		empty   = `{"method":"GET","pathExact":"/v1/item","queryExact":""}`
+		queried = `{"method":"GET","pathExact":"/v1/item","queryExact":"view=full"}`
+		profile = `{"name":"EXAMPLE_READ","proxy":"example","allow":[{"method":"GET","pathPrefix":"/v1/item","host":"api.example.com"}]}`
+		golden  = "1be2d22353e0cf4780034837fe5513b106a01dffb7a52305db17c78267063685"
+	)
+	digest := func(t *testing.T, rows, profile string) string {
+		t.Helper()
+		kinds := `[{"name":"example","hosts":["api.example.com"],"ways":["swap"],"allow":[` + rows + `]}]`
+		return policytest.Profiles(t, policytest.KindsFileOf(kinds, profile)).Digest("EXAMPLE_READ")
+	}
+	if got := digest(t, prefix, profile); got != golden {
+		t.Fatalf("legacy fingerprint = %s, want %s", got, golden)
+	}
+	seen := map[string]bool{golden: true}
+	for _, rows := range []string{prefix + "," + exact, prefix + "," + empty, prefix + "," + queried} {
+		got := digest(t, rows, profile)
+		if got == "" || seen[got] {
+			t.Errorf("kind allow %s gave a missing or repeated fingerprint %q", rows, got)
+		}
+		seen[got] = true
+	}
+	for _, row := range []string{exact, empty, queried} {
+		got := digest(t, prefix, `{"name":"EXAMPLE_READ","proxy":"example","allow":[`+row+`]}`)
+		if got == "" || seen[got] {
+			t.Errorf("profile allow %s gave a missing or repeated fingerprint %q", row, got)
+		}
+		seen[got] = true
+	}
+	forward := digest(t, prefix+","+exact+","+empty+","+queried, profile)
+	backward := digest(t, queried+","+empty+","+exact+","+prefix, profile)
+	if forward != backward {
+		t.Errorf("reordering the same exact kind rows changed the fingerprint from %s to %s", forward, backward)
+	}
+}

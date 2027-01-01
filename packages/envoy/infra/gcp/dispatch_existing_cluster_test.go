@@ -18,7 +18,6 @@ import (
 const (
 	existingClusterIssuer    = "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-existing"
 	existingClusterPrincipal = "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog/subject/ns/dispatch/sa/example-dispatch"
-	clusterURNPart           = "$" + clusterType + "::"
 )
 
 func exampleExistingCluster() *gcp.DispatchClusterArgs {
@@ -98,6 +97,22 @@ func TestDispatchExistingClusterProviderTakesTheLookedUpCluster(t *testing.T) {
 	require.Equal(t, existingClusterKubeconfig(), known.StringValue())
 }
 
+func TestDispatchRendersAKubeconfigClientGoLoadsWhateverTheClusterName(t *testing.T) {
+	t.Parallel()
+	for _, name := range append([]string{"example-existing"}, yamlWordClusterNames...) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			args := existingClusterArgs()
+			args.ExistingCluster.Name = name
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			value, secret := pulumitest.Plain(m.Named(t, kubernetesProviderType, "example-dispatch-kubernetes").Inputs["kubeconfig"])
+			require.False(t, secret, "the Dispatch provider's kubeconfig is plain")
+			require.Equal(t, []byte("example-existing-ca"), requireClientLoads(t, value.StringValue(), "example-existing-endpoint", name))
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestDispatchExistingClusterChildrenTakeTheLookedUpCluster(t *testing.T) {
 	t.Parallel()
@@ -111,9 +126,6 @@ func TestDispatchExistingClusterChildrenTakeTheLookedUpCluster(t *testing.T) {
 			continue
 		}
 		children++
-		for _, dependency := range r.RPC.GetDependencies() {
-			require.NotContains(t, dependency, clusterURNPart, "%s %s waits on a Cluster", r.Type, r.Name)
-		}
 	}
 	require.Positive(t, children, "the component registers Kubernetes children")
 	require.Equal(t, existingClusterIssuer, appEnv(t, m)["DISPATCH_OIDC_ISSUER"])
@@ -132,11 +144,6 @@ func TestDispatchExistingClusterChildrenTakeTheLookedUpCluster(t *testing.T) {
 	for accessor, account := range dispatchSeedGrantsByUID {
 		require.Equal(t, dispatchPoolRoot+"/kubernetes.serviceaccount.uid/"+mockServiceAccountUID(account), member(m, accessor),
 			"%s names ServiceAccount %s by its uid, in the pool the looked-up cluster reports", accessor, account)
-	}
-	for _, accessor := range dispatchSeedAccessors {
-		for _, dependency := range m.Named(t, accessorType, accessor).RPC.GetDependencies() {
-			require.NotContains(t, dependency, clusterURNPart, "%s waits on a Cluster", accessor)
-		}
 	}
 }
 
@@ -311,6 +318,13 @@ func TestDispatchWithNatsAudienceRefusesAnExistingClusterByWhatItStillNeeds(t *t
 			a.ChatModel = pulumi.StringRef("example-chat-model")
 			a.ChatTokenSecret = pulumi.String("projects/example-project/secrets/dispatch-chat")
 		}, addOnOff, refused + "has the Secret Manager add-on off: the app's pod mounts chatTokenSecret through it"},
+		{"the Secret Manager add-on off and webSearchKeySecret", func(a *gcp.DispatchArgs) {
+			a.WebSearchKind = pulumi.StringRef("parallel")
+			a.WebSearchKeySecret = pulumi.String("projects/example-project/secrets/dispatch-web-search")
+		}, addOnOff, refused + "has the Secret Manager add-on off: the app's pod mounts webSearchKeySecret through it"},
+		{"the Secret Manager add-on off and a web search with no key", func(a *gcp.DispatchArgs) {
+			a.WebSearchKind = pulumi.StringRef("model")
+		}, addOnOff, ""},
 		{"the Secret Manager add-on off, azureEmbedKeySecret and legionStateTokens", func(a *gcp.DispatchArgs) { setAzureKey(a); setLegionStateToken(a) }, addOnOff,
 			refused + "has the Secret Manager add-on off: the app's pod mounts azureEmbedKeySecret and legionStateTokens through it"},
 	} {

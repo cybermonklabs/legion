@@ -32,13 +32,14 @@ type twoBuildInput struct {
 }
 
 type twoBuildExecutable struct {
-	path  string
-	input twoBuildInput
-	stamp string
+	path    string
+	input   twoBuildInput
+	stamp   string
+	earlier bool
 }
 
 func (b previousBuild) executable() twoBuildExecutable {
-	return twoBuildExecutable{path: b.path("envoy-dispatch"), stamp: b.commit, input: twoBuildInput{
+	return twoBuildExecutable{path: b.path("envoy-dispatch"), stamp: b.commit, earlier: b.commit != os.Getenv(currentCommitVariable), input: twoBuildInput{
 		Variable: b.variable, Directory: b.dir, DirectoryCommit: b.commit,
 	}}
 }
@@ -193,7 +194,7 @@ func (binary twoBuildExecutable) start(t *testing.T, databaseURL string, options
 	if err != nil {
 		t.Fatalf("measure launch executable: %v", err)
 	}
-	options.Binary = binary.path
+	options.Binary, options.EarlierBuild = binary.path, binary.earlier
 	if _, set := options.Env["GOMAXPROCS"]; !set {
 		env := make(map[string]string, len(options.Env)+1)
 		maps.Copy(env, options.Env)
@@ -287,7 +288,7 @@ func runTwoBuildCommand(t *testing.T, binary twoBuildExecutable, command *exec.C
 	return output, runErr
 }
 
-func openTwoBuildCommand(t *testing.T, binary twoBuildExecutable, command *exec.Cmd) *twoBuildFile { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
+func openTwoBuildCommand(t *testing.T, binary twoBuildExecutable, command *exec.Cmd) *twoBuildFile { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
 	file, err := twoBuildDigests.open(binary.path)
 	if err != nil {
@@ -297,7 +298,7 @@ func openTwoBuildCommand(t *testing.T, binary twoBuildExecutable, command *exec.
 	return file
 }
 
-func recordTwoBuildCommand(t *testing.T, binary twoBuildExecutable, file *twoBuildFile, command *exec.Cmd) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
+func recordTwoBuildCommand(t *testing.T, binary twoBuildExecutable, file *twoBuildFile, command *exec.Cmd) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
 	file.requirePath(t, command.Path)
 	if command.ProcessState == nil {

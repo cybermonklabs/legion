@@ -14,9 +14,18 @@ func nonTransactionalHeader(sql string) bool {
 	return strings.TrimSuffix(line, "\r") == nonTransactionalMarker
 }
 
+const directivePrefix = "-- pgmigrate:"
+
 const nonTransactionalMarker = directivePrefix + "non-transactional"
 
 func misplacedMarker(name, sql string, header int) error {
+	body := sql
+	for range header {
+		_, body, _ = strings.Cut(body, "\n")
+	}
+	if !strings.Contains(body, directivePrefix) {
+		return nil
+	}
 	return scanSQL(sql, func(token sqlToken) error {
 		if token.kind != sqlComment {
 			return nil
@@ -49,7 +58,7 @@ var statementTimeoutForm = regexp.MustCompile(`^-- pgmigrate:statement-timeout (
 var errFirstStatement = errors.New("the migration's first statement")
 
 func statementTimeoutDeclaration(name, sql string) (time.Duration, int, error) {
-	if !containsFold(sql, statementTimeoutMarker) {
+	if !containsMarkerFold(sql, statementTimeoutMarker) {
 		return 0, 0, nil
 	}
 	var declared time.Duration
@@ -132,32 +141,33 @@ func scanSQL(text string, visit func(sqlToken) error) error {
 		if failure == nil {
 			failure = visit(token)
 		}
-	}, nil)
+	})
 	return failure
 }
 
-// WithoutComments is text with each comment blanked: every byte of it becomes a space but a line
-// break, which stays, so an offset into the answer is the same offset into text, a line is the
-// same line, and a comment between two words still parts them, as it does for Postgres. Comments
-// are found as Postgres reads text with standard_conforming_strings on, the setting a pgx
-// statement and a migration are sent under: a -- comment runs to a newline or a carriage return,
-// a /* */ comment nests, and none starts inside a string, a quoted identifier or a dollar quote,
-// whose tag takes bytes 0x80-0xff as scan.l's ident_start does. A dollar quote's body is read the
-// same way, since a function's or a DO block's body is SQL or PL/pgSQL, whose comments these are;
-// its own strings and dollar quotes stay whole, as PL/pgSQL reads them: a dollar quote inside a
-// body is a string, even one the body EXECUTEs as SQL, so a -- in it is string text and a word in
-// it stays visible. Every other byte is kept. A reader that matches words in a statement reads it
-// through this, so a comment hides no word and a comment's text is none.
 func WithoutComments(text string) string {
+	return withoutSQLText(text, false)
+}
+
+// WithoutCommentsAndStrings blanks comments and single-quoted strings while
+// retaining SQL in dollar-quoted bodies for statement inspection.
+func WithoutCommentsAndStrings(text string) string {
+	return withoutSQLText(text, true)
+}
+
+func withoutSQLText(text string, stringsToo bool) string {
 	out := []byte(text)
-	blankComments(text, out, 0, false)
+	blankSQLText(text, out, 0, false, stringsToo)
 	return string(out)
 }
 
-func blankComments(text string, out []byte, at int, body bool) {
+func blankSQLText(text string, out []byte, at int, body, stringsToo bool) {
 	lexSQL(text, true, func(token sqlToken) {
 		switch token.kind {
-		case sqlComment:
+		case sqlComment, sqlString:
+			if token.kind == sqlString && !stringsToo {
+				return
+			}
 			for i := token.start; i < token.end; i++ {
 				if c := text[i]; c != '\n' && c != '\r' {
 					out[at+i] = ' '
@@ -173,18 +183,17 @@ func blankComments(text string, out []byte, at int, body bool) {
 			if len(inner) >= len(tag) && strings.HasSuffix(inner, tag) {
 				inner = inner[:len(inner)-len(tag)]
 			}
-			blankComments(inner, out, at+token.start+len(tag), true)
+			blankSQLText(inner, out, at+token.start+len(tag), true, stringsToo)
 		}
-	}, nil)
+	})
 }
 
-// Statements is text split at each semicolon that stands outside a string, a quoted identifier, a
-// dollar quote and a comment, as scan.l reads them with standard_conforming_strings on. It knows
-// no grammar, so the semicolons inside a BEGIN ATOMIC body split it too. Each statement is trimmed,
-// with its comments blanked as WithoutComments blanks them, and one that holds nothing else is
-// left out.
+// Statements is the statements of text as psql sends them, each without the comments around and
+// inside it, but with the comments of a dollar-quoted body, which are the body's own text.
 func Statements(text string) []string {
-	blanked := WithoutComments(text)
+	out := []byte(text)
+	blankSQLText(text, out, 0, true, false)
+	blanked := string(out)
 	var statements []string
 	from := 0
 	cut := func(to int) {
@@ -197,7 +206,7 @@ func Statements(text string) []string {
 			cut(token.start)
 			from = token.end
 		}
-	}, nil)
+	})
 	cut(len(text))
 	return statements
 }
@@ -216,14 +225,10 @@ type reading struct {
 }
 
 func readingOf(text string, standardConformingStrings bool) reading {
-	return readingWith(text, standardConformingStrings, nil)
-}
-
-func readingWith(text string, standardConformingStrings bool, hooks *lexHooks) reading {
 	var r reading
 	r.failure = lexSQL(text, standardConformingStrings, func(token sqlToken) {
 		r.tokens = append(r.tokens, token)
-	}, hooks)
+	})
 	return r
 }
 
@@ -258,10 +263,6 @@ func hiddenSpans(text string, onFailure int, off reading) []sqlToken {
 
 func redactedQuery(text string) string {
 	return redactReadings(text, readingOf(text, true), readingOf(text, false))
-}
-
-func redactedQueryWith(text string, hooks *lexHooks) string {
-	return redactReadings(text, readingWith(text, true, hooks), readingWith(text, false, hooks))
 }
 
 func redactReadings(text string, on, off reading) string {

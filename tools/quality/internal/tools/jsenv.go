@@ -54,7 +54,7 @@ func NpmTools(ctx context.Context, env run.Env) (string, error) {
 	if err := os.WriteFile(filepath.Join(staging, "bun.lock"), lock, 0o644); err != nil {
 		return "", err
 	}
-	out, err := command(ctx, staging, nil, "bun", "install", "--frozen-lockfile")
+	out, err := command(ctx, run.Work{Step: "npm-install"}, staging, nil, "bun", "install", "--frozen-lockfile")
 	if err != nil {
 		return "", err
 	}
@@ -115,7 +115,7 @@ func PrepareJS(ctx context.Context, root string) error {
 }
 
 func prepareJSRun(ctx context.Context, root string) error {
-	out, err := command(ctx, root, nil, "bun", "install", "--frozen-lockfile", "--ignore-scripts")
+	out, err := command(ctx, run.Work{Step: "js-install"}, root, nil, "bun", "install", "--frozen-lockfile", "--ignore-scripts")
 	if err != nil {
 		return err
 	}
@@ -129,7 +129,7 @@ func prepareJSRun(ctx context.Context, root string) error {
 		return err
 	}
 	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(prepareJSGenerator))); err == nil {
-		out, err = command(ctx, root, nil, "bun", prepareJSGenerator)
+		out, err = command(ctx, run.Work{Step: "js-generate"}, root, nil, "bun", prepareJSGenerator)
 		if err != nil {
 			return err
 		}
@@ -142,7 +142,7 @@ func prepareJSRun(ctx context.Context, root string) error {
 	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(prepareJSGeneratedAPI))); err != nil {
 		return &run.Unreadable{Reason: fmt.Sprintf("%s is missing in %s: %s renders it, and a tree without that generator commits it", prepareJSGeneratedAPI, root, prepareJSGenerator)}
 	}
-	out, err = command(ctx, root, nil, "bun", "run", "--cwd", "packages/contracts", "build")
+	out, err = command(ctx, run.Work{Step: "contracts-build"}, root, nil, "bun", "run", "--cwd", "packages/contracts", "build")
 	if err != nil {
 		return err
 	}
@@ -153,7 +153,7 @@ func prepareJSRun(ctx context.Context, root string) error {
 }
 
 func prepareJSToolVersion(ctx context.Context, dir, script string) (string, error) {
-	out, err := command(ctx, dir, nil, "bun", script, "--version")
+	out, err := command(ctx, run.Work{Step: "version"}, dir, nil, "bun", script, "--version")
 	if err != nil {
 		return "", err
 	}

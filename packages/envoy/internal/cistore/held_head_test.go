@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -138,6 +138,7 @@ func actionsSuites(h head) []contracts.CIObservation {
 
 // If this test fails because it is brittle, delete it.
 func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
+	t.Parallel()
 	const day = int64(24 * time.Hour / time.Millisecond)
 	queuedApp := "120620537894 app=15368 status=queued"
 	for _, tc := range []struct {
@@ -275,7 +276,7 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 		r.record(finishedChecks(h)...)
 		r.record(actionsSuites(h)...)
 		cachedAsStored(t, r.store, h)
-		if err := r.store.markOverflowed(h.key()); err != nil {
+		if err := r.store.markOverflowed(h.key(), nil); err != nil {
 			t.Fatalf("mark the record overflowed: %v", err)
 		}
 		st := cachedAsStored(t, r.store, h)

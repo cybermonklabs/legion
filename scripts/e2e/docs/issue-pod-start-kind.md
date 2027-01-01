@@ -2,29 +2,25 @@
 
 - `issue-pod-start-kind.sh`
 
-  on two throwaway kind clusters with Agent Sandbox v1.0.3 and gVisor, made one after the other on one GitHub-hosted runner at a branch's head alone, the second of two issue pods of `rust-lang/crates.io-index` that Legion's own loader, `sandboxOptions` and Sandbox runtime build runs its `workspace-init` in no more time at the head than at the base, the head's merge base with `main`, each arm on its own commit's worker image;
-  at the head that pod's log gives each step's duration, and the durations add up to the run within 10 s, and in both arms its workspace holds the whole tree of a tip of the default branch with no change
+  On two throwaway kind clusters with Agent Sandbox v1.0.3 and gVisor, made one after the other on the same amd64 Linux host, the second issue pod's `workspace-init` must run in no more time at the head than at the base, each arm on its own commit's worker image.
+  At the head that pod's log gives each step's duration, and the durations add up to the run within 10 s.
+  In both arms its workspace holds the whole tree of a tip of the default branch with no change.
 
 ```sh
 bash scripts/e2e/issue-pod-start-kind.sh     # → "issue pod start kind e2e: PASS in <n>s", exit 0
 bash scripts/e2e/issue-pod-start-small-kind.sh     # → "issue pod start small kind e2e: PASS in <n>s", exit 0
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=issue-pod-start-kind     # the first, on a GitHub-hosted runner, at the branch's head
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=issue-pod-start-small-kind     # the second, the same way, only once the first e2e run's head-worker-image job has printed its build run, which this run then finds and waits on
 ```
 
 Where an issue pod of a large repository spends its start, and whether the head is no slower than the base.
 Runs on an amd64 (x86_64) Linux host only, with `docker`, `go`, `git`, `kubectl`, `curl`, `jq`, `zstd` and a tar that supports `--zstd`, from a checkout whose `HEAD` is pushed to `cybermonklabs/legion`;
 it installs kind and takes its node image as `shared-clone-kind.sh` does.
-`.github/e2e-scripts.json` lists both scripts as hosted proofs, `dispatch_only`, for `shared-clone-kind.sh`'s reason:
-each arm runs the worker image of its own commit; e2e.yaml's `head-worker-image` job builds the head's image for a dispatch at a branch's head, and the nightly's `main` may have none yet.
+Before running either proof, make the worker image for each arm's commit available.
 
 The run has two arms, `base` and then `head`, on the one host, so the ratio compares one machine with itself.
 Each arm is a cluster of [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s of its own, `legion-issue-pod-start-<pid>-<arm>`, made and deleted in turn, and deleted on any exit.
 `head` is the checkout's commit, and `base` its merge base with `main`, as git reads it from `main`'s history and the head's, fetched without trees from `origin` ([`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh)).
-Each arm's pods run `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of its commit>` by digest, and the run fails naming the tag when the registry has none:
-Before the proof starts, `e2e.yaml`'s `head-worker-image` job waits for a `worker-image.yaml` dispatch to publish the head's image.
-Production builds and pushes a `sha-` tag only for a verified main source.
-If the base has no image, run `gh workflow run worker-image.yaml --repo cybermonklabs/legion --ref <a branch at the base>`.
+Each arm resolves its commit's worker image by digest.
+If it is absent, run `gh workflow run release.yaml --ref main -f source_commit=<full-commit-sha>` and wait for its test image publisher.
 Both arms run this checkout's script and driver, which build the same pod for both images, since the pod template, the init container's flags and its environment are the same at both commits.
 The driver's `legion.yaml` gives the issue pod a CPU limit of 4 and a memory limit of 12Gi, requesting 500m and 2Gi, and the repository cache 2 CPUs and 4Gi, requesting 500m and 1Gi, the same in both arms (`issuePodStartLiveResources`, `internal/daemon/issue_pod_start_kind_test.go`):
 the requests only place the pods on the runner's one node, and the memory limit leaves room for the tree the checkout writes, which gVisor counts as the pod's memory.
@@ -33,6 +29,9 @@ The node's local-path volumes, the cache's clone and each issue pod's clone and 
 `/mnt/legion-e2e`, made with `sudo`, on a GitHub-hosted runner (`RUNNER_ENVIRONMENT=github-hosted`), and a directory of the run's work directory elsewhere.
 Before each arm the run reads that directory's free space, and it ends void, exit 2, naming the bytes it needs and has, below 30 GB.
 After each arm's cluster is deleted, the run removes the arm's own subdirectory, which `kind delete cluster` leaves, by its exact path and with a busybox container, since the node and the pods wrote it as their own users.
+That container has a 600-second deadline, and the subdirectory must then be gone.
+A removal that fails, passes its deadline or leaves the subdirectory fails the arm's `<arm>-teardown` check and keeps the path, so the exit cleanup tries the removal once more;
+a second failure there is named, and it fails a run that had passed.
 
 |check|what it holds|
 |:---|:---|
@@ -50,7 +49,7 @@ After each arm's cluster is deleted, the run removes the arm's own subdirectory,
 |`<arm>-start-commit`|`@-` is the clone's `origin/<default branch>`, and it is T1, or T0 is an ancestor of it and it an ancestor of T1, by `git merge-base --is-ancestor` in a scratch repository of the run's that fetched T1 with `git fetch --filter=tree:0`|
 |`<arm>-refs`|outside `refs/jj/`, the second pod's clone holds its issue's bookmark `refs/heads/legion/START-2`, the default branch, `refs/remotes/origin/HEAD` and `refs/remotes/origin/<default branch>` alone|
 |`<arm>-volumes`|the two pods' claims are bound to two different volumes|
-|`<arm>-teardown`|the arm's cluster is deleted and its volumes' subdirectory removed|
+|`<arm>-teardown`|the arm's cluster is deleted, by a `kind delete cluster` that succeeds within its deadline and a listing within its own deadline that no longer names the cluster, and its volumes' subdirectory is gone|
 |`verdict`|prints, for each arm, `ARM <base\|head> commit=<sha> image=<image by digest> run=<s>s create-to-roles=<s>s` and the second pod's `workspace-init` log, then the ratio of the two runs; the head's run is at most the base's, with no added seconds|
 
 What the proof stands in for lies outside the start, as `shared-clone-kind.sh`'s does:

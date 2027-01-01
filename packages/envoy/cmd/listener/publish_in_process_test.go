@@ -15,9 +15,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -166,9 +166,7 @@ func (rig *inProcessRig) hear(t *testing.T, subject string) *natsgo.Subscription
 		t.Fatalf("subscribe to %s on the leader: %v", subject, err)
 	}
 	t.Cleanup(func() { _ = heard.Unsubscribe() })
-	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
-	defer cancel()
-	if err := rig.watch.FlushWithContext(ctx); err != nil {
+	if err := rig.watch.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	return heard
@@ -496,10 +494,10 @@ func TestATakeoverCopyPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing
 		}
 		return harness.client.PublishStoredAck(ctx, subject, envelope, msgID)
 	}
-	if _, err := keepTakenRoleFrame(testwait.Context(t), cfg, role, item, seq, bus.Keep{}); err != nil {
+	if _, err := keepTakenRoleFrame(testwait.Context(t), cfg, originCopyTakeover, role, item, seq, bus.Keep{}); err != nil {
 		t.Fatalf("a takeover copy whose first two publishes were refused as in process: %v; want it copied by the third", err)
 	}
-	msgID := takenFrameMsgID(strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix), role, seq)
+	msgID := bus.TakenFrameMsgID(strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix), role, seq)
 	if !slices.Equal(ids, []string{msgID, msgID, msgID}) {
 		t.Fatalf("the copy was published under %v, want %s three times: the in-process refusal is retried under the id it refused", ids, msgID)
 	}
@@ -602,7 +600,7 @@ func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t 
 		t.Fatalf("publish the message: %v", err)
 	}
 	carried := nextInProcessMessage(t, carrier, "the carrier for the durable message")
-	message := deliveryMessage{data: carried.Data, mode: durableDelivery, msg: carried}
+	message := deliveryMessage{frame: checkedStoredFrame(t, carried.Subject, carried.Data), mode: durableDelivery, msg: carried}
 
 	rig.requireLeader(t)
 	heard := rig.hear(t, subject)
@@ -727,7 +725,7 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 			defer cancel()
 			heard, before := rig.hear(t, lane), rig.copies(t, ctx, lane)
 			other := make(chan error, 1)
-			go func() { other <- publishDeliveryException(client, item, reason, recipient) }()
+			go func() { other <- publishTestException(client, item, reason, recipient) }()
 			applied := make(chan struct{})
 			go func() {
 				defer close(applied)
@@ -738,8 +736,12 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 			}
 			testwait.Receive(t, "the delivery outcome to finish applying", applied)
 			for _, msg := range awaitHanded(t, heard, 2) {
-				if msgID := msg.Header.Get(natsgo.MsgIdHdr); msgID != "" {
-					t.Errorf("an exception was published under Nats-Msg-Id %q, want none", msgID)
+				var exception contracts.Envelope
+				if err := json.Unmarshal(msg.Data, &exception); err != nil {
+					t.Fatalf("decode the exception on %s: %v", msg.Subject, err)
+				}
+				if msgID, want := msg.Header.Get(natsgo.MsgIdHdr), bus.KeyedMsgID(exception, lane); msgID != want {
+					t.Errorf("an exception was published under Nats-Msg-Id %q, want its own, %q", msgID, want)
 				}
 			}
 			if got := rig.copies(t, ctx, lane) - before; got != 2 {

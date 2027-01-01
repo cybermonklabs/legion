@@ -1,7 +1,9 @@
 package runner
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -22,16 +24,128 @@ type treeOptions struct {
 	patched      map[string]bool
 	fault, warm  string
 	workspace    *manifest.GoWorkspace
+	sourceLinks  map[string]bool
 }
 
 func (s *session) inputs(model manifest.Model, use string) []string {
 	var paths []string
 	for _, input := range model.Inputs {
 		if input.Use == use && manifest.InputAt(input.Depth, s.options.Depth) {
-			paths = append(paths, input.Path)
+			paths = append(paths, filepath.Clean(input.Path))
 		}
 	}
 	return paths
+}
+
+func (s *session) linkLeanBuild(ctx context.Context, m manifest.Model, exe, tree, mod string, env checker.Env) error {
+	if !m.Lean.Cgo {
+		return nil
+	}
+	if exe == "" {
+		return errors.New("Lean build did not pass")
+	}
+	out := s.capture(ctx, checker.Command{Args: []string{"go", "env", "CGO_ENABLED"}, Dir: mod, Env: env, SplitStderr: true})
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	if out.Incomplete() || out.Code != 0 {
+		return fmt.Errorf("go env CGO_ENABLED: %s", cmp.Or(out.Problem, manifest.OneLine(out.Stderr), fmt.Sprintf("exit %d", out.Code)))
+	}
+	if strings.TrimSpace(out.Text) != "1" {
+		return errors.New("linked Lean comparison requires CGO_ENABLED=1")
+	}
+	build := filepath.Dir(filepath.Dir(exe))
+	dir := filepath.Dir(filepath.Dir(build))
+	source := filepath.Join(build, "cgo")
+	if info, err := os.Stat(source); err != nil || !info.IsDir() {
+		return errors.New("lake build did not produce .lake/build/cgo")
+	}
+	dest := filepath.Join(tree, m.Dir, ".lake", "build", "cgo")
+	if _, err := os.Lstat(dest); errors.Is(err, fs.ErrNotExist) {
+		if err := linkableCgo(source, dest); err != nil {
+			os.RemoveAll(dest)
+			return fmt.Errorf("hand Lake's cgo output to the Go link: %w", err)
+		}
+	} else if err != nil {
+		return err
+	}
+	hash := sha256.New()
+	add := func(path, name string) error {
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		sum := sha256.New()
+		if _, err := io.Copy(sum, f); err != nil {
+			return err
+		}
+		fmt.Fprintf(hash, "%q %x\n", name, sum.Sum(nil))
+		return nil
+	}
+	if err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if path == filepath.Join(dir, ".lake") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			info, err := os.Stat(path)
+			if err != nil {
+				return err
+			}
+			if info.IsDir() {
+				return nil
+			}
+		}
+		name, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		return add(path, name)
+	}); err != nil {
+		return err
+	}
+	for _, input := range s.inputs(m, "lean-source") {
+		name, err := filepath.Rel(m.Dir, input)
+		if err != nil {
+			return err
+		}
+		if err := add(filepath.Join(dir, name), name); err != nil {
+			return err
+		}
+	}
+	libraries, err := filepath.Glob(filepath.Join(dest, "lib*.a"))
+	if err != nil {
+		return err
+	}
+	link := []string{cmp.Or(env["CGO_LDFLAGS"], "-O2 -g"), "-Wl,--start-group"}
+	for _, library := range libraries {
+		flag, err := cgoFlag(library)
+		if err != nil {
+			return err
+		}
+		link = append(link, flag)
+	}
+	env["CGO_LDFLAGS"] = strings.Join(append(link, "-Wl,--end-group"), " ")
+	env["CGO_CFLAGS"] = fmt.Sprintf("%s -DLEGION_LEAN_MODEL_BUILD=H%x", cmp.Or(env["CGO_CFLAGS"], "-O2 -g"), hash.Sum(nil))
+	return nil
+}
+
+func cgoFlag(arg string) (string, error) {
+	switch {
+	case !strings.ContainsAny(arg, " \t\n\r'\""):
+		return arg, nil
+	case !strings.Contains(arg, "'"):
+		return "'" + arg + "'", nil
+	case !strings.Contains(arg, `"`):
+		return `"` + arg + `"`, nil
+	}
+	return "", fmt.Errorf("the cgo argument %q holds both quote characters, which go cannot pass to the C toolchain", arg)
 }
 
 func (s *session) quintTree(ctx context.Context, model manifest.Model, opts treeOptions) (string, error) {
@@ -47,6 +161,20 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 		return "", context.Cause(ctx)
 	}
 	paths := append([]string{model.Dir}, opts.extra...)
+	if opts.lean {
+		inputs := s.inputs(model, "lean-source")
+		targets := model.LinkTargets(inputs)
+		if len(targets) > 0 {
+			opts.sourceLinks = make(map[string]bool)
+			for _, p := range append(slices.Clone(inputs), targets...) {
+				if info, err := os.Lstat(filepath.Join(s.Root, p)); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+					opts.sourceLinks[p] = true
+				}
+			}
+		}
+		paths = append(paths, inputs...)
+		paths = append(paths, targets...)
+	}
 	if model.Kind == "quint" {
 		imports, err := manifest.QuintImportsOutside(s.Root, filepath.Join(s.Root, model.Dir))
 		if err != nil {
@@ -71,18 +199,26 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 	if opts.test != nil {
 		test := *opts.test
 		modules := []string{test.Module}
-		if manifest.RegularFile(filepath.Join(s.Root, "tools/go.mod")) {
-			modules = append(modules, "tools")
-			paths = append(paths, "tools/go.mod", "tools/go.sum", "tools/models")
+		tools, err := manifest.ToolsModule(s.Root)
+		if err != nil {
+			return "", err
 		}
-		var err error
+		if tools != "" {
+			modules = append(modules, tools)
+			paths = append(paths, "tools/models")
+		}
 		workspace, err = manifest.Workspace(ctx, s.Root, modules...)
 		if err != nil {
 			return "", err
 		}
 		opts.workspace = &workspace
+		pins, err := workspace.ModulePins()
+		if err != nil {
+			return "", err
+		}
+		paths = append(paths, pins...)
 		for _, directory := range workspace.Directories[1:] {
-			if directory != "tools" || test.Module == "tools" {
+			if directory != "." && directory != tools {
 				paths = append(paths, directory)
 			}
 		}
@@ -94,7 +230,7 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 			}
 			paths = append(paths, inputs...)
 		}
-		paths = append(paths, filepath.Join(test.Module, "go.mod"), filepath.Join(test.Module, "go.sum"), filepath.Join(test.Module, test.Package, "testdata"))
+		paths = append(paths, filepath.Join(test.Module, test.Package, "testdata"))
 		paths = append(paths, s.inputs(model, "go-test-data")...)
 		packages, err := s.Packages(ctx, test)
 		if ctx.Err() != nil {
@@ -164,7 +300,7 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 }
 
 func (s *session) patchRemovals(ctx context.Context, tree, patch string) (map[string]bool, error) {
-	out := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "--summary", "-p1", filepath.Join(s.Root, patch)}, Dir: tree, Env: s.env})
+	out := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "--summary", "-p1", filepath.Join(s.Root, patch)}, Dir: tree, Env: s.env, Timeout: manifest.FaultPatchBound})
 	if out.Problem != "" {
 		return nil, errors.New(out.Problem)
 	}
@@ -176,7 +312,7 @@ func (s *session) patchRemovals(ctx context.Context, tree, patch string) (map[st
 
 func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeOptions, tree string, paths []string) error {
 	var links []string
-	mode := copyMode{}
+	mode := copyMode{sourceLinks: opts.sourceLinks}
 	if opts.workspace != nil {
 		paths = slices.Clone(paths)
 		for i, p := range paths {
@@ -229,7 +365,11 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 				return err
 			}
 			defer root.Close()
-			if err := copyPath(ctx, root, lake, filepath.Join(tree, lake), info, nil, copyMode{verbatim: true}); err != nil {
+			mode := copyMode{verbatim: true}
+			if m.Lean.Cgo {
+				mode.removed = map[string]bool{filepath.Join(lake, "build", "cgo"): true}
+			}
+			if err := copyPath(ctx, root, lake, filepath.Join(tree, lake), info, nil, mode); err != nil {
 				return err
 			}
 		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -240,7 +380,7 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 		return err
 	}
 	if opts.fault != "" {
-		out := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "-p1", filepath.Join(s.Root, opts.fault)}, Dir: tree, Env: s.env})
+		out := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "-p1", filepath.Join(s.Root, opts.fault)}, Dir: tree, Env: s.env, Timeout: manifest.FaultPatchBound})
 		if out.Problem != "" {
 			return errors.New(out.Problem)
 		}
@@ -252,12 +392,21 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 }
 
 type copyMode struct {
-	verbatim bool
-	keep     bool
-	removed  map[string]bool
-	links    *[]string
+	verbatim    bool
+	keep        bool
+	removed     map[string]bool
+	links       *[]string
+	sourceLinks map[string]bool
 }
 
+func (mode copyMode) belowSourceLink(path string) bool {
+	for dir := filepath.Dir(path); dir != "." && dir != string(filepath.Separator); dir = filepath.Dir(dir) {
+		if mode.sourceLinks[dir] {
+			return true
+		}
+	}
+	return false
+}
 func (mode copyMode) asLinks() bool { return mode.verbatim || mode.links != nil }
 
 func copyPaths(ctx context.Context, source, target string, paths []string, mode copyMode) error {
@@ -281,8 +430,11 @@ func copyPaths(ctx context.Context, source, target string, paths []string, mode 
 		if slices.ContainsFunc(directories, func(dir string) bool { return manifest.Within(dir, p) }) {
 			continue
 		}
+		if mode.belowSourceLink(p) {
+			continue
+		}
 		stat := root.Stat
-		if mode.asLinks() {
+		if mode.asLinks() || mode.sourceLinks[p] {
 			stat = root.Lstat
 		}
 		info, err := stat(p)
@@ -336,7 +488,7 @@ func copyPath(ctx context.Context, root *os.Root, source, target string, info fs
 			}
 			p := filepath.Join(source, name)
 			stat := root.Stat
-			if mode.asLinks() {
+			if mode.asLinks() || mode.sourceLinks[p] {
 				stat = root.Lstat
 			}
 			child, err := stat(p)
@@ -380,6 +532,22 @@ func copyLink(root *os.Root, source, target string, mode copyMode) error {
 	text, err := root.Readlink(source)
 	if err != nil {
 		return err
+	}
+	if mode.sourceLinks[source] {
+		base := filepath.Join(root.Name(), filepath.Dir(source))
+		full := text
+		if !filepath.IsAbs(full) {
+			full = filepath.Join(base, text)
+		}
+		if !manifest.Within(root.Name(), full) {
+			return fmt.Errorf("copy %s: Lean source link leaves the repository", source)
+		}
+		if filepath.IsAbs(text) {
+			text, err = filepath.Rel(base, full)
+			if err != nil {
+				return err
+			}
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err

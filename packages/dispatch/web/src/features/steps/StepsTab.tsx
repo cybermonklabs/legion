@@ -1,7 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
+import { isSessionId } from "@legion/contracts/dispatch-text-rules";
+import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
 
 import { issueStepsQuery } from "../../api/queries";
+import type { IssueSteps } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -25,16 +27,10 @@ import {
   textMutedOnSurface,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { AgentName } from "../refs/AgentName";
+import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { useStepsCatchUp } from "./steps-catch-up";
-import {
-  type PlannedStep,
-  type ShownState,
-  type StepCommits,
-  type StepRow,
-  type StepTaskRows,
-  stepTasks,
-  stepVariant,
-} from "./steps-model";
+import type { PlannedStep, ShownState, StepCommits, StepRow, StepTaskRows } from "./steps-model";
 
 const COLUMNS = [
   "Step",
@@ -128,7 +124,7 @@ function StateLabel({ shown }: { shown: ShownState }): ReactNode {
     case "running":
       return (
         <span
-          className={`rounded-sm px-1.5 py-0.5 text-xs font-medium ${badgeMed.bg} ${badgeMed.text}`}
+          className={`-my-1 inline-flex min-h-5 items-center rounded-full px-2 text-xs font-medium ${badgeMed.bg} ${badgeMed.text}`}
         >
           running
         </span>
@@ -195,22 +191,44 @@ export function noRunLine(task: string): string {
   return `No step of task ${task} has run yet.`;
 }
 
-function TaskSection({
-  first,
-  task: { needs, planned, rows, task },
+export function RunAgent({
+  agent,
+  conversationAvailable,
+  session,
+  inline = false,
+}: Pick<StepRow, "agent" | "conversationAvailable" | "session"> & { inline?: boolean }): ReactNode {
+  if (conversationAvailable && isSessionId(session) && session !== "." && session !== "..") {
+    return (
+      <ReferenceReadsHeld.Provider value={true}>
+        <AgentName inline={inline} sessionId={session} storedTitle={agent || undefined} />
+      </ReferenceReadsHeld.Provider>
+    );
+  }
+  return (
+    <span title={session || undefined}>
+      <Identifier value={agent || session} />
+    </span>
+  );
+}
+
+export function TaskSection({
+  standalone = false,
+  task: { needs, planned, planVersions, rows, runsInHistory, task },
 }: {
-  first: boolean;
+  standalone?: boolean;
   task: StepTaskRows;
 }): ReactNode {
   const needsLine = taskNeedsLine({ needs, planned });
   return (
-    <section aria-label={`Task ${task}`} className="min-w-0 space-y-2">
-      <h2
-        className={`text-sm font-semibold ${textSecondaryOnCanvas}`}
-        {...{ elementtiming: first ? "issue-panel-content" : undefined }}
-      >
-        Task {task}
-      </h2>
+    <section
+      aria-label={`Task ${task}`}
+      // biome-ignore lint/plugin/literal-style: INFRA-8370: room for the lines above a task's runs when the page lands here
+      className="min-w-0 scroll-mt-20 space-y-2"
+      data-step-task={task}
+    >
+      {standalone ? (
+        <h2 className={`text-sm font-semibold ${textSecondaryOnCanvas}`}>Task {task}</h2>
+      ) : null}
       {needsLine === null ? null : (
         <p className={`text-xs ${textSecondaryOnCanvas}`}>{needsLine}</p>
       )}
@@ -226,9 +244,11 @@ function TaskSection({
         </ol>
       )}
       {rows.length === 0 ? (
-        <p className={`text-xs ${textMutedOnCanvas}`}>{noRunLine(task)}</p>
+        <p className={`text-xs ${textMutedOnCanvas}`}>
+          {runsInHistory === true ? "See this task’s runs under Other task runs." : noRunLine(task)}
+        </p>
       ) : (
-        <RunsTable rows={rows} task={task} />
+        <RunsTable planVersions={planVersions} rows={rows} task={task} />
       )}
     </section>
   );
@@ -249,9 +269,17 @@ function Commits({ commits }: { commits: StepCommits | null }): ReactNode {
   );
 }
 
-function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): ReactNode {
+function RunsTable({
+  planVersions,
+  rows,
+  task,
+}: {
+  planVersions: StepTaskRows["planVersions"];
+  rows: readonly StepRow[];
+  task: string;
+}): ReactNode {
   return (
-    <div className={`overflow-hidden rounded-xl border ${card}`}>
+    <div className={`overflow-hidden rounded-lg border ${card}`}>
       <TableShell fadeTrailing label={`Steps of task ${task}`} size="dense">
         <TableHead>
           {COLUMNS.map((column) => (
@@ -263,9 +291,14 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
             <TableRow key={row.id}>
               <TableCell tone="primary" top weight="medium" wrap="nowrap">
                 {row.label}
+                {planVersions?.has(row.id) === true ? (
+                  <span className={`block text-xs ${textMutedOnSurface}`}>
+                    {planVersions.get(row.id)}
+                  </span>
+                ) : null}
                 {row.fixOf === null ? null : (
                   <span
-                    className={`mt-0.5 block w-fit rounded-sm px-1.5 py-0.5 text-xs font-medium ${badgeMed.bg} ${badgeMed.text}`}
+                    className={`mt-1 flex min-h-5 w-fit items-center rounded-full px-2 text-xs font-medium ${badgeMed.bg} ${badgeMed.text}`}
                   >
                     Fix of {row.fixOf}
                   </span>
@@ -278,7 +311,7 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
                 {row.type === "" ? NONE : row.type}
               </TableCell>
               <TableCell mono tone="secondary" top wrap="words">
-                <Identifier value={row.agent} />
+                <RunAgent {...row} />
               </TableCell>
               <TableCell mono tone="secondary" top wrap="words">
                 <Identifier value={row.model} />
@@ -312,34 +345,48 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
   );
 }
 
-export function StepsTab({ active, issueKey }: { active: boolean; issueKey: string }): ReactNode {
+export function useStepRecords(issueKey: string, active: boolean): UseQueryResult<IssueSteps> {
   const query = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
   useStepsCatchUp(issueKey, active, "catch-up");
-  const failure = query.isError ? (
-    <QueryError
-      message={`Couldn't load the steps of ${issueKey}: ${query.error.message}`}
-      onRetry={() => void query.refetch()}
-      retrying={query.isFetching}
-    />
-  ) : null;
-  if (query.data === undefined) {
-    return failure ?? <p className={textMutedOnCanvas}>Loading steps…</p>;
+  return query;
+}
+
+export function StepReadNotice({
+  issueKey,
+  query,
+}: {
+  issueKey: string;
+  query: UseQueryResult<IssueSteps>;
+}): ReactNode {
+  if (query.isError) {
+    return (
+      <QueryError
+        message={`Couldn't load the steps of ${issueKey}: ${query.error.message}`}
+        onRetry={() => query.refetch()}
+        retrying={query.isFetching}
+      />
+    );
   }
-  const tasks = stepTasks(query.data);
-  const variant = stepVariant(query.data);
-  return (
-    <div className="min-w-0 space-y-6">
-      {failure}
-      {variant === null ? null : <p className={`text-sm ${textSecondaryOnCanvas}`}>{variant}</p>}
-      {tasks.length === 0 ? (
-        <EmptyState
-          elementTiming="issue-panel-empty"
-          label="Steps empty state"
-          message="No step of this issue has run in Legion."
-        />
-      ) : (
-        tasks.map((task, index) => <TaskSection first={index === 0} key={task.task} task={task} />)
-      )}
+  return query.data === undefined ? <p className={textMutedOnCanvas}>Loading steps…</p> : null;
+}
+
+export function StepHistory({
+  hasPlan = false,
+  tasks,
+}: {
+  hasPlan?: boolean;
+  tasks: readonly StepTaskRows[];
+}): ReactNode {
+  return tasks.length === 0 ? (
+    <EmptyState
+      label="Other task runs empty state"
+      message={hasPlan ? "No other task runs." : "No runs for tasks without a Plan card."}
+    />
+  ) : (
+    <div className="min-w-0 space-y-4">
+      {tasks.map((task) => (
+        <TaskSection key={task.task} standalone task={task} />
+      ))}
     </div>
   );
 }

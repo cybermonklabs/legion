@@ -12,7 +12,15 @@ filegroup(
     visibility = [
         "//docs/site:__pkg__",
         "//packages/pi-envoy:__pkg__",
+        "//scripts:__pkg__",
     ],
+)
+
+filegroup(
+    name = "reads_judge_policy",
+    testonly = True,
+    srcs = glob(["asd-ste100/**"]),
+    visibility = ["//packages/pi-legion:__pkg__"],
 )
 
 exports_files(
@@ -22,6 +30,7 @@ exports_files(
 
 harness_test(
     name = "decision_support_validator_test",
+    size = "small",
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "skills/dispatch-decision-support/scripts",

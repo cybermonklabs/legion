@@ -14,8 +14,8 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -60,7 +60,7 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 	defer cancel()
 	storedThen := func(stored contracts.Envelope) storedPublish {
 		return func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
-			ack, err := client.PublishStoredAck(ctx, item.Topic, stored, bus.ForwardMsgID(item.DedupeKey, item.Topic))
+			ack, err := client.PublishStoredAck(ctx, item.Topic, stored, bus.KeyedMsgID(item, item.Topic))
 			if err != nil {
 				return bus.StoredAck{}, err
 			}
@@ -75,7 +75,7 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 		item := envelope()
 		own := item
 		charge := &senderCharge{sender: "ses_own_copy", giveBack: func() {}}
-		duplicate, err := publishHeld(ctx, client, storedThen(own), &requestRecord{charge: charge}, requestSender{source: item.Source, session: item.SourceSession}, &item)
+		duplicate, err := publishHeld(ctx, client, item.Topic, storedThen(own), &requestRecord{charge: charge}, requestSender{source: item.Source, session: item.SourceSession}, &item)
 		if err != nil || duplicate || !reflect.DeepEqual(item, own) {
 			t.Fatalf("a resend's verdict on the request's own copy answered duplicate %t, %+v (%v); want no duplicate and its own copy whole, %+v",
 				duplicate, item, err, own)
@@ -90,7 +90,7 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 		item.DedupeKey = bus.PublishDedupePrefix + uuid.NewString()
 		other := item
 		other.EventID = id.New()
-		duplicate, err := publishHeld(ctx, client, storedThen(other), &requestRecord{}, requestSender{source: item.Source, session: item.SourceSession}, &item)
+		duplicate, err := publishHeld(ctx, client, item.Topic, storedThen(other), &requestRecord{}, requestSender{source: item.Source, session: item.SourceSession}, &item)
 		if err != nil || !duplicate || !reflect.DeepEqual(item, other) {
 			t.Fatalf("a verdict on another request's copy answered duplicate %t, %+v (%v); want duplicate and that copy whole, %+v",
 				duplicate, item, err, other)
@@ -212,16 +212,16 @@ func TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce(t *testing.T) {
 			t.Fatalf("the role send made %d forwards, want 1: answered at once, with no retry of the forward", forwards)
 		}
 		answer.requireNamed(t, "a role forward acknowledged with no sequence", "ses_no_copy_sender")
-		requireCode(t, "a first role forward acknowledged with no sequence", answer, "")
+		requireCode(t, "a first role forward acknowledged with no sequence", answer, listenerwire.CodeStoredCopyUnread)
 	})
 
-	t.Run("control: a first role forward acknowledged as a duplicate whose copy cannot be read carries no code", func(t *testing.T) {
+	t.Run("control: a first role forward acknowledged as a duplicate whose copy cannot be read says stored_copy_unread, not maybe_stored", func(t *testing.T) {
 		answer, forwards := roleSend(t, func(int) (bus.StoredAck, error) { return unreadable, nil })
 		requireUnread(t, "a first role forward whose duplicate cannot be read", answer.status, answer.retryAfter, answer.raw, answer.line["outcome"])
 		if forwards != 1 {
 			t.Fatalf("the role send made %d forwards, want 1", forwards)
 		}
-		requireCode(t, "a first role forward whose duplicate cannot be read", answer, "")
+		requireCode(t, "a first role forward whose duplicate cannot be read", answer, listenerwire.CodeStoredCopyUnread)
 	})
 
 	for _, row := range []struct {

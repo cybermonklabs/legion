@@ -1,3 +1,4 @@
+import { PaletteScope, TextButton } from "@legion/design/ui";
 import {
   type FocusEvent,
   memo,
@@ -16,12 +17,14 @@ import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails, UserState } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useDelayedFocus } from "../../components/reader-acts";
+import { ListMoreControl } from "../../components/ShowMore";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
 import { moveTheBox, nearestScroll, placeInView, whereTheReaderIs } from "../doc/readers-place";
 import { stateForIssue } from "../issue/pins";
-import { SubscribedAgents } from "../issue/SubscribedAgents";
+import { SubscribedAgents, subscriberProperty } from "../issue/SubscribedAgents";
+import { UNSUBSCRIBE_SENDING, unsubscribeFailure } from "../issue/unsubscribe-words";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { useKeymap } from "../shell/keymap";
 import { focusIsLoose, isPageMainFocus } from "../shell/roving";
@@ -47,7 +50,7 @@ import { LegionBlock, LegionRunsFollower } from "./LegionBlock";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { useOutlineReads } from "./outline-reads";
 import { authorText, pageChrome } from "./page-structure";
-import { ANSWER_LINES, CONTROL_LABELS, issueStatusWord, STATE_LINES } from "./page-words";
+import { CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
 import { detailsDialogOpeningFocus, useFollowingReaderActs } from "./reader-acts";
 import { scrollingAncestor } from "./scroll-box";
@@ -57,6 +60,11 @@ import { useIssueSubscribers } from "./useIssueSubscribers";
 export interface DetailsMoreProps {
   readonly issue: IssueDetails;
   readonly state: UserState | undefined;
+}
+
+interface DrawnUnsubscribe {
+  readonly control: HTMLButtonElement;
+  readonly subscriber: string | undefined;
 }
 
 const HISTORY = '[data-testid="issue-history"]';
@@ -96,53 +104,49 @@ const PeopleRows = memo(function PeopleRows({
   const subscribersControl = useRef<HTMLButtonElement>(null);
   const collaboratorsControl = useRef<HTMLButtonElement>(null);
   const subscriberPages = useListPages();
-  const drawnUnsubscribes = () => [
-    ...(subscribersRow.current?.querySelectorAll<HTMLButtonElement>("li > button") ?? []),
-  ];
-  const afterRetry = () => {
-    const writing = subscribers.unsubscribe.isPending ? refused : undefined;
-    return (
-      drawnUnsubscribes().find(
-        (_, index) => writing !== undefined && subscribers.rows[index]?.session_id === writing
-      ) ?? subscribersControl.current
-    );
-  };
+  const drawnUnsubscribes = (): readonly DrawnUnsubscribe[] =>
+    [...(subscribersRow.current?.querySelectorAll("li") ?? [])].flatMap((row) => {
+      const control = row.querySelector<HTMLButtonElement>(":scope > button");
+      return control === null ? [] : [{ control, subscriber: row.dataset.detailsProperty }];
+    });
+  const writing = subscribers.unsubscribe.isPending ? refused : undefined;
+  const afterRetry = () =>
+    drawnUnsubscribes().find(
+      ({ subscriber }) => writing !== undefined && subscriber === subscriberProperty(writing)
+    )?.control ?? subscribersControl.current;
   const readRetry = useRetryHandOff(afterRetry);
   const writeRetry = useRetryHandOff(afterRetry);
   const focusInRow = useLeavingWatch<Element>();
-  const unsubscribes = useRef<
-    readonly { readonly control: HTMLButtonElement; readonly session: string | undefined }[]
-  >([]);
+  const unsubscribes = useRef<readonly DrawnUnsubscribe[]>([]);
   const unsubscribing = useRef<{ readonly press: WritePress; readonly session: string } | null>(
     null
   );
   useLayoutEffect(() => {
     const before = unsubscribes.current;
     const now = drawnUnsubscribes();
-    unsubscribes.current = now.map((control, index) => ({
-      control,
-      session: subscribers.rows[index]?.session_id,
-    }));
+    unsubscribes.current = now;
     const pressed = unsubscribing.current;
     if (pressed === null) return;
     if (subscribers.unsubscribe.isError && !pressStillReaders(pressed.press)) {
       unsubscribing.current = null;
       return;
     }
-    const at = before.findIndex(({ session }) => session === pressed.session);
+    const at = before.findIndex(
+      ({ subscriber }) => subscriber === subscriberProperty(pressed.session)
+    );
     const gone = before[at]?.control;
     if (gone === undefined || gone.isConnected) return;
     unsubscribing.current = null;
     if (focusInRow.held() !== gone) return;
     focusInRow.take();
     if (!focusIsLoose(subscribersRow.current)) return;
-    const next =
-      now.slice(at).find((control) => !control.disabled) ??
-      now
-        .slice(0, at)
-        .reverse()
-        .find((control) => !control.disabled);
-    (next ?? subscribersControl.current)?.focus();
+    const removable = new Set(
+      subscribers.rows.flatMap((row) => (row.removable ? [subscriberProperty(row.session_id)] : []))
+    );
+    const canPress = ({ subscriber }: DrawnUnsubscribe) =>
+      subscriber !== undefined && removable.has(subscriber);
+    const next = now.slice(at).find(canPress) ?? now.slice(0, at).reverse().find(canPress);
+    (next?.control ?? subscribersControl.current)?.focus();
   });
   return (
     <>
@@ -152,36 +156,47 @@ const PeopleRows = memo(function PeopleRows({
         }
         ref={subscribersRow}
       >
-        <button
-          aria-expanded={subscribersOpen}
-          className={`flex min-h-11 items-center gap-2 rounded-lg text-sm font-medium md:min-h-8 ${pageInkText}`}
-          onClick={() => setSubscribersOpen((open) => !open)}
-          ref={subscribersControl}
-          type="button"
-          {...pageChrome}
-        >
-          <span>
-            {subscribers.counted ? `${PROPERTY_LABELS.subscribers}:` : PROPERTY_LABELS.subscribers}
+        <PaletteScope name="page">
+          <span className="flex min-h-9 md:min-h-7">
+            <TextButton
+              aria-expanded={subscribersOpen}
+              onClick={() => setSubscribersOpen((open) => !open)}
+              ref={subscribersControl}
+              wrap
+              {...pageChrome}
+            >
+              <span className="flex items-center gap-2">
+                <span>
+                  {subscribers.counted
+                    ? `${PROPERTY_LABELS.subscribers}:`
+                    : PROPERTY_LABELS.subscribers}
+                </span>
+                {subscribers.counted ? (
+                  <span {...authorText}>{subscribers.rows.length}</span>
+                ) : null}
+              </span>
+            </TextButton>
           </span>
-          {subscribers.counted ? <span {...authorText}>{subscribers.rows.length}</span> : null}
-        </button>
+        </PaletteScope>
         {subscribersOpen ? (
           <>
             <SubscribedAgents
+              drawn={subscriberPages.drawn}
               onUnsubscribe={(sessionId) => {
                 unsubscribing.current = { press: pressOfWrite(), session: sessionId };
                 subscribers.unsubscribe.mutate(sessionId);
               }}
               ownerLabel={issue.key}
-              subscribers={subscribers.rows.slice(0, subscriberPages.drawn)}
+              subscribers={subscribers.rows}
+              unsubscribing={writing}
             />
-            {subscriberPages.more(
-              subscribers.rows.length,
-              (index) => subscribersRow.current?.querySelectorAll("li")[index]
-            )}
+            <ListMoreControl
+              more={subscriberPages.more(subscribers.rows.length, {
+                entry: (index) => subscribersRow.current?.querySelectorAll("li")[index],
+              })}
+            />
           </>
         ) : null}
-        {}
         {subscribers.error ? (
           <DetailsErrorLine
             error={subscribers.failure}
@@ -195,30 +210,28 @@ const PeopleRows = memo(function PeopleRows({
         {unsubscribeRefusal === null ? null : (
           <DetailsErrorLine
             failure={unsubscribeRefusal.count}
-            message={ANSWER_LINES.unsubscribe_failed}
-            onRetry={
-              refused === undefined
-                ? undefined
-                : () => {
-                    if (!subscribers.unsubscribe.isPending) subscribers.unsubscribe.mutate(refused);
-                  }
-            }
-            refused={subscribers.unsubscribe.isPending}
+            message={unsubscribeFailure(unsubscribeRefusal.error)}
+            onRetry={() => {
+              if (!subscribers.unsubscribe.isPending) subscribers.unsubscribe.retry();
+            }}
+            refused={subscribers.unsubscribe.isPending ? UNSUBSCRIBE_SENDING : undefined}
             {...writeRetry}
           />
         )}
       </WideRow>
       <WideRow row="collaborators">
-        <button
-          aria-expanded={collaboratorsOpen}
-          className={`flex min-h-11 items-center gap-2 rounded-lg text-sm font-medium md:min-h-8 ${pageInkText}`}
-          onClick={() => setCollaboratorsOpen((open) => !open)}
-          ref={collaboratorsControl}
-          type="button"
-          {...pageChrome}
-        >
-          <span>{PROPERTY_LABELS.collaborators}</span>
-        </button>
+        <PaletteScope name="page">
+          <span className="flex min-h-9 md:min-h-7">
+            <TextButton
+              aria-expanded={collaboratorsOpen}
+              onClick={() => setCollaboratorsOpen((open) => !open)}
+              ref={collaboratorsControl}
+              {...pageChrome}
+            >
+              {PROPERTY_LABELS.collaborators}
+            </TextButton>
+          </span>
+        </PaletteScope>
         {collaboratorsOpen ? (
           <div className="w-full" {...authorText}>
             <IssueCollaboratorList issueKey={issue.key} owner={collaboratorsControl} />
@@ -231,16 +244,12 @@ const PeopleRows = memo(function PeopleRows({
 
 export function DetailsFocusedNode({ issue, state }: DetailsMoreProps): ReactNode {
   const focusedNode = useFocusedNode();
-  const node: FocusedNode = focusedNode ?? {
-    id: issue.key,
-    state: issueStatusWord(issue.status),
-    text: issue.title,
-    type: "issue",
-  };
+  const node: FocusedNode = focusedNode ?? { id: issue.key, text: issue.title, type: "issue" };
   return (
     <FocusedNodeFacts
       isClosed={issue.closed_at !== null}
       issueKey={issue.key}
+      issueStatus={focusedNode === undefined ? issue.status : undefined}
       issueTitle={issue.title}
       node={node}
       state={state}
@@ -626,13 +635,13 @@ function WideRow({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only notes which of the row's controls the focus is on, so the row needs no role of its own.
     <div
-      className={`grid min-w-0 grid-cols-1 gap-2.5 border-b py-2 text-sm leading-5 ${pageRowBorder}`}
+      className={`grid min-w-0 grid-cols-1 gap-2 border-b py-2 text-sm ${pageRowBorder}`}
       onFocus={onFocus}
       ref={ref}
       {...(row === undefined ? {} : { [DETAILS_ROW_ATTRIBUTE]: row })}
     >
       <div
-        className={`flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 [overflow-wrap:break-word] ${pageInkText}`}
+        className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 [overflow-wrap:break-word] ${pageInkText}`}
       >
         {children}
       </div>

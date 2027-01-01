@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -285,7 +284,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	r.wire.register(token, inst)
 	subject := contracts.GithubCIRepairSubject(owner, name)
 	publish := func(object lanerepair.Object, body json.RawMessage) error {
-		answer := lanerepair.Answer{Kind: object.Kind, ID: object.ID, Status: 200, Phase: contracts.RepairPhaseObject, Body: body}
+		answer := lanerepair.Answer{Kind: object.Kind, ID: object.ID, Status: 200, Body: body}
 		answered := lanerepair.Read{Object: object, Boundary: seq, BoundaryEpoch: epoch, ReadAt: r.started, Answers: []lanerepair.Answer{answer}}
 		last, ids, err := r.lane.publish(ctx, subject, answered, lanerepair.Fields{Reason: contracts.RepairColdStart})
 		components = append(components, ids...)
@@ -445,7 +444,7 @@ func (r *ciBackfillRun) publishCover(ctx context.Context, subject string, h back
 	cover := lanerepair.Read{
 		Object:   lanerepair.Object{Kind: contracts.GithubLaneStartCoverKind, Repo: h.repo, HeadSHA: h.sha, Name: h.sha},
 		Boundary: seq, BoundaryEpoch: epoch, ReadAt: r.started,
-		Answers: []lanerepair.Answer{{Kind: contracts.GithubLaneStartCoverKind, Status: 200, Phase: contracts.RepairPhaseObject, Body: body}},
+		Answers: []lanerepair.Answer{{Kind: contracts.GithubLaneStartCoverKind, Status: 200, Body: body}},
 	}
 	last, _, err := r.lane.publish(ctx, subject, cover, lanerepair.Fields{Reason: contracts.RepairColdStart})
 	if err != nil {
@@ -556,12 +555,9 @@ func statusAnswerBody(status github.RepoStatus) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	var fields map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(encoded))
-	decoder.UseNumber()
-	if err := decoder.Decode(&fields); err != nil {
+	var entry contracts.StatusListEntry
+	if err := json.Unmarshal(encoded, &entry); err != nil {
 		return nil, err
 	}
-	delete(fields, "creator")
-	return contracts.StatusListAnswerBody([]map[string]any{fields}), nil
+	return contracts.StatusListAnswerBody([]contracts.StatusListEntry{entry}), nil
 }

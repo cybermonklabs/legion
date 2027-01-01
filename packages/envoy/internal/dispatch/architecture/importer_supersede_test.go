@@ -13,8 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -203,7 +203,7 @@ func TestALeasedImportPassRecordsTheRetryOfASupersededTryNotItsFailure(t *testin
 	branch.releaseHeld()
 	testwait.Receive(t, "the leased import pass to end", passed)
 
-	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.ArchitectureImport || !got[0].succeeded || got[0].cause != "" {
+	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.ArchitectureImport || !got[0].succeeded || got[0].failure.Cause != "" {
 		t.Fatalf("the pass whose superseded try met a 503 and whose retry read the source recorded %+v, want one succeeded %s attempt with no cause",
 			got, githubreads.ArchitectureImport)
 	}
@@ -266,8 +266,8 @@ func TestALeasedImportPassKeepsASupersededTrysFailureWhenItsRetryAsksGitHubNothi
 	branch.releaseHeld()
 
 	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.ArchitectureImport || got[0].succeeded ||
-		!strings.Contains(got[0].cause, "/repos/"+archRepo+"/commits/main") ||
-		!strings.HasSuffix(got[0].cause, context.DeadlineExceeded.Error()) {
+		!strings.Contains(got[0].failure.Cause, "/repos/"+archRepo+"/commits/main") ||
+		!strings.HasSuffix(got[0].failure.Cause, context.DeadlineExceeded.Error()) {
 		t.Fatalf("the pass whose superseded try's head lookup GitHub never answered, and whose retry asked GitHub nothing, recorded %+v; "+
 			"want one failed %s attempt whose cause is that lookup's deadline", got, githubreads.ArchitectureImport)
 	}

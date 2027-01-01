@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -19,7 +20,7 @@ import (
 type Runtime interface {
 	Spawn(ctx context.Context, spec SpawnSpec) (Locator, error)
 	Resume(ctx context.Context, prev *Locator, spec SpawnSpec) (Locator, error)
-	Suspend(ctx context.Context, loc Locator) error
+	Stop(ctx context.Context, loc Locator) error
 	Release(ctx context.Context, k Known) error
 	Probe(ctx context.Context, loc Locator) (Observation, error)
 	Observe(ctx context.Context) (<-chan Observation, error)
@@ -31,6 +32,35 @@ type Runtime interface {
 	PodRepository(ctx context.Context, k Known) (string, error)
 	ReplacePod(ctx context.Context, k Known, due func(context.Context) error) error
 	CleanupTree(ctx context.Context, tree string) error
+}
+
+type Freezer interface {
+	Freeze(ctx context.Context, loc Locator) error
+	Thaw(ctx context.Context, loc Locator) error
+}
+
+type TaskProcessFinder interface {
+	FindTaskProcess(context.Context, claim.Token, uint64) (Locator, bool, error)
+}
+
+type MissingCheckout interface {
+	error
+	CheckoutMismatchRevision() string
+}
+
+// SessionAdopter can verify a session before the claim records it and return an action to run after the record is durable.
+type SessionAdopter interface {
+	PrepareSessionAdoption(context.Context, SessionAdoption) (func(context.Context) error, error)
+}
+
+// SessionAdoption names the recorded launch and the session it asks the claim to adopt.
+type SessionAdoption struct {
+	Locator             Locator
+	Backend             Backend
+	Generation          uint64
+	Session             string
+	SessionFile         string
+	PreviousSessionFile string
 }
 
 type RepositoryCacheSweeper interface {
@@ -48,6 +78,8 @@ var ErrSessionStore = errors.New("the session store could not be asked")
 
 var ErrProjectReleased = errors.New("the project release holds every pod of the project until the daemon's next boot")
 
+var ErrScopedVolumeIncompatible = errors.New("the configured disk cannot reuse its existing claim")
+
 var ErrPreviousTreeInUse = errors.New("the issue's previous tree still holds its Sandbox")
 
 var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update round")
@@ -55,6 +87,9 @@ var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update roun
 type AwaitingPodRound struct {
 	Pod    Locator
 	Reason string
+	// ForReports says that the pod only keeps unsent reports: once they have an answer, the next start replaces
+	// the pod itself, without an update round.
+	ForReports bool
 }
 
 func (e *AwaitingPodRound) Error() string { return ErrAwaitingPodRound.Error() + ": " + e.Reason }
@@ -97,15 +132,9 @@ type TakenPod struct {
 	Why        string
 	Act        RecordedAct
 	WithPod    bool
-	Work       WorkspaceWork
-	Err        error
 }
 
-func (t TakenPod) Tells() bool { return t.Err != nil || t.Work.HoldsWork() }
-
 type LaunchTakes func(ctx context.Context, taken TakenPod) error
-
-var ErrPauseStopCovers = errors.New("a stop of a project's pause covers the pod the act would take, and the act was not decided over the clean read of every head of its disk")
 
 type LaunchTook func(ctx context.Context, taken TakenPod)
 
@@ -147,14 +176,18 @@ type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
 
+// IssuePodProcessState describes the Pod with a requested UID.
+type IssuePodProcessState uint8
+
+const (
+	IssuePodProcessUnread IssuePodProcessState = iota
+	IssuePodProcessAvailable
+	IssuePodProcessUnavailable
+	IssuePodProcessAbsent
+)
+
 type MemoryKillReportWaiter interface {
 	WaitMemoryKillReports()
-}
-
-type CallerPod struct {
-	UID        string
-	Issue      string
-	Controller bool
 }
 
 var ErrAwaitsPodUpdate = errors.New("the issue's pod was built without a slot or role this launch needs, and only its update round or its release replaces it")
@@ -219,6 +252,12 @@ type IssuePodReviewCommits interface {
 	PodLacksReviewCommits(issue string, role claim.Role) (pod string, reason DriftReason, lacks bool)
 }
 
+// IssuePodSHA256ReviewHeads names the issue's live pod where its role-init cannot prepare a review
+// of a SHA-256 repository's head, so a review launch at such a head waits for its round.
+type IssuePodSHA256ReviewHeads interface {
+	PodLacksSHA256ReviewHeads(issue string) (pod string, reason DriftReason, lacks bool)
+}
+
 type IssuePodMergedHeads interface {
 	PodLacksMergedHeads(issue string) (pod string, lacks bool)
 }
@@ -249,6 +288,30 @@ type IssuePodReplacer interface {
 	ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error
 }
 
+// UnsentReportReader reads what the launchers of a pod said of the reports that wait on its disk.
+type UnsentReportReader interface {
+	UnsentReports(issue, podUID string) UnsentReports
+}
+
+// UnsentReports counts the saved reports without a final answer that end with the disk of a pod. Unknown
+// has one reason for each launcher whose reports are not in Count. It is empty again when nobody has known
+// for five minutes, since a pod does not wait for ever for a launcher that is gone.
+type UnsentReports struct {
+	Count   int
+	Unknown []string
+}
+
+// Keeps says why the pod must stay for its reports, or nothing.
+func (u UnsentReports) Keeps(podUID string) string {
+	switch {
+	case u.Count > 0:
+		return fmt.Sprintf("the pod %s holds %d unsent reports", podUID, u.Count)
+	case len(u.Unknown) > 0:
+		return fmt.Sprintf("it is not known if the pod %s holds unsent reports: %s", podUID, strings.Join(u.Unknown, "; "))
+	}
+	return ""
+}
+
 type LaunchSessionNamer interface {
 	LaunchSession(loc Locator) (session string, named bool)
 }
@@ -272,13 +335,42 @@ type IssueSuspender interface {
 		settle ...func(context.Context, ActRead) error) error
 }
 
-type IssueReleaser interface {
-	ReleaseIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
-		writing func(context.Context) error) (released bool, err error)
+// IssueSuspenderWithReceipt binds cleanup to the Sandbox the outbox row authorized.
+type IssueSuspenderWithReceipt interface {
+	IssueSuspender
+	SuspendIssueWithReceipt(ctx context.Context, issue, tree string, receipt IssueSuspensionReceipt, authorize func(context.Context) (bool, error),
+		settle ...func(context.Context, ActRead) error) (resumed bool, err error)
 }
+
+type IssueSuspensionReceipt struct {
+	Key               string
+	SandboxUID        string
+	SandboxGeneration int64
+	BindSandbox       func(ctx context.Context, uid string, generation int64) error
+	Reauthorize       func(context.Context) (bool, error)
+}
+
+var ErrSandboxChanged = errors.New("the Sandbox changed before cleanup")
 
 type IssueVolumeReader interface {
 	IssueKeepsVolume(issue string, since time.Time) bool
+}
+
+// IssueVolumeRecoveryReader reads whether the old volume is kept and whether the current configuration can reuse it.
+type IssueVolumeRecoveryReader interface {
+	IssueVolumeRecovery(issue string, since time.Time) IssueVolumeRecovery
+}
+
+// IssueVolumeRecovery describes the volume that predates the update round.
+type IssueVolumeRecovery struct {
+	Kept      bool
+	BlockedBy string
+}
+
+// IssueDiskReader reads whether an issue's disk is known to end with its pod: the runtime read
+// the issue's pod record and found no kept volume. It answers false where it could not read one.
+type IssueDiskReader interface {
+	IssueDiskEndsWithPod(issue string) bool
 }
 
 type GatewayClassWriter interface {
@@ -386,7 +478,7 @@ type WorkspaceWorkReader interface {
 }
 
 type PodWorkspaceReader interface {
-	PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (WorkspaceWork, error)
+	PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (WorkspaceWork, error)
 }
 
 var ErrShimCannotReadWorkspace = errors.New("the role's shim cannot read the workspace")
@@ -407,13 +499,14 @@ func (e *NoWorkspaceReaderError) Error() string {
 func (e *NoWorkspaceReaderError) Is(target error) bool { return target == ErrNoWorkspaceReader }
 
 type WorkspaceWork struct {
-	Head        string
-	Changed     bool
-	Commits     []string
-	Count       int
-	PodUID      string
-	MergedHeads []string
-	OriginHeld  []string
+	Head          string
+	Changed       bool
+	Commits       []string
+	Count         int
+	PodUID        string
+	MergedHeads   []string
+	OriginHeld    []string
+	SideHeadsRead bool
 }
 
 func (w WorkspaceWork) HoldsWork() bool { return w.Changed || w.Count > 0 }
@@ -445,7 +538,8 @@ func WorkspaceWorkOf(answer shimwire.WorkspaceWorkResult) (work WorkspaceWork, r
 	if !answer.SideHeads && !answer.AllHeads && !answer.Changed && answer.Count == 0 {
 		return WorkspaceWork{}, "", ErrWorkspaceSideHeadsNotRead
 	}
-	return WorkspaceWork{Head: answer.Head, Changed: answer.Changed, Commits: answer.Commits, Count: answer.Count}, "", nil
+	return WorkspaceWork{Head: answer.Head, Changed: answer.Changed, Commits: answer.Commits, Count: answer.Count,
+		SideHeadsRead: answer.SideHeads || answer.AllHeads}, "", nil
 }
 
 type KeptPodStart func(ctx context.Context, issue, podUID string, keptSince time.Time) error
@@ -471,39 +565,15 @@ type VolumeReported func(ctx context.Context, issue, podUID string, report shimw
 
 type RoundPodEnds func(ctx context.Context, token claim.Token, podUID string, repo ghrepo.Repository) (bool, error)
 
-type PauseStopCovers func(ctx context.Context, token claim.Token, issue, podUID string) (PauseStopAnswer, error)
-
-type PauseStopAnswer struct {
-	Outcome PauseStopOutcome
-	Why     string
-}
-
-type PauseStopOutcome int
-
-const (
-	PauseStopNone PauseStopOutcome = iota
-	PauseStopReadEveryHead
-	PauseStopKeepNow
-)
-
-type PauseStopKept func(ctx context.Context, kept KeptPod)
-
-type KeptPod struct {
-	Claim  claim.Token
-	Issue  string
-	PodUID string
-	At     time.Time
-	Work   WorkspaceWork
-	Err    error
-}
-
 func RegistrationDeadline(boot time.Duration, intervals int, grace time.Duration) time.Duration {
 	return boot*time.Duration(intervals) + grace
 }
 
 type Known struct {
-	Claim   claim.Token
-	Locator *Locator
+	Claim      claim.Token
+	Locator    *Locator
+	Backend    Backend
+	Generation uint64
 }
 
 func (k Known) Validate() error {
@@ -522,34 +592,130 @@ func (k Known) Validate() error {
 	return nil
 }
 
+type TaskScopeTracker interface {
+	TrackTaskScope(context.Context, Locator, uint64) error
+}
+
+type TaskScopeEndReader interface {
+	TaskScopeEnd(context.Context, Locator, uint64) (bool, error)
+}
+
+type NativeTaskScopeEndReader interface {
+	NativeIssuePod(context.Context, string) (string, error)
+	NativeTaskScopeEnd(context.Context, Locator, uint64, *time.Time) (bool, error)
+}
+
+type TaskScopeStopper interface {
+	// StopTaskScope returns nil only with proof that the exact generation's process scope has ended.
+	// Sending a stop signal or losing contact with the process is not proof.
+	StopTaskScope(context.Context, Locator, uint64) error
+}
+
+var ErrTaskPodHeld = errors.New("the task's selected team pod or role slot is unavailable")
+
+var ErrTaskPreparation = errors.New("the task process was held before starting")
+
+type TaskPodPlacement interface {
+	TaskPodPlacement(context.Context, string, claim.Agent, claim.Role) (string, PodLack, error)
+}
+
+type TaskGitHubRole struct {
+	App     string
+	Profile string
+}
+
+// OrderProcessStart registers one physical launch. A revoke result of true
+// proves the backend cannot create the process. Otherwise a stop waits for finish.
+type OrderProcessStart func(ctx context.Context, issue string, revoke func(context.Context) (bool, error)) (FinishProcessStart, error)
+
+// FinishProcessStart reports a known outcome with nil. An unanswered launch
+// supplies the operation that must succeed before a stop or replacement.
+type FinishProcessStart func(unresolved func(context.Context) error)
+
+var ErrProcessStartStopped = errors.New("the issue stopped before process creation")
+
+var ErrNoProcessStarted = errors.New("the launch returned before it started a process")
+
+type noProcessStarted struct{ error }
+
+func (e noProcessStarted) Unwrap() error { return e.error }
+
+func (e noProcessStarted) Is(target error) bool { return target == ErrNoProcessStarted }
+
+func NoProcessStarted(err error) error {
+	if err == nil || errors.Is(err, ErrNoProcessStarted) {
+		return err
+	}
+	return noProcessStarted{err}
+}
+
+// TaskWorktree names a local working copy and the revision from which to create it.
+type TaskWorktree struct {
+	Name     string
+	Revision string
+}
+
 type SpawnSpec struct {
-	Claim             claim.Token
-	Project           string
-	Tree              string
-	Issue             string
-	Role              claim.Role
-	Generation        uint64
-	BootToken         string
-	Env               map[string]string
-	Secrets           map[string]string
-	Prompt            PromptParts
-	Repository        ghrepo.Repository
-	DefaultBranch     string
-	ResumeSessionFile string
-	ResumeSessionID   string
-	ResumeSession     string
-	ResumeByAgent     bool
-	Plugins           *PluginInstall
-	InPlaceOfResume   bool
-	Variants          []Variant
-	IssueTrailer      string
-	Backend           Backend
-	ReviewHead        string
-	ReviewBase        string
-	Model             string
-	MergedHeads       []string
-	PlanRole          bool
-	PhaseCommits      PhaseCommits
+	TaskRepositoryCredential *TaskGitHubRole
+	TaskWorktree             *TaskWorktree `json:",omitempty"`
+	TaskPodUID               string
+	PrepareTaskPodStart      func(context.Context, Locator) error `json:"-"`
+	CheckProcessStart        func(context.Context) error          `json:"-"`
+	OrderProcessStart        OrderProcessStart                    `json:"-"`
+	WaitForPodRound          bool
+
+	TaskScope       bool
+	Claim           claim.Token
+	Project         string
+	Tree            string
+	Issue           string
+	KeepIssueVolume bool
+	Role            claim.Role
+	RoleType        string
+	Generation      uint64
+	BootToken       string
+	Env             map[string]string
+	Secrets         map[string]string
+	Prompt          PromptParts
+	Repository      ghrepo.Repository
+	DefaultBranch   string
+	// CurrentRepository is GitHub's current name for Repository when Repository is a configured rename's old name:
+	// an issue's record holds it while the runtime keeps the issue's checkout under that name, and a task's placement
+	// holds it while Dispatch still names it. Telemetry names this one; the workspace stays under Repository.
+	CurrentRepository  ghrepo.Repository
+	ResumeSessionFile  string
+	ResumeSessionID    string
+	ResumeSession      string
+	ResumeByAgent      bool
+	Plugins            *PluginInstall
+	InPlaceOfResume    bool
+	Variants           []Variant
+	IssueTrailer       string
+	Backend            Backend
+	ReviewHead         string
+	ReviewBase         string
+	ReviewBaseRef      string
+	ReviewComparison   string
+	ReviewCheckoutOnly bool
+	// ReviewTask is the classification of a native task. A nil value uses the phase role.
+	ReviewTask   *bool
+	Model        string
+	MergedHeads  []string
+	PlanRole     bool
+	PhaseCommits PhaseCommits
+
+	AgentProgram string
+
+	CodexFreshGeneration uint64
+	CodexHomeGeneration  uint64
+}
+
+// ReviewsRecordedCommits reports whether the launch needs review worker capabilities.
+func (s SpawnSpec) ReviewsRecordedCommits() bool {
+	if s.ReviewTask != nil {
+		return *s.ReviewTask
+	}
+	return s.PhaseCommits.Known && plan.ReviewWorker(s.Role, s.PhaseCommits.Commits)
 }
 
 type PhaseCommits struct {
@@ -567,7 +733,7 @@ func (s SpawnSpec) OhMyPiModel() string {
 }
 
 func (s SpawnSpec) OwnConfigFiles(byRole map[claim.Role][]string) []string {
-	if s.PlanRole {
+	if s.PlanRole || s.Backend == BackendCodex {
 		return nil
 	}
 	return byRole[s.Role]
@@ -585,6 +751,8 @@ func (s SpawnSpec) RoleProfile() string {
 	}
 	return LegacyRoleProfile
 }
+
+const RoleTypeVariable = "LEGION_ROLE_TYPE"
 
 type Variant struct {
 	Experiment       string
@@ -685,10 +853,11 @@ const (
 type DeathCauseKind string
 
 const (
-	DeathMemoryLimit   DeathCauseKind = "memory_limit"
-	DeathMemoryRequest DeathCauseKind = "memory_request"
-	DeathDiskLimit     DeathCauseKind = "disk_limit"
-	DeathDiskRequest   DeathCauseKind = "disk_request"
+	DeathMemoryLimit     DeathCauseKind = "memory_limit"
+	DeathMemoryRequest   DeathCauseKind = "memory_request"
+	DeathDiskLimit       DeathCauseKind = "disk_limit"
+	DeathDiskRequest     DeathCauseKind = "disk_request"
+	DeathMissingCheckout DeathCauseKind = "checkout_mismatch"
 )
 
 type DeathCause struct {

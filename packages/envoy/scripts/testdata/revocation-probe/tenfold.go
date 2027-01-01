@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"debug/buildinfo"
@@ -23,16 +24,10 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// The tenfold schedule: 21,700 distinct live tokens, each
-// validated once every 8 s, staggered, over two broker processes (2,712.5 a second); one 8 s
-// warm-up cycle; then 64 steady seconds with two batch renewers of 10,850 tokens each calling
-// every 4 s, then 64 more with one renewer holding all 21,700 and the other stopped; and one
-// 50,000-position call.
 const (
 	tenfoldPopulation    = 21700
 	tenfoldSteadySeconds = 64
 	tenfoldRenewSeconds  = 4
-	tenfoldCycle         = 8 * time.Second
 	tenfoldBulkPositions = 50000
 	// tenfoldValidation is each scheduled validation's deadline: the window ciphertoken gives one
 	// introspection (introspectTimeout), from the validation's scheduled moment.
@@ -43,7 +38,7 @@ const (
 	// 0. A four-second renewer cannot promise continuity for an answer delayed past its previous
 	// installed deadline, so the unaffected batch renewal's holds end below
 	// it, and the deliberate late arrivals are the revocation samples' and the negative controls'.
-	tenfoldHoldBelow = 2 * time.Second
+	tenfoldHoldBelow = time.Second
 	// tenfoldLag is the most a scheduled validation may be issued after its moment before the
 	// offered schedule counts as not kept.
 	tenfoldLag = time.Second
@@ -63,9 +58,45 @@ const (
 // with, so a build whose schedule drifts from the check fails it.
 const (
 	checkPopulation = 21700
-	checkRate       = 2712.5
 	checkSteady     = 64 * time.Second
 )
+
+// checkScheduled is, for each interval at which every token may be validated again (--scalar-cycle),
+// the validations of one steady phase. A broker's answer is used for at most six seconds, so programs
+// in use ask again every six, and loss mode does too; eight is what a tenfold run that names no interval
+// offers.
+var checkScheduled = map[time.Duration]int{8 * time.Second: 173600, 6 * time.Second: 231467}
+
+const (
+	defaultScalarCycle = 8 * time.Second
+	lossScalarCycle    = 6 * time.Second
+)
+
+// checkValidations is the validations that the check asks for in one steady phase. A run that names a
+// number of tokens (loss mode) is held to that number in place of checkPopulation, and to its part of them.
+func checkValidations(cycle time.Duration, tokens int) float64 {
+	return float64(checkScheduled[cycle]) * float64(tokens) / checkPopulation
+}
+
+// checkRate is checkValidations a second.
+func checkRate(cycle time.Duration, tokens int) float64 {
+	return checkValidations(cycle, tokens) / checkSteady.Seconds()
+}
+
+// placesTheCheck allows less than one validation of difference: a phase places a whole number of them,
+// and the part that a run of few tokens has to place need not be one.
+func placesTheCheck(scheduled int, cycle time.Duration, tokens int) bool {
+	return math.Abs(float64(scheduled)-checkValidations(cycle, tokens)) < 1
+}
+
+// scheduledBefore is how many validations the open-loop schedule places in the first span of a run,
+// each token's next one a cycle after its last.
+func scheduledBefore(span, cycle time.Duration, tokens int) int {
+	return int((span*time.Duration(tokens) + cycle - 1) / cycle)
+}
+
+// population is how many unaffected tokens the run registers.
+func (o options) population() int { return cmp.Or(o.tokens, tenfoldPopulation) }
 
 // tenfoldPhases are the steady phases: the normal configuration, two renewers with the broker's
 // clock as it is, and the failover one, one renewer with the broker's clock a second ahead.
@@ -126,6 +157,10 @@ func (s *phaseStats) steady() (time.Duration, bool) {
 // the package does not export: Verify's refusal of an answer whose send plus valid_for is not
 // after the holder's clock at admission.
 const ranOutText = "its answer ran out before the caller was admitted"
+
+func ranOutRefusal(err error) bool {
+	return errUnreachable(err) && strings.Contains(err.Error(), ranOutText)
+}
 
 // ranOutTally is one phase's errRanOut validations by class (phaseStats.ranOut): the age at the
 // validation's start of each "cached answer at its deadline", the round trip of each "flight
@@ -469,7 +504,7 @@ type tenfoldWorld struct {
 	transports []*holderTransport
 	stats      []*phaseStats
 	cpu        map[string][2]map[string]any
-	// unheldAt is, for each steady phase the run reached the end of, how many of the 21,700
+	// unheldAt is, for each steady phase the run reached the end of, how many of the unaffected
 	// tokens the edge's ledger held no live answer for at that end.
 	unheldAt map[string]int
 	// builds is, by role, the commit each broker process was built from (brokerBuild), read
@@ -482,6 +517,8 @@ type tenfoldWorld struct {
 	clockMoved    bool
 	clockErr      error
 	clockResetErr error
+	// losses is nil but in loss mode.
+	losses *lossWorld
 
 	mu    sync.Mutex
 	calls []renewalCall
@@ -504,6 +541,17 @@ func runTenfold(ctx context.Context, rep *report, o options) error {
 		"BROKER_SERVICE_LOGINS="+registrarService+"="+registrarAccount,
 		"BROKER_POD_REGISTRARS="+registrarAccount+"="+adaPodAccount,
 	)
+	var losses *lossWorld
+	if o.mode == "loss" {
+		if losses, err = newLossWorld(o, iss); err != nil {
+			return err
+		}
+		access, err := losses.brokerSettings()
+		if err != nil {
+			return err
+		}
+		settings = append(settings, access...)
+	}
 	stack, err := handshake(ctx, o, map[string][]string{"candidate-a": settings, "candidate-b": settings})
 	if err != nil {
 		return err
@@ -514,13 +562,21 @@ func runTenfold(ctx context.Context, rep *report, o options) error {
 	}
 	w := &tenfoldWorld{o: o, rep: rep, a: newBroker(stack.Brokers["candidate-a"]), b: newBroker(stack.Brokers["candidate-b"]),
 		pids:      map[string]int{"candidate-a": stack.Brokers["candidate-a"].PID, "candidate-b": stack.Brokers["candidate-b"].PID},
-		clockFile: stack.ClockFile, apiToken: iss.mint(apiAccount, brokerAudience, ""), key: key, session: "revocation-tenfold-session",
+		clockFile: stack.ClockFile, apiToken: iss.mint(apiAccount, brokerAudience, ""), key: key, session: "revocation-tenfold-session", losses: losses,
 		cpu: map[string][2]map[string]any{}, unheldAt: map[string]int{}, builds: map[string]builtCommit{}}
 	for role, pid := range w.pids {
 		w.builds[role] = brokerBuild(pid)
 	}
 	if err := setClockOffset(w.clockFile, "0s"); err != nil {
 		return err
+	}
+	if losses != nil {
+		if err := losses.start(ctx, w.a, w.b); err != nil {
+			return err
+		}
+		if err := losses.addPeople(ctx, w.a, w.apiToken); err != nil {
+			return err
+		}
 	}
 	uid := newPodUID("ada-worker")
 	if err := w.a.register(ctx, iss.mint(adaPodAccount, brokerAudience, uid), w.session, iss.mint(registrarAccount, brokerAudience, "")); err != nil {
@@ -531,8 +587,8 @@ func runTenfold(ctx context.Context, rep *report, o options) error {
 	for _, token := range append(append([]string{}, w.tokens...), w.samples...) {
 		distinct[token] = true
 	}
-	if !rep.check("tenfold.population", err == nil && len(w.tokens) == tenfoldPopulation && len(distinct) == tenfoldPopulation+len(w.samples),
-		"21,700 distinct unaffected tokens and the revocation samples are registered before the schedule starts",
+	if !rep.check("tenfold.population", err == nil && len(w.tokens) == o.population() && len(distinct) == o.population()+len(w.samples),
+		strconv.Itoa(o.population())+" distinct unaffected tokens and the revocation samples are registered before the schedule starts",
 		fmt.Sprintf("%d exchanges in %.1f s: %d unaffected tokens and %d samples, %d distinct %s",
 			len(w.tokens)+len(w.samples), registered.Seconds(), len(w.tokens), len(w.samples), len(distinct), errText(err)),
 		map[string]any{"population": len(w.tokens), "samples": len(w.samples)}) {
@@ -546,7 +602,8 @@ func runTenfold(ctx context.Context, rep *report, o options) error {
 // answers how long it took.
 func (w *tenfoldWorld) register(ctx context.Context, subject string) (time.Duration, error) {
 	const workers, perAddress = 48, 50
-	total := tenfoldPopulation + 2*len(tenfoldPhases)
+	population := w.o.population()
+	total := population + 2*len(tenfoldPhases)
 	minted := make([]string, total)
 	started := time.Now()
 	var next atomic.Int64
@@ -589,7 +646,7 @@ func (w *tenfoldWorld) register(ctx context.Context, subject string) (time.Durat
 	if err := ctx.Err(); err != nil {
 		return time.Since(started), err
 	}
-	w.tokens, w.samples = minted[:tenfoldPopulation], minted[tenfoldPopulation:]
+	w.tokens, w.samples = minted[:population], minted[population:]
 	return time.Since(started), nil
 }
 
@@ -643,9 +700,10 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 	}
 	start := time.Now().Add(2 * time.Second)
 	steadyLength := time.Duration(tenfoldSteadySeconds) * time.Second
-	w.stats = []*phaseStats{{name: "warmup", start: start, end: start.Add(tenfoldCycle)}}
+	cycle := w.o.scalarCycle
+	w.stats = []*phaseStats{{name: "warmup", start: start, end: start.Add(cycle)}}
 	for i, name := range tenfoldPhases {
-		begins := start.Add(tenfoldCycle + time.Duration(i)*steadyLength)
+		begins := start.Add(cycle + time.Duration(i)*steadyLength)
 		w.stats = append(w.stats, &phaseStats{name: name, start: begins, end: begins.Add(steadyLength)})
 	}
 	end := w.stats[len(w.stats)-1].end
@@ -653,7 +711,8 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 	// The renewers of the edge: one ledger, so the failover's renewer keeps the deadlines the
 	// stopped one installed.
 	edge := newLedger()
-	half := tenfoldPopulation / 2
+	population := w.o.population()
+	half := population / 2
 	renewers := [2]*renewer{}
 	for i, b := range []*broker{w.a, w.b} {
 		transport := newHolderTransport()
@@ -690,17 +749,17 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 		statuses[name] = pair
 	}
 
-	// The open-loop scalar schedule: validation n of token n mod 21,700 at its own moment,
+	// The open-loop scalar schedule: validation n of token n mod the population at its own moment,
 	// whatever earlier validations are doing. Each phase counts the validations placed in it
 	// (phaseStats.scheduled), which tenfold.report reads after running.Wait.
 	running.Add(1)
 	go func() {
 		defer running.Done()
-		total := tenfoldPopulation * (1 + len(tenfoldPhases)*tenfoldSteadySeconds/int(tenfoldCycle/time.Second))
+		total := scheduledBefore(end.Sub(start), cycle, population)
 		for n := 0; n < total; {
 			now := time.Now()
 			for n < total {
-				at := start.Add(time.Duration(int64(n) * int64(tenfoldCycle) / tenfoldPopulation))
+				at := start.Add(time.Duration(int64(n) * int64(cycle) / int64(population)))
 				if at.After(now) {
 					break
 				}
@@ -718,7 +777,7 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 	}()
 
 	// The renewers' open-loop schedule: every 4 s of each steady phase, both in the normal one and
-	// the first, holding all 21,700, in the failover one. Every fourth call's answer is held until
+	// the first, holding every token, in the failover one. Every fourth call's answer is held until
 	// tenfoldHoldBelow before the earliest deadline its positions' previous answers installed.
 	renewEvery := time.Duration(tenfoldRenewSeconds) * time.Second
 	for phase := 1; phase < len(w.stats); phase++ {
@@ -764,6 +823,12 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 		}(p)
 	}
 
+	if w.losses != nil {
+		for _, phase := range w.stats[1:] {
+			sampleRows.Go(func() { w.losses.lose(runCtx, phase) })
+		}
+	}
+
 	// The 50,000-position call, a third of the way into the failover phase.
 	var bulkStatus, bulkResults, bulkLive, bulkSession int
 	var bulkTook time.Duration
@@ -776,7 +841,7 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 		}
 		positions := make([]string, tenfoldBulkPositions)
 		for i := range positions {
-			positions[i] = w.tokens[i%tenfoldPopulation]
+			positions[i] = w.tokens[i%population]
 		}
 		sent := time.Now()
 		got, read, err := w.b.batch(runCtx, positions, w.apiToken)
@@ -828,6 +893,9 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 	lapses := edge.lapsed()
 	w.clockResetErr = setClockOffset(w.clockFile, "0s")
 	w.report(statuses, lapses, ended, samples, bulkStatus, bulkResults, bulkLive, bulkSession, bulkTook, bulkErr)
+	if w.losses != nil {
+		w.losses.report(w.rep)
+	}
 	return nil
 }
 
@@ -841,8 +909,8 @@ func (w *tenfoldWorld) phaseAt(at time.Time) *phaseStats {
 	return nil
 }
 
-// validate is scheduled validation n, due at at: Verify on token n mod 21,700 at the verifier of
-// broker (n mod 21,700) mod 2, with a fresh proof, within the validation's deadline.
+// validate is scheduled validation n, due at at: Verify on token k, n mod the population, at the verifier of
+// broker k mod 2, with a fresh proof, within the validation's deadline.
 func (w *tenfoldWorld) validate(ctx context.Context, done *sync.WaitGroup, n int, at time.Time) {
 	defer done.Done()
 	issued := time.Now()
@@ -856,7 +924,7 @@ func (w *tenfoldWorld) validate(ctx context.Context, done *sync.WaitGroup, n int
 	lag := int64(issued.Sub(at))
 	for old := phase.maxLag.Load(); lag > old && !phase.maxLag.CompareAndSwap(old, lag); old = phase.maxLag.Load() {
 	}
-	k := n % tenfoldPopulation
+	k := n % w.o.population()
 	validateCtx, cancel := context.WithDeadline(ctx, at.Add(tenfoldValidation))
 	defer cancel()
 	_, err := verify(validateCtx, w.verifiers[k%2], w.key, w.tokens[k])
@@ -876,7 +944,7 @@ func (w *tenfoldWorld) validate(ctx context.Context, done *sync.WaitGroup, n int
 	case errUnreachable(err):
 		phase.unready.Add(1)
 		phase.unreachable(err)
-		if strings.Contains(err.Error(), ranOutText) {
+		if ranOutRefusal(err) {
 			phase.ranOut(w.transports[k%2].measure.flightsOf(w.tokens[k]), issued, finished)
 		}
 	default:
@@ -960,21 +1028,23 @@ func (w *tenfoldWorld) revokeSamples(ctx context.Context, p int, phase *phaseSta
 func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended int, samples [][2]*sample,
 	bulkStatus, bulkResults, bulkLive, bulkSession int, bulkTook time.Duration, bulkErr error) {
 	steadyLength := time.Duration(tenfoldSteadySeconds) * time.Second
-	scheduled := int64(tenfoldPopulation * tenfoldSteadySeconds / int(tenfoldCycle/time.Second))
 	warm := w.stats[0]
-	w.rep.check("tenfold.warmup", warm.offered.Load() == tenfoldPopulation,
-		"one complete 8 s cycle of every token's validation runs before the steady phases",
+	population := w.o.population()
+	renewed := population * tenfoldSteadySeconds / tenfoldRenewSeconds
+	w.rep.check("tenfold.warmup", warm.offered.Load() == int64(population) && warm.succeeded.Load() == int64(population),
+		fmt.Sprintf("one complete %g s cycle of every token's validation runs before the steady phases, and each is admitted", w.o.scalarCycle.Seconds()),
 		fmt.Sprintf("the warm-up offered %d validations, %d succeeded", warm.offered.Load(), warm.succeeded.Load()), nil)
 	phaseRows := map[string]any{}
 	// attributed is the lapses the phases' renewals rows counted, by their calls' send times.
 	attributed := 0
 	for p, name := range tenfoldPhases {
 		stats := w.stats[p+1]
+		scheduled := int64(scheduledBefore(stats.end.Sub(warm.start), w.o.scalarCycle, population) - scheduledBefore(stats.start.Sub(warm.start), w.o.scalarCycle, population))
 		offered, succeeded := stats.offered.Load(), stats.succeeded.Load()
 		lag := time.Duration(stats.maxLag.Load())
 		span := steadyLength.Seconds()
 		w.rep.check("tenfold."+name+".scalar.offered", offered == scheduled && lag <= tenfoldLag,
-			"the 64 steady seconds offer exactly 173,600 scalar validations, 2,712.5 a second, each issued within 1 s of its moment",
+			fmt.Sprintf("the %d steady seconds offer exactly %d scalar validations, one of each token every %g s, each issued within 1 s of its moment", tenfoldSteadySeconds, scheduled, w.o.scalarCycle.Seconds()),
 			fmt.Sprintf("%d offered (%.1f a second) over %s from %s, the latest issued %s after its moment",
 				offered, float64(offered)/span, steadyLength, stats.start.UTC().Format(time.RFC3339), lag.Round(time.Millisecond)),
 			map[string]any{"offered": offered, "offered_per_second": float64(offered) / span, "max_issue_lag_seconds": seconds(lag)})
@@ -1031,6 +1101,8 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 			// installed: positive before it, negative at or after it.
 			each := map[string]any{"renewer": call.renewer, "sent": call.sent.UTC().Format(time.RFC3339Nano),
 				"round_trip_seconds": seconds(call.roundTrip), "held_below": call.heldBelow, "held_seconds": seconds(call.held),
+				"send_to_transport_seconds": seconds(call.beforeTransport), "body_read_to_decoded_seconds": seconds(call.afterBody),
+				"send_to_transport_ns": int64(call.beforeTransport), "body_read_to_decoded_ns": int64(call.afterBody),
 				"positions": call.positions, "late_positions": call.late, "lateness_seconds": seconds(call.lateness), "error": errText(call.err)}
 			if !call.deadline.IsZero() {
 				each["deadline"] = call.deadline.UTC().Format(time.RFC3339Nano)
@@ -1063,7 +1135,7 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 		unheldWords := "the run did not reach the phase's end, so no count of tokens held by no live answer was read"
 		var unheldDetail any
 		if unheldRead {
-			unheldWords = fmt.Sprintf("at the phase's end %d of the %d tokens were held by no live answer", unheld, tenfoldPopulation)
+			unheldWords = fmt.Sprintf("at the phase's end %d of the %d tokens were held by no live answer", unheld, population)
 			unheldDetail = unheld
 		}
 		slices.SortFunc(described, func(a, b map[string]any) int { return strings.Compare(a["sent"].(string), b["sent"].(string)) })
@@ -1072,10 +1144,10 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 			wantCalls = tenfoldSteadySeconds / tenfoldRenewSeconds
 		}
 		w.rep.check("tenfold."+name+".batch.renewals",
-			calls == wantCalls && positions == 2*tenfoldPopulation*tenfoldSteadySeconds/int(tenfoldCycle/time.Second) && live == positions && failures == 0 &&
-				latePositions == 0 && unheldRead && unheld == 0,
-			"the renewers make every scheduled call (32 then 16, 347,200 positions each phase), every position live; no position of a renewal call sent in the phase arrives at or after the deadline its token's previous answer installed (each such lapse counts under the phase whose interval holds its call's send), and at the phase's end every one of the 21,700 tokens is held by a live answer; every fourth call's answer is held until 2 s below the earliest deadline its positions' previous answers installed and never past that point (held 0 where its round trip alone passed it)",
-			fmt.Sprintf("%d calls, %d positions, %d live, %d failed; %d held until 2 s below their earliest deadline, %d of them held 0 because the round trip passed the hold point; round trips %s; arrival before the earliest deadline, held calls %s, others %s; %d calls sent in the phase arrived at or after their deadline at %d positions (the phase's lapses), the latest position of each %s past its deadline; %s",
+			calls == wantCalls && positions == renewed && live == positions && failures == 0 &&
+				latePositions == 0 && unheldRead && unheld == 0 && heldZero < heldCalls,
+			fmt.Sprintf("the renewers make every scheduled call (32 then 16, %d positions each phase), every position live; no position of a renewal call sent in the phase arrives at or after the deadline its token's previous answer installed (each such lapse counts under the phase whose interval holds its call's send), and at the phase's end every one of the %d tokens is held by a live answer; every fourth call's answer is held until 1 s below the earliest deadline its positions' previous answers installed and never past that point (held 0 where its round trip alone passed it, which not every held call's may)", renewed, population),
+			fmt.Sprintf("%d calls, %d positions, %d live, %d failed; %d held until 1 s below their earliest deadline, %d of them held 0 because the round trip passed the hold point; round trips %s; arrival before the earliest deadline, held calls %s, others %s; %d calls sent in the phase arrived at or after their deadline at %d positions (the phase's lapses), the latest position of each %s past its deadline; %s",
 				calls, positions, live, failures, heldCalls, heldZero, spreadWords(callTrips), spreadWords(heldMargins), spreadWords(unheldMargins),
 				len(lateness), latePositions, spreadWords(lateness), unheldWords),
 			map[string]any{"calls": calls, "positions": positions, "live": live, "held_calls": heldCalls, "held_zero_round_trip_passed": heldZero,
@@ -1212,16 +1284,16 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 	}
 	observed := fmt.Sprintf("head %s; the probe built from %s, the brokers from %s and %s; %d unaffected tokens, %d distinct; two broker processes (pids %d and %d) on one database, each token every %s, renewers every %ds; steady phases, from start to the probe's reading of the end: %s; scalar verifiers: %s; CPU seconds used in each phase: %s",
 		w.o.head, probe.words(), w.builds["candidate-a"].words(), w.builds["candidate-b"].words(), len(w.tokens), distinctCount(w.tokens),
-		w.pids["candidate-a"], w.pids["candidate-b"], tenfoldCycle, tenfoldRenewSeconds, strings.Join(steadyWords, "; "),
+		w.pids["candidate-a"], w.pids["candidate-b"], w.o.scalarCycle, tenfoldRenewSeconds, strings.Join(steadyWords, "; "),
 		strings.Join(verifierWords, "; "), strings.Join(cpuWords, "; "))
 	if len(wrong) > 0 {
 		observed = "missing or wrong: " + strings.Join(wrong, "; ") + "; " + observed
 	}
 	w.rep.check("tenfold.report", len(wrong) == 0,
-		"the head is the full commit the probe and both broker processes were built from; 21,700 distinct unaffected tokens are registered; each steady phase is scheduled at 2,712.5 validations a second and holds at least 64 s from its start to the probe's reading of its end, where its error counts and renewal lapses are read; both brokers' pids are read, and the CPU seconds of the probe and of each broker are numbers at each phase's start and end; each scalar verifier introspects and records a valid_for; the broker's clock is set 1 s ahead for the failover and back after the run, each without error",
+		fmt.Sprintf("the head is the full commit the probe and both broker processes were built from; %d distinct unaffected tokens are registered; each steady phase is scheduled at %g validations a second and holds at least 64 s; both broker pids and CPU usage, scalar introspections and valid_for, and the applied then reset failover clock offset are recorded", cmp.Or(w.o.tokens, checkPopulation), checkRate(w.o.scalarCycle, cmp.Or(w.o.tokens, checkPopulation))),
 		observed,
 		map[string]any{"head": w.o.head, "probe_commit": probe.words(), "broker_commits": brokerCommits, "pids": w.pids, "control": w.o.control,
-			"replicas": 2, "population": len(w.tokens), "distinct_tokens": distinctCount(w.tokens), "cycle_seconds": tenfoldCycle.Seconds(),
+			"replicas": 2, "population": len(w.tokens), "distinct_tokens": distinctCount(w.tokens), "cycle_seconds": w.o.scalarCycle.Seconds(),
 			"scheduled_per_second": scheduledRates, "steady_seconds": steadySeconds, "renew_seconds": tenfoldRenewSeconds,
 			"caller_classes": []string{"scalar verifier (two processes)", "batch renewer 1", "batch renewer 2", "50,000-position call", "scalar revocation sample", "batch revocation sample"},
 			"phases":         phaseRows, "scalar_verifiers": verifierDetail, "cpu_seconds": cpu,
@@ -1250,15 +1322,6 @@ func capacityWrong(peaks, floors [2]int, capacity int) []string {
 	return wrong
 }
 
-// reportWrong is each fact tenfold.report reads that is missing or wrong, in words, none when
-// every one holds. The head is a full commit, the one the probe (probe) and both broker processes
-// were built from (builds). 21,700 distinct unaffected tokens are registered. Each steady phase's
-// schedule places 2,712.5 validations a second, and the phase holds at least 64 s
-// (phaseStats.steady), its end read and with it its error counts and renewal lapses. Both
-// brokers' pids are read, and the CPU seconds of the probe and of each broker are numbers at each
-// phase's start and end. Each scalar verifier's transport carried introspections and recorded a
-// valid_for. The broker's clock was set 1 s ahead for the failover and back after the run, each
-// without error.
 func (w *tenfoldWorld) reportWrong(probe builtCommit) []string {
 	var wrong []string
 	if !fullCommit.MatchString(w.o.head) {
@@ -1273,12 +1336,13 @@ func (w *tenfoldWorld) reportWrong(probe builtCommit) []string {
 			wrong = append(wrong, fmt.Sprintf("the %s broker was built from %s, not the head", role, built.words()))
 		}
 	}
-	if tokens, distinct := len(w.tokens), distinctCount(w.tokens); tokens != checkPopulation || distinct != checkPopulation {
-		wrong = append(wrong, fmt.Sprintf("%d unaffected tokens are registered, %d of them distinct, not 21,700", tokens, distinct))
+	population := cmp.Or(w.o.tokens, checkPopulation)
+	if tokens, distinct := len(w.tokens), distinctCount(w.tokens); tokens != population || distinct != population {
+		wrong = append(wrong, fmt.Sprintf("%d unaffected tokens are registered, %d of them distinct, not %d", tokens, distinct, population))
 	}
 	for _, phase := range w.stats[1:] {
-		if rate := phase.scheduledRate(); rate != checkRate {
-			wrong = append(wrong, fmt.Sprintf("the %s phase's schedule placed %d validations in its %s, %g a second, not 2,712.5", phase.name, phase.scheduled, phase.end.Sub(phase.start), rate))
+		if !placesTheCheck(phase.scheduled, w.o.scalarCycle, population) {
+			wrong = append(wrong, fmt.Sprintf("the %s phase's schedule placed %d validations in its %s, not %.1f", phase.name, phase.scheduled, phase.end.Sub(phase.start), checkValidations(w.o.scalarCycle, population)))
 		}
 		_, counted := w.unheldAt[phase.name]
 		switch steady, read := phase.steady(); {

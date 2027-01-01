@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# gazelle:build_tags testhooks
+
 # keep
 ALONE = [
     "TestHoldExpiryMatchesTheDatabaseClock",
@@ -10,17 +12,22 @@ go_library(
     name = "duty",
     srcs = [
         "exclusive.go",
+        "fence.go",
         "hold.go",
         "session_lock.go",
         "ticker.go",
+        "transaction_lease.go",
         "woken.go",
+        "woken_nohooks.go",
+        "woken_testhooks.go",
         "work.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/duty",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/retry",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -31,10 +38,12 @@ go_library(
 go_test(
     name = "duty_test",
     srcs = [
+        "detached_hold_test.go",
         "exclusive_bounds_test.go",
         "exclusive_latency_test.go",
         "exclusive_test.go",
         "export_test.go",
+        "fence_test.go",
         "hold_test.go",
         "hold_token_test.go",
         "marked_log_helpers_test.go",
@@ -45,6 +54,8 @@ go_test(
         "run_leased_wall_step_test.go",
         "session_lock_test.go",
         "ticker_test.go",
+        "transaction_lease_test.go",
+        "woken_hooks_test.go",
         "woken_test.go",
         "work_test.go",
     ],
@@ -52,16 +63,20 @@ go_test(
         "-test.skip",
         anchored(ALONE),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/duty/duty_test.tsv",
     embed = [":duty"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/duty/dutytest",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -79,6 +94,7 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/duty/duty_alone_test.tsv",
     deadline = 600,
     tags = [
         "cpu:16",

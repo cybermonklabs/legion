@@ -12,11 +12,14 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 type durableEvents struct {
@@ -38,8 +41,8 @@ func watchDurableEvents(t *testing.T, uri string) *durableEvents {
 	closed := make(chan struct{})
 	conn.SetClosedHandler(func(*natsgo.Conn) { close(closed) })
 	for _, subject := range []string{
-		"$JS.ACK." + bus.Stream + "." + bus.DispatchDeliveryDurable + ".>",
-		"$JS.EVENT.ADVISORY.CONSUMER.CREATED." + bus.Stream + "." + bus.DispatchDeliveryDurable,
+		"$JS.ACK." + testnatsstream.NotificationsStream + "." + consumernames.DispatchDeliveryDurable + ".>",
+		"$JS.EVENT.ADVISORY.CONSUMER.CREATED." + testnatsstream.NotificationsStream + "." + consumernames.DispatchDeliveryDurable,
 		durableEventsBarrier,
 	} {
 		if _, err := conn.ChanSubscribe(subject, arrived); err != nil {
@@ -146,7 +149,7 @@ type holderAndStandby struct {
 	standby   *holdTries
 }
 
-func startHolderAndStandby(t *testing.T, pool *store.Pool, publisher *bus.Client, holderURL, natsURL string, inFlight int, options ...bus.ConnectOption) holderAndStandby {
+func startHolderAndStandby(t *testing.T, pool *store.Pool, publisher *envoybustest.Client, holderURL, natsURL string, inFlight int, options ...envoybustest.ConnectOption) holderAndStandby {
 	t.Helper()
 	started := holderAndStandby{stopClock: fakeIntakeClock(), holdClock: fakeIntakeClock(), callClock: fakeCallClock(t), standby: newHoldTries()}
 	var holderTried <-chan struct{}
@@ -206,7 +209,7 @@ func stopWithAHeldHandBack(t *testing.T) heldHandBack {
 			close(held)
 		})
 	}
-	row.delivery.beforeHandBackPublish.Store(&hook)
+	setBeforeHandBackPublish(t, row.delivery, &hook)
 	row.from = row.recorded.count()
 	done := make(chan struct{})
 	row.stopped = done
@@ -246,7 +249,7 @@ type heldHandBack struct {
 	recorded  *durableEvents
 	from      int
 	stopped   <-chan struct{}
-	publisher *bus.Client
+	publisher *envoybustest.Client
 	conn      *natsgo.Conn
 	delivery  *intakeDelivery
 	sequences []uint64
@@ -288,7 +291,7 @@ func (r heldHandBack) renewHoldOnItsClock(t *testing.T) {
 	t.Helper()
 	var since, expiry time.Time
 	if err := r.pool.QueryRow(t.Context(), "select clock_timestamp(), expires_at from duty_holds where name = $1 and holder = $2",
-		intakeHoldName(bus.DispatchDeliveryDurable), r.holder.intake.holder).Scan(&since, &expiry); err != nil {
+		intakeHoldName(consumernames.DispatchDeliveryDurable), r.holder.intake.holder).Scan(&since, &expiry); err != nil {
 		t.Fatalf("read the database's clock and the expiry of the delivery durable's hold: %v", err)
 	}
 	renewal := r.take.Add(intakeHoldRenew)
@@ -302,7 +305,7 @@ func (r heldHandBack) renewHoldOnItsClock(t *testing.T) {
 			select expires_at, expires_at - make_interval(secs => $2) between $3 and clock_timestamp(),
 				expires_at - make_interval(secs => $2) < $5
 			from duty_holds where name = $1 and holder = $4
-		`, intakeHoldName(bus.DispatchDeliveryDurable), holdRowDay.Seconds(), since, r.holder.intake.holder, expiry).Scan(&expires, &renewed, &beforeExpiry); err != nil {
+		`, intakeHoldName(consumernames.DispatchDeliveryDurable), holdRowDay.Seconds(), since, r.holder.intake.holder, expiry).Scan(&expires, &renewed, &beforeExpiry); err != nil {
 			t.Fatalf("read the delivery durable's hold: %v", err)
 		}
 		return fmt.Sprintf("the hold expires at %s; the move began after %s", expires.Format(time.RFC3339Nano), since.Format(time.RFC3339Nano)), renewed
@@ -328,15 +331,20 @@ func loseHoldUntilSevered(t *testing.T, holdClock *clocktest.Fake, intake *Intak
 	}
 	deadline := loseHold(t, holdClock, intake)
 	waited := deadline.Add(intakeFlushWait)
+	moved := false
 	testwait.Until(t, what, func() (string, bool) {
 		reading, done := severed()
-		if !done {
-			holdClock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-				return waited, now.Before(waited) && slices.ContainsFunc(armed, waited.Equal)
-			})
+		if !done && !moved && severWaits(&intake.heldDurable) {
+			holdClock.Set(waited)
+			moved = true
 		}
-		return fmt.Sprintf("%s; the hold's clock %s past its loss deadline", reading, holdClock.Now().Sub(deadline)), done
+		return fmt.Sprintf("%s; the sever's wait in lostWith was seen: %v; the hold's clock %s past its loss deadline", reading, moved, holdClock.Now().Sub(deadline)), done
 	})
+}
+
+func severWaits(d *heldDurable) bool {
+	inLostWith := fmt.Sprintf("(*heldDurable).lostWith(%p", d)
+	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool { return goroutinetest.ParkedAt(trace, "select", inLostWith) })
 }
 
 func holdLive(t *testing.T, pool *store.Pool, holder uuid.UUID) bool {
@@ -344,13 +352,13 @@ func holdLive(t *testing.T, pool *store.Pool, holder uuid.UUID) bool {
 	var named string
 	if err := pool.QueryRow(t.Context(),
 		"select coalesce((select holder::text from duty_holds where name = $1 and expires_at > now()), '')",
-		intakeHoldName(bus.DispatchDeliveryDurable)).Scan(&named); err != nil {
+		intakeHoldName(consumernames.DispatchDeliveryDurable)).Scan(&named); err != nil {
 		t.Fatalf("read the delivery durable's hold: %v", err)
 	}
 	return named == holder.String()
 }
 
-func requireHandBackBeforeCreation(t *testing.T, recorded *durableEvents, from int, publisher *bus.Client, sequences []uint64) {
+func requireHandBackBeforeCreation(t *testing.T, recorded *durableEvents, from int, publisher *envoybustest.Client, sequences []uint64) {
 	t.Helper()
 	recorded.waitFor(t, func() bool {
 		events := recorded.since(from)
@@ -373,11 +381,11 @@ func handBackAfterCreation(events []string) bool {
 	return created >= 0 && slices.Contains(events[created+1:], "-NAK")
 }
 
-func requireDeliveredOnceAfterTakeOver(t *testing.T, publisher *bus.Client, sequences []uint64) *natsgo.ConsumerInfo {
+func requireDeliveredOnceAfterTakeOver(t *testing.T, publisher *envoybustest.Client, sequences []uint64) *natsgo.ConsumerInfo {
 	t.Helper()
 	var info *natsgo.ConsumerInfo
 	waitFor(t, func() bool {
-		read, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		read, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		if err != nil {
 			return false
 		}
@@ -400,7 +408,7 @@ func requireDeliveredOnceAfterTakeOver(t *testing.T, publisher *bus.Client, sequ
 	return info
 }
 
-func requireNoHandBackAfterCreation(t *testing.T, recorded *durableEvents, from int, publisher *bus.Client, sequences []uint64) {
+func requireNoHandBackAfterCreation(t *testing.T, recorded *durableEvents, from int, publisher *envoybustest.Client, sequences []uint64) {
 	t.Helper()
 	recorded.waitFor(t, func() bool { return slices.Contains(recorded.since(from), durableCreated) }, func() string {
 		return fmt.Sprintf("the standby did not create the durable: %q; %s", recorded.since(from), consumerState(publisher))
@@ -481,7 +489,7 @@ func TestAHandBackLeftRunningLandsBeforeTheStandbyTakesOver(t *testing.T) {
 			close(finalizing)
 			<-releaseFinalizer
 		}
-		row.holder.intake.tuning.beforeRelease.Store(&hook)
+		setBeforeRelease(t, row.holder.intake.tuning, &hook)
 		var runs sync.WaitGroup
 		closed := make(chan struct{})
 		go func() {

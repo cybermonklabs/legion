@@ -20,18 +20,19 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 func startService(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, decide DecideFunc) *Service {
@@ -110,15 +111,11 @@ func serviceSettings(t *testing.T, url string, keys testnats.CalloutKeys) Settin
 		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
 		XKeySeedFile:   write("xkey.seed", keys.XKeySeed),
 		Services:       exampleServices,
+		Protected:      fixtureInventory(t),
 	}
 }
 
 func connectSession(t *testing.T, url string, s *session, errs chan<- error) (*nats.Conn, error) {
-	t.Helper()
-	return connectSessionWithin(t, url, s, errs, 10*time.Second)
-}
-
-func connectSessionWithin(t *testing.T, url string, s *session, errs chan<- error, timeout time.Duration) (*nats.Conn, error) {
 	t.Helper()
 	sign := func(nonce []byte) ([]byte, error) {
 		proof, err := cipherclient.ConnectionProof(s.key, s.token, string(nonce))
@@ -127,7 +124,7 @@ func connectSessionWithin(t *testing.T, url string, s *session, errs chan<- erro
 	options := []nats.Option{
 		nats.UserJWT(func() (string, error) { return "-", nil }, sign),
 		nats.Token(s.token),
-		nats.Timeout(timeout),
+		nats.Timeout(testwait.UntilGiveUp(t)),
 		nats.NoReconnect(),
 	}
 	if errs != nil {
@@ -151,18 +148,12 @@ func publisher(t *testing.T) (testnats.StaticUser, string) {
 	return testnats.StaticUser{NKey: key, Publish: []string{"notifications.>"}, Subscribe: []string{"_INBOX.>"}}, seed
 }
 
-func awaitViolation(t *testing.T, errs <-chan error, subject string) {
+func awaitViolation(t *testing.T, errs <-chan error, action, subject string) {
 	t.Helper()
-	want := `Permissions Violation for Subscription to "` + subject + `"`
-	deadline := time.After(10 * time.Second)
+	want := `Permissions Violation for ` + action + ` to "` + subject + `"`
 	for {
-		select {
-		case err := <-errs:
-			if strings.Contains(err.Error(), want) {
-				return
-			}
-		case <-deadline:
-			t.Fatalf("no %s: the server served the subscription to %s", want, subject)
+		if strings.Contains(testwait.Receive(t, "the server's "+want, errs).Error(), want) {
+			return
 		}
 	}
 }
@@ -218,10 +209,16 @@ func (w *authWire) listen(t *testing.T, url string) {
 		w.answers[msg.Subject] = msg.Data
 	})
 	require.NoError(t, err)
-	require.NoError(t, conn.Flush())
+	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 }
 
 func (w *authWire) admitted(t *testing.T, nc *nats.Conn) *jwt.UserClaims {
+	t.Helper()
+	_, user := w.login(t, nc)
+	return user
+}
+
+func (w *authWire) login(t *testing.T, nc *nats.Conn) (*jwt.AuthorizationRequestClaims, *jwt.UserClaims) {
 	t.Helper()
 	serverID := nc.ConnectedServerId()
 	require.NotEmpty(t, serverID, "the connection names no server, so it is not connected")
@@ -250,7 +247,7 @@ func (w *authWire) admitted(t *testing.T, nc *nats.Conn) *jwt.UserClaims {
 	require.NoError(t, err, "the answer to client %d holds no signed user", clientID)
 	require.True(t, user.Issuer == w.issuer && user.Subject == request.UserNkey,
 		"the user admitted for client %d is not the issuer's user for the key the hub made", clientID)
-	return user
+	return request, user
 }
 
 func (w *authWire) exchange(serverID string, clientID uint64) (request *jwt.AuthorizationRequestClaims, serverXKey string, answer []byte, heard string) {
@@ -299,21 +296,32 @@ func TestTheHubAdmitsASessionThroughTheService(t *testing.T) {
 	require.NoError(t, err)
 	other, err := nc.SubscribeSync(bus.DeliverSubject(b.id))
 	require.NoError(t, err)
-	require.NoError(t, nc.Flush())
+	require.NoError(t, nc.FlushWithContext(testnats.Context(t)))
 
 	pub, err := testnats.ConnectSeed(t, url, staticSeed)
 	require.NoError(t, err)
 	defer pub.Close()
 	require.NoError(t, pub.Publish(bus.DeliverSubject(a.id), []byte("for ses_a")))
 	require.NoError(t, pub.Publish(bus.DeliverSubject(b.id), []byte("for ses_b")))
-	require.NoError(t, pub.Flush())
+	require.NoError(t, pub.FlushWithContext(testnats.Context(t)))
 
-	msg, err := own.NextMsg(5 * time.Second)
+	msg, err := own.NextMsgWithContext(testwait.Context(t))
 	require.NoError(t, err, "ses_a received nothing on its own channel")
 	require.Equal(t, "for ses_a", string(msg.Data))
-	awaitViolation(t, errs, bus.DeliverSubject(b.id))
+	awaitViolation(t, errs, "Subscription", bus.DeliverSubject(b.id))
 	if served, err := other.NextMsg(500 * time.Millisecond); err == nil {
 		t.Fatalf("ses_a received %q on session ses_b's channel", served.Data)
+	}
+
+	const wake = "private.PRIV.notifications.legion.wake"
+	for _, subject := range []string{wake, "private.*.notifications.legion.wake", "private.>"} {
+		_, err := nc.SubscribeSync(subject)
+		require.NoError(t, err)
+		awaitViolation(t, errs, "Subscription", subject)
+	}
+	for _, subject := range []string{wake, "$JS.API.CONSUMER.CREATE." + bus.Stream + ".ses_a." + wake} {
+		require.NoError(t, nc.Publish(subject, []byte("{}")))
+		awaitViolation(t, errs, "Publish", subject)
 	}
 }
 
@@ -344,7 +352,7 @@ func TestASessionThroughTheServiceAnswersOnlyUnderItsOwnReplyPrefix(t *testing.T
 	defer watcher.Close()
 	heard, err := watcher.SubscribeSync(nats.InboxPrefix + ">")
 	require.NoError(t, err)
-	require.NoError(t, watcher.Flush())
+	require.NoError(t, watcher.FlushWithContext(testnats.Context(t)))
 
 	errs := make(chan error, 16)
 	nc, err := connectSession(t, url, a, errs)
@@ -355,25 +363,13 @@ func TestASessionThroughTheServiceAnswersOnlyUnderItsOwnReplyPrefix(t *testing.T
 	for _, subject := range append([]string{own}, refused...) {
 		require.NoError(t, nc.Publish(subject, []byte("done")))
 	}
-	require.NoError(t, nc.Flush())
+	require.NoError(t, nc.FlushWithContext(testnats.Context(t)))
 
-	msg, err := heard.NextMsg(5 * time.Second)
+	msg, err := heard.NextMsgWithContext(testwait.Context(t))
 	require.NoError(t, err, "the watcher heard nothing of ses_a's answer on its own reply subject %s", own)
 	require.Equal(t, own, msg.Subject)
 	for _, subject := range refused {
-		want := `Permissions Violation for Publish to "` + subject + `"`
-		deadline := time.After(10 * time.Second)
-	wait:
-		for {
-			select {
-			case err := <-errs:
-				if strings.Contains(err.Error(), want) {
-					break wait
-				}
-			case <-deadline:
-				t.Fatalf("no %s: the server served ses_a's answer on %s", want, subject)
-			}
-		}
+		awaitViolation(t, errs, "Publish", subject)
 	}
 	if extra, err := heard.NextMsg(500 * time.Millisecond); err == nil {
 		t.Fatalf("the watcher heard ses_a's answer on %s, which its grant should refuse", extra.Subject)
@@ -402,7 +398,7 @@ func TestRequestsAreEncryptedToTheServiceKey(t *testing.T) {
 			defer eavesdropper.Close()
 			seen, err := eavesdropper.SubscribeSync(authSubject)
 			require.NoError(t, err)
-			require.NoError(t, eavesdropper.Flush())
+			require.NoError(t, eavesdropper.FlushWithContext(testnats.Context(t)))
 
 			_, err = connectSession(t, url, a, nil)
 			if row.sealed {
@@ -508,7 +504,7 @@ func TestOneStoppedReplicaDelaysNoConnection(t *testing.T) {
 		require.NoError(t, err)
 		defer hung.Close()
 		received := make(chan struct{})
-		_, err = hung.QueueSubscribe(authSubject, queueGroup, func(*nats.Msg) { close(received) })
+		_, err = hung.QueueSubscribe(authSubject, natslevel.Queue(0), func(*nats.Msg) { close(received) })
 		require.NoError(t, err)
 		require.NoError(t, hung.FlushWithContext(testnats.Context(t)))
 
@@ -542,6 +538,7 @@ func TestTheConnectErrorNamesTheHubsByCount(t *testing.T) {
 		SeedFile:       write("service.seed", keys.ServiceSeed),
 		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
 		XKeySeedFile:   write("xkey.seed", keys.XKeySeed),
+		Protected:      fixtureInventory(t),
 		Services:       exampleServices,
 	}, Deps{}, Decide)
 	require.Error(t, err)
@@ -555,6 +552,7 @@ func TestTheConnectErrorNamesTheHubsByCount(t *testing.T) {
 		SeedFile:       write("service.seed", keys.ServiceSeed),
 		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
 		XKeySeedFile:   write("xkey.seed", keys.XKeySeed),
+		Protected:      fixtureInventory(t),
 		Services:       exampleServices,
 	}, Deps{}, Decide)
 	require.Error(t, err)
@@ -565,10 +563,11 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	t.Parallel()
 	const limit = 900 * time.Second
 	const longest = 3660 * time.Second
-	const late = 10 * time.Minute
+	const late = time.Minute
+	const early = 20 * time.Second
 	keys := testnats.NewCalloutKeys(t)
 	wire := newAuthWire(t, keys)
-	url := testnats.StartWithCallout(t, keys, wire.static)
+	url := startPatientCallout(t, keys, wire.static)
 	wire.listen(t, url)
 
 	issued := time.Now().Truncate(time.Second)
@@ -577,12 +576,14 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	short := newSession(t, "ses_short", 7*time.Minute)
 	deadline := newSession(t, "ses_deadline", time.Hour)
 	deadline.answer.NotHeldUntil = time.Now().Add(5 * time.Minute).Unix()
-	edge, err := config.ParseNATSServices("edge-listener/edge-a/PRIV="+edgeAccount, boot.Settings{})
+	more, err := config.ParseNATSServices("edge-listener/edge-a/PRIV="+edgeAccount+" role-service/-/*="+roleServiceAccount+" role-storage/-/*="+roleServiceAccount, boot.Settings{})
 	require.NoError(t, err)
 
-	capped := func(decided time.Time) time.Time { return decided.Add(limit) }
-	tenMinutes := func(decided time.Time) time.Time { return decided.Add(10 * time.Minute) }
-	at := func(expiry time.Time) func(time.Time) time.Time { return func(time.Time) time.Time { return expiry } }
+	capped := func(time.Time) time.Duration { return limit }
+	tenMinutes := func(time.Time) time.Duration { return 10 * time.Minute }
+	at := func(expiry time.Time) func(time.Time) time.Duration {
+		return func(received time.Time) time.Duration { return expiry.Sub(received) }
+	}
 	long := func(account string) platformToken {
 		return platformToken{account: account, issued: issued, expiry: issued.Add(longest)}
 	}
@@ -590,7 +591,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 		name  string
 		user  string
 		token platformToken
-		want  func(decided time.Time) time.Time
+		want  func(received time.Time) time.Duration
 	}
 	kinds := []kindRow{
 		{"dispatch", natscred.ServiceUser, long("system:serviceaccount:dispatch:dispatch"), capped},
@@ -598,6 +599,9 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 		{"webhook-listener", natscred.ServiceUser, long(webhookListenerAccount), capped},
 		{"edge-listener", natscred.ServiceUser, long(edgeAccount), capped},
 		{"daemon", natscred.ServiceUser, long(daemonAccount), capped},
+		{"catchup-store", natscred.CatchupStoreUser, long(catchupAccount), tenMinutes},
+		{"catchup-answer", natscred.CatchupAnswerUser, long(catchupAccount), tenMinutes},
+		{"broker-wake", natscred.ServiceUser, long("system:serviceaccount:example-ns:broker-wake"), capped},
 		{"measure", natscred.ServiceUser, platformToken{account: measureAccount, google: true, issued: issued, expiry: issued.Add(longest)}, capped},
 		{"jsread", natscred.ServiceUser, long(jsreadAccount), capped},
 		{"stepdown", natscred.StepDownUser, long(stepdownAccount), capped},
@@ -605,6 +609,10 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 		{"ossv-find-consumers", natscred.ServiceUser, long(ossvFindConsumersAccount), capped},
 		{"probe", natscred.ServiceUser, long(probeAccount), capped},
 		{"operator", natscred.ServiceUser, long(operatorAccount), tenMinutes},
+		{"role-service", natscred.RoleServiceUser, long(roleServiceAccount), tenMinutes},
+		{"role-storage", natscred.RoleStorageUser, long(roleServiceAccount), tenMinutes},
+		{"a role service whose token expires in 7 minutes", natscred.RoleServiceUser,
+			platformToken{account: roleServiceAccount, issued: issued, expiry: issued.Add(7 * time.Minute)}, at(issued.Add(7 * time.Minute))},
 		{"a daemon whose token expires in 12 minutes", natscred.ServiceUser,
 			platformToken{account: daemonAccount, issued: issued, expiry: issued.Add(12 * time.Minute)}, at(issued.Add(12 * time.Minute))},
 	}
@@ -615,9 +623,14 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 
 	clock := clocktest.New(issued)
 	settings := serviceSettings(t, url, keys)
-	settings.Services = append(slices.Clone(holdServices), edge...)
+	settings.Services = append(slices.Clone(holdServices), more...)
+	broker, err := config.ParseNATSServices("broker-wake/-/*=system:serviceaccount:example-ns:broker-wake", boot.Settings{})
+	require.NoError(t, err)
+	settings.Services = append(settings.Services, broker...)
 	introspect := introspector(hour, job, short, deadline)
-	startServiceWith(t, settings, Deps{Introspect: introspect, ServiceToken: serviceTokens(tokens), Now: clock.Now}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+	settings.Services = append(settings.Services, catchupLogins(t)...)
+	startServiceWith(t, settings, Deps{Introspect: introspect, ServiceToken: serviceTokens(tokens), Now: clock.Now, LoginDraw: longestLoginDraw}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+		clock.Advance(early)
 		decision, err := Decide(ctx, deps, services, req)
 		clock.Advance(late)
 		return decision, err
@@ -626,7 +639,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	type admission struct {
 		name    string
 		connect func(t *testing.T) (*nats.Conn, error)
-		want    func(decided time.Time) time.Time
+		want    func(received time.Time) time.Duration
 	}
 	asSession := func(s *session) func(t *testing.T) (*nats.Conn, error) {
 		return func(t *testing.T) (*nats.Conn, error) { return connectSession(t, url, s, nil) }
@@ -640,7 +653,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	for _, row := range kinds {
 		user, raw := row.user, row.name
 		admissions = append(admissions, admission{"service " + row.name, func(t *testing.T) (*nats.Conn, error) {
-			nc, err := nats.Connect(url, nats.UserInfo(user, raw), nats.Timeout(10*time.Second), nats.NoReconnect())
+			nc, err := nats.Connect(url, nats.UserInfo(user, raw), nats.Timeout(testwait.UntilGiveUp(t)), nats.NoReconnect())
 			if err == nil {
 				t.Cleanup(nc.Close)
 			}
@@ -649,14 +662,14 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	}
 	for _, row := range admissions {
 		t.Run(row.name, func(t *testing.T) {
-			decided := time.Now().Truncate(time.Second)
-			clock.Set(decided)
+			received := time.Now().Truncate(time.Second)
+			clock.Set(received)
 			nc, err := row.connect(t)
 			require.NoError(t, err, "the hub did not admit %s", row.name)
-			user := wire.admitted(t, nc)
-			expires, want := time.Unix(user.Expires, 0), row.want(decided)
-			require.False(t, expires.After(decided.Add(limit)), "the user of %s expires %s after its decision began, past %s", row.name, expires.Sub(decided), limit)
-			require.Equal(t, want.Unix(), user.Expires, "the user of %s expires at %s, want %s", row.name, expires.UTC(), want.UTC())
+			request, user := wire.login(t, nc)
+			lasts := time.Duration(user.Expires-request.IssuedAt) * time.Second
+			require.LessOrEqual(t, lasts, limit, "the user of %s expires %s after the hub's request, past %s", row.name, lasts, limit)
+			require.Equal(t, row.want(received), lasts, "the user of %s expires %s after the hub's request", row.name, lasts)
 		})
 	}
 }

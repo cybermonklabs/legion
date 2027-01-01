@@ -4,15 +4,18 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
-	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -56,10 +59,14 @@ func (c *operatorCall) bound(ctx context.Context) (context.Context, context.Canc
 
 func newOperatorCall(cmd *cobra.Command, tokenUsage string, stdout, stderr io.Writer) *operatorCall {
 	flags := cmd.Flags()
+	tokenFile := new(string)
+	if tokenUsage != "" {
+		tokenFile = flags.String("operator-token-file", "", tokenUsage)
+	}
 	return &operatorCall{
 		cmd:        cmd,
 		flags:      flags,
-		tokenFile:  flags.String("operator-token-file", "", tokenUsage),
+		tokenFile:  tokenFile,
 		configPath: flags.String("config", "", "path to legion.yaml (default "+clicmd.DefaultConfigPath+")"),
 		port:       flags.Int("port", 0, "port to reach, overriding the configured one"),
 		stdout:     stdout,
@@ -157,6 +164,17 @@ func daemonAddress(configPath string, port int) (string, *config.Config, error) 
 	address, cfg, err := stateAddress(configPath, port)
 	if err != nil {
 		return "", nil, err
+	}
+	if cfg != nil && cfg.APITLSRequested() {
+		if port == 0 {
+			return cfg.DaemonURL, cfg, nil
+		}
+		u, err := url.Parse(cfg.DaemonURL)
+		if err != nil {
+			return "", nil, err
+		}
+		u.Host = net.JoinHostPort(u.Hostname(), strconv.Itoa(port))
+		return u.String(), cfg, nil
 	}
 	return "http://" + address, cfg, nil
 }

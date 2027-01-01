@@ -1,24 +1,20 @@
 import { GITHUB_REPOSITORY_NAME_PATTERN } from "@legion/contracts/github-repository-names";
+import { Button, Description, Field, Input, Textarea } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
 
 import { api, apiErrorMessage } from "../../api/client";
 import { deliverySettingsQuery } from "../../api/queries";
-import { isLiveQuery } from "../../api/query-refresh";
 import type { DeliverySettings, DeliverySettingsInput } from "../../api/types";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldField, heldOrDisabled } from "../../components/held-press";
+import { armHeldClick, heldField } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { useHoldUntilDrawn } from "../../components/useHoldUntilDrawn";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault } from "../../theme/shell-classes";
 import { useTextareaHistory } from "../conversation/textarea-history";
-import { settingsFieldLabel, settingsMonoInput, settingsSubmitButton } from "../settings/classes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
-import { DELIVERY_TIMELINE_NOT_LOADED } from "./delivery-words";
 
 const SEPARATOR_CHARACTERS = String.raw`\s,`;
 
@@ -131,48 +127,34 @@ const PIPELINE_JOB_FIELDS = [
   {
     key: "pr_checks_rollup_job_name",
     label: "PR checks roll-up job",
-    placeholder: "The PR-checks roll-up job the failing-jobs table leaves out (optional)",
+    placeholder: "The PR-checks roll-up job (optional)",
   },
 ] as const;
 
-interface DeliverySettingsFormProps {
-  readonly initial?: DeliverySettings | null;
-}
-
 const DELIVERY_SETTINGS_NOT_LOADED = "Couldn't load the delivery settings.";
 
-export function DeliverySettingsForm({ initial }: DeliverySettingsFormProps): ReactNode {
-  const settings = useQuery({ ...deliverySettingsQuery(), enabled: initial === undefined });
-  let record = initial;
-  if (record === undefined) {
-    if (settings.isPending) {
-      return <p className={`mt-6 ${textMutedOnCanvas}`}>Loading delivery settings…</p>;
-    }
-    if (settings.isError) {
-      return (
-        <div className="mt-6">
-          <QueryError
-            message={DELIVERY_SETTINGS_NOT_LOADED}
-            onRetry={() => void settings.refetch()}
-            retrying={settings.isFetching}
-          />
-        </div>
-      );
-    }
-    record = settings.data;
+export function DeliverySettingsForm(): ReactNode {
+  const settings = useQuery(deliverySettingsQuery());
+  if (settings.isPending) {
+    return <p className={`mt-6 ${textMutedOnCanvas}`}>Loading delivery settings…</p>;
   }
-  return <DeliverySettingsFields record={record} replacedByCaller={initial !== undefined} />;
+  if (settings.isError) {
+    return (
+      <div className="mt-6">
+        <QueryError
+          message={DELIVERY_SETTINGS_NOT_LOADED}
+          onRetry={() => settings.refetch()}
+          retrying={settings.isFetching}
+        />
+      </div>
+    );
+  }
+  return <DeliverySettingsFields record={settings.data} />;
 }
 
-function DeliverySettingsFields({
-  record,
-  replacedByCaller,
-}: {
-  record: DeliverySettings | null;
-  replacedByCaller: boolean;
-}): ReactNode {
+function DeliverySettingsFields({ record }: { record: DeliverySettings | null }): ReactNode {
   const queryClient = useQueryClient();
-  const id = useId();
+  const pipelineHint = useId();
   const submitGuard = useSubmitGuard();
   const cached = useQuery({ ...deliverySettingsQuery(), enabled: false }).data;
   const written = laterRecord(record, cached);
@@ -209,30 +191,28 @@ function DeliverySettingsFields({
   const excludedBox = useTextareaHistory({ value: draft.excluded_repos, write: writeExcluded });
   const version = record?.updated_at ?? null;
   const [pressedOver, setPressedOver] = useState(version);
-  const [drawing, holdUntilDrawn, undrawn] = useHoldUntilDrawn(version);
   const save = useKeyedWrite({
     method: "PUT",
     write: (input: DeliverySettingsInput, bounds) => api.putDeliverySettings(input, bounds),
     inline: true,
     label: () => "Delivery settings saved",
-    onSettled: () => submitGuard.release(),
-    onMutate: pressOfWrite,
-    onSuccess: (saved, input, press: WritePress) => {
+    onError: () => submitGuard.release(),
+    onSuccess: (saved, input) => {
       if (saved !== null) {
         queryClient.setQueryData(deliverySettingsQuery().queryKey, (current) =>
           laterRecord(current, saved)
         );
         setChanges((current) => retired(current, input));
+      } else {
+        setChanges((current) =>
+          current.sent?.save === input ? { ...current, sent: null } : current
+        );
       }
-      if (replacedByCaller) holdUntilDrawn(press);
-      void queryClient.invalidateQueries({ queryKey: deliverySettingsQuery().queryKey });
-      void queryClient.invalidateQueries({
-        queryKey: ["delivery"],
-        predicate: (query) => !isLiveQuery(query),
-      });
+      submitGuard.release();
+      return queryClient.invalidateQueries({ queryKey: deliverySettingsQuery().queryKey });
     },
   });
-  const held = save.isPending || drawing;
+  const held = save.isPending && sent !== null;
   const refused = useRefusalOfSubject(save, () => pressedOver === version);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -263,14 +243,12 @@ function DeliverySettingsFields({
 
   return (
     <>
-      <form className={`mt-6 grid gap-4 rounded-xl border p-4 ${borderDefault}`} onSubmit={submit}>
+      <form className={`mt-6 grid gap-4 rounded-lg border p-4 ${borderDefault}`} onSubmit={submit}>
         <fieldset className="grid min-w-0 items-start gap-4 sm:grid-cols-2">
-          <label className={settingsFieldLabel} htmlFor={`${id}-deploy-repo`}>
-            Deploy repository
-            <input
+          <Field label="Deploy repository">
+            <Input
               {...heldField(held)}
-              className={settingsMonoInput}
-              id={`${id}-deploy-repo`}
+              mono
               onChange={(event) => setDraft({ ...draft, deploy_repo: event.target.value })}
               pattern={GITHUB_REPOSITORY_NAME_PATTERN}
               placeholder="owner/repo"
@@ -278,13 +256,11 @@ function DeliverySettingsFields({
               title={draft.deploy_repo === "" ? undefined : draft.deploy_repo}
               value={draft.deploy_repo}
             />
-          </label>
-          <label className={settingsFieldLabel} htmlFor={`${id}-deploy-workflow`}>
-            Deploy workflow
-            <input
+          </Field>
+          <Field label="Deploy workflow">
+            <Input
               {...heldField(held)}
-              className={settingsMonoInput}
-              id={`${id}-deploy-workflow`}
+              mono
               onChange={(event) =>
                 setDraft({ ...draft, deploy_workflow_path: textOrEmpty(event.target.value) })
               }
@@ -293,80 +269,58 @@ function DeliverySettingsFields({
               title={draft.deploy_workflow_path === "" ? undefined : draft.deploy_workflow_path}
               value={draft.deploy_workflow_path}
             />
-          </label>
-          <div className="grid gap-1">
-            <label className={settingsFieldLabel} htmlFor={`${id}-production-jobs`}>
-              Production jobs
-              {}
-              <textarea
-                {...heldField(held)}
-                aria-describedby={`${id}-production-jobs-hint`}
-                className={settingsMonoInput}
-                id={`${id}-production-jobs`}
-                onChange={(event) => writeJobs(event.target.value)}
-                placeholder="One job name per line, as a deploy run lists it"
-                ref={jobsBox}
-                required
-                rows={2}
-                value={draft.production_job_names}
-              />
-            </label>
-            <p className={`text-xs ${textMutedOnCanvas}`} id={`${id}-production-jobs-hint`}>
-              The jobs whose success counts as a production deploy, one per line, named as a run
-              lists each: a reusable workflow&apos;s job reads &lt;caller&gt; / &lt;job&gt;. After a
-              rename, keep the old name beside the new so history still counts.
-            </p>
-          </div>
-          <div className="grid gap-1">
-            <label className={settingsFieldLabel} htmlFor={`${id}-production-apply-step`}>
-              Production apply step
-              <input
-                {...heldField(held)}
-                aria-describedby={`${id}-production-apply-step-hint`}
-                className={settingsMonoInput}
-                id={`${id}-production-apply-step`}
-                onChange={(event) =>
-                  setDraft({ ...draft, production_apply_step_name: event.target.value })
-                }
-                placeholder="The step whose success means the job applied (optional)"
-                title={
-                  draft.production_apply_step_name === ""
-                    ? undefined
-                    : draft.production_apply_step_name
-                }
-                value={draft.production_apply_step_name}
-              />
-            </label>
-            <p className={`text-xs ${textMutedOnCanvas}`} id={`${id}-production-apply-step-hint`}>
-              Named as GitHub lists the job&apos;s step. Set, a production job that succeeds without
-              this step succeeding is not a deploy.
-            </p>
-          </div>
+          </Field>
+          <Field
+            description="The jobs whose success counts as a production deploy, one per line, named as a run lists each: a reusable workflow's job reads <caller> / <job>. After a rename, keep the old name beside the new so history still counts."
+            label="Production jobs"
+          >
+            <Textarea
+              {...heldField(held)}
+              mono
+              onChange={(event) => writeJobs(event.target.value)}
+              placeholder="One job name per line, as a deploy run lists it"
+              ref={jobsBox}
+              required
+              rows={2}
+              value={draft.production_job_names}
+            />
+          </Field>
+          <Field
+            description="Named as GitHub lists the job's step. Set, a production job that succeeds without this step succeeding is not a deploy."
+            label="Production apply step"
+          >
+            <Input
+              {...heldField(held)}
+              mono
+              onChange={(event) =>
+                setDraft({ ...draft, production_apply_step_name: event.target.value })
+              }
+              placeholder="The step whose success means the job applied (optional)"
+              title={
+                draft.production_apply_step_name === ""
+                  ? undefined
+                  : draft.production_apply_step_name
+              }
+              value={draft.production_apply_step_name}
+            />
+          </Field>
           {PIPELINE_JOB_FIELDS.map(({ key, label, placeholder }) => (
-            <label className={settingsFieldLabel} htmlFor={`${id}-${key}`} key={key}>
-              {label}
-              <input
+            <Field describedBy={pipelineHint} key={key} label={label}>
+              <Input
                 {...heldField(held)}
-                aria-describedby={`${id}-pipeline-jobs-hint`}
-                className={settingsMonoInput}
-                id={`${id}-${key}`}
+                mono
                 onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
                 placeholder={placeholder}
                 title={draft[key] === "" ? undefined : draft[key]}
                 value={draft[key]}
               />
-            </label>
+            </Field>
           ))}
-          <p className={`text-xs ${textMutedOnCanvas}`} id={`${id}-pipeline-jobs-hint`}>
-            Leave empty if the pipeline has no such step. With no roll-up job the failing-jobs count
-            leaves nothing out.
-          </p>
-          <label className={settingsFieldLabel} htmlFor={`${id}-pr-checks-workflow`}>
-            PR checks workflow
-            <input
+          <Description id={pipelineHint}>Leave empty if the pipeline has no such step.</Description>
+          <Field label="PR checks workflow">
+            <Input
               {...heldField(held)}
-              className={settingsMonoInput}
-              id={`${id}-pr-checks-workflow`}
+              mono
               onChange={(event) =>
                 setDraft({ ...draft, pr_checks_workflow_path: textOrEmpty(event.target.value) })
               }
@@ -377,61 +331,45 @@ function DeliverySettingsFields({
               }
               value={draft.pr_checks_workflow_path}
             />
-          </label>
-          <div className="grid gap-1">
-            <label className={settingsFieldLabel} htmlFor={`${id}-population-authors`}>
-              Population authors
-              {}
-              <textarea
-                {...heldField(held)}
-                aria-describedby={`${id}-population-authors-hint`}
-                className={settingsMonoInput}
-                id={`${id}-population-authors`}
-                onChange={(event) => writeAuthors(event.target.value)}
-                placeholder="One GitHub login per line"
-                ref={authorsBox}
-                required
-                rows={4}
-                value={draft.population_authors}
-              />
-            </label>
-            <p className={`text-xs ${textMutedOnCanvas}`} id={`${id}-population-authors-hint`}>
-              Whose merged pull requests count, as GitHub spells each login: an App's ends in [bot].
-            </p>
-          </div>
-          <div className="grid gap-1">
-            <label className={settingsFieldLabel} htmlFor={`${id}-excluded-repos`}>
-              Excluded repositories
-              {}
-              <textarea
-                {...heldField(held)}
-                aria-describedby={`${id}-excluded-repos-hint`}
-                className={settingsMonoInput}
-                id={`${id}-excluded-repos`}
-                onChange={(event) => writeExcluded(event.target.value)}
-                placeholder="One owner/repo per line"
-                ref={excludedBox}
-                rows={4}
-                value={draft.excluded_repos}
-              />
-            </label>
-            <p className={`text-xs ${textMutedOnCanvas}`} id={`${id}-excluded-repos-hint`}>
-              Repositories whose merged pull requests never count, as GitHub spells each owner/repo,
-              capitals included.
-            </p>
-          </div>
+          </Field>
+          <Field
+            description="Whose merged pull requests count, as GitHub spells each login: an App's ends in [bot]."
+            label="Population authors"
+          >
+            <Textarea
+              {...heldField(held)}
+              mono
+              onChange={(event) => writeAuthors(event.target.value)}
+              placeholder="One GitHub login per line"
+              ref={authorsBox}
+              required
+              rows={4}
+              value={draft.population_authors}
+            />
+          </Field>
+          <Field
+            description="Repositories whose merged pull requests never count, as GitHub spells each owner/repo, capitals included."
+            label="Excluded repositories"
+          >
+            <Textarea
+              {...heldField(held)}
+              mono
+              onChange={(event) => writeExcluded(event.target.value)}
+              placeholder="One owner/repo per line"
+              ref={excludedBox}
+              rows={4}
+              value={draft.excluded_repos}
+            />
+          </Field>
         </fieldset>
-        <button
-          {...heldOrDisabled(held, false)}
-          className={`justify-self-start ${settingsSubmitButton}`}
-          type="submit"
-        >
-          Save delivery settings
-        </button>
+        <div className="flex">
+          <Button onClick={armHeldClick} pending={held} type="submit" variant="primary">
+            Save delivery settings
+          </Button>
+        </div>
       </form>
       {refused ? (
         <div className="mt-4">
-          {}
           <QueryError
             message={
               save.error instanceof SendStoppedError
@@ -442,12 +380,7 @@ function DeliverySettingsFields({
             }
           />
         </div>
-      ) : undrawn === undefined ? null : (
-        <div className="mt-4">
-          {}
-          <QueryError message={`${DELIVERY_TIMELINE_NOT_LOADED} ${undrawn}.`} />
-        </div>
-      )}
+      ) : null}
     </>
   );
 }

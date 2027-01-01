@@ -2,70 +2,28 @@ package docs
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-const documentHeadChannel = "dispatch_doc_head"
+const documentAwarenessChannel = "dispatch_doc_awareness"
 
-const documentChangedChannel = "dispatch_doc_changed"
-
-const (
-	documentAwarenessChannel = "dispatch_doc_awareness"
-	issueOpenChangedChannel  = "dispatch_issue_open_changed"
-	documentRemovedChannel   = "dispatch_doc_removed"
-	documentQueryChannel     = "dispatch_doc_query"
-	documentAnswerChannel    = "dispatch_doc_answer"
-)
-
-const (
-	ListenerApplicationPrefix       = "dispatch-listener "
-	roomSyncSenderApplicationPrefix = "dispatch-sender "
-)
-
-const roomSyncMembership = `from pg_stat_activity
-	where datname = current_database() and application_name like '` + ListenerApplicationPrefix + `%'`
-
-const roomSyncMembersStatement = `
-	select application_name ` + roomSyncMembership + `
-	order by application_name`
-
-func roomSyncMembers(ctx context.Context, q store.Queryer) ([]string, error) {
-	rows, err := q.Query(ctx, roomSyncMembersStatement)
-	if err != nil {
-		return nil, fmt.Errorf("read the room-sync members: %w", err)
-	}
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the room-sync members: %w", err)
-	}
-	return roomSyncMemberIDs(names), nil
-}
-
-func roomSyncMemberIDs(names []string) []string {
-	members := make([]string, 0, len(names))
-	for _, name := range names {
-		members = append(members, strings.TrimPrefix(name, ListenerApplicationPrefix))
-	}
-	return members
-}
+const roomSyncLaneLimit = 1_024
 
 type roomSyncHandler struct {
-	channels  []roomSyncChannel
-	connected func(ctx context.Context)
-	nextWake  func() time.Duration
-	woke      func(ctx context.Context)
-	attach    func(lane *roomSyncLane)
+	channels   []roomSyncChannel
+	overflowed func()
+	nextWake   func() time.Duration
+	woke       func(ctx context.Context)
+	attach     func(lane *roomSyncLane)
 }
 
 type roomSyncChannel struct {
@@ -76,11 +34,17 @@ type roomSyncChannel struct {
 type roomSync struct {
 	service   *Service
 	awareness func(ctx context.Context, payload string)
-	listening func()
 }
 
 func newRoomSync(service *Service) *roomSync {
-	return &roomSync{service: service, awareness: service.awarenessRelay.received}
+	return &roomSync{service: service, awareness: func(ctx context.Context, payload string) {
+		relay := service.awarenessRelay
+		var message awarenessMessage
+		if err := json.Unmarshal([]byte(payload), &message); err == nil && message.Room != "" && message.Sender != relay.host.relaySender() && message.Outage {
+			relay.hearOutage(message.Room)
+		}
+		relay.received(ctx, payload)
+	}}
 }
 
 func (s *Service) ProcessID() string {
@@ -91,70 +55,86 @@ func (s *Service) RegisterRoomSync(hub *pglisten.Hub) (run func(ctx context.Cont
 	return newRoomSync(s).register(hub)
 }
 
-func (r *roomSync) handlers() []roomSyncHandler {
+func (r *roomSync) handlers() (handlers struct{ catchUps, awareness roomSyncHandler }) {
 	catchUps := r.service.catchUps
-	return []roomSyncHandler{
-		{
-			channels: []roomSyncChannel{
-				{name: documentHeadChannel, notified: catchUps.headNotified},
-				{name: documentChangedChannel, notified: catchUps.changed},
-			},
-			connected: r.connected,
-			nextWake:  catchUps.wakeIn,
-			woke:      catchUps.woke,
-			attach:    catchUps.attach,
-		},
-		{channels: []roomSyncChannel{{name: documentAwarenessChannel, notified: r.awareness}}},
-		{
-			channels:  []roomSyncChannel{{name: issueOpenChangedChannel, notified: r.service.issueOpenChanged}},
-			connected: r.service.recheckResidentIssues,
-		},
-		{
-			channels:  []roomSyncChannel{{name: documentRemovedChannel, notified: r.service.documentRemoved}},
-			connected: r.service.recheckRemovedRooms,
-		},
-		{channels: []roomSyncChannel{{name: documentQueryChannel, notified: r.service.roomQueries.query}}},
-		{channels: []roomSyncChannel{{name: documentAnswerChannel, notified: r.service.roomQueries.answer}}},
+	handlers.catchUps = roomSyncHandler{
+		overflowed: r.service.Reread,
+		nextWake:   catchUps.wakeIn,
+		woke:       catchUps.woke,
+		attach:     catchUps.attach,
 	}
+	handlers.awareness = roomSyncHandler{channels: []roomSyncChannel{{name: documentAwarenessChannel, notified: r.awareness}}}
+	return handlers
 }
 
-func (r *roomSync) connected(ctx context.Context) {
-	r.service.catchUps.sweep(ctx)
-	if r.listening != nil {
-		r.listening()
+func (r *roomSync) connected() {
+	r.service.hooks.countListenStand()
+	r.service.Reread()
+}
+
+func (r *roomSync) heard(lane *roomSyncLane, channel roomSyncChannel) func(payload string) {
+	return func(payload string) {
+		if r.service.roomFaults.DropsLegacy(channel.name) {
+			return
+		}
+		if !lane.push(func(ctx context.Context) { channel.notified(ctx, payload) }) {
+			r.service.dropRoomSync(channel.name, 1)
+		}
 	}
 }
 
 func (r *roomSync) register(hub *pglisten.Hub) (run func(ctx context.Context)) {
 	handlers := r.handlers()
-	lanes := make([]*roomSyncLane, 0, len(handlers))
-	for _, handler := range handlers {
-		lane := newRoomSyncLane(handler)
-		lanes = append(lanes, lane)
+	catchUps, awareness := newRoomSyncLane(handlers.catchUps), newRoomSyncLane(handlers.awareness)
+	for _, lane := range []*roomSyncLane{catchUps, awareness} {
+		handler := lane.handler
 		for _, channel := range handler.channels {
-			notified := channel.notified
-			hub.Handle(channel.name, func(payload string) {
-				lane.push(func(ctx context.Context) { notified(ctx, payload) })
-			})
-		}
-		if connected := handler.connected; connected != nil {
-			hub.OnConnected(func() { lane.push(connected) })
+			hub.Handle(channel.name, r.heard(lane, channel))
 		}
 		if handler.attach != nil {
 			handler.attach(lane)
 		}
 	}
+	hub.OnConnected(r.connected)
+	reread := r.service.roomReread.start()
 	return func(ctx context.Context) {
 		var running sync.WaitGroup
-		for _, lane := range lanes {
-			laneCtx := poolguard.ForConcurrentWorker(ctx)
-			running.Add(1)
-			go func() {
-				defer running.Done()
-				lane.run(laneCtx)
-			}()
-		}
+		running.Go(func() { catchUps.run(poolguard.ForConcurrentWorker(ctx)) })
+		running.Go(func() { awareness.run(poolguard.ForConcurrentWorker(ctx)) })
+		running.Go(func() { reread(poolguard.ForConcurrentWorker(ctx)) })
+		running.Go(func() { r.runRoomBus(ctx) })
+		running.Go(func() { r.watchRoomBus(ctx) })
 		running.Wait()
+	}
+}
+
+func (r *roomSync) runRoomBus(ctx context.Context) {
+	if err := r.service.roomBus.Run(ctx, r.service); err != nil {
+		r.service.log().Error("dispatch: receive on the room bus; this process's document rooms follow the stored state by the reread alone", "error", err)
+	}
+}
+
+func (r *roomSync) watchRoomBus(ctx context.Context) {
+	bus := r.service.roomBus
+	changed := bus.ConnectionChanged()
+	for {
+		var renewal <-chan time.Time
+		stop := func() bool { return true }
+		if changed != nil && !bus.Connected() && r.service.awarenessOutageRenewalEnabled() {
+			timer := r.service.clock.NewTimer(awarenessOutageRenewal)
+			renewal, stop = timer.C(), timer.Stop
+		}
+		select {
+		case <-ctx.Done():
+		case <-changed:
+		case <-renewal:
+		}
+		stop()
+		if ctx.Err() != nil {
+			return
+		}
+		changed = bus.ConnectionChanged()
+		r.service.roomBusConnectionChanged()
 	}
 }
 
@@ -162,6 +142,7 @@ type roomSyncLane struct {
 	handler roomSyncHandler
 	mu      sync.Mutex
 	queue   []func(context.Context)
+	dropped bool
 	ready   chan struct{}
 }
 
@@ -169,14 +150,33 @@ func newRoomSyncLane(handler roomSyncHandler) *roomSyncLane {
 	return &roomSyncLane{handler: handler, ready: make(chan struct{}, 1)}
 }
 
-func (l *roomSyncLane) push(work func(context.Context)) {
+func (l *roomSyncLane) push(work func(context.Context)) (queued bool) {
 	l.mu.Lock()
-	l.queue = append(l.queue, work)
+	queued = len(l.queue) < roomSyncLaneLimit
+	if queued {
+		l.queue = append(l.queue, work)
+	} else {
+		l.dropped = true
+	}
 	l.mu.Unlock()
+	if queued {
+		l.signal()
+	}
+	return queued
+}
+
+func (l *roomSyncLane) signal() {
 	select {
 	case l.ready <- struct{}{}:
 	default:
 	}
+}
+
+func (l *roomSyncLane) takeDropped() (dropped bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	dropped, l.dropped = l.dropped, false
+	return dropped
 }
 
 func (l *roomSyncLane) pop() func(context.Context) {
@@ -196,6 +196,9 @@ func (l *roomSyncLane) run(ctx context.Context) {
 		if work := l.pop(); work != nil {
 			work(ctx)
 			continue
+		}
+		if l.takeDropped() && l.handler.overflowed != nil {
+			l.handler.overflowed()
 		}
 		var timer *time.Timer
 		var wake <-chan time.Time
@@ -217,108 +220,51 @@ func (l *roomSyncLane) run(ctx context.Context) {
 	}
 }
 
-var errRoomSyncSenderClosed = errors.New("the room-sync sender is closed")
-
 const (
 	roomSyncPayloadLimit = 7_900
 	roomSyncSendTimeout  = 2 * time.Second
 )
 
-type roomSyncSender struct {
-	dial   func(ctx context.Context) (*pgx.Conn, error)
-	turn   chan struct{}
-	conn   *pgx.Conn
-	closed bool
-}
-
-func newRoomSyncSender(service *Service) *roomSyncSender {
-	name := roomSyncSenderApplicationPrefix + service.processID
-	return &roomSyncSender{
-		dial: func(ctx context.Context) (*pgx.Conn, error) {
-			return service.store.Pool.Dedicated(ctx, name)
-		},
-		turn: make(chan struct{}, 1),
+func (s *Service) notifyPostgresAwareness(ctx context.Context, payload string) error {
+	if _, err := s.store.Pool.Exec(ctx, `select pg_notify($1, $2)`, documentAwarenessChannel, payload); err != nil {
+		return fmt.Errorf("notify %s: %w", documentAwarenessChannel, err)
 	}
-}
-
-func (s *roomSyncSender) Notify(ctx context.Context, channel, payload string) error {
-	select {
-	case s.turn <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	defer func() { <-s.turn }()
-	if s.closed {
-		return errRoomSyncSenderClosed
-	}
-	reused := s.conn != nil
-	err := s.send(ctx, channel, payload)
-	if err != nil && reused && s.conn == nil && ctx.Err() == nil {
-		err = s.send(ctx, channel, payload)
-	}
-	return err
-}
-
-func (s *roomSyncSender) send(ctx context.Context, channel, payload string) error {
-	if s.conn == nil {
-		conn, err := s.dial(ctx)
-		if err != nil {
-			return fmt.Errorf("open the room-sync sender's connection: %w", err)
-		}
-		s.conn = conn
-	}
-	if _, err := s.conn.Exec(ctx, `select pg_notify($1, $2)`, channel, payload); err != nil {
-		if !statementRefused(s.conn, err) {
-			s.drop()
-		}
-		return fmt.Errorf("notify %s: %w", channel, err)
-	}
+	s.metered.syncSends.Inc([2]string{"channel", documentAwarenessChannel})
 	return nil
 }
 
-func statementRefused(conn *pgx.Conn, err error) bool {
-	var refused *pgconn.PgError
-	return errors.As(err, &refused) && refused.Severity == "ERROR" && !conn.IsClosed()
-}
+const writeRoomStateWhat = "write the document's room state"
 
-func (s *roomSyncSender) drop() {
-	if s.conn == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), pglisten.DefaultPingTimeout)
-	defer cancel()
-	_ = s.conn.Close(ctx)
-	s.conn = nil
-}
+const announceDocumentReplacementStatement = `
+	insert into doc_room_state (artifact_id, generation, head) values ($1, 1, $2::bigint)
+	on conflict (artifact_id) do update set generation = doc_room_state.generation + 1, head = excluded.head
+	returning generation`
 
-func (s *roomSyncSender) close() {
-	s.turn <- struct{}{}
-	defer func() { <-s.turn }()
-	s.closed = true
-	s.drop()
-}
-
-func announceDocumentHead(room, head, process string) string {
-	return `pg_notify('` + documentHeadChannel + `', json_build_object('r', ` + room + `, 'v', ` + head + `, 'p', ` + process + `)::text), ` +
-		`pg_notify('` + documentChangedChannel + `', ` + room + `)`
-}
-
-var announceDocumentChangeStatement = `select ` + announceDocumentHead(
-	"$2::text", "(select coalesce(max(version), 0) from doc_updates where artifact_id = $1)", "$3::text")
-
-func announceDocumentChange(ctx context.Context, tx pgx.Tx, room, processID string) error {
-	return write(ctx, tx, func(b *store.WriteBatch) error {
-		queueAnnounceDocumentChange(b, room, processID)
+func announceDocumentReplacement(ctx context.Context, tx pgx.Tx, room string, head int64) (generation int64, err error) {
+	err = write(ctx, tx, func(b *store.WriteBatch) error {
+		queueAnnounceDocumentReplacement(b, room, head).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&generation)
+		})
 		return nil
 	})
+	return generation, err
 }
 
-func queueAnnounceDocumentChange(b *store.WriteBatch, room, processID string) {
-	b.Queue("announce the document's change", announceDocumentChangeStatement, room, room, processID)
+func queueAnnounceDocumentReplacement(b *store.WriteBatch, room string, head int64) store.Queued {
+	return b.Queue(writeRoomStateWhat+" of the replaced history", announceDocumentReplacementStatement, room, head)
 }
 
-const announceDocumentRemovedStatement = `select pg_notify('` + documentRemovedChannel + `', $1::text)`
+const announceDocumentRemovedStatement = `
+	with stale as (
+		delete from doc_room_state
+		where removed and removed_at < now() - interval '1 day' and artifact_id <> $1::uuid
+	)
+	insert into doc_room_state (artifact_id, removed, removed_at) values ($1::uuid, true, now())
+	on conflict (artifact_id) do update set removed = true, removed_at = now()`
 
-func AnnounceDocumentRemoved(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	return writeExec(ctx, tx, "announce the document's removal", announceDocumentRemovedStatement, artifactID)
+func (l *Ledger) knows(tx pgx.Tx) bool {
+	if l.writes == nil {
+		return l.tx == tx || l.ownTx
+	}
+	return l.tx == tx || l.writes.Tx() == tx
 }

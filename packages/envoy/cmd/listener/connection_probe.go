@@ -7,21 +7,22 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
-	sessionStateConnected  = "connected"
-	sessionStateStopped    = "stopped"
-	sessionStateNoReceiver = "no_receiver"
+	sessionStateConnected  = listenerwire.SendConnected
+	sessionStateStopped    = listenerwire.SendStopped
+	sessionStateNoReceiver = listenerwire.SendNoReceiver
 )
 
 const connectionProbeTimeout = 1 * time.Second
 
 func probeSessionConnection(ctx context.Context, c clock.Clock, client *bus.Client, sessionID string, logger *logging.Logger) bool {
-	probeCtx, cancel := c.WithTimeout(ctx, sendRequestBound(connectionProbeTimeout))
+	probeCtx, cancel := c.WithTimeout(ctx, connectionProbeTimeout)
 	defer cancel()
 	reply := bus.SessionReplySubject(client.Connection().NewInbox(), sessionID)
 	_, err := client.RequestCore(probeCtx, bus.DeliverSubject(sessionID), reply, nats.Header{bus.ConnectionProbeHeader: []string{"1"}})

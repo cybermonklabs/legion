@@ -9,12 +9,12 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
-	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -29,7 +29,7 @@ func newSessionLossRig(t *testing.T) *sessionLossRig {
 	t.Helper()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	t.Cleanup(hold.Restore)
-	client, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithReplicas(1), bus.WithReconnectWait(10*time.Millisecond))
+	client, err := bus.ConnectOwningStream([]string{hold.URL()}, append(givenUpOptions(t), bus.WithReplicas(1), bus.WithReconnectWait(10*time.Millisecond))...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,16 +65,20 @@ func (r *sessionLossRig) lose(t *testing.T, subject string, call func() error) e
 // If this test fails because it is brittle, delete it.
 func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"clearPrincipal", "writeWithin create", "writeWithin keep update", "writeWithin admission update", "touch", "streamState", "applyMaxAge", "deleteGone", "judgeGone", "readLatest"} {
+	for _, name := range []string{"clearPrincipal", "writeWithin admission create", "writeWithin keep update", "writeWithin admission update", "RecordRegistrationWithin", "touch", "streamState", "applyMaxAge", "deleteGone", "judgeGone", "readLatest"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newSessionLossRig(t)
 			const sessionID = "ses_caller_loss"
-			if name == "clearPrincipal" || name == "writeWithin create" || name == "writeWithin keep update" || name == "writeWithin admission update" || name == "touch" {
+			if name == "RecordRegistrationWithin" {
+				loseRegistrationWrite(t, r, sessionID)
+				return
+			}
+			if name == "clearPrincipal" || name == "writeWithin admission create" || name == "writeWithin keep update" || name == "writeWithin admission update" || name == "touch" {
 				known := openKnownOn(t, r.client.Connection(), time.Now)
 				known.StopWatch()
 				record := KnownSession{SessionID: sessionID, Topics: []string{"notifications.first"}, Principal: "service-one", PrincipalRecorded: true}
-				if name != "writeWithin create" {
+				if name != "writeWithin admission create" {
 					if err := register(t, known, record); err != nil {
 						t.Fatal(err)
 					}
@@ -84,7 +88,7 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 				switch name {
 				case "clearPrincipal":
 					call = func() error { _, err := known.AdmitRegistration(r.ctx, sessionID, "service-two", nil, nil); return err }
-				case "writeWithin admission update":
+				case "writeWithin admission create", "writeWithin admission update":
 					admission, err := known.AdmitRegistration(r.ctx, sessionID, record.Principal, nil, nil)
 					if err != nil {
 						t.Fatal(err)
@@ -136,19 +140,19 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 				if err := r.client.Publish(contracts.Envelope{Topic: contracts.AgentSubject(contracts.NoProject, sessionID), Source: "agent", EventID: "caller-loss", DedupeKey: "caller-loss", IssuedAt: time.Now().UnixMilli()}); err != nil {
 					t.Fatal(err)
 				}
-				if state := reaper.streamState(r.ctx); state.LastSeq == 0 {
-					t.Fatal("the fixture did not store its message")
+				if state, err := reaper.streamState(r.ctx); err != nil || state.LastSeq == 0 {
+					t.Fatalf("the fixture did not store its message: %+v, %v", state, err)
 				}
-				var state natsgo.StreamState
-				if err := r.lose(t, "$JS.API.STREAM.INFO."+bus.Stream, func() error { state = reaper.streamState(r.ctx); return nil }); err != nil || state.LastSeq != 0 {
-					t.Fatalf("lost stream read = %+v, %v; want zero state", state, err)
+				var state *natsgo.StreamState
+				if err := r.lose(t, "$JS.API.STREAM.INFO."+bus.Stream, func() (err error) { state, err = reaper.streamState(r.ctx); return err }); !errors.Is(err, bus.ErrRequestLostWithConnection) || state != nil {
+					t.Fatalf("lost stream read = %+v, %v; want no state and the loss", state, err)
 				}
-				if state := reaper.streamState(r.ctx); state.LastSeq == 0 {
-					t.Fatal("the next reaper pass did not read the stored message")
+				if state, err := reaper.streamState(r.ctx); err != nil || state.LastSeq == 0 {
+					t.Fatalf("the next reaper pass did not read the stored message: %+v, %v", state, err)
 				}
 				return
 			}
-			reg := openBindingRegistry(t, r.client, WithSessionGoneHorizon(time.Second), WithSessionLiveWindow(time.Second))
+			reg := openBindingRegistry(t, r.client, WithSessionGoneHorizon(time.Second), WithSessionLiveWindow(time.Second), WithSessionTTL(time.Minute))
 			reg.StopWatch()
 			kv := reg.watcher.KV()
 			if name == "applyMaxAge" {
@@ -173,7 +177,7 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 			case "deleteGone":
 				prefix = "$KV." + bus.SessionBucket + "." + sessionID
 				call = func() error {
-					_, err := reg.deleteGone(r.ctx, goneCandidate{sessionID: sessionID, revision: revision}, nil)
+					_, _, err := reg.deleteGone(r.ctx, goneCandidate{sessionID: sessionID, revision: revision}, nil)
 					return err
 				}
 			}
@@ -188,6 +192,35 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 				t.Fatalf("next caller: %v", err)
 			}
 		})
+	}
+}
+
+func loseRegistrationWrite(t *testing.T, r *sessionLossRig, sessionID string) {
+	t.Helper()
+	known := openKnownOn(t, r.client.Connection(), time.Now)
+	known.StopWatch()
+	record := KnownSession{SessionID: sessionID, Topics: []string{"notifications.first"}, Principal: "service-one", PrincipalRecorded: true}
+	if err := register(t, known, record); err != nil {
+		t.Fatal(err)
+	}
+	admission, err := known.AdmitRegistration(r.ctx, sessionID, record.Principal, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Topics = []string{"notifications.next"}
+	err = r.lose(t, "$KV."+bus.KnownSessionBucket+"."+sessionID, func() error {
+		return known.RecordRegistrationWithin(r.ctx, admission, record, nil)
+	})
+	if !errors.Is(err, ErrPrincipalUnrecorded) || !errors.Is(err, bus.ErrReconnecting) || errors.Is(err, ErrRecordStands) {
+		t.Fatalf("the registration's write whose reply the drop lost answered %v; want ErrPrincipalUnrecorded over its leader read's reconnecting answer", err)
+	}
+	err = known.RecordRegistrationAgainWithin(r.ctx, r.ctx, admission, record, nil)
+	if !errors.Is(err, ErrRecordStands) || !errors.Is(err, ErrRecordWrittenSince) || errors.Is(err, ErrPrincipalUnrecorded) {
+		t.Fatalf("the registration's write sent again answered %v; want ErrRecordStands beside ErrRecordWrittenSince", err)
+	}
+	got, found, err := known.Read(r.ctx, sessionID)
+	if err != nil || !found || len(got.Topics) != 1 || got.Topics[0] != "notifications.next" || !got.PrincipalRecorded || got.Principal != record.Principal {
+		t.Fatalf("the record after the lost write and the write sent again: %+v, %t, %v; want the lost write's topics and its principal recorded", got, found, err)
 	}
 }
 
@@ -206,7 +239,7 @@ func TestASessionRegistryWhoseInitialStatusLosesItsConnectionUsesItsConfiguredTT
 	}
 	proxy := testnats.StartProxy(t, uri)
 	t.Cleanup(proxy.Restore)
-	client, err := bus.Connect([]string{proxy.URL()}, bus.WithReconnectWait(10*time.Millisecond))
+	client, err := bus.Connect([]string{proxy.URL()}, append(givenUpOptions(t), bus.WithReconnectWait(10*time.Millisecond))...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +252,7 @@ func TestASessionRegistryWhoseInitialStatusLosesItsConnectionUsesItsConfiguredTT
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		reg, err := OpenSessionRegistry(testwait.Context(t), client.Connection(), WithSessionReplicas(1), WithSessionTTL(time.Minute))
+		reg, err := OpenSessionRegistry(testwait.Context(t), client.Connection(), WithSessionReplicas(1), WithSessionRequestWait(untilGiveUp(t)), WithSessionTTL(time.Minute))
 		answered <- answer{reg, err}
 	}()
 	for range 3 {
@@ -262,7 +295,7 @@ func TestAKnownBucketReadLostWithItsConnectionAnswersTheWritesOwnFailure(t *test
 	bustest.Fixture(client.Connection())
 	notReady := KnownSessionTouches{Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
 	known := openKnownOn(t, client.Connection(), time.Now, WithKnownSessionTouches(notReady),
-		WithKnownSessionTimers(clocktest.New(time.Now())), withKnownSessionWatch(kvwatch.WithStreamProbeInterval(0)))
+		WithKnownSessionTimers(clocktest.New(time.Now())), withKnownSessionWatch(kvwatchtest.WithoutStreamProbe()))
 	known.StopWatch()
 	watcher := known.watch()
 	kv, epoch := watcher.Handle()

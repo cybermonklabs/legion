@@ -24,7 +24,7 @@ import {
   pickAssignee,
   searchInbox,
 } from "./inbox-filter";
-import { inboxRow, paneScroller, selectedRow, selectRow } from "./inbox-pane";
+import { inboxPane, inboxRow, paneScroller, selectedRow, selectRow } from "./inbox-pane";
 import {
   AUDITOR,
   emptyState,
@@ -35,6 +35,7 @@ import {
   SILENT_SESSION,
   seedInbox,
 } from "./inbox-search";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { stubbed } from "./stub/stub-test";
 
 const test = stubbed(seedInbox);
@@ -123,6 +124,13 @@ test.describe("inbox search", () => {
     await searchInbox(page, "bob lease");
     await expect(rows(page)).toHaveCount(1);
     await expect(inboxRow(page, scene.leaseAskId)).toBeVisible();
+
+    const card = inboxPane(page).getByTestId(`ask-${scene.leaseAskId}`);
+    await expect(card.locator("[data-ask-byline] [data-agent-name]")).toHaveAttribute(
+      "data-agent-state",
+      "not-running"
+    );
+    await expect(card.getByRole("button", { name: /^Reaches \d+$/ })).toBeVisible();
   });
 
   test("the row last clicked and the row under the pointer drop with the rest", async ({
@@ -261,7 +269,10 @@ test.describe("inbox search", () => {
     await page.goto("/?assignee=carol");
     await expect(page.getByRole("region", { name: "Credential requests" })).toBeVisible();
     await expect(rows(page)).toHaveCount(0);
-    await expect(emptyState(page)).toHaveCount(0);
+    await expect(emptyState(page)).toHaveText(/^Nothing matches these filters/);
+    await expect(
+      emptyState(page).getByRole("button", { exact: true, name: "Clear filters" })
+    ).toBeVisible();
 
     await page.goto("/?assignee=carol&q=zzzq");
     await expect(rows(page)).toHaveCount(0);
@@ -368,7 +379,12 @@ test.describe("inbox search", () => {
 
     const clear = page.getByRole("button", { name: "Remove Asks from Morning auditor filter" });
     await expect(clear).toHaveText("Asks from Morning auditor×");
+    const threads = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname === "/api/v2/me/inbox" && url.search === "";
+    });
     await clear.click();
+    expect(await (await threads).finished(), "the threads half's read is answered").toBeNull();
 
     await expect(
       page.getByRole("button", { name: "Remove Asks from Morning auditor filter" })
@@ -493,9 +509,9 @@ stepped.describe("inbox search", () => {
 });
 
 test.describe("inbox search without a reading column", () => {
-  test("the box narrows the short rows at 1024 px and at 390 px", async ({ page, scene }) => {
+  test("the box narrows the short rows at 1022 px and at 390 px", async ({ page, scene }) => {
     for (const size of [
-      { height: 900, width: 1024 },
+      { height: 900, width: PHONE_LAYOUT_WIDTH },
       { height: 844, width: 390 },
     ]) {
       await page.setViewportSize(size);

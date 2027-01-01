@@ -1,12 +1,3 @@
-// Package natsgrant is the one table of NATS grants Envoy's clients hold: the sets a hub renders
-// into its static authorization (packages/envoy/infra/core wraps each as the rules a User takes) and
-// the grants the auth service answers a connection with (internal/cipher/natscallout). Both read
-// the same functions, so a hub's static user and a connection the auth service admits for the same
-// kind hold the same lists, built from the names internal/bus, internal/contracts and topology
-// export, but for the private-projects bucket's calls (PrivateProjectsRead, PrivateProjectsWrite),
-// which the auth service alone adds.
-//
-// Each call returns lists of its own, so a caller may narrow a grant without changing another's.
 package natsgrant
 
 import (
@@ -18,20 +9,18 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/acprelay"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/topology"
 )
 
-// Permissions are one NATS user's publish and subscribe allow lists, and the deny lists nats-server
-// applies after them: a subject an allow entry admits and a deny entry names is refused. A deny
-// list narrows a direction and never opens one: a direction whose allow list is empty is every
-// subject however many deny entries stand beside it, which OpenDirection refuses. A subscribe entry
-// may carry a queue group after a space, as nats-server's configuration writes one.
 type Permissions struct {
 	Publish, Subscribe         []string
 	PublishDeny, SubscribeDeny []string
@@ -66,6 +55,7 @@ func listenerGrant(machineID string) Permissions {
 	for _, bucket := range bus.ListenerBuckets() {
 		publish = append(publish, KVWrite(bucket)...)
 	}
+	publish = append(publish, KVRead(bus.PrivacyAnswerBucket)...)
 	publish = append(publish, ListenerState(machineID)...)
 	publish = append(publish, Refusals(machineID)...)
 	publish = append(publish, LastSeen()...)
@@ -77,7 +67,7 @@ func listenerGrant(machineID string) Permissions {
 			contracts.RoleTopicPrefix + "> " + bus.ListenerQueue(machineID),
 			contracts.RoleTopicPrefix + "> " + bus.RoleLaneQueue,
 		},
-		PublishDeny:   []string{dispatchLane, githubLane, ciLane},
+		PublishDeny:   []string{dispatchLane, githubLane, ciLane, bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier},
 		SubscribeDeny: []string{ciLane},
 	}
 }
@@ -96,14 +86,6 @@ func sessionConsumerCalls() []string {
 	}
 }
 
-// ConsumerRepairs are the calls of the store that keeps the claims of a fixed-mode repair of a
-// session consumer past the stream's end, on bus.ConsumerRepairsBucket, and no other: the bucket's
-// create (STREAM.INFO, then STREAM.CREATE, with no update, so its holder never changes a bucket
-// another made), the leader read of a key's last message and the walk over a session's keys
-// (STREAM.MSG.GET, which only the stream's leader answers, so a copy behind the newest claims
-// cannot list too few), and the claims' writes, each an expected-sequence publish on the key. It
-// holds none of nats.go's KV reads (a direct get, a watcher's consumer), which a member behind the
-// newest claims answers. No listener of this build makes these calls yet.
 func ConsumerRepairs() []string {
 	stream := kvStream + bus.ConsumerRepairsBucket
 	return []string{
@@ -112,6 +94,10 @@ func ConsumerRepairs() []string {
 		jsAPI + "STREAM.MSG.GET." + stream,
 		kvSubjects + bus.ConsumerRepairsBucket + ".>",
 	}
+}
+
+func Presence() []string {
+	return append(KVRead(native.PresenceBucket), kvSubjects+native.PresenceBucket+".*.*")
 }
 
 // Listener is the grant envoy-listener needs as machine machineID: the listener grant
@@ -124,79 +110,103 @@ func ConsumerRepairs() []string {
 // connects as Dispatch's user, so Dispatch holds that read too.
 // Then come the session consumers' selection bucket's leader read and key writes (KVRecordStore of
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
-// creates, and last the repair claims' calls (ConsumerRepairs). ListenerHost, WebhookListener and
-// WebhookListenerHost hold these calls too. Edge narrows the selection writes (edgeSelectionWrites),
-// holds no repair-bucket create and takes out the read of the names.
+// creates, then the repair claims' calls (ConsumerRepairs), then the calls on the items that wait
+// because their receiver cannot be judged (WaitingItems), with the answers to an edge's handoff, then
+// those of the sessions' presence records (Presence), of which Host holds none and Dispatch the two
+// reads alone: the role service judges a role's holder by its record, so a user a host's sessions
+// share may write none, and a listener under either set registers no session. The direct Send
+// receipts' two subjects follow, then the two leader reads of the records of moves (TransferReads),
+// and last the listener's one call to the role service, the read of the successors of a role's holder
+// (native.RoleChainSubject) under its own machine id in the listener's spelling. The reads of the
+// records and the subscription to their own reply addresses (bus.TransferReplyPrefix) are here and
+// not in listenerGrant, since Host is built on that and a host's sessions share Host's user.
+// ListenerHost, WebhookListener and WebhookListenerHost hold these calls too, and Host and Dispatch
+// hold no call of the successors. Edge narrows the selection writes to the sessions' records, holds no
+// repair-bucket create and no call on the waiting items, and takes out the read of the names.
 // A hub that renders this set for its own listener gives that listener consumer delivery.
 // A listener connecting as a host or Dispatch user has none, and has no session of its own registered
 // at all: every registration it cannot give a consumer is refused by name and writes nothing.
 // It keeps the listener grant's deny of Dispatch's lane, GitHub's lane and the CI lane.
 // The listener that receives GitHub's webhook takes WebhookListener instead.
 //
+// It subscribes the listener's own reply prefix of each store account (ListenerAccountReplyPrefix),
+// whose words are storeWords: natslayout.StoreAccountWords, which this package cannot call, since
+// natslayout imports it. It names each word and never the prefix above them, because the role
+// service's replies to a listener lie below that prefix too (native.RoleServiceReplyPrefix), and a
+// listener whose own projects differ from its entry has to be refused those replies.
+//
 // No listener reads the Legion task bucket, and this grant holds no subject of it.
-func Listener(machineID string) Permissions {
+// Listener, the listener variants built on it and Dispatch, whose user the listener beside it
+// connects as, publish session-access requests and subscribe to their replies: Edge on the subject
+// and the address of its own machine, each other one on those that every listener in the cluster
+// shares. Host and session grants reach neither.
+//
+// Each of them but Edge reads the records of moves on addresses under bus.TransferReplyPrefix and the stored privacy
+// answer on addresses under bus.PrivacyAnswerReplyPrefix, and Dispatch writes that answer on them. Edge reads both on its
+// own machine's inbox. Host reads no record of a move, and the privacy answer on the inbox that every host's user sees: a
+// host's sessions share its user, and who sees an address can answer on it.
+//
+// Listener and the listener variants built on it, but not Edge, reach the waiting items (bus.WaitingItemsBucket) and the
+// addresses under bus.WaitingItemsReplyPrefix on which the server answers about them. An item can hold text of a project
+// that a host, a session, an edge or another service may not see, and no other grant here names a read of one or an
+// address of those answers. While the hub's clients share one account, or import the whole JetStream API, that does not
+// keep Dispatch's user out: it may update the listener's buckets (KVWrite) and read their messages, so it can add the
+// waiting items to one of them as a source and read each item's text there. JSRead, Measure and Topology list the keys
+// through the stream's info.
+// They also take edge handoff requests on bus.EdgeWaitingSubjects in bus.EdgeWaitingQueue and answer under
+// bus.EdgeWaitingReplyPrefix. Edge holds only its own machine's request publication and reply subscription.
+// Listener holds the exact $JS.API.STREAM.INFO.ENVOY_CI_COPIES beside the copy GET, and supplies it to ListenerHost and
+// Edge, not to the base shared by Host and Dispatch.
+func Listener(machineID string, storeWords []string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
-	grant.Publish = append(grant.Publish, jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream)
+	grant.Publish = append(grant.Publish, jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream, jsAPI+"STREAM.INFO."+topology.CICopiesStream)
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
 	grant.Publish = append(grant.Publish, migrationNames)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
+	grant.Publish = append(grant.Publish, bus.DispatchSessionAccessSubject)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
+	grant.Publish = append(grant.Publish, WaitingItems()...)
+	grant.Publish = append(grant.Publish, bus.EdgeWaitingReplyPrefix+"*.>")
+	grant.Publish = append(grant.Publish, Presence()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
-	return grant
+	grant.Publish = append(grant.Publish, TransferReads()...)
+	grant.Publish = append(grant.Publish, roleCall(native.RoleChainSubject(native.RoleChainCallerListener, bus.ListenerSpelling(machineID)))...)
+	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.TransferReplyPrefix+">", bus.WaitingItemsReplyPrefix+">", bus.EdgeWaitingSubjects+" "+bus.EdgeWaitingQueue)
+	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
+	return built(grant)
 }
 
-// migrationNames is added by Listener and Dispatch rather than by listenerGrant, which Host is built
-// on: a host's sessions share Host's user and list no consumer.
 const migrationNames = bus.StreamConsumerNamesSubject
 
-// ListenerHost is the grant of a listener's own NATS user, one no session shares, as machine
-// machineID. It takes Listener's set, which already includes the session consumers' calls, then
-// adds a subscribe to every notification topic (bus.NotificationTopicPrefix) that nothing now uses.
-// It existed for the opt-in that had a listener hold a core subscription on
-// notifications.> for the sessions it served, and that opt-in went with the listener's push to a
-// session's serving port, so this set grants the listener's set and the one subscribe nothing
-// reads. It keeps the subscribe rather than dropping it, and so stays a set of its own rather than
-// an alias, because a change to a set rewrites every hub's rendered authorization: it replaces a VM
-// hub's instance and reaches a clustered hub only as a live reload, which is left to later work.
-// The set holds none of the session's publish entries, so a process connecting as this user can
-// neither publish a session's agent stream frames nor subscribe to a session's control subject.
-// It keeps the listener grant's deny of Dispatch's lane, GitHub's lane and the CI lane; the
-// listener that receives GitHub's webhook takes WebhookListenerHost instead. Host stays the set of
-// a user a host's sessions share.
-func ListenerHost(machineID string) Permissions {
-	grant := Listener(machineID)
+func ListenerHost(machineID string, storeWords []string) Permissions {
+	grant := Listener(machineID, storeWords)
 	grant.Subscribe = append(grant.Subscribe, bus.NotificationTopicPrefix+">")
-	return grant
+	return built(grant)
 }
 
 const edgeInboxPrefix = "_INBOX_envoy_edge_"
 
-// EdgeInboxPrefix is the inbox prefix of every connection the edge listener of machine machineID
-// makes (cmd/listener in edge mode, nats.CustomInboxPrefix): _INBOX_envoy_edge_<machine id>, the
-// machine id in the listener's spelling (bus.ListenerSpelling), as its durable spells it. So its
-// request replies and its push consumers' deliveries arrive under a prefix of its own, which Edge
-// subscribes in place of every reply inbox, and one edge machine is delivered no other machine's
-// replies. The spelling writes each dot as %2E, so a dotted id, such as a fully qualified host
-// name, is one subject token, and an id with no dot, '/' or '\' stays as it is. Edge refuses an id
-// that holds '%' or a space, whose spelling another id can share, so no machine's prefix covers or
-// equals another's.
 func EdgeInboxPrefix(machineID string) string {
 	return edgeInboxPrefix + bus.ListenerSpelling(machineID)
 }
 
-// EdgeRelayReplyPrefix is the receipt family of the edge listener of machine machineID:
-// bus.RelayReplyPrefix followed by the machine id in the listener's spelling (bus.ListenerSpelling),
-// under which its session relay names a relay frame's receipt subject (that family, then a nuid,
-// the session id and a token). Edge subscribes only its own machine's family, so no edge machine
-// subscribes another machine's receipts, and since it can change no stream's subjects, no stream
-// it reads captures them. It publishes every edge machine's (bus.RelayReplyPrefix): the listener
-// serving a session's relay socket may be another edge machine than the one holding the session's
-// consumer, and it publishes the receipt on the owner's family. So one edge machine can forge a
-// receipt for another machine's frame, which adds nothing past the reach Edge already leaves it:
-// it can update or delete any consumer of the stream. The spelling makes a dotted id one subject
-// token, and Edge refuses the ids EdgeInboxPrefix names, so no machine's family covers or equals
-// another's.
+// DispatchReplyPrefix is the reply prefix of the Dispatch whose user holds Dispatch(machineID):
+// ReplyRoot.dispatch.<machine id>, the machine id in the listener's spelling (bus.ListenerSpelling),
+// so a dotted id, such as a fully qualified host name, is one subject token. Dispatch's grant
+// subscribes every subject under it, and no other grant's allow entry reaches its outbox token
+// (<prefix>.outbox).
+func DispatchReplyPrefix(machineID string) string {
+	return ReplyRoot + ".dispatch." + bus.ListenerSpelling(machineID)
+}
+
+// DispatchEndpointsReplyPrefix is where the listener's endpoints for Dispatch answer that Dispatch's
+// requests. It lies beside the outbox's inbox, which takes any message under it as the stream's
+// answer.
+func DispatchEndpointsReplyPrefix(machineID string) string {
+	return DispatchReplyPrefix(machineID) + ".endpoints"
+}
+
 func EdgeRelayReplyPrefix(machineID string) string {
 	return bus.RelayReplyPrefix + bus.ListenerSpelling(machineID)
 }
@@ -268,32 +278,32 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //     publishes as its own; in the same row that get, a stream info and a stored publish, each
 //     with its reply aimed at the API, are refused at their publish too.
 //
-// Its start reads the stream and refuses when it is missing, and finds each bucket it opens
-// (bus.EnsureKeyValue): the interest, role, session and spent-proof buckets end the start, naming
-// the create or raise the server refused, when the server lacks one or holds it at fewer copies
-// than the deployment's count; the Legion agent bucket's open logs one error and is retried in the
-// background, and so is the known-session bucket's, which raises no bucket it finds. Every other
-// listener of this build creates the spent-proof bucket at its start (cmd/listener's
-// ensureSpentProofBucket), so a full listener starts before an edge listener. It holds no call of
-// the listener state bucket (ListenerState) or of the last-seen bucket (LastSeen), so a listener
-// under this grant cannot open either bucket. The rest of Listener's publish list stays as it is:
-// the stream's info and stored-message get, its durable's calls, JetStream's account info and
-// stream names ($JS.API.STREAM.NAMES), the KV calls of every bucket of bus.ListenerBuckets but its
-// stream's create, its update and its direct get, the purges of the interest bucket and of the
-// known-session bucket (the edge's known-session store runs the chunk-marker pass too), the session
-// consumers' calls, the session consumers' selection bucket's leader read (KVRecordStore of
-// consumernames.SessionBucket), which the fixed naming mode's read of the cutover marker and the
-// fresh mode's selection records take, and which holds no direct get, and the repair claims' calls
-// but the repairs bucket's create (ConsumerRepairs), so an edge listener reads and writes the
-// claims in a bucket a full listener made. Its writes to the selection bucket are narrowed
-// (edgeSelectionWrites): a session's record, under a key of one token, and its own durable's record
-// alone, so it writes neither the sentinel (consumernames.SentinelKey) nor another listener's
-// durable record. A shared listener's sweep ends the bucket's replay mode, which rewrites the
-// sentinel; an edge listener's sweep does not (cmd/listener's sessionConsumerSweep).
+// Its start reads the stream and, when the server holds none, waits for it: the start tries the
+// read again by the listener's start rule (cmd/listener/README.md, "Start"), logging at each try
+// an error that names the stream (cmd/listener's edgeStreamMissingLine), until a shared listener
+// creates it. It opens copied buckets without creating them: when the server lacks the interest,
+// role or session bucket, the start waits for the operator to provision it, and /healthz answers 503
+// "waiting" naming it. It finds the spent-proof bucket at its open (bus.EnsureKeyValue): when the
+// server lacks that bucket, or holds any bucket at fewer copies than the deployment's count, the
+// start tries the open again by that rule, logging at each try an error that names the create or
+// raise the server refused. The Legion agent bucket's open logs one error and is retried in the
+// background, and so is the known-session bucket's, which raises no bucket it finds. A full
+// listener must create the spent-proof and consumer repair buckets before an edge can use them.
+// An edge has neither the delivery lease nor the shared last-seen store; run one edge pod per
+// machine id. It holds the presence records' calls (Presence), for the sessions registered at the
+// edge. The selection writes cover a session's record and the edge's own durable's record but not
+// the sentinel: the sweep on a shared listener alone may end the bucket's replay mode.
 //
 // It holds no subject of the Legion task bucket, as Listener holds none.
 // Nor does it hold the merge-state bucket's purge: an edge listener mounts no GitHub webhook route,
 // so it retires no merge-state record.
+// Nor does it hold a call on the waiting items (WaitingItems) or the address of their answers, since an
+// edge server stands at a public address and an item can hold text of a project that it does not serve.
+// It instead publishes bus.EdgeWaitingSubject(machineID) and subscribes bus.EdgeWaitingMachineReplyPrefix(machineID),
+// so the cluster can keep an item for it without giving the edge a read or write of the waiting store.
+//
+// It holds the read of the successors of a role's holder under its own machine id, as Listener holds
+// it under its own.
 //
 // It holds no read of the stream's consumer names (migrationNames), which Listener adds after the
 // session consumers' calls: an edge listener owns no stream, so its start moves no role lane off
@@ -304,6 +314,10 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // webhook listener's take a lane off. Its publish list names none of them, so the deny refuses
 // nothing that list admits today. It keeps each lane refused if the list grows.
 //
+// It asks Dispatch about a session on its own machine's subject (bus.EdgeSessionAccessSubject) and
+// holds no publish of the subject that the listeners in the cluster ask on, so Dispatch reads from
+// a request's subject that an edge asks, and which one.
+//
 // Subscribe: its own machine's inbox prefix (EdgeInboxPrefix) in place of every reply inbox, so
 // the server delivers it no other client's replies; every session's relay subject
 // (bus.DeliverSubject), which the listener serving a session's relay socket subscribes for that
@@ -311,10 +325,12 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // names its frames' receipts under (cmd/listener's startSessionRelays), so a receipt a relay socket
 // publishes for a frame reaches the machine that relayed it, whichever replica serves the socket.
 // Neither is a reply inbox, which no session's grant reaches at the edge: an edge session answers
-// its frames over its relay socket. It subscribes no role lane, so it
-// takes no share of any project's role messages: a shared listener resolves a role's holder and
-// forwards the message to the holder's agent subject, which the holder's session consumer
-// delivers. Its lists name no agent stream subject. nats-server 2.15.4 refuses it a subscription
+// its frames over its relay socket. It takes Dispatch's session-access answers on its own machine's
+// address (bus.EdgeSessionAccessReplyPrefix) in place of the one that the listeners in the cluster
+// share, whose answers hold content of items that this edge's sessions may not read. It subscribes
+// no role lane, so it takes no share of any project's role messages: a shared listener resolves a
+// role's holder and forwards the message to the holder's agent subject, which the holder's session
+// consumer delivers. Its lists name no agent stream subject. nats-server 2.15.4 refuses it a subscription
 // to notifications.envoy.deliver.> under the allow entry notifications.envoy.deliver.*: it checks
 // a subscription against the allow list as a filter (client.go:3474-3480, Sublist.MatchFilter at
 // sublist.go:565-596), and that entry covers a filter of one token past the prefix, not ">"
@@ -329,9 +345,10 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //     for its session (bus.SessionConsumerName). A NATS wildcard matches a whole token and a
 //     consumer name is one token, so no permission can hold these calls to the edge's own
 //     consumers: the edge can create, update (a create with the update action), delete, read,
-//     pull, pause and reset any consumer of the stream, every other listener's durable,
-//     Dispatch's and every session's consumer among them, and so take another listener's push
-//     deliveries.
+//     pull, pause and reset any consumer of the stream, every session's consumer among them, and
+//     so take the push deliveries of a listener that no inventory names. The auth service issues
+//     the grant through ProtectedConsumers.Deny, which takes away those calls, the read apart, on
+//     each protected consumer unless the owner list keeps them. A hub adds no such deny to a copy.
 //   - nats-server checks a push consumer's deliver subject against no permission: 2.15.4, which
 //     the clustered hub runs, checks only that it is not reserved, which refuses one under
 //     $JS.API. (consumer.go:840 at v2.15.4), and that the stream does not carry it, and it
@@ -370,10 +387,12 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //     session's, and a consumer on any filter reads any stored message.
 //   - Its KV calls write every record of the eight buckets of bus.ListenerBuckets: interests,
 //     roles, sessions, known sessions, Legion agents, CI state, merge state and DPoP proofs. Its selection
-//     bucket writes (edgeSelectionWrites) write every session's selection record, which names the
+//     bucket write reaches every session's selection record, which names the
 //     consumer a session's messages come from in the fresh naming mode, and its repair claims'
 //     writes (ConsumerRepairs) write every session's claims: no reach past the consumer calls
 //     above, which already create, update and delete any session's consumer.
+//   - Its presence writes (Presence) write and delete every session's record, by which the role
+//     service judges a role's holder: a key names a session and no project.
 func Edge(machineID string, projects []string) (Permissions, error) {
 	if !MachineIDToken(machineID) {
 		return Permissions{}, fmt.Errorf("natsgrant: the edge's machine id %q is empty or holds a wildcard, a space or a control character", machineID)
@@ -396,6 +415,8 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	removed = append(removed, LastSeen()...)
 	removed = append(removed, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
 	removed = append(removed, migrationNames)
+	removed = append(removed, WaitingItems()...)
+	removed = append(removed, bus.EdgeWaitingReplyPrefix+"*.>")
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
@@ -413,38 +434,26 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	for _, project := range projects {
 		publish = append(publish, bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+project+".>")
 	}
-	listener := Listener(machineID)
+	listener := Listener(machineID, nil)
 	for _, entry := range listener.Publish {
 		switch {
 		case slices.Contains(removed, entry), configuresStream(entry), entry == bus.DirectSendOriginSubject:
+		case entry == bus.DispatchSessionAccessSubject:
+			publish = append(publish, bus.EdgeSessionAccessSubject(machineID))
 		case entry == kvSubjects+consumernames.SessionBucket+".>":
-			publish = append(publish, edgeSelectionWrites(machineID)...)
+			publish = append(publish, kvSubjects+consumernames.SessionBucket+".*")
 		default:
 			publish = append(publish, entry)
 		}
 	}
-	return Permissions{
+	publish = append(publish, bus.EdgeWaitingSubject(machineID))
+	return built(Permissions{
 		Publish:     publish,
-		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>"},
+		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>", bus.EdgeSessionAccessReplyPrefix(machineID) + ">", bus.EdgeWaitingMachineReplyPrefix(machineID) + ">"},
 		PublishDeny: listener.PublishDeny,
-	}, nil
+	}), nil
 }
 
-func edgeSelectionWrites(machineID string) []string {
-	return []string{
-		kvSubjects + consumernames.SessionBucket + ".*",
-		kvSubjects + consumernames.SessionBucket + "." + consumernames.DurableKey(bus.ListenerDurable(machineID)),
-	}
-}
-
-// KVWrite are the calls nats.go's KV makes on one bucket, in the order the grants list them:
-// listenerGrant lists them for each of bus.ListenerBuckets, Dispatch for the redelivery bucket, and
-// PrivateProjectsWrite for the private-projects bucket.
-// Beside them is the update of the bucket's stream: a start, and the program's keeper every 30
-// seconds after it, raises a bucket found with fewer copies than the deployment's replica count
-// (bus.ReplicasEnvVar) with a stream update (bus.EnsureKeyValue, bus.WithKeptBuckets). Without
-// that grant the server refuses the raise and the start stops naming the bucket, the setting and
-// the refusal.
 func KVWrite(bucket string) []string {
 	stream := kvStream + bucket
 	return []string{
@@ -460,13 +469,6 @@ func KVWrite(bucket string) []string {
 	}
 }
 
-// KVRecordStore is the two calls consumernames.KVStore makes on bucket, and nothing else: the
-// leader read of a key's last message (STREAM.MSG.GET) and the writes to its keys. It holds no
-// create or update of the bucket's stream, so its holder never makes a bucket another made, nor
-// makes it again empty after a loss, and none of nats.go's KV calls (the stream's info, a direct
-// get, a watcher's consumer and its flow control) that the store does not make. The listener holds
-// it for the session consumers' selection bucket (Listener), which the operator's create-bucket
-// alone creates: every session-consumer call refuses until the operator's recovery.
 func KVRecordStore(bucket string) []string {
 	return []string{
 		jsAPI + "STREAM.MSG.GET." + kvStream + bucket,
@@ -474,30 +476,6 @@ func KVRecordStore(bucket string) []string {
 	}
 }
 
-// KVRead are the subjects of the read presence.ReadSession makes on bucket, which presence.StopIf
-// makes before its delete: the last entry of each of one session's keys, read at the bucket's
-// stream leader. In the order they are sent:
-//   - $JS.API.STREAM.INFO.KV_<bucket>: the stream info with subjects_filter $KV.<bucket>.<sid>.*,
-//     one request for each page, which presence sends on the connection itself
-//     ((*nats.Conn).RequestWithContext), since nats.go's stream info gathers the pages and keeps
-//     only the last page's cluster; the stream's leader answers it. The same subject is the read
-//     of the stream's configuration that presence.StopIf makes when its delete draws no responder,
-//     jetstream's (*jetStream).Stream (nats.go v1.55.0 jetstream/jetstream.go:815).
-//   - $JS.API.STREAM.MSG.GET.KV_<bucket>: the stream message get of each key's last message
-//     (last_by_subj), which only the stream's leader answers: nats.go's legacy (*js).GetLastMsg
-//     (jsm.go:1294), which sends it through getMsg (jsm.go:1304-1334) unless asked for a direct
-//     get.
-//
-// Every reply arrives on the connection's reply inbox, which the grant this set joins subscribes.
-// The set holds no direct get, which a copy of the stream behind its leader may answer, and no
-// consumer create, flow control or consumer delete, since a consumer reads whichever copy holds it.
-// It holds no write of a key and no create, update, delete or purge of the stream, so its holder
-// changes nothing in the bucket; a delete at a revision, presence.StopIf's, is a key write that a
-// grant adds beside it. NATS authorizes subjects alone, and the info's filter and the get's subject
-// are in the request's body, so the holder reads every key and every stored message of the bucket,
-// every session's presence, as the Legion daemon must. As every grant that holds a JetStream API
-// request, it can have the server publish a JetStream answer on a reply subject of its choosing;
-// operatorReleased's comment says what that reaches.
 func KVRead(bucket string) []string {
 	stream := kvStream + bucket
 	return []string{
@@ -506,85 +484,23 @@ func KVRead(bucket string) []string {
 	}
 }
 
-// ListenerState is the listener state bucket's part of listenerGrant for machine machineID: the
-// nine subjects that the calls of a listener that opens bus.ListenerStateBucket send, each no
-// wider than its call. No listener of this build opens the bucket yet; these are the calls the
-// listener that opens it will make. Below, <u> is the
-// machine's durable (bus.ListenerDurable) as the bucket's keys spell it (bus.ListenerLeaseKey):
-// each byte other than '-', '/', '_', '=', a letter or a digit, each '.' and the '%' of each of
-// the durable's escapes among them, is written as '/' and two upper-case hex digits, so <u> holds
-// no '.' and is one subject token: a dotted id's durable listener-host%2Eexample is
-// listener-host/252Eexample there. Each call is named by its function: paths are packages/envoy's,
-// and nats.go's at v1.55.0 where the text says nats.go. Such a listener opens the bucket with
-// bus.EnsureKeyValue, and reads and writes its keys with nats.go's KeyValue calls through the
-// handle that open returns. The sessions' last-seen records have a bucket of their own, whose
-// calls LastSeen holds.
-//
-//   - $JS.API.STREAM.INFO.KV_envoy_listener: the open's lookups and its read of a found bucket
-//     (internal/bus/kv_ensure.go, ensureKeyValue: its lookUpBucket, which awaitBucketApplied
-//     takes again, and its js.StreamInfo), the copy and leader waits (internal/bus/start_wait.go,
-//     awaitStream, from ensureKeyValue's awaitReplicasCurrent and awaitStreamLeader), the handle's
-//     open (internal/bus/kv.go, wrapKeyValue), the read of an age raise, an update's read-back
-//     (internal/bus/stream.go, updateStream) and the keeper's read of the bucket it raises
-//     (kv_ensure.go, readBucketStream, from internal/bus/keeper.go, bus.Client.keepPass): nats.go's
-//     (*js).StreamInfo in jsm.go and jetstream's (*jetStream).Stream in jetstream/jetstream.go.
-//   - $JS.API.STREAM.CREATE.KV_envoy_listener: the create of an absent bucket (internal/bus/
-//     kv_create.go, createBucketStream, from ensureKeyValue's createBucket): nats.go's AddStream in
-//     jsm.go, from (*js).CreateKeyValue in nats.go's kv.go.
-//   - $JS.API.STREAM.UPDATE.KV_envoy_listener: the copy raise (ensureKeyValue to raiseStream to
-//     updateStream), the age raise, the keeper's raise (keepPass to raiseStream) and nats.go's
-//     update of a bucket another pod created first (nats.go's CreateKeyValue): UpdateStream in
-//     nats.go's jsm.go.
-//   - $JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.<key>, one subject for each key family
-//     below: every Get, a direct get of the key's last message with no body, since every bucket
-//     nats.go creates allows direct gets (nats.go's CreateKeyValue sets AllowDirect, (*kvs).get
-//     reads by it, and (*js).getMsg in jsm.go sends the get), and the read nats.go's (*kvs).Create
-//     makes of its key after a write that failed.
-//   - $KV.envoy_listener.<key>, one subject for each key family below: every write, a publish to
-//     the key's subject - nats.go's (*kvs).Put, Create and Update (both through (*kvs).update) and
-//     Delete, in nats.go's kv.go.
-//
-// The three key families, each the machine's own, and the calls that listener will make on each:
-//   - lease.<u> (bus.ListenerLeaseKey), the machine's delivery lease: read by Get, and after a
-//     failed Create; written by Create, to take the lease, and by Update, to renew and release it.
-//   - handback.<u>.* (bus.ListenerHandBackPrefix), one token after the prefix, the revision a mark
-//     vouches for: written by Put, read by Get.
-//   - delivery.<u>.*.* (bus.ListenerLedgerPrefix), two tokens after the prefix, the digest and the
-//     session token: written by Create and Update (an attempt), Put (a record) and Delete (a
-//     clear), read by Get and after a failed Create.
-//
-// This set holds no other call on the bucket. A listener that keeps to the calls above needs no
-// other: bus.KeyValue offers no Watch, WatchAll, History, Keys or ListKeys (its doc,
-// internal/bus/kv.go), and none of its GetRevision (a direct get on the stream's bare subject),
-// WatchKeys, WatchFilteredKeys and ReadHistory (a consumer create) or GetFromLeader (a
-// STREAM.MSG.GET with a request body) is among the calls above. So this set holds none of the
-// stream message get, consumer create and delete or flow-control replies KVWrite grants for every
-// bucket of bus.ListenerBuckets, and no direct get of a key outside the three families: every
-// read it allows is of a key this machine's user may write. The two other calls the open needs
-// are listenerGrant's own: JetStream's account info, which a create sends first (nats.go's
-// CreateKeyValue), and the reply inboxes every answer arrives on.
-//
-// What this set holds is a subject's reach, and a NATS grant acts on subjects alone, not on a
-// message's headers or on what a stream update changes. So a machine's user cannot write another
-// machine's keys by a key write, nor request a read of one by a direct get, and the bucket is
-// still no machine's own: every listener user of the fleet can purge it, change its configuration
-// and read every answer it sends another machine. A write to the user's own key may carry the
-// header Nats-Rollup: all, which the bucket's stream takes, since nats.go creates every bucket
-// with AllowRollup set and DenyPurge unset (nats.go's CreateKeyValue), and answers by purging
-// every key of every machine (nats-server v2.15.1 server/stream.go,
-// processJetStreamMsgWithRollup). The STREAM.UPDATE the raises need carries a whole
-// configuration, and no subject narrows it to the field a raise changes, so it can change the
-// bucket's limits or any other setting. And the _INBOX.> subscription of listenerGrant receives
-// every reply any client gets, another machine's direct-get answer included: the refused direct
-// get stops a machine's user asking for another machine's key, not reading the answer. The bucket
-// therefore trusts all listener users of the fleet, as that shared _INBOX.> subscription already
-// trusts them with every reply.
+// WaitingItems grants the calls on the waiting items (bus.WaitingItemsBucket): the stream's info, which counts the items
+// and lists their keys, the leader's read of one, the store of one and the delete of one. It holds no direct get, no
+// consumer and no purge, so each answer that carries an item's text goes to the asker's reply address alone.
+func WaitingItems() []string {
+	return append(KVRead(bus.WaitingItemsBucket),
+		kvSubjects+bus.WaitingItemsBucket+".>",
+		jsAPI+"STREAM.MSG.DELETE."+kvStream+bus.WaitingItemsBucket,
+	)
+}
+
 func ListenerState(machineID string) []string {
 	durable := bus.ListenerDurable(machineID)
 	return keyedBucketCalls(bus.ListenerStateBucket,
 		bus.ListenerLeaseKey(machineID),
 		bus.ListenerHandBackPrefix(durable)+"*",
 		bus.ListenerLedgerPrefix(durable)+"*.*",
+		bus.ListenerRenewalFailurePrefix(durable)+"*",
 	)
 }
 
@@ -604,33 +520,6 @@ func keyedBucketCalls(bucket string, keys ...string) []string {
 	return calls
 }
 
-// LastSeen is the last-seen bucket's part of listenerGrant, the same for every machine: the five
-// subjects that the calls of a listener that opens bus.LastSeenBucket send, each no wider than its
-// call. No listener of this build opens the bucket yet; these are the calls the listener that
-// opens it will make. Each call is named by its function, as
-// ListenerState's are. Such a listener opens the bucket with bus.EnsureKeyValue on its bus
-// client's connection, and reads and writes its records with nats.go's KeyValue calls through the
-// handle that open returns.
-//
-//   - $JS.API.STREAM.INFO.KV_envoy_last_seen: the open's lookups and its read of a found bucket,
-//     the copy and leader waits, the handle's open, the read of an age raise, an update's
-//     read-back and the keeper's raise, as for the listener state bucket.
-//   - $JS.API.STREAM.CREATE.KV_envoy_last_seen: the create of an absent bucket.
-//   - $JS.API.STREAM.UPDATE.KV_envoy_last_seen: the copy raise, the age raise, the keeper's raise
-//     and nats.go's update of a bucket another pod created first.
-//   - $JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.* (bus.LastSeenPrefix), one
-//     token after the prefix, the session token: read by Get, for every session whichever machine
-//     registered it.
-//   - $KV.envoy_last_seen.seen.*: written by Put, for every session whichever machine registered
-//     it.
-//
-// This set holds no other call on the bucket: none of the stream message get, consumer create
-// and delete or flow-control replies KVWrite grants, and no direct get of a key outside seen.*.
-// Its keys are every session's, not one machine's, because that listener will read a session's
-// record on machines other than the one the session registered through (bus.LastSeenPrefix). So
-// every listener user of the fleet may write and read all of it, and can purge it or change its
-// configuration through the update the raises need, as ListenerState says of the listener state
-// bucket.
 func LastSeen() []string {
 	return keyedBucketCalls(bus.LastSeenBucket, bus.LastSeenPrefix+"*")
 }
@@ -643,37 +532,10 @@ func Refusals(machineID string) []string {
 	return keyedBucketCalls(bus.RefusalsBucket, bus.RefusalPrefix(bus.ListenerDurable(machineID))+"*.*")
 }
 
-// PrivateProjectsRead is the private-projects bucket's part of the auth service's answer to a
-// listener and to a webhook listener (internal/cipher/natscallout): the five subjects that the
-// calls of a listener that reads bus.PrivateProjectsBucket send, and no write. No static grant
-// holds them (Listener, ListenerHost, WebhookListener, WebhookListenerHost, Host, Dispatch, Edge),
-// so a hub with static users refuses the read, which the listener reads as no project being
-// private. An edge listener's answer holds none: it holds every session to its own projects
-// already. Each call is named by its function, paths being packages/envoy's:
-//
-//   - $JS.API.STREAM.INFO.KV_envoy_private_projects: the open of the bucket (internal/bus/kv.go,
-//     OpenKeyValue: nats.go's lookup, (*js).KeyValue, and the jetstream handle's open,
-//     wrapKeyValue), the read of its stream (KeyValue.ReadStreamState), and the reads
-//     KeyValue.HeldEntries makes before its watch (internal/bus/kv_stored_keys.go): the stream's
-//     state and each page of its key list (StoredKeys), a STREAM.INFO that asks for the stream's
-//     subjects.
-//   - $JS.API.STREAM.MSG.GET.KV_envoy_private_projects: HeldEntries' read of a key from the
-//     stream's leader (GetFromLeader), for a listed key its watch left out or delivered as a
-//     marker written after the list.
-//   - $JS.API.CONSUMER.CREATE.KV_envoy_private_projects.>: the create of HeldEntries' watch
-//     (newestWatched, WatchKeys), an ordered consumer whose name and filter nats.go puts in the
-//     subject.
-//   - $JS.API.CONSUMER.DELETE.KV_envoy_private_projects.>: the delete of that consumer when the
-//     watch stops.
-//   - $JS.FC.KV_envoy_private_projects.>: the watch's flow-control replies.
-//
-// The watch's deliveries and every answer arrive on the reply inboxes listenerGrant subscribes.
 func PrivateProjectsRead() []string {
 	return privateProjectsCalls(false)
 }
 
-// PrivateProjectsWrite grants Dispatch the listing reads and key writes it needs, but no stream
-// create or update: the topology provisioner owns the bucket's configuration.
 func PrivateProjectsWrite() []string {
 	return privateProjectsCalls(true)
 }
@@ -698,22 +560,44 @@ func privateProjectsCalls(write bool) []string {
 	return calls
 }
 
-// DispatchDurables are the fixed consumers whose Dispatch grant includes deletion. The merge bot's
-// runner durable and the CI intake's (bus.DispatchCIDurable) are granted separately and never
-// deleted by Dispatch.
 func DispatchDurables() []string {
 	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable}
 }
 
-// DispatchReservedDurables are every fixed durable Dispatch binds on the notification stream,
-// which the hub's duplicate-durable check reserves for one Dispatch user: DispatchDurables, then
-// the CI intake's and the merge bot's runner durable, which Dispatch binds and never deletes.
+// DispatchControlReads are Dispatch's two reads of the control store (topology.ControlStream), each
+// answered by the stream's leader: its info and its stored-message get, by subject or by sequence.
+// The control store sets no allow_direct, and a direct get there is no read of Dispatch's.
+func DispatchControlReads() []string {
+	return []string{jsAPI + "STREAM.INFO." + topology.ControlStream, jsAPI + "STREAM.MSG.GET." + topology.ControlStream}
+}
+
+// TransferReads are the two reads of the records of session moves (native.TransfersBucket), each
+// answered by the stream's leader: its info, whose subjects are the keys, and its stored-message get.
+// A direct get is no part of them: a replica answers one, and its answer to a missing key can be
+// older than a record that the leader holds. Listener, DispatchListener and Dispatch ask on addresses
+// under bus.TransferReplyPrefix, since Host hears the ordinary inbox.
+func TransferReads() []string { return KVRead(native.TransfersBucket) }
+
 func DispatchReservedDurables() []string {
 	return append(DispatchDurables(), bus.DispatchCIDurable, bus.DispatchCINotificationsDurable, bus.DispatchMergeBotRunnerDurable)
 }
 
+// DispatchOutboxInbox is the inbox prefix of the one connection envoy-dispatch's outbox sends on,
+// for the Dispatch whose user holds Dispatch(machineID) (cmd/dispatch's dispatch-outbox client,
+// bus.DialReplyPath), so every answer its sends wait for arrives under it: the stream's
+// acknowledgement of each topic send and role forward, a fast batch's flow acknowledgements and
+// commit, and the answers to that connection's JetStream API calls. It is the outbox token of
+// Dispatch's reply prefix (DispatchReplyPrefix), outside _INBOX., where a session's grant
+// publishes, and no grant but Dispatch's reaches it. Under a grant without that prefix the server
+// refuses the connection's subscriptions: the outbox sends nothing, and a Dispatch whose inbox was
+// never confirmed reports itself not ready.
+func DispatchOutboxInbox(machineID string) string {
+	return DispatchReplyPrefix(machineID) + ".outbox"
+}
+
 // Dispatch is the grant of Dispatch's one NATS user, which envoy-dispatch and the envoy-listener
-// beside it share: the listener grant (listenerGrant) of the listener's machine id, then what
+// beside it share until a deployment gives that listener an entry of its own kind (DispatchListener):
+// the listener grant (listenerGrant) of the listener's machine id, then what
 // Dispatch itself needs. It holds no session-consumer call (sessionConsumerCalls), so the listener
 // beside envoy-dispatch keeps its own durable alone and refuses every registration that asks for
 // consumer delivery 503 no_grant (bus.ErrConsumerNotGranted), writing nothing of the session it
@@ -727,37 +611,58 @@ func DispatchReservedDurables() []string {
 // NATS checks no push consumer's deliver subject. Publish, in this order: the stream calls and
 // acknowledgements of each durable it takes over (DispatchDurables), the CI intake's calls, the
 // merge bot's runner durable's calls, the KV calls for its webhook-redelivery bucket, every
-// session's agent stream control subject, the document-room subjects, and last the read of the
-// stream's consumer names (migrationNames), with which the start of the listener beside
-// envoy-dispatch, an owning one, lists the consumers of a stream that still carries the role lanes;
-// envoy-dispatch's own start owns no stream. This user reads no consumer but Dispatch's durables and
-// its listener's, so that start is refused the read of the first other consumer it lists, and
-// returns the refusal.
-// Subscribe: every session's agent stream frames, and the document-room subjects.
+// session's agent stream control subject, the document-room subjects, the opening and the lines to
+// each session of the ACP relay (package acprelay), the read of the stream's
+// consumer names (migrationNames), with which the start of the listener beside envoy-dispatch, an
+// owning one, lists the consumers of a stream that still carries the role lanes (envoy-dispatch's
+// own start owns no stream; this user reads no consumer but Dispatch's durables and its listener's,
+// so that start is refused the read of the first other consumer it lists, and returns the
+// refusal), the session-access replies and requests, the writes of the privacy answer and
+// session-use floor, the sessions' presence records' two leader reads (KVRead) and batched direct
+// get, which lists every session without a consumer, since a create under a free name would cover fan-out's reader of
+// that bucket too, the requests to the listener's endpoints for this Dispatch and their answers
+// (native.DispatchEndpoints, DispatchEndpointsReplyPrefix), since envoy-dispatch asks and the
+// listener beside it can answer as this one user, the control store's two leader reads
+// (DispatchControlReads), the two of the records of moves (TransferReads), and last the read of the
+// held roles from the role service (native.RoleHoldersSubject) under its own machine id in the
+// listener's spelling. The presence, control and record reads are allows with no deny beside them,
+// so a hub takes them by a reload and no deny digest changes. Subscribe: the account replies of the
+// listener beside envoy-dispatch, for storeWords as Listener takes them, every session's agent
+// stream frames, the document-room subjects, the session-access requests and replies, the server's
+// answers about the stored privacy answer, the session-use floor and the records of moves
+// (bus.TransferReplyPrefix), every subject under Dispatch's reply prefix (DispatchReplyPrefix),
+// and each endpoint's requests in the endpoints' queue group alone (bus.DispatchEndpointsQueue), since a plain
+// subscription would take a second copy of each. Only Dispatch subscribes
+// bus.SessionUseFloorReplyPrefix.
+// Dispatch also serves session-access requests on DispatchSessionAccessQueue, of the listeners in
+// the cluster and of each edge listener on its own subject, and publishes their replies. Its
+// co-located listener can ask the same service as one of the cluster's.
 //
-// Dispatch's CI intake creates dispatch-ci itself with action create (bus.Client.CreateCIDurable).
+// The topology declares dispatch-ci on ENVOY_CI_COPIES and dispatch-ci-receipts on
+// ENVOY_CI_RECEIPTS, and Dispatch's CI intake only binds them, so the grant holds no create of
+// either. The intake creates dispatch-ci-notifications on the notification stream itself with
+// action create (bus.Client.CreateCIDurable), as a release that reads the combined lane creates
+// dispatch-ci there.
 // The create of several filter subjects uses no filter token in its subject. The intake never
-// deletes the durable: under interest retention, deleting it removes its unread messages.
+// deletes a CI durable: under interest retention, deleting it removes its unread messages.
 // Stream info and stored-message reads are in listenerGrant.
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane), the CI lane
-// (ciLane) and GitHub's lane (githubLane) taken off, then the listener's resume lane (resumeLane).
-// So the resume lane is all it denies. It allows Dispatch's lane, since envoy-dispatch's outbox
-// publishes every event there as this user. It allows the CI lane, which Dispatch never publishes,
-// because the deployment repository's pin mover moves the broker, whose auth service answers
-// Dispatch with this grant, only to a release whose Dispatch grant still contains the grant of
-// every Dispatch build that may serve, and the Dispatch release in production holds a grant with
-// no deny of the CI lane: this grant keeps the lane open until Dispatch's server pin passes this
-// release. No session connects as this user, so no session publishes on the CI lane through it.
-// It holds no subscribe deny: its subscribe reaches no subject of the CI lane, and the pin mover's
-// rule above holds the broker at a release before one whose Dispatch grant adds a subscribe deny,
-// until Dispatch's server and listener pins pass it, so add one only after they have.
+// (ciLane), GitHub's lane (githubLane) and both stream barriers taken off, then the listener's
+// resume lane (resumeLane), which is all it denies. It allows Dispatch's lane, since
+// envoy-dispatch's outbox publishes every event there as this user.
+//
+// The auth service issues this grant, and a hub renders it, with the protected families' denies
+// (FamilyDeny), which refuse both barriers. A deployment's pin rule compares this function's output
+// (cmd/dispatch-grant) across releases, so a deny that Dispatch's grant gains goes there and not
+// here. For the same reason this grant allows the CI lane, which Dispatch never publishes. No
+// session connects as this user, so no session publishes on that lane through it.
 //
 // Dispatch publishes CI repair and replay messages on GitHub's lane. NATS applies a deny before
 // an allow, so the whole lane must come off the deny for those messages to reach the stream.
 //
 // It keeps the rest of the listener's own lanes, the kept lane (bus.KeptTopicPrefix) and the
-// takeover lane (bus.TakeoverSubjectPrefix), and every wake subject (bus.IsLegionWakeSubject),
+// takeover lane (bus.TakeoverSubjectPrefix), and every public wake subject (named below),
 // since this user publishes them. The outbox keeps a role route's copy on the kept lane
 // (internal/dispatch/outbox/role.go). The listener beside envoy-dispatch keeps a role message with
 // no holder there and moves the kept lane's drain cursors (cmd/listener/role_keep.go). Its sweep
@@ -767,18 +672,27 @@ func DispatchReservedDurables() []string {
 // (contracts.LegionWakeSubject), and its listener_ready on the shared one alone
 // (cmd/listener/wake.go). It keeps every session's agent subject
 // too (contracts.LegacyAgentSubject): Dispatch queues a person's targeted message there for a
-// session no store of the listener's holds (internal/dispatch/api/message_queue_publish.go).
+// session no store of the listener's holds (internal/dispatch/api/conversations/message_queue_publish.go).
+//
+// Dispatch may also publish private.*.notifications.dispatch.record.>, the private form of a
+// project's Legion records. NATS cannot require its first project token to equal the record's own,
+// so the publisher must enforce that equality.
+//
+// On the ACP relay Dispatch may publish what a viewer says to each session's agent, and subscribe to
+// what the agent says back (acprelay.Subject).
 //
 // Dispatch may publish and subscribe on the document-room subjects (bus.RoomSubjectPrefix).
 // Replies stay under that prefix, so Dispatch needs neither allow_responses nor publish
 // access to _INBOX.>. No other grant in this package reaches the room subjects. A user
 // whose permissions a deployment writes itself (the hub components' permissions input)
 // has the deployment's grant and is outside this rule.
-func Dispatch(machineID string) Permissions {
-	listener := publishing(listenerGrant(machineID), dispatchLane, ciLane)
+func Dispatch(machineID string, storeWords []string) Permissions {
+	listener := publishing(listenerGrant(machineID), dispatchLane, ciLane, bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier)
 	listener = publishing(listener, githubLane)
+	listener.Subscribe = append(listener.Subscribe, accountReplies(machineID, storeWords)...)
 	publish := listener.Publish
 	publish = append(publish, bus.DirectSendOriginSubject)
+	publish = append(publish, contracts.PrivateSubject("*", contracts.DispatchRecordTopicPrefix+">"))
 	for _, durable := range DispatchDurables() {
 		publish = append(publish,
 			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,
@@ -825,111 +739,150 @@ func Dispatch(machineID string) Permissions {
 	)
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
-	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
-	return Permissions{
+	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", acprelay.Subject("*", "open"), acprelay.Subject("*", "down.*"), migrationNames)
+	publish = append(publish, bus.DispatchSessionAccessReplyPrefix+">", bus.DispatchSessionAccessEdgeReplyPrefix+"*.>")
+	publish = append(publish, bus.DispatchSessionAccessSubject, kvSubjects+bus.PrivacyAnswerBucket+"."+bus.PrivacyAnswerKey)
+	publish = append(publish, kvSubjects+bus.PrivacyAnswerBucket+"."+bus.SessionUseFloorKey)
+	publish = append(publish, KVRead(native.PresenceBucket)...)
+	publish = append(publish, jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket)
+	subscribe := append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", acprelay.Subject("*", "up.*"), bus.DispatchSessionAccessSubjects+" "+bus.DispatchSessionAccessQueue, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.TransferReplyPrefix+">", bus.SessionUseFloorReplyPrefix+">", DispatchReplyPrefix(machineID)+".>")
+	publish = append(publish, dispatchEndpointSubjects(machineID)...)
+	served := dispatchEndpointsServed(machineID)
+	publish = append(publish, served.Publish...)
+	subscribe = append(subscribe, served.Subscribe...)
+	publish = append(publish, DispatchControlReads()...)
+	publish = append(publish, TransferReads()...)
+	publish = append(publish, roleCall(native.RoleHoldersSubject(bus.ListenerSpelling(machineID)))...)
+	return built(Permissions{
 		Publish:     publish,
-		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
+		Subscribe:   subscribe,
 		PublishDeny: append(listener.PublishDeny, resumeLane),
-	}
+	})
 }
 
-func session(sessionID, replies string) Permissions {
+// DispatchListener is the grant of the listener beside envoy-dispatch where it signs in under an entry
+// of its own kind (KindDispatchListener): of the grant that every listener starts from (listenerGrant),
+// what this listener uses. It receives no webhook, takes no broker token and holds no session's
+// consumer, so of the CI state, merge state and spent-proof buckets it holds only what raises their
+// copies and makes the last of them, and nothing of the refusal history or the last-seen records. It
+// keeps listenerGrant's denies, the lanes of Dispatch, GitHub and CI among them: its publish route
+// refuses each, and Dispatch's outbox and the webhook listener write them. It denies the resume lane
+// too, since a listener writes that lane only where it deletes a session's consumer.
+//
+// It adds the origin record of a direct send, which Dispatch makes through this listener, the read of
+// the stream's consumer names, which a start that owns the stream makes (migrationNames), the two
+// leader reads of the records of moves (TransferReads), the addresses of the server's answers about
+// those records and about the stored privacy answer, its own account replies, for storeWords as
+// Listener takes them, and the listener's side of the endpoints for the Dispatch of its
+// machine id: their requests in the endpoints' queue group and the answers, but no request, which
+// Dispatch alone makes. It holds no call on a session's presence record: no session
+// registers at this listener, and no program ends one through it.
+//
+// Dispatch's own rights are not here: a fault in this listener can then not speak as Dispatch, and one
+// in Dispatch cannot take a role from an agent at work.
+func DispatchListener(machineID string, storeWords []string) Permissions {
+	grant := listenerGrant(machineID)
+	unused := slices.Concat(Refusals(machineID), LastSeen())
+	copied := []string{jsAPI + "STREAM.CREATE." + kvStream + bus.DPoPProofBucket}
+	for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.DPoPProofBucket} {
+		unused = append(unused, KVWrite(bucket)...)
+		copied = append(copied, jsAPI+"STREAM.INFO."+kvStream+bucket, jsAPI+"STREAM.UPDATE."+kvStream+bucket)
+	}
+	grant.Publish = slices.DeleteFunc(grant.Publish, func(entry string) bool { return slices.Contains(unused, entry) })
+	grant.Publish = slices.Concat(grant.Publish, copied, []string{bus.DirectSendOriginSubject, migrationNames}, TransferReads())
+	grant.Subscribe = append(grant.Subscribe, bus.PrivacyAnswerReplyPrefix+">", bus.TransferReplyPrefix+">")
+	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
+	served := dispatchEndpointsServed(machineID)
+	grant.Publish = append(grant.Publish, served.Publish...)
+	grant.Subscribe = append(grant.Subscribe, served.Subscribe...)
+	grant.PublishDeny = append(grant.PublishDeny, resumeLane)
+	return built(grant)
+}
+
+func dispatchEndpointSubjects(machineID string) []string {
+	var subjects []string
+	for _, endpoint := range native.DispatchEndpoints() {
+		subjects = append(subjects, native.DispatchEndpointPrefix(endpoint)+bus.ListenerSpelling(machineID))
+	}
+	return subjects
+}
+
+func dispatchEndpointsServed(machineID string) Permissions {
+	served := Permissions{Publish: []string{DispatchEndpointsReplyPrefix(machineID) + ".>"}}
+	for _, subject := range dispatchEndpointSubjects(machineID) {
+		served.Subscribe = append(served.Subscribe, subject+" "+bus.DispatchEndpointsQueue)
+	}
+	return served
+}
+
+func liveView(sessionID, replies string) Permissions {
 	return Permissions{
-		Publish: []string{replies, contracts.AgentStreamFramesSubject(sessionID)},
-		Subscribe: []string{
-			bus.DeliverSubject(sessionID),
-			contracts.AgentStreamControlSubject(sessionID),
-		},
+		Publish:   []string{replies, contracts.AgentStreamFramesSubject(sessionID)},
+		Subscribe: []string{contracts.AgentStreamControlSubject(sessionID)},
 	}
 }
 
-// SessionPattern is the grant any agent session needs, with * for the session id: the user a hub
-// renders for the sessions that share it. A session subscribes to no notification topic that
-// carries a message: it receives what its consumer delivers, on the relay subject, and nothing
-// else. The listener's connection probe (cmd/listener) asks on that same relay subject and is
-// answered on a reply subject under _INBOX. that names the session (bus.SessionReplySubject),
-// which this set's _INBOX.> publish admits, so it needs no rule of its own; the README names the
-// entries that carry it (packages/envoy/infra/README.md, "Permission sets").
-//
-// A Legion controller session needs nothing added for its project's notice lane
-// (notifications.legion.<project>.controller, where a Legion daemon of an earlier release
-// publishes its controller notices): it registers
-// that lane as an interest while it holds the project's controller role
-// (bus.ReachesPrivateStreamSubject), and the listener's relay hands it the notices on the relay
-// subject, as it hands it every other message. No session subscribes to the lane itself, which
-// this set rightly refuses.
-//
-// What this set does not solve: every session on a shared user holds the same set, so the relay
-// subject carries * and one session can read another's relay frames and answer them. A session the
-// auth service admits holds Session instead, which names its own id alone.
-func SessionPattern() Permissions {
-	return session("*", inboxes)
+func viewers(sessionID string) Permissions {
+	grant := liveView(sessionID, bus.SessionReplies(sessionID))
+	// Not in liveView: Host has the rights of SessionPattern, and a machine's login must not read or
+	// answer the viewers of every session.
+	grant.Publish = append(grant.Publish, acprelay.Subject(sessionID, "up.*"))
+	grant.Subscribe = append(grant.Subscribe, acprelay.Subject(sessionID, "open"), acprelay.Subject(sessionID, "down.*"))
+	return grant
 }
 
-// Session is the grant of one session, sessionID: SessionPattern's entries with that id in place
-// of *, so the session subscribes its own relay subject and control subject and publishes its own
-// frames, and no other session's. It publishes replies under its own id alone
-// (bus.SessionReplies, _INBOX.*.<session id>.>), where SessionPattern publishes to every _INBOX.
-// subject: every request a session answers - each relay frame, the listener's connection probe,
-// Dispatch's agent stream replay - asks on a reply subject naming the session it asks
-// (bus.SessionReplySubject), so the session answers all of them and can answer no other session's
-// request, nor publish into a requester's own inbox. An id that is not one
-// subject token (SessionToken) is refused naming it, because a dot, a wildcard or a space in it
-// would reach other sessions' subjects.
+func session(sessionID string, grant Permissions) Permissions {
+	grant.Subscribe = append([]string{bus.DeliverSubject(sessionID)}, grant.Subscribe...)
+	return built(grant)
+}
+
+func SessionPattern() Permissions {
+	return session("*", liveView("*", inboxes))
+}
+
 func Session(sessionID string) (Permissions, error) {
 	if !SessionToken(sessionID) {
 		return Permissions{}, fmt.Errorf("session id %q is not one subject token", sessionID)
 	}
-	return session(sessionID, bus.SessionReplies(sessionID)), nil
+	return session(sessionID, viewers(sessionID)), nil
 }
 
-// SessionToken reports whether id is one NATS subject token that names nothing but itself:
-// non-empty, and holding no '.', '*', '>', whitespace or control character.
 func SessionToken(id string) bool {
 	return native.ValidSubjectToken(id)
 }
 
-// MachineIDToken is SessionToken's rule with the dot allowed: whether id can name the machine a
-// grant is built for. A machine id may hold dots, since every name a grant builds from it spells
-// each dot out (bus.ListenerSpelling: bus.ListenerDurable, bus.ListenerQueue, EdgeInboxPrefix and
-// EdgeRelayReplyPrefix), so each name stays one token. A wildcard, a space or a control character
-// is still refused, as SessionToken refuses them. The auth service reads a BROKER_NATS_SERVICES
-// entry's machine id by it, within ServiceMachineID (internal/cipher/config), and Edge holds its
-// own machine id to it.
 func MachineIDToken(id string) bool {
 	return id != "" && !strings.ContainsFunc(id, func(r rune) bool {
 		return r == '*' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r)
 	})
 }
 
-// ServiceMachineID is the part of the rule for a BROKER_NATS_SERVICES entry's machine id that the
-// entry's own form makes, the machine id an entry <kind>/<machine id>/<scope>=<account> names:
-// an id MachineIDToken takes, holding neither '/' nor '=', at which the entry's form is split, and
-// not "-", which an entry writes for no machine id. bus.CheckListenerMachineID is the other part:
-// it refuses an id holding '%' or whose durable is over NATS's limit for a consumer name, which
-// this takes. The auth service reads each entry's machine id by both (internal/cipher/config).
-// envoy-infra holds by this one the machine id of a clustered hub's listener that connects by a
-// service token, which the auth service admits by its entry listener/<machine id>, and by the
-// other part through its own core.CheckMachineID.
 func ServiceMachineID(id string) bool {
 	return MachineIDToken(id) && !strings.ContainsAny(id, "/=") && id != "-"
 }
 
-// Daemon is the NATS grant of one Legion daemon. Its three durable consumers inspect and create
-// consumers in Envoy's notification stream, fetch their messages, and acknowledge them; the
-// consumer subjects end in `>`, so the grant reaches every consumer of the stream, not only those
-// three. Its state read gets stored messages of the stream one at a time (`STREAM.MSG.GET`): the
-// oldest message each consumer has not acknowledged, whose time is the consumer's lag. The get
-// only reads: it can create, change or delete nothing. It publishes its GitHub API use on the
-// github_rate lane alone (githubRateLane), which the notification stream stores. It also receives
-// role-lane delivery exceptions and JetStream API replies. Those replies arrive on `_INBOX.>`, so
-// the daemon's user receives every reply any client on the server gets, key-value reads and watch
-// updates included, such as the listener's envoy_roles and envoy_sessions watchers, and the
-// stream's acknowledgement of each github_rate message.
-//
-// It holds no subject of the Legion task bucket.
+// DispatchMachineIDRefusal answers why Dispatch cannot take id as its machine id (ENVOY_MACHINE_ID),
+// in words that follow the name of the setting and do not repeat the id. It answers "" for an id that
+// Dispatch can take: one that MachineIDToken and bus.CheckListenerMachineID take and whose outbox
+// inbox (DispatchOutboxInbox) bus.QuotedAsItIs holds, as bus.DialReplyPath requires.
+func DispatchMachineIDRefusal(id string) string {
+	if id == "" {
+		return "is empty"
+	}
+	if !MachineIDToken(id) {
+		return "holds a wildcard, a space or a control character"
+	}
+	if err := bus.CheckListenerMachineID(id); err != nil {
+		return err.Error()
+	}
+	if !bus.QuotedAsItIs(DispatchOutboxInbox(id)) {
+		return "holds a double quote, a character that does not print or a byte that is not UTF-8, so the outbox could not read the server's refusal of its inbox"
+	}
+	return ""
+}
+
 func Daemon() Permissions {
-	return Permissions{
+	return built(Permissions{
 		Publish: []string{
 			jsAPI + "STREAM.INFO." + bus.Stream,
 			jsAPI + "STREAM.MSG.GET." + bus.Stream,
@@ -940,104 +893,42 @@ func Daemon() Permissions {
 			githubRateLane,
 		},
 		Subscribe: []string{
-			bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">",
+			listenerwire.GitHubRepositoryCacheSubject,
 			inboxes,
 		},
-	}
+	})
 }
 
 const githubRateLane = contracts.GithubRateTopicPrefix + ">"
 
-// Host is the grant of a host's one NATS user, which its listener and every session on the host
-// share: in each direction the listener grant (listenerGrant), then each entry of the session's it
-// lacks, and in the subscribe direction the plain notifications.> entry this set names itself. It
-// holds no session-consumer call (sessionConsumerCalls), so a listener connecting as a host user
-// keeps its own durable alone and can give no session a consumer. A listener whose user no session
-// shares takes ListenerHost instead, which holds those calls beside the same notifications.>
-// subscribe. The publish direction keeps the listener grant's deny too, joined with the session's
-// as the allows are, so no session on a host and no listener connecting as a host user may publish
-// directly on Dispatch's lane, GitHub's or the CI lane. A session on a host can still have the
-// server store its bytes under Dispatch's lane or GitHub's, through the answer to a direct get of
-// its own key whose reply subject is on that lane, which the notification stream stores and the
-// Legion daemon checks no header or message id of; the comment on dispatchLane says what closes
-// that gap (W1-A6 of INFRA-3663's lane plan v32).
-//
-// That subscribe is this set's own, not one it takes from the session's: SessionPattern holds it
-// no longer. It is the reach the sessions sharing a host user already have - one user is one
-// grant, so each of them may subscribe to every notification topic but the CI lane. No Envoy
-// program reads it: the listener holds no core subscription on notifications.> any more, and a
-// start that still sets ENVOY_SUBSCRIBE_ALL_TOPICS is warned about by name and otherwise ignored
-// (cmd/listener/main.go's warnIgnoredEnv). Dropping it would rewrite every deployed host user, and
-// a hub's users are rendered into the VM's cloud-config, which changes only by replacing the VM, so
-// it stays until sessions connect through the auth service and take Session instead.
-//
-// The subscribe deny names the CI lane (ciLane). Without it, notifications.> would hand every
-// session on a host each raw workflow_job body, and a session subscribed to the lane could answer
-// the webhook listener's CI publish with a forged acknowledgement that the webhook route reads as
-// stored. nats-server admits the subscription to notifications.> and withholds from it each
-// message under the deny.
-//
-// It holds no create or update of any stream (configuresStream), though the listener grant holds
-// those of the notification stream and of each of its buckets: either carries a whole
-// configuration of its sender's choosing, and the server acts on a subject transform or a
-// republish in it with no client, so through either a session on a host could have its publish
-// stored under Dispatch's lane or GitHub's, or republished into notifications.ci., where the CI
-// events stream stores it. So a listener connecting as a host user owns no stream: under
-// ENVOY_LISTENER_ROLE=host its start reads the notification stream (cmd/listener's
-// connectListenerBus) and opens only buckets it finds at the deployment's copies, and a listener
-// whose user no session shares creates and raises them.
 func Host(machineID string) Permissions {
 	listener, agent := listenerGrant(machineID), SessionPattern()
 	subscribe := union(listener.Subscribe, []string{bus.NotificationTopicPrefix + ">"})
 	outside := slices.DeleteFunc(agent.Subscribe, func(entry string) bool {
 		return strings.HasPrefix(entry, bus.NotificationTopicPrefix)
 	})
-	return Permissions{
+	return built(Permissions{
 		Publish:       slices.DeleteFunc(union(listener.Publish, agent.Publish), configuresStream),
 		Subscribe:     union(subscribe, outside),
-		PublishDeny:   union(listener.PublishDeny, agent.PublishDeny),
+		PublishDeny:   append(union(listener.PublishDeny, agent.PublishDeny), contracts.LegionWakeSubject("*"), levelOnePrivateWakes, bus.PrivateLegionWakeSubjects()),
 		SubscribeDeny: listener.SubscribeDeny,
-	}
+	})
 }
 
 func configuresStream(entry string) bool {
 	return strings.HasPrefix(entry, jsAPI+"STREAM.CREATE.") || strings.HasPrefix(entry, jsAPI+"STREAM.UPDATE.")
 }
 
-// Measure is the grant of Envoy's measurement job, which the deployment repository deploys as a
-// static user of both hubs (envoy-cluster/hub.go, hubMeasurePublish and hubMeasureSubscribe). It
-// reads the account's JetStream state, the listener's lease keys in KV_envoy_listener and the
-// session consumers' selection records in KV_envoy_session_consumers, and publishes on its own
-// cutover inbox, <inbox prefix>.cutover.>, under which a probe sends a numbered sequence and reads
-// it back to count what a restart of the hub's servers loses. It makes, changes and removes no
-// stream. Its direct get of the lease keys needs nats-server 2.15.3 or newer: on 2.15.1 a direct
-// get of a missing key whose reply subject is $JS.API.STREAM.DELETE.<stream> deletes that stream,
-// and 2.15.3 refuses that request. Each selection record names one session's current consumer,
-// which the job reads before it reads that consumer's filter (the deployment repository's
-// envoy-measure/src/reads/streams.ts, selectionReads). The job reads a record with a stream message
-// get, which the stream's leader answers, as bus.KeyValue.GetFromLeader reads a key and as
-// consumernames.KVStore reads a record (no direct get, no write), and not with a direct get, which
-// a copy behind the leader may answer without a record the listener has just written. A stream
-// message get names the stream and not a key, so the grant reads every record of that bucket. The
-// grant holds no stream create or update, because a create or an update carries a configuration of
-// the caller's choosing: a source or a republish in it would read every stream of the account, and
-// a grant that held them would write any KV bucket of the account, since a RePublish whose
-// destination is a KV subject (Source envoy-measure.>, Destination $KV.envoy_session_consumers.>)
-// is accepted: nats-server checks only that the destination does not loop into the stream itself
-// (v2.15.1 stream.go:2479-2514, checkStreamCfgLocked; measured on 2.15.1 and 2.10.29), so its
-// publishes would become chosen self-keyed records and the bucket's sentinel. Of this package's
-// grants, only the held operator's and Topology() create ENVOY_MEASURE, and only Topology()
-// updates it: the operator makes it (envoy-infra streams update), and the topology service makes
-// and updates it as its row of topology's table declares it (internal/topology.Apply). It
-// subscribes only its own inbox prefixes, never _INBOX.>, where the listener's and Dispatch's push
-// consumer deliveries and request replies arrive, so no subscription of its own receives another
-// client's replies or deliveries; of the messages other clients store, it reads only the lease keys
-// and the records of KV_envoy_session_consumers. Its inbox prefixes are two while the job moves
-// under ReplyRoot: legacyMeasureInbox, which the deployed job sets today, and MeasureInbox, which
-// it sets once it moves; the cutover inbox is under each. The legacy one goes when no measurement
-// job sets it.
+// BrokerWake publishes only the brokers' wake lane and subscribes only the inbox that they share.
+func BrokerWake() Permissions {
+	return built(Permissions{
+		Publish:   []string{native.BrokerWakePrefix + "*"},
+		Subscribe: []string{bus.BrokerWakeInbox + ".>"},
+	})
+}
+
 func Measure() Permissions {
-	return Permissions{
+	return built(Permissions{
 		Publish: []string{
 			jsAPI + "INFO",
 			jsAPI + "STREAM.NAMES",
@@ -1052,32 +943,13 @@ func Measure() Permissions {
 			MeasureInbox + ".cutover.>",
 		},
 		Subscribe: []string{legacyMeasureInbox + ".>", MeasureInbox + ".>"},
-	}
+	})
 }
 
-// JSReadInbox is the JetStream reader's inbox prefix (nats.CustomInboxPrefix), the one subscribe
-// of its grant (JSRead), as the deployment repository's static user legion-jsread names it. It is
-// outside ReplyRoot: the reader only sends requests, and a request's reply needs no export.
 const JSReadInbox = "_INBOX_legion_jsread"
 
-// JSRead is the grant of the JetStream reader, a BROKER_NATS_SERVICES entry of kind jsread: a
-// Legion pod that reads the account's JetStream state, which the deployment repository deploys
-// today as the static user legion-jsread (its envoy-cluster/hub.go, hubJSReadPublish and
-// hubJSReadSubscribe, at 21b66a4a3ae3643b4ac420f41d8560908a0cf773), whose lists this grant copies
-// entry for entry. Publish: JetStream's account info, the stream names and
-// list, any stream's info, and any stream's consumer names, list and infos. A stream's info names
-// its subjects and, asked with a subject filter, how many stored messages each subject holds; a
-// consumer's info names its filter and its position. It reads no message: it holds no direct get
-// (DIRECT.GET), no stored-message get (STREAM.MSG.GET) and no consumer create, which would deliver
-// a stream's messages to a subject of the creator's choosing. It holds no create, update, delete
-// or purge of a stream or consumer, and publishes nothing outside the JetStream API. As every
-// grant that holds a JetStream API request, it can have the server publish a JetStream answer on
-// a reply subject of its choosing; operatorReleased's comment says what that reaches. Subscribe:
-// its own inbox prefix alone (JSReadInbox), never _INBOX.>, where other clients' replies arrive.
-// It has no deny list. Its lists are written here and not shared with Measure, whose first seven
-// publish entries are the same, so a change to either grant changes no other's.
 func JSRead() Permissions {
-	return Permissions{
+	return built(Permissions{
 		Publish: []string{
 			jsAPI + "INFO",
 			jsAPI + "STREAM.NAMES",
@@ -1088,16 +960,13 @@ func JSRead() Permissions {
 			jsAPI + "CONSUMER.INFO.*.*",
 		},
 		Subscribe: []string{JSReadInbox + ".>"},
-	}
+	})
 }
 
-// ProofFrontierInbox is the workload's reply prefix (nats.CustomInboxPrefix).
 const ProofFrontierInbox = "_INBOX_proof_frontier"
 
-// ProofFrontier grants consumer info, pull, and acknowledgement on ENVOY_NOTIFICATIONS
-// for proof-frontier-dispatch-<PROJECT> only. Projects must be nonempty, sorted, unique
-// uppercase keys. The grant subscribes only under ProofFrontierInbox. Use it only on
-// the patched NATS hub.
+const proofFrontierDurablePrefix = "proof-frontier-dispatch-"
+
 func ProofFrontier(projects []string) (Permissions, error) {
 	if len(projects) == 0 {
 		return Permissions{}, errors.New("natsgrant: proof-frontier requires at least one project key")
@@ -1106,147 +975,58 @@ func ProofFrontier(projects []string) (Permissions, error) {
 		return Permissions{}, fmt.Errorf("natsgrant: the proof-frontier projects %q are no list of project keys: %w", projects, err)
 	}
 
-	const durablePrefix = bus.Stream + ".proof-frontier-dispatch-"
-	publish := make([]string, 0, 3*len(projects))
+	const durablePrefix = bus.Stream + "." + proofFrontierDurablePrefix
+	publish := make([]string, 0, 4*len(projects))
 	for _, project := range projects {
 		publish = append(publish,
 			jsAPI+"CONSUMER.INFO."+durablePrefix+project,
 			jsAPI+"CONSUMER.MSG.NEXT."+durablePrefix+project,
 			jsAck+durablePrefix+project+".>",
+			jsAPI+"CONSUMER.CREATE."+durablePrefix+project+"."+contracts.DispatchIssueTopicPrefix+project+".>",
 		)
 	}
-	return Permissions{Publish: publish, Subscribe: []string{ProofFrontierInbox + ".>"}}, nil
+	return built(Permissions{Publish: publish, Subscribe: []string{ProofFrontierInbox + ".>"}}), nil
 }
 
-// StepDownInbox is the leader step-down service's inbox prefix (nats.CustomInboxPrefix), the one
-// subscribe of its grant (StepDown), as the deployment repository's static user envoy-stepdown
-// names it. It is outside ReplyRoot: the client only sends requests, and a request's reply needs
-// no export.
 const StepDownInbox = "_INBOX_envoy_stepdown"
 
-// StepDown is the grant of the leader step-down service, a BROKER_NATS_SERVICES entry of kind
-// stepdown, which the deployment repository deploys today as the static user envoy-stepdown (its
-// envoy-cluster/hub.go, hubStepDownPublish and hubStepDownSubscribe, at
-// f206b8db55546f2ea0ddc46412486932929b3f96), whose lists this grant copies entry for entry. It
-// moves the leadership of the notification stream (bus.Stream) off a server that nears its memory
-// kill, by a brief leader election rather than the kernel's kill. Publish: the leader step-down of
-// the notification stream and the leader step-down of any of its consumers. It reads nothing: it
-// holds no stream info, which it refuses on purpose, so a client sends the step-down request
-// alone, as the deployment's hub-stepdown command does, and natscli's nats stream cluster
-// step-down, which asks the stream's info first, is refused. It reads no message, calls on no
-// other stream, and holds no create, update, delete or purge of a stream or consumer. As every
-// grant that holds a JetStream API request, it can have the server publish a JetStream answer on a
-// reply subject of its choosing; operatorReleased's comment says what that reaches. Subscribe: its
-// own inbox prefix alone (StepDownInbox), never _INBOX.>, where other clients' replies arrive. It
-// has no deny list.
 func StepDown() Permissions {
-	return Permissions{
+	return built(Permissions{
 		Publish: []string{
 			jsAPI + "STREAM.LEADER.STEPDOWN." + bus.Stream,
 			jsAPI + "CONSUMER.LEADER.STEPDOWN." + bus.Stream + ".>",
 		},
 		Subscribe: []string{StepDownInbox + ".>"},
-	}
+	})
 }
 
-// OSSVFindInbox is the OSS Verify find-index runner's inbox prefix (nats.CustomInboxPrefix), the
-// one subscribe of its grant (OSSVFind), as the deployment's runner names it. It is outside
-// ReplyRoot: the runner only sends requests, its pulls among them, and a request's reply needs no
-// export. It is one subject token with no trailing dot, which nats.go's CustomInboxPrefix refuses,
-// and a wildcard matches whole tokens, so its subscribe reaches no other prefix that begins with
-// the same characters: OSSVFindConsumersInbox's replies do not reach the runner.
 const OSSVFindInbox = "_INBOX_ossv_find"
 
-// OSSVFindConsumersInbox is the inbox prefix (nats.CustomInboxPrefix) of the Job that creates or
-// updates the OSS Verify find-index runner's durable, the one subscribe of its grant
-// (OSSVFindConsumers), as the deployment's Job names it. It is outside ReplyRoot: the Job only
-// sends requests, and a request's reply needs no export. It is one subject token of its own, so
-// OSSVFindInbox's subscribe does not reach it, and its own subscribe does not reach OSSVFindInbox.
 const OSSVFindConsumersInbox = "_INBOX_ossv_find_consumers"
 
-// OSSVFindDurable is the one durable consumer of the notification stream (bus.Stream) that the
-// OSS Verify find-index runner reads: OSSVFindConsumers creates and updates it, and OSSVFind
-// reads, pulls and acknowledges it. Both grants name it alone, so a holder of either reaches no
-// other consumer of the stream. The deployment's test Jobs hold no NATS credential, so the runner
-// has no second durable.
 const OSSVFindDurable = "ossv-find-builder"
 
-// OSSVFind is the grant of the OSS Verify find-index runner, a BROKER_NATS_SERVICES entry of kind
-// ossv-find, which reads the notifications its one durable of the notification stream
-// (OSSVFindDurable) admits and acknowledges each. Publish, in order: the durable's info
-// (CONSUMER.INFO), its pull (CONSUMER.MSG.NEXT) and its acknowledgements
-// ($JS.ACK.<stream>.<durable>.>). Every other grant that reads consumers of the notification
-// stream reaches every consumer of it (Daemon, sessionConsumerCalls), and that stream carries
-// Slack, Dispatch and agent traffic; this one names its durable whole, so the runner pulls from
-// no other consumer. It holds no consumer create: a create carries any filter subject in its body,
-// and a push consumer's deliver subject, so a holder could read every message of the stream; the
-// runner cannot change what its durable reads, and OSSVFindConsumers, which the deployment runs
-// in a Job of its own, makes it. It holds no stream info either, so a client binds the durable by
-// its name alone (nats.go's jetstream Consumer, which reads the consumer's info and not the
-// stream's). It holds no stored-message get (STREAM.MSG.GET), no direct get (DIRECT.GET), no
-// consumer delete, and publishes nothing outside the JetStream API. As every grant that holds a
-// JetStream API request, it can have the server publish a JetStream answer on a reply subject of
-// its choosing, a pull's messages among them: nats-server v2.15.1 checks a pull's reply subject
-// against no permission (server/consumer.go:4604-4622, processNextMsgReq), and 2.15.4, which the
-// clustered hub runs, refuses only one under $JS. (Edge's comment). So, as Daemon's can, a pull's
-// notifications sent to a reply subject that a stream captures are stored in that stream, under
-// their own subjects (operatorReleased's comment). Subscribe: its own inbox prefix alone
-// (OSSVFindInbox), never _INBOX.>, where other clients' replies arrive. It has no deny list.
 func OSSVFind() Permissions {
-	return Permissions{
+	return built(Permissions{
 		Publish: []string{
 			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + OSSVFindDurable,
 			jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + "." + OSSVFindDurable,
 			jsAck + bus.Stream + "." + OSSVFindDurable + ".>",
 		},
 		Subscribe: []string{OSSVFindInbox + ".>"},
-	}
+	})
 }
 
-// OSSVFindConsumers is the grant of the Job that creates or updates the OSS Verify find-index
-// runner's one durable of the notification stream (OSSVFindDurable), a BROKER_NATS_SERVICES entry
-// of kind ossv-find-consumers. Publish, in order: the durable's create
-// ($JS.API.CONSUMER.CREATE.<stream>.<durable>) and its info (CONSUMER.INFO). The create subject
-// carries no filter token: it is the one the JetStream API uses for a durable of more than one
-// filter subject, whose filters are in the request's body, and it also updates a durable that
-// exists. A create carries any filter subject in its body, and a push consumer's deliver subject
-// of the creator's choosing, which nats-server checks against no permission: v2.15.1 only that it
-// is literal, valid and no cycle with the stream (server/consumer.go:815-825), and 2.15.4, which
-// the clustered hub runs, also refuses one under $JS.API. (Edge's comment). NATS authorizes
-// subjects alone, so a holder can read every message of the stream that a filter it names admits,
-// as the comments on Operator and JSRead say of a create. While the durable is absent, a holder
-// can also create it as a push consumer that hands each notification its filters admit to any
-// subscriber of a deliver subject it chooses, and, while a client subscribes that subject, have
-// any other stream that captures it store the notification: Edge's comment, "What the lists do
-// not hold back", says what such a delivery reaches. An existing pull durable
-// cannot become a push one (server/consumer.go:2584), but an update can set its inactive
-// threshold (server/consumer.go:2669-2676), after which the server deletes it once no client has
-// pulled from it for that long (deleteNotActive), so a holder can bring about the absence it
-// needs. The deployment runs this kind only in the Job of its apply, and the runner holds
-// OSSVFind, which creates nothing. It names its durable whole, so it creates, updates and reads
-// no other consumer of the stream. It holds no pull
-// (CONSUMER.MSG.NEXT), no acknowledgement, no consumer delete, no stored-message get
-// (STREAM.MSG.GET), no direct get (DIRECT.GET), no stream info, and publishes nothing outside the
-// JetStream API. As every grant that holds a JetStream API request, it can have the server publish
-// a JetStream answer on a reply subject of its choosing; operatorReleased's comment says what that
-// reaches. Subscribe: its own inbox prefix alone (OSSVFindConsumersInbox), never _INBOX.>, where
-// other clients' replies arrive. It has no deny list.
 func OSSVFindConsumers() Permissions {
-	return Permissions{
+	return built(Permissions{
 		Publish: []string{
 			jsAPI + "CONSUMER.CREATE." + bus.Stream + "." + OSSVFindDurable,
 			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + OSSVFindDurable,
 		},
 		Subscribe: []string{OSSVFindConsumersInbox + ".>"},
-	}
+	})
 }
 
-// ClickHouseCIDurable is the name ClickHouse's durable pull consumer of the CI stream
-// (topology.CIEventsStream) will have. No code of this module creates that durable yet. The name
-// stays here until the change that declares the durable as a consumer on the stream's row of
-// topology's table, which cannot import this package: that change moves it into topology, and this
-// package builds its grants from it there. ClickHouse's grant names the durable already: a grant
-// may name a durable that does not exist, and a pull of one draws no message.
 const ClickHouseCIDurable = "clickhouse-ci"
 
 type clickHouseDurable struct{ stream, durable string }
@@ -1255,30 +1035,6 @@ func clickHouseDurables() []clickHouseDurable {
 	return []clickHouseDurable{{bus.Stream, bus.ClickHouseDurable}, {topology.CIEventsStream, ClickHouseCIDurable}}
 }
 
-// ClickHouse is the grant of the event store's NATS reader, Redpanda Connect, admitted by
-// ClickHouse's own credential (BROKER_NATS_CLICKHOUSE_ISSUER) into the hub account every other
-// client sits in (BROKER_NATS_ACCOUNT): each of its nats_jetstream inputs binds an existing durable
-// pull consumer by its name (bind: true) and reads it. Publish, for each of its two durables
-// (clickHouseDurables), in order: the durable's info (CONSUMER.INFO), which the input reads when it
-// binds, its pull (CONSUMER.MSG.NEXT) and its acknowledgements ($JS.ACK.<stream>.<durable>.>). It
-// names each durable whole, so it reads no other consumer of either stream, and holds no consumer
-// create: a create carries any filter subject in its body, so a holder could read every message of
-// the stream. The listener whose user holds the session consumers' calls creates the notification
-// stream's durable at its start (bus.Client.EnsureClickHouseDurable); nothing creates the CI
-// stream's yet (ClickHouseCIDurable). It holds no stream info, no stored-message get
-// (STREAM.MSG.GET), no direct get (DIRECT.GET), no consumer delete, and publishes nothing outside
-// the JetStream API.
-//
-// Subscribe: every reply inbox (_INBOX.>), since the reader takes no inbox prefix of its own
-// (Redpanda Connect's nats_jetstream input sets none on nats.go). In an account other clients
-// share, that subscription receives every reply any client gets on nats.go's default prefix, as the
-// listener's, Dispatch's and the daemon's already do (ReplyRoot's comment): each message the stream
-// keeps, the bucket values those clients read, and an agent's transcript Dispatch replays; none of
-// them carries a credential, and the reader stores most of the notifications anyway. A client that
-// may publish under _INBOX. (a session's host user, SessionPattern) can put a message on the
-// reader's reply subject, which the reader would store as one its durable delivered. As every grant
-// that holds a JetStream API request, it can have the server publish a JetStream answer on a reply
-// subject of its choosing; operatorReleased's comment says what that reaches. It has no deny list.
 func ClickHouse() Permissions {
 	var publish []string
 	for _, d := range clickHouseDurables() {
@@ -1289,25 +1045,11 @@ func ClickHouse() Permissions {
 			jsAck+durable+".>",
 		)
 	}
-	return Permissions{Publish: publish, Subscribe: []string{inboxes}}
+	return built(Permissions{Publish: publish, Subscribe: []string{inboxes}})
 }
 
-// ConsumerAgeInbox is the inbox prefix (nats.CustomInboxPrefix) of the job that measures the age of
-// the oldest message each of ClickHouse's durables has not acknowledged, the one subscribe of its
-// grant (ConsumerAge). It sits under ReplyRoot.
 const ConsumerAgeInbox = ReplyRoot + "._consumer_age"
 
-// ConsumerAge is the grant of that job, a BROKER_NATS_SERVICES entry of kind consumer-age, which
-// reads each of ClickHouse's durables' info for its acknowledgement floor and the stored message
-// just past it for its time. Publish, for the notification stream and then the CI stream: the
-// info of ClickHouse's durable of it (CONSUMER.INFO) and the stream's stored-message get
-// (STREAM.MSG.GET), the two requests the job sends. A stored-message get reads any one message of
-// the stream, body included, so a holder can read what the stream keeps one message at a time; it
-// can create, change, acknowledge or delete nothing, and pulls from no consumer. As every grant
-// that holds a JetStream API request, it can have the server publish a JetStream answer on a reply
-// subject of its choosing; operatorReleased's comment says what that reaches. Subscribe: its own
-// inbox prefix alone (ConsumerAgeInbox), never _INBOX.>, where other clients' replies arrive. It
-// has no deny list.
 func ConsumerAge() Permissions {
 	var publish []string
 	for _, d := range clickHouseDurables() {
@@ -1316,23 +1058,14 @@ func ConsumerAge() Permissions {
 			jsAPI+"STREAM.MSG.GET."+d.stream,
 		)
 	}
-	return Permissions{Publish: publish, Subscribe: []string{ConsumerAgeInbox + ".>"}}
+	return built(Permissions{Publish: publish, Subscribe: []string{ConsumerAgeInbox + ".>"}})
 }
 
-// ConsumerDrillInbox is the drill service's inbox prefix (nats.CustomInboxPrefix) under ReplyRoot.
 const ConsumerDrillInbox = ReplyRoot + "._consumer_drill"
 
-// ConsumerDrill is the grant for the consumer-drill service. It can create, update, inspect or
-// delete clickhouse-drill on the notification stream and read that stream's info and stored
-// messages. It has no direct notification publish, pull or ack subjects, and cannot manage other
-// consumers. NATS checks request subjects, not bodies: a stored-message get can read message
-// bodies, and the drill can create a push consumer that sends copies to another subscriber
-// or to a stream that captures its chosen delivery subject (see Edge). Delete lets it
-// recreate that consumer at any time. It can also choose where the server sends an API
-// reply (see operatorReleased).
 func ConsumerDrill() Permissions {
 	const durable = bus.Stream + ".clickhouse-drill"
-	return Permissions{
+	return built(Permissions{
 		Publish: []string{
 			jsAPI + "CONSUMER.CREATE." + durable,
 			jsAPI + "CONSUMER.INFO." + durable,
@@ -1341,55 +1074,86 @@ func ConsumerDrill() Permissions {
 			jsAPI + "STREAM.MSG.GET." + bus.Stream,
 		},
 		Subscribe: []string{ConsumerDrillInbox + ".>"},
-	}
+	})
 }
 
-// CaptureReadInbox is the NATS CLI reply prefix (--inbox-prefix) for CaptureRead.
+const SessionMoveInbox = ReplyRoot + "._session_move"
+
+// SessionMove is the grant of the tool that moves one session from the old message path to the new
+// one. It writes the records of moves (native.TransfersBucket) and no other store. It reads those
+// records and their keys (TransferReads), the notification stream's info and stored messages, any
+// consumer's info there, a session's selection record (consumernames.SessionBucket), its interests
+// and its known-session record. Each read is the leader's, since a move is decided on what the
+// stream holds now. It holds no consumer create, delete, pull or ack, no mailbox, no direct get and
+// no publish on a notification topic.
+func SessionMove() Permissions {
+	publish := append([]string{kvSubjects + native.TransfersBucket + ".>"}, TransferReads()...)
+	publish = append(publish,
+		jsAPI+"STREAM.INFO."+bus.Stream,
+		jsAPI+"STREAM.MSG.GET."+bus.Stream,
+		jsAPI+"CONSUMER.INFO."+bus.Stream+".*",
+	)
+	for _, bucket := range []string{consumernames.SessionBucket, bus.InterestBucket, bus.KnownSessionBucket} {
+		publish = append(publish, jsAPI+"STREAM.MSG.GET."+kvStream+bucket)
+	}
+	return built(Permissions{Publish: publish, Subscribe: []string{SessionMoveInbox + ".>"}})
+}
+
 const CaptureReadInbox = ReplyRoot + "._capture_read"
 
-// CaptureRead lets the NATS CLI read the notification stream's info, its stored messages one
-// at a time, and the info of ClickHouse's notification durable. It holds no pulls, acknowledgements
-// or writes. Like ConsumerAge, it can choose where the server sends a JetStream reply; the grant
-// itself subscribes only to replies under CaptureReadInbox.
 func CaptureRead() Permissions {
-	return Permissions{
+	return built(Permissions{
 		Publish: []string{
 			jsAPI + "STREAM.INFO." + bus.Stream,
 			jsAPI + "STREAM.MSG.GET." + bus.Stream,
 			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + bus.ClickHouseDurable,
 		},
 		Subscribe: []string{CaptureReadInbox + ".>"},
+	})
+}
+
+// CalloutUserLife is the longest the hub's auth callout keeps a user it admits, whatever its
+// credential allows. nats-server closes a connection when its user ends, so a service's keeper logs
+// in again before then; natscred.LoginLife holds the one value both read.
+const CalloutUserLife = natscred.LoginLife
+
+// AuditSubject is the subject nats-server publishes its JetStream audit events on, each in the
+// account that serves the request.
+const AuditSubject = "$JS.EVENT.ADVISORY.API"
+
+const AuditReadInbox = ReplyRoot + "._audit_read"
+
+// AuditRead is the audit reader's grant. Each audit event holds a request, its answer, and the
+// caller's user, host and connection name, so the grant reads other clients' requests in every
+// project. The reader publishes nothing: the publish entry is there because nats-server reads an
+// empty allow list as every subject.
+func AuditRead() Permissions {
+	return Permissions{Publish: []string{AuditReadInbox + ".>"}, Subscribe: []string{AuditSubject}}
+}
+
+// AuditDrillStream is the stream each audit drill deletes. nats-server refuses the name at a create
+// and at a restore, since it holds a path separator, so the delete always finds no stream.
+const AuditDrillStream = "audit/drill"
+
+const auditDrillDelete = jsAPI + "STREAM.DELETE." + AuditDrillStream
+
+const AuditDrillInbox = ReplyRoot + "._audit_drill"
+
+const AuditDrillControlInbox = ReplyRoot + "._audit_drill_control"
+
+func AuditDrill() Permissions { return auditDrill(AuditDrillInbox) }
+
+func AuditDrillControl() Permissions { return auditDrill(AuditDrillControlInbox) }
+
+func auditDrill(inbox string) Permissions {
+	return Permissions{
+		Publish:   []string{auditDrillDelete, inbox + ".>"},
+		Subscribe: []string{inbox + ".>"},
 	}
 }
 
-// TopologyInbox is the topology service's inbox prefix (nats.CustomInboxPrefix), the one
-// subscribe of its grant (Topology), which envoy-infra topology apply and check connect with. It
-// sits under ReplyRoot.
 const TopologyInbox = ReplyRoot + "._topology"
 
-// Topology is the grant of the topology service, a BROKER_NATS_SERVICES entry of kind topology:
-// the provisioning Job that makes and updates the stores topology declares, and checks
-// them (internal/topology.Apply and Check, which envoy-infra topology apply and check run). Its
-// lists are built from that table (topology.Declared), so a store reaches the grant only through a
-// row of it. Publish, in order: JetStream's account info; then, for each declared store, the info,
-// create and update of its stream by the exact name: KV_<bucket> for key-value and OBJ_<bucket>
-// for object stores (topology.Store.Name). After each store, it lists the calls of its declared consumers
-// (declaredConsumerCalls). It names no wildcard over a stream or a consumer, and nothing of the
-// notification stream.
-//
-// What its names do not hold back. A stream create or update carries a configuration of the
-// caller's choosing, and a source or a republish in it can read any stream of the account (the
-// comment on Measure). A consumer create carries one too. The provisioner can create a declared
-// durable, including an intake route, as a push consumer with a filter and delivery subject of its
-// choosing. The same subject can update a durable (see the OSSVFindConsumers comment).
-// Edge's comment explains where such a delivery can reach. The grant does not check request bodies.
-// Only the provisioning Job's service account holds the kind. Its token reaches no serving process.
-// The grant holds no pull (CONSUMER.MSG.NEXT), no acknowledgement, no delete
-// of a stream or a consumer, no stored-message get (STREAM.MSG.GET) and no direct get
-// (DIRECT.GET), and publishes nothing outside the JetStream API. As every grant that holds a
-// JetStream API request, it can have the server publish a JetStream answer on a reply subject of
-// its choosing; operatorReleased's comment says what that reaches. Subscribe: its own inbox prefix
-// alone (TopologyInbox), never _INBOX.>, where other clients' replies arrive. It has no deny list.
 func Topology() Permissions {
 	publish := []string{jsAPI + "INFO"}
 	for _, store := range topology.Declared() {
@@ -1401,7 +1165,7 @@ func Topology() Permissions {
 		)
 		publish = append(publish, declaredConsumerCalls(store)...)
 	}
-	return Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}}
+	return built(Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}})
 }
 
 func declaredConsumerCalls(store topology.Store) []string {
@@ -1417,53 +1181,128 @@ func declaredConsumerCalls(store topology.Store) []string {
 	return calls
 }
 
-// ReplyRoot is the subject token Envoy's reply prefixes move under, so that a render that moves
-// JetStream into an account of its own exports one reply root to the clients' account rather than
-// a prefix for each client: a push or ordered consumer's deliveries and a stream's republish are
-// published inside JetStream's account and reach a client only through a subject that account
-// exports. A request's reply needs no export, since it comes back through the service import's
-// response mapping. The operator's prefix (OperatorInbox) and the measurement job's moved one
-// (MeasureInbox) are under it. The listener, Dispatch and the Legion daemon still use nats.go's
-// _INBOX. (Listener, ListenerHost, Host, Dispatch and Daemon subscribe _INBOX.>), and the edge
-// listener its own machine's prefix, _INBOX_envoy_edge_<machine id> (EdgeInboxPrefix), the
-// machine id in the listener's spelling (bus.ListenerSpelling): a dotted id is one token, each dot
-// as %2E. Until each moves under the root, such a render exports those prefixes as well: _INBOX.>
-// once, and EdgeInboxPrefix's prefix and .> once per edge machine, so
-// _INBOX_envoy_edge_host%2Eexample.> for the machine host.example. That prefix shares the root's
-// characters but not its token, so the root's export does not reach it, and a wildcard matches
-// whole tokens, so no one export reaches every edge machine's prefix. The measurement job's prefix
-// before its move (legacyMeasureInbox) is outside the root too, and goes once no job sets it.
 const ReplyRoot = "_INBOX_envoy"
 
-// MeasureInbox is the measurement job's inbox prefix (nats.js's inboxPrefix) under ReplyRoot.
+// ListenerAccountReplyPattern is the listeners' reply prefix for the store account whose word is
+// word, _INBOX_envoy.listener.<listener id>.<word>.>. Of the listeners' prefixes, that account
+// exports only this one to the listeners' account, so a push consumer's deliveries reach a listener
+// only under that account's word. The account word is always the fourth token.
+func ListenerAccountReplyPattern(word string) string {
+	return accountReplyPrefix("*", word) + ".>"
+}
+
+// ListenerAccountReplyPrefix is ListenerAccountReplyPattern's prefix for the listener of machine
+// machineID alone, the machine id in the listener's spelling (bus.ListenerSpelling), so a dotted id
+// is one subject token. The listener's grant subscribes under it, so a connection of that listener
+// whose inboxes begin with it is within its grant.
+func ListenerAccountReplyPrefix(machineID, word string) string {
+	return accountReplyPrefix(bus.ListenerSpelling(machineID), word)
+}
+
+func accountReplyPrefix(listener, word string) string {
+	return ReplyRoot + ".listener." + listener + "." + word
+}
+
+func accountReplies(machineID string, storeWords []string) []string {
+	replies := make([]string, len(storeWords))
+	for i, word := range storeWords {
+		replies[i] = ListenerAccountReplyPrefix(machineID, word) + ".>"
+	}
+	return replies
+}
+
 const MeasureInbox = ReplyRoot + "._measure"
 
 const legacyMeasureInbox = "_INBOX_envoy_measure"
 
-// OperatorPhase is the phase of the hold row in the broker's Postgres (public.nats_hold), which
-// decides the operator's grant (Operator). The row holds one of the three phases below, and the
-// auth service answers the operator with OperatorPhaseReleased's grant whenever it cannot read the
-// row, so an unknown phase never widens the grant. The writer hold's commands (envoy-infra hold)
-// use this type for the row's phase, since the infra module cannot be imported here.
+var streamConfigurationCalls = []string{
+	jsAPI + "STREAM.CREATE.>",
+	jsAPI + "STREAM.UPDATE.>",
+	jsAPI + "STREAM.DELETE.>",
+	jsAPI + "STREAM.RESTORE.>",
+}
+
+// ForCallout is p as the auth service answers it: no publish entry can reach a stream create,
+// update, delete or restore (streamConfigurationCalls), and every other subject p allows it still
+// allows, in lists of its own. An entry those calls contain (a create of one stream, or of every
+// stream) is dropped; an entry that reaches one of them and other subjects too (a wildcard such as
+// $JS.API.> or >) stays, and each call it reaches is added to the publish deny list, which
+// nats-server applies after the allow list. One exception: the two audit drills keep the delete of
+// audit/drill, a stream that cannot exist, with no deny for it, since a deny wins over an allow.
+// internal/cipher/natscallout answers every connection but the operator's and the topology
+// service's through it once the broker's BROKER_NATS_STREAMS_OPERATOR_MADE is true, and infra/core
+// renders every static user beside a callout through it once the hub's streamsOperatorMade input is
+// true (core.Authorization.StreamsOperatorMade), so no other client can make, change or remove a
+// stream: a create or an update carries a configuration of the caller's choosing, and a source or a
+// republish in it reads every stream of the account, since nats-server checks a republish
+// destination only against the stream's own subjects. The topology service keeps Topology whole,
+// the create and update of each stream of topology.Declared by name and no delete, since the
+// topology Job makes those streams from that table; so its account can read every stream that way,
+// and a deployment runs it only in that Job. The operator's grant holds stream calls only while the
+// writer hold is held (Operator), and every other start beside the auth service reads its streams
+// and makes none (bus.StreamsOperatorMadeEnvVar).
+//
+// A bucket's writer (KVWrite) keeps its stream info, its direct and stream gets, its key writes,
+// its watchers' consumer calls and their flow-control replies; the listener's grant keeps the
+// notification stream's info and stored-message get. Measure holds no stream call to remove. No
+// grant of this package holds a wildcard that reaches one of the calls, so none of them is answered
+// with a deny. The static sets stay as they are: a hub that runs no auth service renders them, and
+// so does a hub beside one whose streamsOperatorMade input is unset, and the programs of either
+// make their own streams. An auth service whose BROKER_NATS_STREAMS_OPERATOR_MADE is false answers
+// each grant whole too.
+func ForCallout(p Permissions) Permissions {
+	var publish []string
+	if p.Publish != nil {
+		publish = make([]string, 0, len(p.Publish))
+	}
+	deny := slices.Clone(p.PublishDeny)
+	for _, entry := range p.Publish {
+		if entry == auditDrillDelete {
+			publish = append(publish, entry)
+			continue
+		}
+		tokens := strings.Split(entry, ".")
+		if slices.ContainsFunc(streamConfigurationCallTokens, func(call []string) bool { return bus.TokensContain(call, tokens) }) {
+			continue
+		}
+		publish = append(publish, entry)
+		for index, call := range streamConfigurationCallTokens {
+			if bus.TokensOverlap(tokens, call) && !slices.Contains(deny, streamConfigurationCalls[index]) {
+				deny = append(deny, streamConfigurationCalls[index])
+			}
+		}
+	}
+	return Permissions{
+		Publish:       publish,
+		Subscribe:     slices.Clone(p.Subscribe),
+		PublishDeny:   deny,
+		SubscribeDeny: slices.Clone(p.SubscribeDeny),
+	}
+}
+
+var streamConfigurationCallTokens = func() [][]string {
+	tokens := make([][]string, len(streamConfigurationCalls))
+	for index, call := range streamConfigurationCalls {
+		tokens[index] = strings.Split(call, ".")
+	}
+	return tokens
+}()
+
 type OperatorPhase string
 
-// The hold row's three phases: no hold, a hold being prepared while every client is still
-// admitted, and a hold set, under which every client but the operator is refused.
 const (
 	OperatorPhaseReleased OperatorPhase = "released"
 	OperatorPhasePrepare  OperatorPhase = "prepare"
 	OperatorPhaseHeld     OperatorPhase = "held"
 )
 
-// OperatorInbox is the inbox prefix of every operator connection (nats.CustomInboxPrefix), the
-// one subscribe of every phase's grant, so the operator reads no other client's replies. It sits
-// under ReplyRoot.
+// OperatorPhases are the phases of the writer hold in their order.
+func OperatorPhases() []OperatorPhase {
+	return []OperatorPhase{OperatorPhaseReleased, OperatorPhasePrepare, OperatorPhaseHeld}
+}
+
 const OperatorInbox = ReplyRoot + "._operator"
 
-// HoldBarrierStream is the hold's barrier stream, which the held operator creates, lists until it
-// is present, and deletes: a stream rather than a consumer of the notification stream, because at
-// a full consumer cap an unnamed consumer's create is refused. Its name is literal, so the held
-// grant names it exactly; envoy-infra's streams census and its hold take it from here.
 const HoldBarrierStream = "ENVOY_HOLD_BARRIER"
 
 const measureStream = topology.MeasureStream
@@ -1543,8 +1382,7 @@ func operatorHeld() []string {
 		publish = append(publish, jsAPI+"STREAM.UPDATE."+stream)
 	}
 	publish = append(publish, jsAPI+"STREAM.DELETE.*", jsAPI+"CONSUMER.DELETE.*.*")
-	publish = append(publish, jsAPI+"STREAM.MSG.GET."+bus.Stream,
-		jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream, jsAPI+"STREAM.PURGE."+topology.CICopiesStream)
+	publish = append(publish, jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream, jsAPI+"STREAM.PURGE."+topology.CICopiesStream)
 	for _, stream := range otherDeclaredStreams() {
 		publish = append(publish,
 			jsAPI+"STREAM.SNAPSHOT."+stream,
@@ -1553,63 +1391,60 @@ func operatorHeld() []string {
 			"$JS.SNAPSHOT.RESTORE."+stream+".*",
 		)
 	}
-	return publish
+	return append(publish, operatorHeldRows()...)
 }
 
-// Operator is the grant of the deployment's one operator identity (the BROKER_NATS_SERVICES entry
-// of kind operator), one function of the hold row's phase: OperatorPhaseReleased's outside a hold,
-// OperatorPhasePrepare's while a hold is prepared, and OperatorPhaseHeld's, the full list, while a
-// hold is set. Each phase's list holds the one before it. A phase outside the three is answered
-// with released's, the least. Every phase subscribes the operator's own inbox prefix
-// (OperatorInbox) alone, and names only $JS. and OperatorInbox subjects, the session
-// consumers' records' $KV. keys and the copied buckets' $KV. barrier keys, so NamesSystemSubject
-// is false for each. The server installs a connection's permissions at its authorization, so a
-// process that changes the phase reconnects to be given the new phase's grant.
-//
-// Two residuals of prepare's consumer create on the notification stream, which held keeps. A push
-// consumer whose deliver subject is a protected bucket's key subject stores a foreign message in
-// that bucket's stream only while some client holds a subscription on exactly that subject: the
-// server activates a push consumer only on such a subscription (nats-server v2.15.1
-// server/sublist.go:186-193), and delivers its messages under their own subjects to every matching
-// subscriber, the bucket's stream among them (server/stream.go:8620-8621). No
-// grant here subscribes a $KV. subject (TestNoGrantSubscribesAKeySubject); a hub's static admin
-// user with > would, which is the admin's trust. And the prepare operator can read every
-// notification through a push consumer delivering to its own inbox, which held already allows the
-// same identity by a snapshot.
+// Operator is the grant of the administrator's login in phase, a phase of the writer hold. A phase
+// outside the three, as while the hold row cannot be read, gets the released grant without the
+// deletes of the role service's stores (RoleServiceStores), since a hold may stand then.
 func Operator(phase OperatorPhase) Permissions {
 	var publish []string
 	switch phase {
+	case OperatorPhaseReleased:
+		publish = append(operatorReleased(), roleServiceStoreDeletes()...)
 	case OperatorPhasePrepare:
-		publish = operatorPrepare()
+		publish = append(operatorPrepare(), roleServiceStoreDeletes()...)
 	case OperatorPhaseHeld:
 		publish = operatorHeld()
 	default:
 		publish = operatorReleased()
 	}
-	return Permissions{Publish: publish, Subscribe: []string{OperatorInbox + ".>"}}
+	return operatorGrant(phase, publish)
+}
+
+// HeldClientsOperator is the grant of the administrator's login in the account CLIENTS while the hold
+// row reads held at a layout step: Operator(prepare) without the deletes of the role service's stores
+// (RoleServiceStores). The two differ because a hold must not let this login delete a store that a
+// move reads: under a hold, the operator user of the account that holds the store has the deletes
+// (OperatorHeldIn).
+func HeldClientsOperator() Permissions {
+	return operatorGrant(OperatorPhasePrepare, operatorPrepare())
+}
+
+func operatorGrant(phase OperatorPhase, publish []string) Permissions {
+	grant := WithFlowControlDeny(Permissions{Publish: publish, Subscribe: []string{OperatorInbox + ".>"}})
+	if phase == OperatorPhaseHeld {
+		return withRoleLeaseKeyDeny(grant, RoleLeaseKeys())
+	}
+	return WithRoleLeaseKeyDeny(grant)
 }
 
 const holdProbeSubject = "_ENVOY_HOLD_PROBE.none"
 
-// HoldProbe is the grant of the writer hold's probe (the BROKER_NATS_SERVICES entry of kind probe):
-// publish and subscribe of one subject nothing else uses. The probe only shows whether the hub
-// admits a connection; both directions are non-empty because the auth service refuses an empty
-// direction as open (OpenDirection).
 func HoldProbe() Permissions {
-	return Permissions{Publish: []string{holdProbeSubject}, Subscribe: []string{holdProbeSubject}}
+	return built(Permissions{Publish: []string{holdProbeSubject}, Subscribe: []string{holdProbeSubject}})
 }
 
 const systemAccountPrefix = "$SYS"
 
-// NamesSystemSubject returns the first entry of p, publish then subscribe, that can match a
-// system subject: one whose first token is $SYS, or a wildcard that a $SYS subject's first token
-// matches (* or >). A subscribe entry's queue group is not part of its subject, and the entry is
-// split as nats-server splits it (server/client.go, splitSubjectQueue: strings.Fields), at any
-// whitespace, so a tab or a no-break space before a queue group hides no subject from this.
-// The auth service refuses any answer whose grant names one: the server takes from a callout
-// client only the publish of $SYS.REQ.USER.AUTH, so a grant naming a system subject would hand a
-// connection a subscribe the server does not take away.
+// NamesSystemSubject is the first entry of p that reaches a subject of the system account, and false
+// where p has none. It passes over LoginSubject in exactly the grants that hold it, RoleStorage,
+// RoleService and CatchupAnswer, with the allows of their builders in the same order and at least
+// their denies, and in no other grant.
 func NamesSystemSubject(p Permissions) (string, bool) {
+	if asksAboutItsLogin(p) {
+		return "", false
+	}
 	for _, entries := range [...][]string{p.Publish, p.Subscribe} {
 		for _, entry := range entries {
 			fields := strings.Fields(entry)
@@ -1625,16 +1460,6 @@ func NamesSystemSubject(p Permissions) (string, bool) {
 	return "", false
 }
 
-// OpenDirection returns the first direction of p, "publish" then "subscribe", whose allow list is
-// empty or holds a blank entry, and true. An empty allow list is not "nothing": nats-io/jwt/v2
-// drops it when it encodes a user (types.go, omitempty), and nats-server then applies no allow
-// list to that direction (server/accounts.go, client.go), so a user answered with one may publish,
-// or subscribe, to every subject but the ones a deny list names. A deny list beside it narrows
-// that and closes nothing, so an empty allow list is open whatever PublishDeny or SubscribeDeny
-// hold, and the auth service refuses every grant this names (internal/cipher/natscallout).
-// A blank entry is the same fault: jwt skips an empty entry when it adds it to a user
-// (StringList.Add skips ""), so a list of "" encodes as an empty one, and a whitespace entry names
-// no subject any grant of this package means.
 func OpenDirection(p Permissions) (string, bool) {
 	blank := func(entry string) bool { return strings.TrimSpace(entry) == "" }
 	switch {

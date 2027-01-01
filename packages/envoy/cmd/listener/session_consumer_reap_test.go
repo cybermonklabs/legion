@@ -45,6 +45,7 @@ func newSessionConsumerReapRig(t *testing.T) *sessionConsumerReapRig {
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
 	now := streamCreatedClock(t, client)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn,
@@ -60,7 +61,7 @@ func newSessionConsumerReapRig(t *testing.T) *sessionConsumerReapRig {
 	waitForSessions(t, sessions)
 	logger := logging.NewWithWriter("test", io.Discard)
 	delivery, err := connectSessionDelivery([]string{url},
-		inactiveThresholdFor(sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval), client, logger)
+		inactiveThresholdFor(sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval), client, logger, heldClient(t)...)
 	if err != nil {
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}
@@ -174,7 +175,12 @@ func TestARegistrationThatRacesTheReapOfItsRecordKeepsItsConsumer(t *testing.T) 
 	go func() { registered <- rig.postRegistration("ses_back") }()
 	testwait.Receive(t, "the registration to write the consumer filter", filterWritten)
 	reaped := make(chan int, 1)
-	go func() { reaped <- rig.reap(t) }()
+	reaps := testwait.Context(t)
+	go func() {
+		if records := rig.reap(t); records == 1 || !testwait.PastGiveUp(reaps) {
+			reaped <- records
+		}
+	}()
 	rig.waitForRecordDeleted(t, "ses_back")
 	releaseRegistration()
 	answer := requireReapRegistration(t, "ses_back", testwait.Receive(t, "the racing registration to answer", registered))

@@ -9,54 +9,139 @@ import (
 	"time"
 )
 
-// Logger wraps slog with structured JSON output.
 type Logger struct {
 	ids    []slog.Attr
 	logger *slog.Logger
 }
 
-// Option configures a Logger New or NewWithWriter builds.
 type Option func(*options)
 
 type options struct {
 	instance string
+	level    slog.Level
 }
 
-// WithInstance adds an instance attribute, beside machine_id, to every line the logger writes:
-// which process of the machine wrote it, where several run for one machine id. An empty instance
-// adds none.
 func WithInstance(instance string) Option {
 	return func(o *options) { o.instance = instance }
 }
 
-// New creates a new structured logger with the given machine ID.
+func WithLevel(level slog.Level) Option {
+	return func(o *options) { o.level = level }
+}
+
 func New(machineID string, opts ...Option) *Logger {
 	return NewWithWriter(machineID, os.Stderr, opts...)
 }
 
-// NewWithWriter is New writing to w instead of stderr, so a test can read the lines back.
+// NewWithWriter is New for lines that go to w. A line holds at most the first 4 KiB of each text and
+// the first 16 KiB of each list, so that whoever sent them does not choose how long the mask of the
+// line holds the log's lock. A text is masked before it is cut, and what is left out is counted. A
+// value whose JSON is over 32 KiB after that leaves its type and the length of its JSON alone.
 func NewWithWriter(machineID string, w io.Writer, opts ...Option) *Logger {
-	var o options
+	o := options{level: slog.LevelInfo}
 	for _, opt := range opts {
 		opt(&o)
 	}
-	ids := []slog.Attr{slog.String("machine_id", machineID)}
+	logger := NewWithHandler(machineID, slog.NewJSONHandler(maskJSON(w), &slog.HandlerOptions{Level: o.level, ReplaceAttr: boundAttr}))
 	if o.instance != "" {
-		ids = append(ids, slog.String("instance", o.instance))
+		logger.ids = append(logger.ids, slog.String("instance", o.instance))
 	}
-	handler := slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo})
-	return &Logger{ids: ids, logger: slog.New(handler)}
+	return logger
 }
 
-// NewCloudHandler is the handler for a process whose stderr Cloud Logging reads, as the secrets
-// broker's is: one JSON object per line, at INFO and above, in the shape Cloud Logging turns into
-// a structured entry. The level is written as severity in Cloud Logging's LogSeverity names, so
-// an entry's severity is its level and not the stream's; the message is written as message; time
-// is RFC 3339 with nanoseconds, in UTC; and every attribute is a field of its own. A
-// time.Duration attribute is written as Go's duration string (1m30s), not as slog's integer
-// nanoseconds, so a reader of the log reads the duration a person would.
+// NewWithHandler is New for a process that writes every line through one handler, which decides
+// the level.
+func NewWithHandler(machineID string, handler slog.Handler) *Logger {
+	return &Logger{ids: []slog.Attr{slog.String("machine_id", machineID)}, logger: slog.New(handler)}
+}
+
+// NewCloudHandler writes each record from INFO up as one JSON object in the form Cloud Logging
+// reads: time, severity and message, then the attributes. A top-level attribute that a caller names
+// time, level, msg, severity or message is written as attr_<name>, because JSON readers disagree on
+// an object that names a member twice.
+//
+// credentialform.Mark stands in the place of each credential of a known form in a string of the
+// line, whether the message, an attribute's key or any part of its value, bytes written as base64
+// included. The encoded line is what is masked, since only that holds what a value's own MarshalJSON
+// or a field deep in a struct writes. Each string is read decoded, since an escape can hide a part of
+// a credential, and by itself, since a PEM key whose end is cut off runs to the end of its own text.
+// A string with no credential stays byte for byte as slog wrote it. A string with one is encoded
+// again, so a character that was escaped without need, such as < written as \u003c, is written as
+// itself.
 func NewCloudHandler(w io.Writer) slog.Handler {
-	return slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo, ReplaceAttr: cloudAttr})
+	return cloudHandler{Handler: slog.NewJSONHandler(maskJSON(w), cloudOptions)}
+}
+
+// NewCloudHandlerThrough is NewCloudHandler for a program that has a mask of its own. mask makes the
+// writer that applies it, and each line passes that writer before credentials are masked in it, so
+// mask reads the line as slog wrote it. In the other order a credential could take in the first
+// letters of a secret directly behind it, and mask would no longer find the rest of that secret.
+//
+// The writer must write each line as whole JSON, as logmask.Writer does, which writes
+// logmask.NotJSON for a line that is none. The mask of credentials reads each string to the quotation
+// mark that closes it, and never returns from a string that has none.
+func NewCloudHandlerThrough(w io.Writer, mask func(io.Writer) io.Writer) slog.Handler {
+	return cloudHandler{Handler: slog.NewJSONHandler(mask(maskJSON(w)), cloudOptions)}
+}
+
+var cloudOptions = &slog.HandlerOptions{Level: slog.LevelInfo, ReplaceAttr: cloudAttr}
+
+type cloudHandler struct {
+	slog.Handler
+	grouped bool
+}
+
+func (h cloudHandler) Handle(ctx context.Context, record slog.Record) error {
+	if h.grouped {
+		return h.Handler.Handle(ctx, record)
+	}
+	attrs := make([]slog.Attr, 0, record.NumAttrs())
+	record.Attrs(func(a slog.Attr) bool {
+		attrs = append(attrs, a)
+		return true
+	})
+	renamed := slog.NewRecord(record.Time, record.Level, record.Message, record.PC)
+	renamed.AddAttrs(besideLineMembers(attrs)...)
+	return h.Handler.Handle(ctx, renamed)
+}
+
+func (h cloudHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	if !h.grouped {
+		attrs = besideLineMembers(attrs)
+	}
+	return cloudHandler{Handler: h.Handler.WithAttrs(attrs), grouped: h.grouped}
+}
+
+func (h cloudHandler) WithGroup(name string) slog.Handler {
+	if name == "" {
+		return h
+	}
+	if !h.grouped {
+		name = besideLineMember(name)
+	}
+	return cloudHandler{Handler: h.Handler.WithGroup(name), grouped: true}
+}
+
+func besideLineMembers(attrs []slog.Attr) []slog.Attr {
+	renamed := make([]slog.Attr, len(attrs))
+	for i, a := range attrs {
+		if a.Key == "" {
+			if a.Value = a.Value.Resolve(); a.Value.Kind() == slog.KindGroup {
+				a.Value = slog.GroupValue(besideLineMembers(a.Value.Group())...)
+			}
+		}
+		a.Key = besideLineMember(a.Key)
+		renamed[i] = a
+	}
+	return renamed
+}
+
+func besideLineMember(name string) string {
+	switch name {
+	case slog.TimeKey, slog.LevelKey, slog.MessageKey, "severity", "message":
+		return "attr_" + name
+	}
+	return name
 }
 
 func cloudAttr(groups []string, a slog.Attr) slog.Attr {
@@ -94,22 +179,10 @@ func cloudSeverity(level slog.Level) string {
 	}
 }
 
-// Slog is this logger as a plain *slog.Logger carrying the machine id and instance, to hand to a
-// package that takes one (store.WithLogger). Its records are the JSON the wrapper's own calls
-// produce, so a query keyed on msg, machine_id or instance finds them both. It carries no ts
-// attribute: the JSON handler already stamps every record with time, and only the wrapper's own
-// calls add the duplicate.
-//
-// It is not for slog.SetDefault. That would also route the stdlib log package into this handler,
-// and the deployed CloudWatch metric filters for publish failures, webhook refusals and dropped
-// stream subjects are space-delimited text patterns anchored on that package's date and time
-// prefix. The handler for slog.SetDefault is NewCloudHandler's, which the secrets broker
-// installs, since Cloud Logging reads its stderr.
 func (l *Logger) Slog() *slog.Logger {
 	return slog.New(l.logger.Handler().WithAttrs(l.ids))
 }
 
-// LogEvent logs a structured event with required fields.
 func (l *Logger) LogEvent(level slog.Level, msg string, attrs ...slog.Attr) {
 	all := make([]slog.Attr, 0, len(l.ids)+1+len(attrs))
 	all = append(all, l.ids...)
@@ -118,22 +191,18 @@ func (l *Logger) LogEvent(level slog.Level, msg string, attrs ...slog.Attr) {
 	l.logger.LogAttrs(context.Background(), level, msg, all...)
 }
 
-// Info logs an info-level event.
 func (l *Logger) Info(msg string, attrs ...slog.Attr) {
 	l.LogEvent(slog.LevelInfo, msg, attrs...)
 }
 
-// Warn logs a warning-level event.
 func (l *Logger) Warn(msg string, attrs ...slog.Attr) {
 	l.LogEvent(slog.LevelWarn, msg, attrs...)
 }
 
-// Error logs an error-level event.
 func (l *Logger) Error(msg string, attrs ...slog.Attr) {
 	l.LogEvent(slog.LevelError, msg, attrs...)
 }
 
-// DeliveryLog logs a delivery event with status.
 func (l *Logger) DeliveryLog(level slog.Level, msg string, sessionID, topic, eventID, status string, attrs ...slog.Attr) {
 	deliveryAttrs := []slog.Attr{
 		slog.String("session_id", sessionID),
@@ -145,8 +214,6 @@ func (l *Logger) DeliveryLog(level slog.Level, msg string, sessionID, topic, eve
 	l.LogEvent(level, msg, deliveryAttrs...)
 }
 
-// RawJSON writes raw JSON to stderr (for compatibility with existing patterns).
-// This is used when we need to emit JSON without slog's automatic formatting.
 func RawJSON(data map[string]interface{}) error {
 	b, err := json.Marshal(data)
 	if err != nil {
