@@ -1764,6 +1764,7 @@ The six share one module, which pins their dependency versions, and one image; t
   `session_clause_visible` holds that rule for one agent and `access.RosterSessionsSQL` for a list of them, and `TestRosterSessionsMatchTheScalarVisibilityRule` holds the two equal.
   A row in `agent_sessions` alone is no such record, because a migration gave one to each agent that the listener listed, also to one that never used Dispatch.
   `dispatch_session_recorded` tells such a row from one that a use, an entry of the agent or a person tied to it stands behind.
+  A statement that judges the conversations with thousands of agents asks for the list once, within itself (`access.AskedSessions`): Postgres starts the function anew for each agent, which takes about a millisecond.
   The records that hide an agent are the projects that it wrote in or reached, and those in its row of `agent_sessions`: the project that it belongs to, and each project that a credential of it listed.
   A project that the credential has lost stays in that list, because the agent can hold what it read there; it only hides the agent, and gives it no project.
   What the person who started the agent sees does not count: one person's login can run agents of many projects, and a full member's credential reaches a private project only when its list names it.

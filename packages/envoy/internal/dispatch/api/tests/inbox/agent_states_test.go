@@ -7,14 +7,19 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func TestUnreadRepliesAreReadFromThePersonsMarkOn(t *testing.T) {
@@ -52,6 +57,118 @@ func TestUnreadRepliesAreReadFromThePersonsMarkOn(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses: both reads ask once who sees all their agents, and answer what
+// access.ConversationClause and access.PostClause pass one by one. The conversations are with each agent, begun in the person's
+// name by the person, by each agent and by two that nobody wrote to, and answered by each agent. An agent began others under its
+// own name, with each agent acting for it.
+func TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses(t *testing.T) {
+	t.Parallel()
+	recorder := &storetest.StatementArgsRecorder{}
+	served := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Tracer: recorder})
+	rig := seenRig{handler: served.Handler, database: served.Database, deps: served.Deps, agentOf: served.AgentOf}
+	apitest.CreateTestProject(t, rig.handler, countsPublicProject, countsPrivateProject)
+	agents := []string{"public", "marked public", "private", "marked private", "marked unknown", "unknown", apitest.BrokerTestSession}
+	writers := append(slices.Clone(agents), "only a writer, public", "only a writer, private")
+	each := func(name string) string { return `unnest('{` + strings.Join(agents, ",") + `}'::text[]) ` + name }
+	eachWriter := func(name string) string { return `unnest('{"` + strings.Join(writers, `","`) + `"}'::text[]) ` + name }
+	storetest.SeedWithoutTriggers(t, rig.database,
+		`insert into session_projects (session_id, project_key) select agent, case when agent like '%private' then '`+countsPrivateProject+`' else '`+countsPublicProject+`' end
+			from `+eachWriter("agent")+` where agent not like '%unknown'`,
+		`insert into session_owners (session_id, login) select session_id, 'alice' from session_projects`,
+		`insert into session_projects_filled default values on conflict do nothing`,
+		`insert into comments (id, direct_session_id, author, body)
+			select md5(agent || ' by ' || coalesce(writer, 'the person'))::uuid, agent,
+				jsonb_strip_nulls(jsonb_build_object('kind', 'user', 'id', '`+seenReader+`', 'act', jsonb_build_object('session', writer))), 'Ready?'
+			from `+each("agent")+`, (select * from `+eachWriter("writer")+` union all select null) writers`,
+		`insert into comments (direct_session_id, author, body, reply_to)
+			select root.direct_session_id, jsonb_build_object('kind', 'session', 'id', answerer), 'Yes.', root.id from comments root, `+each("answerer"),
+		`insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) select '`+seenReader+`', id, now() from comments where reply_to is null`,
+		`insert into comments (direct_session_id, author, body)
+			select agent, jsonb_build_object('kind', 'session', 'id', author, 'act', jsonb_build_object('session', writer)), 'Ready?' from `+each("agent")+`, `+each("author")+`, `+each("writer"),
+		`insert into user_agent_read (login, session_id, read_through) select '`+seenReader+`', agent, '2026-01-01' from `+each("agent")+` where agent like 'marked %'`)
+	passed := func(viewer any, columns, statement string, args ...any) []string {
+		t.Helper()
+		rows, err := rig.database.Pool.Query(t.Context(), `select `+columns+` from `+statement, append([]any{viewer}, args...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answers, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(answers)
+		return answers
+	}
+	require := func(who string, ownSignIn bool, send func(method, path string, body any) *httptest.ResponseRecorder) {
+		t.Helper()
+		messages := []string{}
+		for _, mark := range apitest.DecodeBody[core.PageForTest[apiMoveInbox.MarkV2ForTest]](t,
+			apitest.WantStatus(t, who+" reads the marks of messages", send(http.MethodGet, "/api/v2/me/marks?kind=message&limit=100", nil), http.StatusOK)).Items {
+			messages = append(messages, mark.ID)
+		}
+		sent := recorder.Matching("user_agent_comment_thread_dismissed", "visible_session")
+		if len(sent) == 0 {
+			t.Fatalf("%s reads the marks of messages by no statement that asks who sees them", who)
+		}
+		viewer := sent[len(sent)-1].Args[3]
+		judged := passed(viewer, `id::text`, `comments root where reply_to is null and `+access.ConversationClause("root", "$1"))
+		if among := passed(viewer, `id::text`, `(with `+access.AskedSessions(`select unnest('{public,private}'::text[])`, "$1")+`
+				select id from comments root where reply_to is null and `+access.ConversationClauseAmongAsked("root", "$1")+`) among`); !slices.Equal(among, judged) {
+			t.Errorf("for %s, ConversationClauseAmongAsked passes %d first posts, and ConversationClause passes %d", who, len(among), len(judged))
+		}
+		want := passed(viewer, `id::text`, `comments root where reply_to is null and author->>'kind' = 'user' and `+access.ConversationClause("root", "$1"))
+		if !slices.Equal(messages, want) {
+			t.Errorf("%s reads the marks of %d messages, and the access rule passes %d: %v and %v", who, len(messages), len(want), messages, want)
+		}
+		if all := len(agents) * (len(writers) + 1); len(want) == 0 || len(want) == all {
+			t.Errorf("the access rule passes %d of %d conversations to %s, want some and not all", len(want), all, who)
+		}
+		unread := passed(viewer, `agent || ' ' || unread`, `(
+				select agent, (select count(*) from comments reply join comments root on root.id = reply.reply_to
+					where root.direct_session_id = agent and `+access.ConversationClause("root", "$1")+` and `+access.PostClause("reply", "$1")+`) as unread
+				from unnest($2::text[]) agent) asked
+			where (unread > 0 or agent like 'marked %') and ($3 or `+access.PartyClause("array['session:' || agent]", "$1")+`)`, agents, ownSignIn)
+		for path, read := range agentStateRoutes {
+			counts := []string{}
+			for agent, count := range read(t, apitest.WantStatus(t, who+" reads "+path, send(http.MethodGet, path, nil), http.StatusOK)) {
+				counts = append(counts, fmt.Sprintf("%s %d", agent, count))
+			}
+			if slices.Sort(counts); !slices.Equal(counts, unread) {
+				t.Errorf("%s reads the unread replies %v in %s, and the access rule passes %v", who, counts, path, unread)
+			}
+		}
+		for relation, statements := range map[string][]storetest.RecordedStatement{"marked": sent, "first_post_without_mark": recorder.Matching("first_post_without_mark")} {
+			if len(statements) == 0 {
+				t.Errorf("for %s, no statement holds the relation %s", who, relation)
+				continue
+			}
+			statement := statements[len(statements)-1]
+			plan, _ := explaintest.AnalyzedPlan(t, t.Context(), rig.database.Pool, statement.SQL, statement.Args...)
+			nodes := explaintest.Nodes(t, plan)
+			alone := 0.0
+			for at, node := range nodes {
+				if node.CTE != relation {
+					continue
+				}
+				for _, below := range explaintest.Subtree(nodes, at) {
+					if nodes[below].Alias == "party" {
+						alone += nodes[below].Loops
+					}
+				}
+			}
+			if alone > 0 {
+				t.Errorf("for %s, %.0f agents of the first posts in %s were judged one by one, want all asked at once", who, alone, relation)
+			}
+		}
+	}
+	rig.makePrivate(t)
+	person := func(method, path string, body any) *httptest.ResponseRecorder { return rig.send(t, method, path, body) }
+	require("a member of the private project", true, person)
+	require("their agent for the public project", false, rig.agentOf(t, seenReader, countsPublicProject))
+	rig.revoke(t)
+	require("a person outside the private project", true, person)
 }
 
 var conversedAgents = []string{"read", "cleared", "both", "pinned", "crowded", "known"}

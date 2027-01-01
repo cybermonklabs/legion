@@ -529,13 +529,15 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 		viewer := string(access.VisibilityArgument(resolved))
 		grouped := seenOf(`with `+inboxsql.SeenConversations(inboxsql.MyAgentInboxRoots, "$4")+`
 			select root_id from seen_conversations`, viewer)
+		among := seenOf(inboxsql.MyAgentInboxRoots+`, `+access.AskedSessions(`select root.direct_session_id from roots r join comments root on root.id = r.root_id`, "$4")+`
+			select root.id from roots r join comments root on root.id = r.root_id where `+access.ConversationClauseAmongAsked("root", "$4"), viewer)
 		judged := seenOf(inboxsql.MyAgentInboxRoots+`
 			select r.root_id from roots r join comments answer on answer.reply_to = r.root_id and answer.body = '`+answered+`' where `+access.PostClause("answer", "$4"), viewer)
 		of := func(clause func(alias, viewer string) string) []string {
 			t.Helper()
 			return seenOf(inboxsql.MyAgentInboxRoots+` select root.id from roots r join comments root on root.id = r.root_id where `+clause("root", "$4"), viewer)
 		}
-		for by, seen := range map[string][]string{"SeenConversations": grouped, "ConversationClause": of(access.ConversationClause)} {
+		for by, seen := range map[string][]string{"SeenConversations": grouped, "ConversationClauseAmongAsked": among, "ConversationClause": of(access.ConversationClause)} {
 			if !slices.Equal(seen, judged) {
 				t.Errorf("%s reads %q by %s and %q by the rule of an answer", reader.name, named(seen), by, named(judged))
 			}

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -70,45 +69,51 @@ func defaultMark(kind, id string) MarkV2 {
 
 type pagedMarks struct {
 	id, idType, columns, from string
-	seen                      func(viewer string) string
-	seenAmong                 func(listed, viewer string) string
+	seen                      func(listed, viewer string) string
+}
+
+func seenWhere(id string, clause func(viewer string) string) func(listed, viewer string) string {
+	return func(listed, viewer string) string {
+		return `seen as materialized (select ` + id + ` as id ` + listed + ` and ` + clause(viewer) + `)`
+	}
 }
 
 var pagedMarksOf = map[string]pagedMarks{
 	"issue": {
 		id: "issue_key", idType: "text", columns: "pinned, last_read_seq, dismissed, seq",
 		from: `from user_issue_state where login = $1`,
-		seen: func(viewer string) string { return access.ProjectClause(access.KeyProjectSQL("issue_key"), viewer) },
+		seen: seenWhere("issue_key", func(viewer string) string { return access.ProjectClause(access.KeyProjectSQL("issue_key"), viewer) }),
 	},
 	"document": {
 		id: "r.artifact_id", idType: "uuid", columns: "version, read_at",
 		from: `from user_document_reads r where r.login = $1
 		  and not exists (select 1 from artifact_deletions d where d.artifact_id = r.artifact_id and d.deleted_at is not null)`,
-		seen: func(viewer string) string {
+		seen: seenWhere("r.artifact_id", func(viewer string) string {
 			return `exists (select 1 from artifacts marked where marked.id = r.artifact_id and ` + access.DocumentClause("marked", viewer) + ` offset 0)`
-		},
+		}),
 	},
 	"thread": {
 		id: "thread_id", idType: "uuid", columns: "read_through, dismissed_at, version",
 		from: `from user_threads where login = $1 and ` + store.ProjectThreadPartSQL("user_threads"),
-		seen: func(viewer string) string { return access.ProjectClause("project_key", viewer) },
+		seen: seenWhere("thread_id", func(viewer string) string { return access.ProjectClause("project_key", viewer) }),
 	},
 	"message": {
 		id: "r.comment_id", idType: "uuid", columns: "dismissed_at",
 		from: `from user_agent_comment_thread_dismissed r where r.login = $1`,
-		seenAmong: func(listed, viewer string) string {
-			return inboxsql.SeenConversations(`with roots as (select r.comment_id as root_id `+listed+`
-			and exists (select 1 from comments marked where marked.id = r.comment_id and marked.issue_key is null and marked.artifact_id is null))`, viewer) + `,
-	seen as materialized (select root_id as id from seen_conversations union all select r.comment_id ` + listed + `
-		and exists (select 1 from comments marked where marked.id = r.comment_id and num_nonnulls(marked.issue_key, marked.artifact_id) > 0 and ` + access.ItemClause("marked", viewer) + ` offset 0))`
+		seen: func(listed, viewer string) string {
+			return `marked as materialized (
+		select id, issue_key, artifact_id, direct_session_id, reply_to, author from comments where id = any(array(select r.comment_id ` + listed + `))
+	),
+	` + access.AskedSessions(access.FirstPostSessions("marked"), viewer) + `,
+	seen as materialized (select id from marked where ` + access.ConversationClauseAmongAsked("marked", viewer) + `)`
 		},
 	},
 	"ask": {
 		id: "s.ask_id", idType: "uuid", columns: "snoozed_until",
 		from: `from ` + askrows.SnoozedUnchecked + ` s where s.login = $1`,
-		seen: func(viewer string) string {
+		seen: seenWhere("s.ask_id", func(viewer string) string {
 			return `exists (select 1 from ` + askrows.Seen(viewer, askrows.ID) + ` marked where marked.id = s.ask_id offset 0)`
-		},
+		}),
 	},
 }
 
@@ -122,12 +127,8 @@ func (marks pagedMarks) pageOf(list, id string) string {
 }
 
 func (marks pagedMarks) pageOfSeen(list, viewer string) string {
-	if marks.seenAmong != nil {
-		return `
-	with ` + marks.seenAmong(list, viewer) + marks.pageOf(`from seen`, `id`)
-	}
 	return `
-	with seen as materialized (select ` + marks.id + ` as id ` + list + ` and ` + marks.seen(viewer) + `)` + marks.pageOf(`from seen`, `id`)
+	with ` + marks.seen(list, viewer) + marks.pageOf(`from seen`, `id`)
 }
 
 func (s *Server) marksPage(ctx context.Context, actor model.Actor, kind string, ids []string, limit, offset int) ([]MarkV2, int, error) {
