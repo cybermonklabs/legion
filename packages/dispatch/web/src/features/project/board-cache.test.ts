@@ -5,6 +5,7 @@ import {
   type BoardCellAddress,
   type BoardPages,
   type BoardReadScope,
+  boardCountQuery,
   boardPageQuery,
 } from "../../api/board-reads";
 import type { IssueSummary } from "../../api/types";
@@ -125,10 +126,10 @@ function seed(
 const p0 = { lane: 0, status: "todo" } as const;
 const picked = issue({ key: "CORE-9", priority: 0, rank: "m" });
 const only = new Set(["CORE-9"]);
+const row = (key: string, rank: string) => issue({ key, priority: 0, rank });
 
 test("a card picked into a lane of two loaded pages stands by its rank, and the lane counts it", () => {
   const client = new QueryClient();
-  const row = (key: string, rank: string) => issue({ key, priority: 0, rank });
   seed(
     client,
     0,
@@ -165,7 +166,6 @@ test("the list of a lane takes a card that may belong behind its loaded cards on
 
 test("a lane that is loaded to its last card takes two picked cards at once and then has no more to load", () => {
   const client = new QueryClient();
-  const row = (key: string, rank: string) => issue({ key, priority: 0, rank });
   seed(client, 0, [[row("CORE-1", "a"), row("CORE-2", "b")]], { limit: 2 });
   seed(client, 3, [[picked, row("CORE-8", "n")]]);
   placeInNewLanes(client, new Set(["CORE-8", "CORE-9"]));
@@ -182,7 +182,6 @@ test("a lane that is loaded to its last card takes two picked cards at once and 
 test("a card picked into a lane whose next page is being read stays when that read answers without it", async () => {
   const client = new QueryClient();
   const page = Promise.withResolvers<BoardPages["pages"][number]>();
-  const row = (key: string, rank: string) => issue({ key, priority: 0, rank });
   seed(client, 0, [[row("CORE-1", "a"), row("CORE-2", "t")]], { limit: 2, total: 3 });
   seed(client, 3, [[picked]]);
   const query = {
@@ -209,22 +208,6 @@ test("a pick puts no other card into the lane that answered without it", () => {
   seed(client, 3, [[picked, issue({ key: "CORE-8", priority: 0, rank: "n" })]]);
   placeInNewLanes(client, only);
   expect(keys(client, p0)).toEqual([["CORE-9"]]);
-});
-
-test("a pick into a lane whose last read failed leaves that failure on the board", async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const { queryKey } = boardPageQuery(scope.project, scope.filters, p0);
-  seed(client, 0, [[]]);
-  seed(client, 3, [[picked]]);
-  const broken = new Error("broken");
-  await client
-    .fetchQuery({ queryKey, queryFn: () => Promise.reject(broken), staleTime: 0 })
-    .catch(() => undefined);
-  expect(client.getQueryState(queryKey)?.error).toBe(broken);
-  placeInNewLanes(client, only);
-  expect(keys(client, p0)).toEqual([["CORE-9"]]);
-  expect(client.getQueryState(queryKey)?.error).toBe(broken);
-  expect(client.getQueryState(queryKey)?.status).toBe("error");
 });
 
 test("a refused move after a refused pick of its neighbour leaves the neighbour in its old lane alone", () => {
@@ -265,4 +248,80 @@ test("a refused move after a refused pick of its neighbour leaves the neighbour 
     "CORE-2",
     "CORE-9",
   ]);
+});
+
+test("a next page that answers while a card picked into the loaded ones waits for its save leaves no card unread", () => {
+  const client = new QueryClient();
+  const query = boardPageQuery(scope.project, scope.filters, p0);
+  seed(client, 0, [[row("CORE-1", "a"), row("CORE-2", "t")]], { limit: 2, total: 5 });
+  seed(client, 3, [[picked]]);
+  placeInNewLanes(client, only);
+  client.setQueryData<BoardPages>(
+    query.queryKey,
+    (data) =>
+      data && {
+        pageParams: [0, 2],
+        pages: [
+          ...data.pages,
+          { items: [row("CORE-3", "u"), row("CORE-4", "v")], limit: 2, offset: 2, total: 5 },
+        ],
+      }
+  );
+  const { pageParams, pages } = cell(client, p0) ?? { pageParams: [], pages: [] };
+  const last = pages.at(-1);
+  expect(last && query.getNextPageParam(last, pages, 2, pageParams)).toBe(4);
+});
+
+function kept(client: QueryClient, lanes: readonly (0 | 3)[]) {
+  return lanes.map((lane) =>
+    cell(client, { lane, status: "todo" })?.pages.map(({ items, total }) => ({
+      keys: items?.map(({ key }) => key),
+      total,
+    }))
+  );
+}
+
+test("a card moved into a lane with more cards than are loaded takes none of them off the board, and its undo leaves both lanes as they were", () => {
+  const client = new QueryClient();
+  seed(client, 0, [[row("CORE-1", "a"), row("CORE-2", "b")]], { limit: 2, total: 3 });
+  seed(client, 3, [[issue({ key: "CORE-8", priority: 3, rank: "c" })]]);
+  const before = kept(client, [0, 3]);
+  const previous = cachedBoardCards(client, scope);
+  const moved = moveIssueToLane(previous, "CORE-8", "todo", 0, 1);
+  const { restore } = placeInBoardCache(client, scope, moved?.issues ?? [], previous);
+  expect(kept(client, [0, 3])).toEqual([
+    [{ keys: ["CORE-1", "CORE-8", "CORE-2"], total: 4 }],
+    [{ keys: [], total: 0 }],
+  ]);
+  restore();
+  expect(kept(client, [0, 3])).toEqual(before);
+});
+
+test("the undo of a move puts its card back where it stood among cards that earlier moves took out of their rank", () => {
+  const client = new QueryClient();
+  seed(client, 0, [[row("CORE-1", "a"), row("CORE-2", "b"), row("CORE-3", "c")]]);
+  const move = (key: string, index: number) => {
+    const previous = cachedBoardCards(client, scope);
+    const moved = moveIssue(previous, key, "todo", index);
+    return placeInBoardCache(client, scope, moved?.issues ?? [], previous);
+  };
+  move("CORE-3", 0);
+  const { restore } = move("CORE-1", 2);
+  expect(keys(client, p0)).toEqual([["CORE-3", "CORE-2", "CORE-1"]]);
+  restore();
+  expect(keys(client, p0)).toEqual([["CORE-3", "CORE-1", "CORE-2"]]);
+});
+
+test("the undo of a move into a column that is only counted takes the card out of the count", () => {
+  const client = new QueryClient();
+  const done = boardCountQuery(scope.project, scope.filters, { lane: 0, status: "done" }).queryKey;
+  seed(client, 0, [[row("CORE-1", "a"), row("CORE-2", "b")]]);
+  client.setQueryData(done, { total: 7 });
+  const previous = cachedBoardCards(client, scope);
+  const moved = moveIssueToLane(previous, "CORE-1", "done", 0, 0);
+  const { restore } = placeInBoardCache(client, scope, moved?.issues ?? [], previous);
+  expect(client.getQueryData(done)?.total).toBe(8);
+  restore();
+  expect(client.getQueryData(done)?.total).toBe(7);
+  expect(kept(client, [0])).toEqual([[{ keys: ["CORE-1", "CORE-2"], total: 2 }]]);
 });

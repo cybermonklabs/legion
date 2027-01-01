@@ -1830,7 +1830,7 @@ for (const [who, key, press, rank, order] of [
     "CORE-1",
     "K",
     { after: "CORE-148", before: "CORE-149" },
-    [...firstFifty.slice(0, 49), "CORE-1"],
+    [...firstFifty.slice(0, 49), "CORE-1", "CORE-149"],
   ],
 ] as const) {
   test(`Shift+${press} on ${who} moves it by one place in a lane that draws a picked card behind its first 50 cards`, async () => {
@@ -2386,32 +2386,105 @@ test("a card picked into P0 stays there for the keys when the P0 lane is read be
   }
 });
 
-test("a refused move draws a card that a later move still takes to another column there alone", async () => {
+for (const { press, later, todo, progress, rank } of [
+  {
+    press: "J",
+    later: "CORE-2",
+    todo: ["CORE-1", "CORE-3"],
+    progress: ["CORE-2", "CORE-4"],
+    rank: { after: "CORE-4" },
+  },
+  {
+    press: "L",
+    later: "CORE-2",
+    todo: ["CORE-1", "CORE-3"],
+    progress: ["CORE-2", "CORE-4"],
+    rank: { after: "CORE-4" },
+  },
+  {
+    press: "J",
+    later: "CORE-1",
+    todo: ["CORE-2", "CORE-3"],
+    progress: ["CORE-1", "CORE-4"],
+    rank: { after: "CORE-4" },
+  },
+]) {
+  test(`a refused Shift+${press} on CORE-1 leaves ${later} in the column of its later Shift+L, for the board and for the keys`, async () => {
+    const user = userEvent.setup();
+    const first = Promise.withResolvers<Issue>();
+    const second = Promise.withResolvers<Issue>();
+    const patchIssue = answerIssuePatches()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise);
+    const { cleanup } = renderBoard({}, undefined, keyboardIssues);
+    const moves = async (key: string, letter: string) => {
+      act(() => screen.getByRole("article", { name: new RegExp(`^${key} `) }).focus());
+      await user.keyboard(`{Shift>}${letter}{/Shift}`);
+    };
+    const cards = (name: string) =>
+      articleLabels(screen.getByRole("region", { name })).map((label) => label?.split(" ")[0]);
+    try {
+      await screen.findByRole("article", { name: /^CORE-1 / });
+      await moves("CORE-1", press);
+      await moves(later, "L");
+      await waitFor(() => expect(cards("In progress")).toContain(later));
+      await act(async () => {
+        first.reject(new ApiError(409, { code: "RANK_INPUT", error: "stale" }));
+      });
+      await screen.findByText(staleBoardMessage);
+      expect(cards("Todo")).toEqual(todo);
+      expect(cards("In progress")).toEqual(progress);
+      await moves(later, "J");
+      await act(async () => second.resolve(patched));
+      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(3));
+      expect(patchIssue.mock.calls[2]?.slice(0, 2)).toEqual([later, { rank }]);
+    } finally {
+      second.resolve(patched);
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  });
+}
+
+test("the line about a column that could not be read stays through a move in that column until the column is read", async () => {
+  const line = "Could not load some board columns.";
   const user = userEvent.setup();
-  const first = Promise.withResolvers<Issue>();
-  const second = Promise.withResolvers<Issue>();
-  const patchIssue = answerIssuePatches()
-    .mockImplementationOnce(() => first.promise)
-    .mockImplementation(() => second.promise);
-  const { cleanup } = renderBoard({}, undefined, keyboardIssues);
-  const columnsWith = (name: RegExp) =>
-    screen
-      .getAllByRole("article", { name })
-      .map((card) => card.closest("[data-board-column]")?.getAttribute("aria-label"));
+  const write = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => write.promise);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { cleanup, listIssues } = renderBoard(
+    {},
+    undefined,
+    keyboardIssues,
+    "/projects/CORE",
+    undefined,
+    undefined,
+    client
+  );
   try {
-    const alpha = await screen.findByRole("article", { name: /^CORE-1 / });
-    act(() => alpha.focus());
-    await user.keyboard("{Shift>}J{/Shift}");
-    act(() => screen.getByRole("article", { name: /^CORE-2 / }).focus());
-    await user.keyboard("{Shift>}L{/Shift}");
-    await waitFor(() => expect(columnsWith(/^CORE-2 /)).toEqual(["In progress"]));
-    await act(async () => {
-      first.reject(new ApiError(409, { code: "RANK_INPUT", error: "stale" }));
+    const todo = await screen.findByRole("region", { name: "Todo" });
+    await within(todo).findByRole("article", { name: "CORE-1 Alpha" });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    listIssues.mockImplementationOnce(async () => {
+      throw new ApiError(500, { code: "BROKEN", error: "broken" });
     });
-    await screen.findByText(staleBoardMessage);
-    expect(columnsWith(/^CORE-2 /)).toEqual(["In progress"]);
+    await act(() =>
+      client.invalidateQueries({
+        queryKey: boardPageQuery("CORE", {}, { status: "todo" }).queryKey,
+        exact: true,
+      })
+    );
+    await screen.findByText(line);
+    act(() => within(todo).getByRole("article", { name: "CORE-1 Alpha" }).focus());
+    await user.keyboard("{Shift>}J{/Shift}");
+    await waitFor(() =>
+      expect(articleLabels(todo)).toEqual(["CORE-2 Bravo", "CORE-1 Alpha", "CORE-3 Charlie"])
+    );
+    expect(screen.queryByText(line), "while the move is out").not.toBeNull();
+    await act(async () => write.resolve(patched));
+    await waitFor(() => expect(screen.queryByText(line)).toBeNull());
   } finally {
-    second.resolve(patched);
+    write.resolve(patched);
     cleanup();
     patchIssue.mockRestore();
   }
@@ -3902,7 +3975,15 @@ test("board: asking - a list read that fails while the question is open leaves t
   const user = userEvent.setup();
   const statusChanges = answerTheQuestion(() => new Promise<StatusChangeAnswer>(() => {}));
   const patchIssue = patchInFlight();
-  const { cleanup, listIssues, queryClient } = renderBoard({}, true, parentIssues);
+  const { cleanup, listIssues, queryClient } = renderBoard(
+    {},
+    true,
+    parentIssues,
+    undefined,
+    undefined,
+    undefined,
+    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+  );
   try {
     const shown = await screen.findByRole("region", { name: "Project board" });
     const inFlight = Promise.withResolvers<IssueSummary[]>();

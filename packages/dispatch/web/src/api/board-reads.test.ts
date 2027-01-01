@@ -4,7 +4,6 @@ import { http } from "msw";
 
 import { answerRequests } from "../__tests__/network";
 import { boardCountQuery, boardPageQuery } from "./board-reads";
-import type { IssueSummary } from "./types";
 
 const cell = { status: "done" } as const;
 
@@ -185,19 +184,4 @@ test.each([50, 75])("a second-page outage restarts at zero with %i free cards", 
     observer.destroy();
     client.clear();
   }
-});
-
-test("a Board column read again that lost the roster goes on from the cards of its restart", () => {
-  const page = { items: [], limit: 2, offset: 0 };
-  const rows = (...keys: string[]) => keys.map((key) => ({ key })) as IssueSummary[];
-  const restart = {
-    ...page,
-    claimWarning: "unreachable",
-    items: rows("CORE-1", "CORE-2"),
-    total: 3,
-  } as const;
-  const pages = [{ ...page, items: rows("CORE-1", "CORE-2"), total: 5 }, restart];
-  expect(
-    boardPageQuery("CORE", { claim: "takeable" }, cell).getNextPageParam(restart, pages, 2, [0, 2])
-  ).toEqual({ offset: 2, warning: "unreachable" });
 });

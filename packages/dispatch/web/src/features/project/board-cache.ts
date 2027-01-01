@@ -9,7 +9,9 @@ import {
   type BoardReadScope,
   boardCountQuery,
   boardPageQuery,
+  withTotalChanged,
 } from "../../api/board-reads";
+import { failedRead } from "../../api/query-client";
 import type { IssueSummary } from "../../api/types";
 import { issuePriority } from "../issue/issue-priority";
 import { cardsInPages, withCardByRank } from "./board-lanes";
@@ -35,12 +37,14 @@ const cellDrawing = (cell: BoardCellAddress, card: IssueSummary) =>
 
 interface CellCards {
   readonly cell: BoardCellAddress;
+  readonly id: string;
   readonly cards: IssueSummary[];
 }
 
 function cellCards(client: QueryClient, scope: BoardReadScope): CellCards[] {
   return addressSet(scope).map((cell) => ({
     cell,
+    id: boardCellId(cell),
     cards: cardsInPages(
       client.getQueryData<BoardPages>(boardPageQuery(scope.project, scope.filters, cell).queryKey)
     ),
@@ -49,8 +53,7 @@ function cellCards(client: QueryClient, scope: BoardReadScope): CellCards[] {
 
 function cardHomes(cells: readonly CellCards[]): Map<string, string> {
   const homes = new Map<string, string>();
-  for (const { cell, cards } of cells) {
-    const id = boardCellId(cell);
+  for (const { cell, cards, id } of cells) {
     for (const card of cards) {
       if (belongsIn(cell, card) || !homes.has(card.key)) homes.set(card.key, id);
     }
@@ -58,35 +61,36 @@ function cardHomes(cells: readonly CellCards[]): Map<string, string> {
   return homes;
 }
 
-function drawnCards(cells: readonly CellCards[]): Map<string, IssueSummary[]> {
+function drawnCards<Cell extends CellCards>(cells: readonly Cell[]) {
   const homes = cardHomes(cells);
-  const drawn = new Map<string, IssueSummary[]>();
   const waiting: { readonly card: IssueSummary; readonly id: string }[] = [];
-  for (const { cell, cards } of cells) {
-    const home = boardCellId(cell);
-    const own = cards.filter((card) => {
-      if (belongsIn(cell, card)) return true;
-      if (homes.get(card.key) !== home) return false;
-      const id = cellDrawing(cell, card);
-      if (id !== home) waiting.push({ card, id });
-      return id === home;
+  const own = cells.map((each) => {
+    const drawn = each.cards.filter((card) => {
+      if (belongsIn(each.cell, card)) return true;
+      if (homes.get(card.key) !== each.id) return false;
+      const id = cellDrawing(each.cell, card);
+      if (id !== each.id) waiting.push({ card, id });
+      return id === each.id;
     });
-    drawn.set(home, own.length === cards.length ? cards : own);
-  }
-  for (const { card, id } of waiting) drawn.set(id, withCardByRank(drawn.get(id) ?? [], card));
-  return drawn;
+    return { ...each, drawn: drawn.length === each.cards.length ? each.cards : drawn };
+  });
+  return own.map((each) => ({
+    ...each,
+    drawn: waiting
+      .filter(({ id }) => id === each.id)
+      .reduce((cards, { card }) => withCardByRank(cards, card), each.drawn),
+  }));
 }
 
 export function cachedBoardCards(client: QueryClient, scope: BoardReadScope): IssueSummary[] {
-  const drawn = [...drawnCards(cellCards(client, scope)).values()].flat();
-  const last = new Map(drawn.map((card) => [card.key, card]));
-  return drawn.filter((card) => last.get(card.key) === card);
+  const cards = drawnCards(cellCards(client, scope)).flatMap(({ drawn }) => drawn);
+  const last = new Map(cards.map((card) => [card.key, card]));
+  return cards.filter((card) => last.get(card.key) === card);
 }
 
 interface CellSnapshot {
   readonly cards: IssueSummary[];
   readonly count: number | undefined;
-  readonly error: Error | null;
 }
 
 interface BoardProjection {
@@ -123,7 +127,7 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
       reading ||= state?.fetchStatus === "fetching";
       const old = states.get(hash);
       const data = state?.data;
-      const error = state?.error ?? null;
+      const error = failedRead(query)?.error ?? null;
       if (old?.active === active && old.data === data && old.error === error) continue;
       changed = true;
       states.set(hash, { active, data, error });
@@ -134,13 +138,12 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
       const pages = page?.active ? (page.data as BoardPages | undefined) : undefined;
       return { ...each, cards: cardsInPages(pages), count: states.get(each.count), page, pages };
     });
-    const drawn = drawnCards(loaded);
     const snapshot: Record<string, CellSnapshot> = {};
     let total = 0;
     let awaiting = 0;
     let error: Error | null = null;
     let claimWarning: BoardClaimWarning | undefined;
-    for (const { cards, count, id, page, pages } of loaded) {
+    for (const { cards, count, drawn, id, page, pages } of drawnCards(loaded)) {
       const latest = pages?.pages.at(-1);
       const counted = count?.data as BoardCount | undefined;
       const size = latest?.total ?? counted?.total;
@@ -149,11 +152,9 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
       total += size ?? 0;
       awaiting += Number(size === undefined && failure === null);
       error ??= failure;
-      const own = drawn.get(id) ?? cards;
       snapshot[id] = {
-        cards: own,
-        count: size === undefined ? undefined : size + own.length - cards.length,
-        error: failure,
+        cards: drawn,
+        count: size === undefined ? undefined : size + drawn.length - cards.length,
       };
     }
     previous = {
@@ -184,7 +185,7 @@ export function useBoardProjection(scope: BoardReadScope): BoardProjection {
 }
 
 interface MoveReceipt {
-  readonly cells: readonly BoardCellAddress[];
+  readonly cells: ReadonlySet<BoardCellAddress>;
   readonly restore: () => void;
 }
 
@@ -194,37 +195,26 @@ export function placeInBoardCache(
   next: readonly IssueSummary[],
   previous: readonly IssueSummary[]
 ): MoveReceipt {
-  const touched: BoardCellAddress[] = [];
-  const restores: (() => void)[] = [];
+  const touched = new Set<BoardCellAddress>();
   const cells = cellCards(client, scope);
   const homes = cardHomes(cells);
   const unmoved = new Set(previous);
-  const moved = new Set(next.filter((card) => !unmoved.has(card)).map(({ key }) => key));
-  const othersAsNow = (pages: BoardPages): BoardPages => {
-    const now = new Map(cachedBoardCards(client, scope).map((card) => [card.key, card]));
-    const asNow = (card: IssueSummary) =>
-      moved.has(card.key) ? card : (now.get(card.key) ?? card);
-    return {
-      ...pages,
-      pages: pages.pages.map((page) => ({ ...page, items: page.items?.map(asNow) ?? null })),
-    };
-  };
-  for (const { cell, cards } of cells) {
-    const id = boardCellId(cell);
+  const placed = next.filter((card) => !unmoved.has(card));
+  const moved = new Set(placed.map(({ key }) => key));
+  for (const { cell, cards, id } of cells) {
     const pagesKey = boardPageQuery(scope.project, scope.filters, cell).queryKey;
     const countKey = boardCountQuery(scope.project, scope.filters, cell).queryKey;
-    const own = (card: IssueSummary) => homes.get(card.key) === id && belongsIn(cell, card);
+    const own = (card: IssueSummary) => (homes.get(card.key) ?? id) === id && belongsIn(cell, card);
     const before = previous.filter(own);
     const after = next.filter((card) => (moved.has(card.key) ? belongsIn(cell, card) : own(card)));
-    const drawnElsewhere = cards.filter((card) => !own(card));
-    const leaving = drawnElsewhere.filter(({ key }) => moved.has(key)).length;
+    const leaving = cards.filter((card) => !own(card) && moved.has(card.key)).length;
     if (
       before.length === after.length &&
       before.every((row, index) => row === after[index]) &&
       leaving === 0
     )
       continue;
-    touched.push(cell);
+    touched.add(cell);
     const pages = client.getQueryData<BoardPages>(pagesKey);
     const count = client.getQueryData(countKey);
     const change = after.length - before.length - leaving;
@@ -232,32 +222,61 @@ export function placeInBoardCache(
       void client.cancelQueries({ queryKey: pagesKey, exact: true });
       client.setQueryData<BoardPages>(pagesKey, {
         pageParams: pages.pageParams,
-        pages: pages.pages.map((page) => ({
-          ...page,
+        pages: pages.pages.map((page, index) => ({
+          ...withTotalChanged(page, change),
           items: (page.items ?? [])
             .filter((card) => !own(card) && !moved.has(card.key))
-            .reduce(withCardByRank, after.slice(page.offset, page.offset + page.limit)),
-          total: page.total + change,
+            .reduce(withCardByRank, after.slice(page.offset, pages.pages[index + 1]?.offset)),
         })),
-      });
-      restores.push(() => {
-        client.setQueryData(pagesKey, othersAsNow(pages));
       });
     }
     if (count !== undefined && change !== 0) {
       void client.cancelQueries({ queryKey: countKey, exact: true });
       client.setQueryData(countKey, { ...count, total: count.total + change });
-      restores.push(() => {
-        client.setQueryData(countKey, count);
-      });
     }
   }
   return {
     cells: touched,
     restore: () => {
-      for (const restore of restores) restore();
+      const now = cachedBoardCards(client, scope);
+      const held = new Set(now.map(({ key }) => key));
+      const drawn = [...now, ...placed.filter(({ key }) => !held.has(key))];
+      const back = placed.reduce(
+        (cards, card) => withMoveUndone(scope, cards, previous, card),
+        drawn
+      );
+      for (const cell of placeInBoardCache(client, scope, back, drawn).cells) touched.add(cell);
     },
   };
+}
+
+function withMoveUndone(
+  scope: BoardReadScope,
+  cards: IssueSummary[],
+  previous: readonly IssueSummary[],
+  placed: IssueSummary
+): IssueSummary[] {
+  const cellOf = (card: IssueSummary) => addressSet(scope).find((cell) => belongsIn(cell, card));
+  const from = previous.findIndex(({ key }) => key === placed.key);
+  const was = previous[from];
+  const card = cards.find(({ key }) => key === placed.key);
+  if (was === undefined || card === undefined) return cards;
+  const back = { ...card };
+  for (const field of Object.keys(placed) as (keyof IssueSummary)[]) {
+    if (card[field] === placed[field]) Object.assign(back, { [field]: was[field] });
+  }
+  const cell = cellOf(back);
+  if (cell === cellOf(card) && cell !== cellOf(placed)) return cards;
+  const below = previous
+    .slice(from + 1)
+    .find(
+      (other) =>
+        cellOf(other) === cell &&
+        cards.some((each) => each.key === other.key && cellOf(each) === cell)
+    );
+  const others = cards.filter((other) => other !== card);
+  const at = below === undefined ? others.length : others.findIndex(({ key }) => key === below.key);
+  return [...others.slice(0, at), back, ...others.slice(at)];
 }
 
 export function boardMoveView(client: QueryClient, scope: BoardReadScope): BoardMoveView {
@@ -269,7 +288,7 @@ export function boardMoveView(client: QueryClient, scope: BoardReadScope): Board
         restore: placement.restore,
         refresh: () =>
           Promise.all(
-            placement.cells.map((cell) =>
+            [...placement.cells].map((cell) =>
               client.invalidateQueries({
                 queryKey: boardPageQuery(scope.project, scope.filters, cell).queryKey.slice(0, -1),
               })
