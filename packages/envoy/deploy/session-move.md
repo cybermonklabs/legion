@@ -1,6 +1,7 @@
-# Moving a session to the native path
+# Moving a session to the native path, and back
 
 `envoy-admin session move` moves one session from the listener's path to the native one.
+With `--to legacy` it takes the session back, as ["The way back"](#the-way-back) says.
 It takes the session's place in the log and its topics along.
 While a move is open nobody serves the session, and its mail is kept.
 
@@ -73,18 +74,80 @@ You can stop the command at any time, and run the same command again: it goes on
 Before it ends, a stopped run reads the record once more and says what stands there.
 A second run takes over from the first one, which then ends and names it.
 
+## The way back
+
+`--to legacy` takes a session from the native path back to the old one.
+The session goes on from the place up to which the native path has settled all of its mail.
+It needs a hub with one account or with [the layout `native`](../infra/docs/nats-hub.md#the-layout-of-new-servers): with the other layouts the read service answers no session, so none is on the native path.
+
+Before you take the first session of a stack back:
+
+- Every running listener of the stack must have the release that brings `--to legacy`.
+  An earlier one does not take a session back.
+
+- The service that admits logins at the hub must have that release too, and get it before the read service does.
+  Otherwise the hub refuses the command's request to end the session's list.
+
+- Every copy of the read service must be 94.0.0 or later and answer `move_end`.
+
+- Where the native path has servers of its own, they must have restarted once with that release's accounts, which bring one for the tool.
+
+First run the command with `--check`, which writes nothing and ends with `could go back` or with the reasons against it:
+
+```sh
+envoy-admin session move session-example --to legacy --check \
+  --servers tls://hub.example.test:4222 \
+  --native-servers tls://native.example.test:4222 \
+  --sign-in-url https://sign-in.example.test \
+  --token-file /run/session-move/token
+```
+
+`--native-servers` names the servers of the native path where it has its own.
+Without the flag the command looks for everything at `--servers`.
+
+Then run it without `--check`:
+
+1. The command writes the open record, and asks the sign-in service for the old path.
+
+2. It waits up to 12 minutes until the session's logins for the native path have ended.
+
+3. It reads where the native path stopped, and stores the place and the topics.
+
+4. It asks the read service to end the session's list, counts what stays behind, and closes the record.
+   From then on the listeners serve the session.
+
+5. It stays until the session's consumer stands again, and compares whether the native path had read everything in the log.
+
+The result says `handed back`, and these lines can stand below it:
+
+| Line | What it says | What to do |
+| --- | --- | --- |
+| `place: unknown` | Nothing gave the place, so the old path starts at the oldest kept message. Messages may be missing. | Nothing: the agent is told. |
+| `messages may be missing since …` | The native path lost mail of the session, or may have. | Nothing: the agent is told. |
+| `stays behind: …` | Unread mail that the old path does not bring, such as the mail of its subagents or of sessions that it replaced. | Tell the person for whom the session works, if that mail matters. |
+| `its mail went to …` | Another session has taken over its mail on the native path. | Nothing. |
+| `owed: the end of its list on native` | The read service has not ended the list yet. | Run the same command again. |
+| `owed: whether fan-out had read all` | The comparison is still missing. | Run the same command again before the time in the line. After it, the agent hears that messages may be missing. |
+
+Where the servers of the native path cannot be read, the command refuses with `stores_unread` or `count_unread`.
+Add `--without-stores` to take the session back all the same.
+The command then knows only what the log says, so it can name less of what stays behind, and the agent may hear that messages are missing.
+The log itself must be readable.
+
 ## How it ends
 
 | Exit code | The first words | Who serves the session | What to do |
 | --- | --- | --- | --- |
 | 0 | `handed over` | The native path. | Nothing, unless a line `left behind` stands below it. The same command again prints the same first line. |
-| 0 | `could start`, `open`, `could write` | The answer of a dry run. | Run the command without `--check`. |
+| 0 | `handed back`, `legacy serves` | The old path. | Nothing, unless a line below it says so. |
+| 0 | `could start`, `could go back`, `open`, `could write` | The answer of a dry run. | Run the command without `--check`. |
 | 0 | `written anew` | The old path. | Offer the session the native path, and then move it. |
 | 1 | `refused` | The side that the line names. This call wrote nothing. Where the line says that a move can be open, nobody may serve the session. | Act on the reasons below it. |
-| 1 | `given up` | The old path. The sign-in service refused the change. | Act on the reason, and run the command again. |
+| 1 | `given up` | The side that the line names. The sign-in service refused the change. | Act on the reason, and run the command again. |
 | 1 | `went back` | The old path. | Act on the reason, and run the command again. |
 | 2 | A wrong call | As before. | Correct the call. |
-| 75 | `still open` | Nobody. | Act on the reason if one is there, and run the same command again. |
+| 75 | `handed back`, with a line `owed` | The old path. | Run the same command again. |
+| 75 | `still open` | The side that the line names, or nobody. | Act on the reason if one is there, and run the same command again. |
 | 75 | `taken over` | The side that the line names. | Read the output of the run that it names. |
 | 75 | `stopped` | As before. The record was read, and no move is open. | Run the same command again. |
 | 75 | `not known` | Perhaps nobody: the record could not be read, or it does not show the last write. | Act on the reasons, and run the same command again. It says whether a move is open. With `later_version`, only the version of the command that wrote the record says so. |
@@ -131,6 +194,10 @@ The command turns back by itself where it cannot read the place and the topics f
 | `topics_unread` | The session's row of topics is missing or damaged, and its old path has ended, so the move stays open. Repair the row that the line names, and run the same command again. |
 | `consumer_changes`, `old_side_unread` | Run the command again. If it stays, look at the listener and the hub. |
 | `other_path`, `path_disagrees` | Another request has changed the session's path. Set the path that the line names, as "Setting a path by hand" says, and run the same command again. |
+| `stores_unread`, `count_unread` | Look at the servers of the native path and at `--native-servers`, and run the command again. To go back all the same, add `--without-stores`. |
+| `log_unread` | Look at the hub that `--servers` names, and run the command again. Without the log nobody knows where the old path starts. |
+| `bad_request` | Use the version of the command that belongs to the read service. |
+| `id_too_long` | The old path cannot carry this session's id. The session stays on the native path. |
 | `log_replaced` | The log was restored during the move. Run the command again. |
 | Another word | The command has no advice for it: most come from the sign-in service. Keep the output, and give it with your question. |
 

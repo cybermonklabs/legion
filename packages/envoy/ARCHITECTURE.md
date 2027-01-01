@@ -456,9 +456,11 @@ The four share one module, which pins their dependency versions, and one image; 
   It counts and names topics, and prints no message text and no text of a refusal that it did not write itself.
   `deploy/session-move.md` is the operator's page.
 
-- A way back of a session to the old path (`internal/sessionmove`, `NewSide`) has its steps and its output, and no command yet: `envoy-admin` offers the move to the native path alone.
+- A way back of a session to the old path (`envoy-admin session move --to legacy`) asks the new side for what it needs (`sessionmove.NewSide`).
   `live.Hub.NewSide` reads the stores with the read service's own code (`internal/catchup/stores`), each at its leader.
-  Its caller gives what no store holds: fan-out's sum over the log, the end of the session's list and the loss that the session has not been told of.
+  The log, the records of moves and the old side stand at `--servers`; fan-out's places, the session's record and the read service stand at `--native-servers` where the native path has servers of its own.
+  Those servers may be down when the command starts: it connects to them in the background, and each request fails until they answer.
+  The read service alone writes the end of the session's list, and the tool asks it for that end over the hub (`native.CatchupMoveEndPrefix`).
   Where fan-out has drawn no value for the log as it stands, or its store does not give one, only the stream's identity is known, and no number counts as proven under it.
   It goes only forward from the change of the path on, since turning round would lead to a side that cannot deliver.
   A program that is connected on the native path stays served there until its login ends, and then nobody serves the session until the record closes.
@@ -4878,11 +4880,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `CATCHUP_STORE` imports its key writes, the same two leader reads, and the direct get of the read service's own record.
 
 - The tool that moves a session between message paths sits alone in `MOVETOOL`, an account without JetStream that imports each call of its grant on a store (`natsgrant.SessionMove`) under its own name from the account that holds the store, and `$JS.API.INFO`, which the verifier requires there and the grant does not hold.
-  Its request to the read service, and the answer, cross into no other account yet, so an end by a move needs a hub with one account.
+  Its request to the read service crosses at `native` as a stream into `CLIENTS`, where the read service answers, and the answer comes back as a service that `MOVETOOL` offers, so no answer of the server can be aimed at the tool.
+  At the first hold and at the containment cut neither crosses: the read service answers no session there, so no session is on the native path.
   From the containment cut on it alone writes the records of moves, `KV_envoy_transfers`, since a record says which path serves its session.
   At the first hold and at the containment cut their key writes cross into `MOVETOOL` and into no other account, but at the first hold a client of `CLIENTS` that may configure a stream or create a consumer in `JETSTREAM` can aim its republish or its deliveries at a record's key.
   So can the role service's storage login, with the deliveries of a consumer that it creates on the role leases, which share `JETSTREAM` with the records until the containment cut.
-  `native` has neither this account nor the records.
+  `native` has this account with its reads of fan-out's places and the read service's records, and not the records of moves.
 
 - The records of moves sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, where `CLIENTS` imports of them only the listeners' and Dispatch's two leader reads (`natsgrant.TransferReads`).
   `Host` holds no subject of them, since a host's sessions share its user, so a grant takes the two reads from `Listener`, `DispatchListener` or `Dispatch` and never from `listenerGrant`.
