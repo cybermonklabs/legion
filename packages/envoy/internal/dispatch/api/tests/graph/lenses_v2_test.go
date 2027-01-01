@@ -18,7 +18,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -111,7 +112,7 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 			if read.On == nil || *read.On != row.on {
 				t.Errorf("the lens read of %s answers its lens standing on %v", row.on, read.On)
 			}
-			kind, id, ok := core.DecodeNodeAddressForTest(row.on)
+			kind, id, ok := graphkit.DecodeNodeAddressForTest(row.on)
 			if !ok {
 				t.Fatalf("decode %s failed", row.on)
 			}
@@ -124,7 +125,7 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 		})
 	}
 
-	_, resultID, _ := core.DecodeNodeAddressForTest(result.on)
+	_, resultID, _ := graphkit.DecodeNodeAddressForTest(result.on)
 	apitest.OnEachNodeRoutes(t, func(t *testing.T, routes apitest.NodeRoutes) {
 		added := apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
 			routes.Under(result.owner, apitest.NodePath(resultLens.Address, "findings")),
@@ -593,7 +594,7 @@ func TestTheV2LensKindsReadAnswersTheStoresCatalogue(t *testing.T) {
 	}
 }
 
-func storedLensKinds(t *testing.T, ctx context.Context, database *store.Store) []core.LensKindReadForTest {
+func storedLensKinds(t *testing.T, ctx context.Context, database *store.Store) []graphkit.LensKindReadForTest {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `
 		select kind.id, kind.attributes->>'words', source.id, source.attributes->>'standard', source.attributes->>'reference'
@@ -605,12 +606,12 @@ func storedLensKinds(t *testing.T, ctx context.Context, database *store.Store) [
 	if err != nil {
 		t.Fatalf("read the stored lens kinds: %v", err)
 	}
-	kinds, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (core.LensKindReadForTest, error) {
-		var kind core.LensKindReadForTest
-		var source core.LensKindSourceReadForTest
+	kinds, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphkit.LensKindReadForTest, error) {
+		var kind graphkit.LensKindReadForTest
+		var source graphkit.LensKindSourceReadForTest
 		err := row.Scan(&kind.ID, &kind.Words, &source.ID, &source.Standard, &source.Reference)
 		kind.Ref, source.Ref = "dispatch://lens_kind/"+kind.ID, "dispatch://constraint/"+source.ID
-		kind.Sources = []core.LensKindSourceReadForTest{source}
+		kind.Sources = []graphkit.LensKindSourceReadForTest{source}
 		return kind, err
 	})
 	if err != nil {

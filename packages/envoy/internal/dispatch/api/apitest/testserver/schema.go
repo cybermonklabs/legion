@@ -3,12 +3,12 @@
 package testserver
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 )
 
@@ -25,7 +25,7 @@ func ReadBlockSchemaRoute(t *testing.T, handler http.Handler) []byte {
 	return response.Body.Bytes()
 }
 
-func ReadLensKindsRoute(t *testing.T, handler http.Handler) []core.LensKindReadForTest {
+func ReadLensKindsRoute(t *testing.T, handler http.Handler) []graphkit.LensKindReadForTest {
 	t.Helper()
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v2/lens-kinds", nil))

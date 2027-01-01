@@ -15,12 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var searchEngineReadingStatement = apitest.StatementOf(`\bfrom\s+\(select\s+websearch_to_tsquery\('english',\s*r\.text\)\s+as\s+full,\s*r\.text\s+` +
-	`from\s+\(select\s+` + regexp.QuoteMeta(core.SearchWebsearchTextForTest) + `\s+as\s+text\)\s+r\)`)
+	`from\s+\(select\s+` + regexp.QuoteMeta(searchkit.SearchWebsearchTextForTest) + `\s+as\s+text\)\s+r\)`)
 
 var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1":          {Target: "/api/v1", FromMemory: "the route index is built in memory when the table is registered"},
