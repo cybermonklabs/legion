@@ -613,7 +613,7 @@ for (const what of ["post", "question"] as const) {
 
 const REFUSED = "A read sees every write acknowledged before it.";
 const OTHER = "A read sees the last write.";
-const CHANGED = "Someone changed these words meanwhile";
+const CHANGED = "Not saved: these words changed meanwhile";
 const TYPED = "Each write is read back once.";
 
 interface GoingOn {
