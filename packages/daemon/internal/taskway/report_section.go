@@ -87,11 +87,11 @@ func (t Task) form() reportForm {
 	case report.IsReviewTaskRole(t.Role, kind), kind == "testing":
 		// Dispatch tests no task without that type of its own: the verdict decides it, as for a review.
 		return t.reviewForm()
+	case t.Role == "merger":
+		return t.judgedForm(t.otherMergerForm())
 	case t.Role == "planner" && t.Type != "implementation" && t.Type != "joining",
 		kind == "planning" && report.HandoffPhase(t.Role) == "":
 		return t.judgedForm(t.withoutHandoff(plannerForm()))
-	case t.Role == "merger":
-		return t.judgedForm(t.otherMergerForm())
 	case len(t.Judges) != 0 && !t.producesWork():
 		return t.reviewForm()
 	}
