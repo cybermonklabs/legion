@@ -195,14 +195,18 @@ export function useIssueHeaderWrites(
       landIssueWrite(queryClient, issueKey, next);
     },
   });
-  const drafts = useIssueDrafts(issue, {
-    mutate: (input) => {
-      setFieldEnds((ends) => withoutFields(ends, input));
-      updateIssue.mutate({ input, issueKey: issue.key });
+  const drafts = useIssueDrafts(
+    issue,
+    {
+      mutate: (input) => {
+        setFieldEnds((ends) => withoutFields(ends, input));
+        updateIssue.mutate({ input, issueKey: issue.key });
+      },
+      retry: updateIssue.retry,
+      variables: updateIssue.variables?.input,
     },
-    retry: updateIssue.retry,
-    variables: updateIssue.variables?.input,
-  });
+    { sendQueuedAfterFailure: true }
+  );
   const pinGuard = useSubmitGuard();
   const pin = useKeyedWrite({
     holds: () => ({ keys: [userStateQuery().queryKey] }),

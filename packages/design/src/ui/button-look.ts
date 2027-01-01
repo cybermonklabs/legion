@@ -33,6 +33,18 @@ export const PROPERTY_HEADING_LOOK = `${BASE} ${CONTROL_FACE} max-w-full bg-tran
 
 export const LINK_ROW_LOOK = `${CONTROL_TARGET} flex! min-h-9! min-w-0 flex-auto flex-wrap items-center gap-x-2 rounded-md px-2 py-1 text-sm text-text md:min-h-7! hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus aria-[current=page]:bg-surface-hover aria-[current=page]:text-accent forced-colors:aria-[current=page]:underline`;
 
+const OPEN_GROUND = "aria-expanded:bg-surface-hover";
+
+export function buttonControlLook(
+  variant: SharedLook,
+  square: boolean,
+  fill: boolean = false,
+  size?: "compact"
+): string {
+  const look = buttonLook(variant, square, fill, size);
+  return variant === "ghost" ? `${look} ${OPEN_GROUND}` : look;
+}
+
 export function buttonLook(
   variant: SharedLook,
   square: boolean,
