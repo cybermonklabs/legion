@@ -183,7 +183,7 @@ test("follow records a read failure and stages the notice for the next wake", as
     for (const executable of ["agent-secrets", "dispatch"]) {
       await writeFile(
         join(directory, executable),
-        `#!/bin/sh\nprintf '%s\\n' '${executable}' >> "$TRACE"\nprintf 'Dispatch fixture is unreachable\\n' >&2\nexit 1\n`,
+        `#!/bin/sh\nprintf '%s %s\\n' '${executable}' "$*" >> "$TRACE"\nprintf 'Dispatch fixture is unreachable\\n' >&2\nexit 1\n`,
         { mode: 0o700 }
       );
     }
@@ -226,7 +226,18 @@ test("follow records a read failure and stages the notice for the next wake", as
         failure: expect.objectContaining({ type: "source_unreadable", item }),
       }),
     ]);
-    expect(await readFile(trace, "utf8")).toBe("agent-secrets\nagent-secrets\n");
+    const attempts = (await readFile(trace, "utf8")).trim().split("\n");
+    const [issue, , ask] = item.slice("dispatch://".length).split("/");
+    const readPaths = [
+      `/api/v1/asks/${ask}`,
+      `/api/v2/issues/${issue}?exclude=artifacts&include=reach,plan_needs`,
+    ];
+    for (const attempt of attempts) {
+      expect(attempt.startsWith("agent-secrets ")).toBe(true);
+      expect(readPaths).toContain(
+        attempt.split(" -- dispatch api --expect-owner owner@example.org --path ")[1]
+      );
+    }
     expect(records).toContainEqual(expect.objectContaining({ type: "followed", state: "stalled" }));
   });
 });
