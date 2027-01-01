@@ -271,11 +271,15 @@ func TestATryThatTheStartsLimitRefusesIsOneOfTheSkipped(t *testing.T) {
 	require.False(t, tries.over())
 	startClock.Advance(firstRoundBound)
 	var waits atomic.Int64
+	held := make(chan struct{})
+	redial := sync.OnceFunc(func() { close(held) })
+	t.Cleanup(redial)
 	conn, err := Dial("service", []string{startAccepting(t)}, noEnvironment, WithConnectInBackground(), tries.After(new(Client)),
 		WithCredential(nats.UserInfo("service", "service"), nil), WithLogger(slog.New(slog.DiscardHandler)),
-		WithRedialWait(func(int, time.Duration) time.Duration { waits.Add(1); return 0 }))
+		WithRedialWait(func(int, time.Duration) time.Duration { waits.Add(1); <-held; return 0 }))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
+	redial()
 	testwait.Eventually(t, "the connection", conn.IsConnected)
 	require.EqualValues(t, 1, waits.Load(), "the waits of the background before the connection, where its first round tries the server")
 }

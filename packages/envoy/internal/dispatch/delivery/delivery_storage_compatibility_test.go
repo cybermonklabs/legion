@@ -40,7 +40,7 @@ func TestDeliveryStorageCutoverKeepsBothBuildsRows(t *testing.T) {
 			return err
 		}
 		defer prior.Pool.Close()
-		return prior.MigrateSet(context.Background(), set)
+		return storetest.MigrateSet(context.Background(), prior, set)
 	})
 	ctx := t.Context()
 	pool := database.Pool

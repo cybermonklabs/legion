@@ -1,5 +1,12 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { Button, Checkbox, CopyWordsButton } from "@legion/design/ui";
+import {
+  Button,
+  Checkbox,
+  Chip,
+  CLEARANCE_FOR_32,
+  CopyWordsButton,
+  TextButton,
+} from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Component,
@@ -63,7 +70,6 @@ import {
   linkHoverText,
   linkText,
   pressClearanceAroundMore,
-  pressClearanceCompact,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -684,7 +690,7 @@ function AgentRow({
     >
       <div
         // biome-ignore lint/plugin/literal-style: the row keeps the 6 px over and under its line that it has with a mouse; the added class only sets its lines apart by touch.
-        className={`flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 ${pressClearanceCompact}`}
+        className={`flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 ${CLEARANCE_FOR_32}`}
       >
         <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 max-md:any-pointer-coarse:gap-x-0">
           <span className="flex shrink-0 items-center max-md:any-pointer-coarse:me-2 max-md:any-pointer-coarse:h-[min(44px,2.75rem)]">
@@ -704,30 +710,33 @@ function AgentRow({
               squeezing the directory beside it to nothing. */}
           <AgentName
             className="contents max-md:any-pointer-coarse:*:ml-0"
-            control={(name) => (
-              <h2
-                className={`min-w-0 max-w-64 shrink text-sm font-semibold ${textPrimaryOnCanvas}`}
-              >
-                <button
-                  aria-controls={detailsId}
-                  aria-expanded={expanded}
-                  className={`flex min-h-11 w-full items-center gap-1 text-left md:min-h-8 ${textPrimaryOnCanvas}`}
-                  data-agent-toggle=""
-                  onClick={() => onExpand(!expanded)}
-                  title={label}
-                  type="button"
-                >
-                  <TruncatedText>{name}</TruncatedText>
-                  <span className={`shrink-0 ${disclosureButtonText}`}>
-                    <ChevronIcon expanded={expanded} />
-                  </span>
-                </button>
-              </h2>
-            )}
             kind="control"
             sessionId={agent.session_id}
             storedTitle={agent.title}
-          />
+          >
+            {(name) => (
+              <h2
+                className={`flex min-w-0 max-w-64 shrink text-sm font-semibold ${textPrimaryOnCanvas}`}
+              >
+                <TextButton
+                  aria-controls={detailsId}
+                  aria-expanded={expanded}
+                  data-agent-toggle=""
+                  onClick={() => onExpand(!expanded)}
+                  title={label}
+                  tone="inherit"
+                  wrap
+                >
+                  <span className="flex min-h-11 items-center gap-1 md:min-h-8">
+                    <TruncatedText>{name}</TruncatedText>
+                    <span className={`shrink-0 ${disclosureButtonText}`}>
+                      <ChevronIcon expanded={expanded} />
+                    </span>
+                  </span>
+                </TextButton>
+              </h2>
+            )}
+          </AgentName>
           <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1 max-md:any-pointer-coarse:gap-x-0 xl:any-pointer-coarse:gap-y-4 xl:any-pointer-coarse:py-2">
             <CopyWordsButton
               label={`Copy session ID ${agent.session_id}`}
@@ -796,18 +805,19 @@ function AgentRow({
           {unreadReplies === 0 ? null : (
             // Opening the conversation is what reads it, so the badge opens it. It is held while
             // the row is open, where its press, which only opens the row, does nothing.
-            <button
-              // The pill's own words first, so the name contains the visible text and a voice
+            <Chip
+              // The chip's own words first, so the name contains the visible text and a voice
               // user can press what they read (WCAG 2.5.3, axe's
               // `label-content-name-mismatch`); the session's name says whose replies they are.
               aria-label={`${unreadRepliesLabel(unreadReplies)} from ${label}`}
-              className="inline-flex min-h-11 items-center rounded-full md:min-h-8"
+              aria-description={
+                expanded ? "This conversation is open." : `Replies from ${label} you have not read`
+              }
               {...heldPress(expanded, () => onExpand(true))}
+              label={unreadRepliesLabel(unreadReplies)}
+              size="page"
               title={`Replies from ${label} you have not read`}
-              type="button"
-            >
-              <LabelPill selected>{unreadRepliesLabel(unreadReplies)}</LabelPill>
-            </button>
+            />
           )}
           {needsYou === 0 ? null : (
             <AskCountPill

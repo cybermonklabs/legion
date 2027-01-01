@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 
@@ -21,7 +22,16 @@ export const specArtifact: Artifact = {
   ref_key: "CORE-1/spec",
   session_id: null,
   slug: "spec",
-  versions: [],
+  versions: [
+    {
+      authors: [],
+      created_at: "2026-09-09T00:00:00Z",
+      named: false,
+      number: 1,
+      size: 40,
+      summary: null,
+    },
+  ],
 };
 
 export const issue: IssueDetails = {
@@ -136,12 +146,11 @@ export function CommentLink(): ReactNode {
   const navigate = useNavigate();
 
   return (
-    <button
+    <Button
       onClick={() => navigate(buildIssuePath({ id: "comment-1", key: "CORE-1", kind: "comment" }))}
-      type="button"
     >
       Open comment
-    </button>
+    </Button>
   );
 }
 
@@ -149,12 +158,11 @@ export function SameCommentLink(): ReactNode {
   const navigate = useNavigate();
 
   return (
-    <button
+    <Button
       onClick={() => navigate(documentItemPath(specArtifact, { id: "comment-1", kind: "comment" }))}
-      type="button"
     >
       Open the same comment
-    </button>
+    </Button>
   );
 }
 
@@ -200,16 +208,15 @@ export function ReportEmptyLayoutButton({
   const { registerDocument, setBlockPlacements, setMarkPlacements } = useMargin();
 
   return (
-    <button
+    <Button
       onClick={() => {
         registerDocument(stubDocumentBridge(artifactId));
         setMarkPlacements(new Map());
         setBlockPlacements(new Map());
       }}
-      type="button"
     >
       Report layout
-    </button>
+    </Button>
   );
 }
 

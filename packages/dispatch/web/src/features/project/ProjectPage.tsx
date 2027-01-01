@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, ToolbarButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
 
@@ -11,7 +11,6 @@ import {
   projectPlansQuery,
   projectsQuery,
 } from "../../api/queries";
-import { Chip } from "../../components/Chip";
 import {
   armAcceptedPress,
   focusLost,
@@ -340,14 +339,22 @@ function ProjectPageContent({
               value={issueView}
             />
             {issueView === "board" ? (
-              <>
-                <Chip onClick={() => setShowEdges(!showEdges)} selected={showEdges} size="compact">
-                  {showEdges ? "Hide Icebox and Done" : "Show Icebox and Done"}
-                </Chip>
-                <Chip onClick={() => setLanes(!lanes)} selected={lanes} size="compact">
-                  {lanes ? "Hide lanes" : "Show lanes"}
-                </Chip>
-              </>
+              <ToolbarButton
+                aria-pressed={showEdges}
+                label={showEdges ? "Hide Icebox and Done" : "Show Icebox and Done"}
+                onClick={() => setShowEdges(!showEdges)}
+                size="compact"
+                tone={showEdges ? "pressed" : "quiet"}
+              />
+            ) : null}
+            {issueView === "board" ? (
+              <ToolbarButton
+                aria-pressed={lanes}
+                label={lanes ? "Hide lanes" : "Show lanes"}
+                onClick={() => setLanes(!lanes)}
+                size="compact"
+                tone={lanes ? "pressed" : "quiet"}
+              />
             ) : null}
           </div>
         ) : null}

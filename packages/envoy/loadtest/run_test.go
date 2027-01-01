@@ -180,7 +180,7 @@ func TestRunLoadChecksStepNameBeforeLoadingInputs(t *testing.T) {
 				t.Run(fmt.Sprintf("%s/explicit=%t/%s", source, explicit, tc.name), func(t *testing.T) {
 					if tc.sequence != "" {
 						agent := "loadgen/1 " + tc.step + " " + tc.sequence + " " + conditionalUnvalidatedAgent
-						clipped := accesslog.Clip(agent)
+						clipped := accesslog.ClipShown(agent)
 						_, _, tag, ok := requestAgentParts(clipped)
 						if len(agent) != 268 || len(clipped) != 256 || !ok || tag != conditionalAgent {
 							t.Fatalf("collision fixture: %d-byte agent clipped to %q, parsed tag %q valid %t", len(agent), clipped, tag, ok)

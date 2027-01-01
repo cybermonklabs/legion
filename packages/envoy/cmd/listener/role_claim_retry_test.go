@@ -279,7 +279,7 @@ func TestARoleClaimTheGuardDidNotWriteCanBeRetriedWithoutAHolderCondition(t *tes
 						conn := testnats.Connect(t, url)
 						t.Cleanup(conn.Close)
 						if _, err := conn.Subscribe("leaderless.claim.guard", func(msg *natsgo.Msg) {
-							_ = msg.Respond([]byte(`{"config":{"num_replicas":3},"state":{"messages":0},"cluster":{}}`))
+							_ = msg.Respond([]byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"` + "KV_" + bus.RoleClaimBucket + `","num_replicas":3},"state":{"messages":0},"cluster":{}}`))
 						}); err != nil {
 							t.Fatal(err)
 						}
@@ -390,7 +390,7 @@ func TestAConditionalRoleClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeC
 							committed <- winner
 						}
 						if fault.leaderless {
-							snapshot.Data = []byte(`{"config":{"num_replicas":3},"state":{"messages":0},"cluster":{}}`)
+							snapshot.Data = []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"` + "KV_" + bus.RoleClaimBucket + `","num_replicas":3},"state":{"messages":0},"cluster":{}}`)
 						} else if last && fault.unreadInfo {
 							snapshot.Data = []byte(`{"error":{"code":503,"err_code":10008,"description":"guard unavailable"}}`)
 						}
