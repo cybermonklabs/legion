@@ -85,15 +85,27 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   With `roles` and `migrateStep`, every Deployment of the component waits for the migrate Job, so a migration that fails changes none of them.
   It refuses an entry that runs `api` without `rooms` or `rooms` without `api`, because no Service routes the document socket apart from the API, and a document room's state does not yet survive the loss of its process.
 
+- With `migrateStep`, `gcp:Dispatch` replaces its migrate Job on any change and never updates it in place, because Kubernetes refuses a change of a Job's pod template.
+
 - `gcp:Dispatch.sourceCheck` and each clustered hub listener's `sourceCheck` are optional booleans, off by default.
   Only an enabled input renders `ENVOY_LISTENER_SOURCE_CHECK=true`, only in the listener's environment.
   The one-machine hub and AWS components expose no such input; one-machine Dispatch refuses it as cluster-only.
 
 ## NATS authorization
 
-- The GCP hub assembly refuses static users whose rules admit a protected subject, a stream barrier or a flow-control subject.
-  `core`'s generic authorization validation leaves that check to the hub, and the ECS NATS service renders the rules in its deployment.
-  A custom static grant passes the hub check when its denies cover what its allow admits.
+- The AWS and Google hub assemblies build static grants in `core.HubAuthorization` and refuse static users whose publish rules admit a protected stream barrier or flow-control subject.
+  A custom grant passes when its denies cover the protected subjects its allow entries admit.
+  The AWS component adapts Pulumi inputs and `envoy-infra` decodes authorization JSON.
+  Both call the same grant builder in `core`.
+
+- The AWS message cluster runs one Fargate service per member.
+  Each service owns its own data directory, task definition, route identity and Cloud Map entry.
+  New services use three members.
+  The original service and its data directory carry a standalone store during a compatible upgrade.
+
+- AWS CloudWatch and Google Cloud Monitoring use the same listener log conditions in `core`.
+  AWS scopes filters to the service log group.
+  Google scopes them to a cluster, namespace, deployment and container, with the labels that the deployment writes.
 
 - One function reads a hub's `auth.conf` that the caller did not render itself, for the deny digest, the barrier reads and the login level alike.
   It takes only a text that `natslayout.PrepareConf` takes, with only the keys that the render writes and the entry `envoy-file` that the component adds, because nats-server has other names for some keys and keeps one of two equal ones.

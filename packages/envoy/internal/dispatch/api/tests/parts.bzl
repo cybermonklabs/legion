@@ -158,8 +158,6 @@ _PARTS = {
         "branch_discovery",
         "carried_results",
         "defined_terms",
-        "failed_discovery",
-        "failed_repository_reads",
         "gate_answers",
         "listener_results",
         "open_head_states",
@@ -172,6 +170,13 @@ _PARTS = {
         "spec_form_versions",
         "state_marks",
     ]
+} | {
+    "failed_discovery_%d_test" % part: _part(
+        ["failed_discovery_%d" % part],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:5000"],
+    )
+    for part in range(1, 6)
 } | {
     "access_cases_test": _part(
         ["access_cases"],
@@ -328,6 +333,11 @@ _PARTS = {
         ["live_on_time"],
         check = _SKIPS_CHECK,
         tags = _MEMORY + ["cpu:4"],
+    ),
+    "live_visibility_test": _part(
+        ["live_visibility"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
     ),
     "long_queue_test": _part(
         ["long_queue"],
@@ -653,6 +663,7 @@ _PARTS = {
             "DISPATCH_BENCH_OUT",
             "DISPATCH_BENCH_PASS",
             "DISPATCH_BENCH_TIMING",
+            "DISPATCH_MARK_COST_MEASURE",
             "DISPATCH_PRIORITIES_ANSWER_FILE",
             "DISPATCH_PRIORITIES_CORPUS_URL",
             "DISPATCH_PRIORITIES_HEAVY",
@@ -699,6 +710,14 @@ _PARTS = {
         plain = True,
         tags = _ALONE,
     ),
+} | {
+    "sight_walk_%d_test" % part: _part(
+        ["sight_walk_%d" % part],
+        check = _SKIPS_CHECK,
+        plain = True,
+        tags = _MEMORY + ["cpu:4"],
+    )
+    for part in range(1, 13)
 }
 
 # These parts add a build, a server or a setting to a test, or hold one that the race build leaves

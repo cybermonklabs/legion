@@ -57,7 +57,10 @@ func TestEveryApprovalRouteRefusesABreakOfTheForm(t *testing.T) {
 
 func newRootedFormTree(t *testing.T) testserver.SpecFormTree {
 	t.Helper()
-	return testserver.NewSpecFormTree(t, testserver.TestServerOptions{SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now())})
+	return clonedSpecFormTree(t, specFormTreeTemplate, testserver.TestServerOptions{
+		SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now()),
+		DocsTestOptions: apitest.DocsTestOptions{LeavesOwedSettlements: true},
+	}, nil)
 }
 
 func requireEveryApprovalRouteRefuses(t *testing.T, tree testserver.SpecFormTree, fault testserver.FormFault) {

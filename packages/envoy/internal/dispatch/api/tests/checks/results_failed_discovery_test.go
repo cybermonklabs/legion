@@ -53,7 +53,7 @@ var (
 )
 
 // If this test fails because it is brittle, delete it.
-func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
+func TestAFailedCommitDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 	t.Parallel()
 	appKey := apitest.FixtureAppPEM(t)
 
@@ -306,7 +306,7 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestARefusedOrUnattributedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
+func TestADiscoveryThatGitHubRefusesLeavesTheCheckNotKnown(t *testing.T) {
 	t.Parallel()
 	appKey := apitest.FixtureAppPEM(t)
 
@@ -451,6 +451,12 @@ func TestARefusedOrUnattributedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 			notKnown(t, rig, read, head)
 		})
 	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAnUnattributedPullRequestLeavesTheCheckNotKnown(t *testing.T) {
+	t.Parallel()
+	appKey := apitest.FixtureAppPEM(t)
 
 	t.Run("a pull request at the commit whose commit messages GitHub fails to list is stored without its attribution, so the check reads unknown for read_failed", func(t *testing.T) {
 		t.Parallel()
@@ -728,6 +734,12 @@ func TestARefusedOrUnattributedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 			})
 		})
 	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAFailedRepositoryReadLeavesTheCheckNotKnown(t *testing.T) {
+	t.Parallel()
+	appKey := apitest.FixtureAppPEM(t)
 
 	t.Run("control: a read with no failed discovery, whose discoveries name no pull request, keeps other_commit", func(t *testing.T) {
 		t.Parallel()
@@ -752,12 +764,6 @@ func TestARefusedOrUnattributedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 			rig.wantStands(t, read, "k3", failAtHead, model.CommitAtBasis+" "+head)
 		})
 	})
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAFailedRepositoryReadLeavesTheCheckNotKnown(t *testing.T) {
-	t.Parallel()
-	appKey := apitest.FixtureAppPEM(t)
 
 	t.Run("the read of the repository answers 500, so every result no basis names reads unknown for read_failed and so does each check whose heads its discovery could add to, and the read after GitHub recovers asks the repository again", func(t *testing.T) {
 		t.Parallel()
@@ -966,7 +972,7 @@ func TestAFailedRepositoryReadLeavesTheCheckNotKnown(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestARepositorySpelledInTwoCasesIsAskedOnce(t *testing.T) {
+func TestResultsThatSpellOneRepositoryTwoWaysAskGitHubOnce(t *testing.T) {
 	t.Parallel()
 	appKey := apitest.FixtureAppPEM(t)
 
