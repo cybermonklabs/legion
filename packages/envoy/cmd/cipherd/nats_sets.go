@@ -78,9 +78,10 @@ func calloutSettings(nats config.NATSCallout) natscallout.Settings {
 	}
 }
 
-// answerNewServers starts the auth service of the new servers and returns once it answers there. An error of
-// it ends nothing else: today's set goes on, and the gauges of the new one say that it does not answer.
-func (s *natsSets) answerNewServers(ctx context.Context, nats config.NATSCallout, deps natscallout.Deps) {
+// answerNewServers starts the auth service of the new servers and returns whether it answers there, once that is
+// known. An error of it ends nothing else: today's set goes on, and the gauges of the new one say that it does
+// not answer.
+func (s *natsSets) answerNewServers(ctx context.Context, nats config.NATSCallout, deps natscallout.Deps) bool {
 	settings := calloutSettings(nats)
 	settings.URLs, settings.URLsSetting = nats.NativeURLs, config.NativeNATSURLsVariable
 	service, err := natscallout.Start(ctx, settings, deps)
@@ -89,11 +90,12 @@ func (s *natsSets) answerNewServers(ctx context.Context, nats config.NATSCallout
 		var level int
 		if level, err = service.Answering(ctx); err == nil {
 			deps.Log.Info("broker: the NATS auth service is answering", "servers", strings.Join(nats.NativeURLs, ","), "services", len(nats.Services), "login_level", level)
-			return
+			return true
 		}
 	}
 	if ctx.Err() == nil {
 		deps.Log.Error("broker: the NATS auth service does not answer the new servers, and no program gets in there; today's servers go on",
 			slog.Any("error", err))
 	}
+	return false
 }
