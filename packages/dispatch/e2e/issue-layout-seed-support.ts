@@ -1,5 +1,5 @@
 import type { Actor } from "../web/src/api/types";
-import { checkStanding } from "../web/src/features/issue-page/statement-rules";
+import { checkStanding } from "../web/src/features/verification/check-state";
 import { setInterests, setLiveSessions } from "./agents";
 import {
   answerAsk,

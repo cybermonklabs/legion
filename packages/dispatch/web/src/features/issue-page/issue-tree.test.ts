@@ -32,6 +32,7 @@ import { parseNodeReference } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { wordsOf } from "../refs/tree-fragment";
+import { checkStanding } from "../verification/check-state";
 import { chipName, drawnLine, FIRST_LINE_LIMIT, firstLineOf } from "./first-line";
 import { historyItem } from "./issue-address";
 import {
@@ -47,7 +48,7 @@ import { filterSignals, presetView } from "./presets";
 import { nameOf, namesOf, nodeLineOf, projectedNames, publishingNames } from "./projection-fixture";
 import { knownIssueKeys, rowReferences, rowReferenceWords } from "./row-references";
 import { SENTENCE_TABLE } from "./sentence-table";
-import { blockNodeId, checkStanding, nodeIdOf } from "./statement-rules";
+import { blockNodeId, nodeIdOf } from "./statement-rules";
 import { targetNaming, treeContext } from "./target-naming";
 import { treeRows } from "./tree-fold";
 import { decisionBehind, nodesInOrder } from "./tree-keys";
