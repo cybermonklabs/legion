@@ -3535,7 +3535,7 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 			return err == nil, err
 		}
 	}
-	if gap, reason := bus.RelayGapOf(header); gap && frame.gapNew {
+	if gap, reason := bus.RelayGapOf(header); gap && frame.gapNew && frame.run == nil {
 		putBack := m.takeGapOff(frame)
 		header.Del(bus.RelayHeaderGap)
 		header.Del(bus.RelayHeaderGapReason)

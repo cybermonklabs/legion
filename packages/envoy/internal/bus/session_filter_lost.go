@@ -7,7 +7,7 @@ import "slices"
 // call, puts back. Messages on them can have gone by. A consumer that is not past its start has
 // passed none. A topic that no filter of this build follows is no lost one.
 func (step SessionConsumerStep) LostTopics(held, follows []string) []string {
-	if step.Kind != ConsumerFound || !step.Passed || len(held) == 0 {
+	if step.Kind != ConsumerFound || step.Passed || len(held) == 0 {
 		return nil
 	}
 	found, sent := filterCoverage(step.Filters), filterCoverage(SessionConsumerFilters(nil, follows))
