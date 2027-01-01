@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -26,9 +27,10 @@ func (r *rig) firstSince(at time.Time) uint64 {
 
 func TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain(t *testing.T) {
 	rig := newRig(t)
-	session, waits := rig.name(0), rig.name(1)
+	session, waits, waitsLonger := rig.name(0), rig.name(1), rig.name(2)
 	rig.list(session)
 	waitsList := rig.list(waits)
+	longerList := rig.list(waitsLonger)
 	first := rig.runner(rig.start("first"), nil)
 	first.begin()
 	var mails []uint64
@@ -44,8 +46,13 @@ func TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain(t *testing.T) {
 		LogID: rig.logID, LogSeq: last, List: rig.stored[1].Raw, ListLogSeq: waitsList, ListLogID: rig.logID, ListWriteID: writeID(1),
 		ListCountFrom: waitsList, Change: 1, Reason: native.FanoutBehindCopiesInLine,
 	}
-	if _, err := rig.states.WriteBehind(rig.ctx, rig.slice, waits, mark, owner); err != nil {
-		t.Fatal(err)
+	longer := mark
+	longer.LogID = look.Identity{Stream: "before", Loss: "before"}.String()
+	longer.List, longer.ListLogSeq, longer.ListCountFrom = rig.stored[2].Raw, longerList, longerList
+	for name, stands := range map[string]native.FanoutBehind{waits: mark, waitsLonger: longer} {
+		if _, err := rig.states.WriteBehind(rig.ctx, rig.slice, name, stands, owner); err != nil {
+			t.Fatal(err)
+		}
 	}
 	before, old := rig.stores, rig.place()
 	rig.putPlaceOf(rig.slice+1, native.FanoutPlace{
@@ -97,8 +104,16 @@ func TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain(t *testing.T) {
 	var marks <-chan marked
 	second := rig.runner(start, func(_ *Config, d *Dependencies) { marks = tellMarks(d) })
 	second.begin()
-	if told := testwait.Receive(t, "the old mark", marks); told.mark.LogSeq != resume || told.mark.LogID != rig.logID {
-		t.Fatalf("a mark at the old number %d is told as message %d of %s, want the resume point %d", last, told.mark.LogSeq, told.mark.LogID, resume)
+	told := make(map[string]native.FanoutBehind)
+	for range 2 {
+		next := testwait.Receive(t, "the old marks", marks)
+		told[next.session] = next.mark
+	}
+	if at := told[waits]; at.LogSeq != resume || at.LogID != rig.logID {
+		t.Fatalf("a mark at the old number %d is told as message %d of %s, want the resume point %d", last, at.LogSeq, at.LogID, resume)
+	}
+	if at := told[waitsLonger]; at.LogSeq != 1 || at.LogID != rig.logID {
+		t.Errorf("a mark of a log that the present one does not name is told as message %d of %s, want the log's first", at.LogSeq, at.LogID)
 	}
 	rig.passed(last)
 	if got := sourcesOf(rig.copies(session)); !slices.Equal(got, mails) {
