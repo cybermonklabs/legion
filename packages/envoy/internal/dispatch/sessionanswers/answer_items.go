@@ -142,20 +142,22 @@ func itemRows(viewer string, atCut bool, bound string) string {
 	asked := askedBy(viewer)
 	var withdrawalJoin string
 	answer := "a.answer"
+	eventsCut := ""
+	if atCut {
+		eventsCut = ` and e.created_at <= $3::timestamptz`
+	} else if bound != "" {
+		eventsCut = ` and e.id <= ` + bound
+	}
 	if bound != "" {
 		answer = `case when not (x.event_answer ? 'withdrawn_at') and a.answer->>'at' = x.answer_at and a.answer->>'user' = x.answer_by
 		               then a.answer else x.event_answer end`
 	} else {
-		cut := ""
-		if atCut {
-			cut = ` and withdrawal.created_at <= $3::timestamptz`
-		}
 		withdrawalJoin = `
 	left join lateral (
-		select (array_agg(` + withdrawnAnswerWithTime("withdrawal") + ` order by withdrawal.id desc))[1] as answer
-		from events withdrawal
-		where a.state = 'open' and a.answer is null and withdrawal.type = 'ask.opened'
-		  and withdrawal.payload->>'id' = x.id and withdrawal.payload ? 'withdrawn_answer'` + cut + `
+		select (array_agg(case when e.type = 'ask.opened' then ` + withdrawnAnswerWithTime("e") + ` end order by e.id desc))[1] as answer
+		from events e
+		where a.answer is null and e.type in ('ask.answered', 'ask.opened') and e.payload->>'id' = x.id
+		  and (e.type = 'ask.answered' or e.payload ? 'withdrawn_answer')` + eventsCut + `
 	) withdrawn on true`
 		answer = `coalesce(a.answer, withdrawn.answer)`
 	}
@@ -164,7 +166,12 @@ func itemRows(viewer string, atCut bool, bound string) string {
 	       null::timestamptz as edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
 	       null::jsonb as author, null::text as body, null::text as dispatch_words, shown.answer, a.row_answer,
 	       (select count(distinct ae.answer->>'at') from answer_events ae
-	         where ae.id = x.id and ae.actor->>'kind' = 'user' and ae.actor->>'id' = ae.answer->>'user') > 1 as replaced,
+	         where ae.id = x.id and ae.actor->>'kind' = 'user' and ae.actor->>'id' = ae.answer->>'user'
+	           and ae.event_id > coalesce((
+	             select max(e.id) filter (where e.payload ? 'withdrawn_answer'
+	               and (e.payload->'withdrawn_answer'->>'at')::timestamptz < (shown.answer->>'at')::timestamptz)
+	             from events e where e.type = 'ask.opened' and e.payload->>'id' = x.id` + eventsCut + `
+	           ), 0)) > 1 as replaced,
 	       a.id::text as ask_id, a.question as ask_question,
 	       i.key as issue_key, i.title as issue_title, ar.project_key, ar.slug, ar.name,
 	       false as mentioned, false as in_comment_thread, false as on_document,
