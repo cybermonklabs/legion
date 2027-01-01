@@ -10,7 +10,7 @@ The scripted model is the only model endpoint.
 The wrapper opens the logs of its child for append, because Bun writes a `Bun.file` target without truncating it, and a restart would overwrite the start of the earlier process's log.
 
 Every control request must carry the launch token in `x-host-records-run`.
-`/state` locates the real transcript, inbox and keeper, and `proofHook` says whether the plugin's bundle has the proof hook; `/prompt` submits through the bridge or terminal.
+`/state` locates the real transcript, inbox and keeper; `/prompt` submits through the bridge or terminal.
 In a terminal, `/prompt` waits until the screen shows no running turn, types the text, and presses Enter only once the composer shows it.
 It answers with the screen where that does not happen.
 `/escape` presses Escape once and answers when no turn runs, or with the screen after 20 seconds.
