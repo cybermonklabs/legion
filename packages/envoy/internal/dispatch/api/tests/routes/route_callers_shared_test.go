@@ -19,21 +19,12 @@ import (
 )
 
 var callerDaemonMounts = []string{
-	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
 	"PUT /api/v1/issues/{key}/steps/{id}/experiment",
 	"PUT /api/v1/issues/{key}/steps/{id}/rating",
-	"POST /api/v2/issues/{key}/role-failures",
-	"PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
-	"PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
-	"PUT /api/v2/issues/{key}/role-holder-session-set",
-	"PUT /api/v2/issues/{key}/role-holder-set",
-	"PUT /api/v2/issues/{key}/steps/{id}/experiment",
-	"PUT /api/v2/issues/{key}/steps/{id}/rating",
 }
 
 var callerIssuePlanMounts = []string{
 	"PUT /api/v1/issues/{key}/plans/{id}",
-	"PUT /api/v2/issues/{key}/plans/{id}",
 }
 
 type callerMount struct {
@@ -72,6 +63,9 @@ func callerMounts(t *testing.T) []callerMount {
 		mount := callerMount{method: route.Method, pattern: route.Pattern, route: route}
 		mount.hook = !deployed[mount.Name()]
 		listed[mount.Name()] = true
+		if entries := len(route.Entries); entries > 1 {
+			t.Errorf("%s has %d cases and dry runs, and the table of the callers has one row for a route and a caller: it would hold the rule of one alone", mount.Name(), entries)
+		}
 		if !route.AtSecondAddress() {
 			mounts = append(mounts, mount)
 		}

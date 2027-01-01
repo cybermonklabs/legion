@@ -2,10 +2,12 @@ package requestkit
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func SightReadsPathRow(sight core.SightClassForAPI) bool {
-	return sight == core.SightPathForAPI || sight == core.SightProjectSettingsForAPI
+func SightReadsPathRow(sight routing.SightClass) bool {
+	return sight == routing.SightPath || sight == routing.SightProjectSettings
 }
 
 var (
@@ -20,7 +22,7 @@ func RowHeld(rows map[string]string, method, path string) bool {
 
 func ReachPath(route core.ApiRoute) string {
 	path := route.RowAddress().Pattern
-	if path == route.Pattern || route.Sight != core.SightPathForAPI || route.ProjectOf != core.ProjectPathProjectForAPI {
+	if path == route.Pattern || route.Sight != routing.SightPath || route.ProjectOf != routing.ProjectPathProject {
 		return ""
 	}
 	return path

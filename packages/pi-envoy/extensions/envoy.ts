@@ -199,7 +199,12 @@ import {
   type UnfollowAnswer,
   unfollowRefusal,
 } from "@legion/envoy-client/host/removals";
-import { type SavedFollows, savedFollows } from "@legion/envoy-client/host/saved-follows";
+import {
+  ASKED_FILE_VAR,
+  type SavedFollows,
+  savedFollows,
+  takeFollowsOfEnvoyAgent,
+} from "@legion/envoy-client/host/saved-follows";
 import { createSessionInbox } from "@legion/envoy-client/host/session-inbox";
 import type { HandedOn, SessionMailHarness } from "@legion/envoy-client/host/session-mail-host";
 import { wishesOnRelay } from "@legion/envoy-client/host/session-mail-news";
@@ -453,6 +458,7 @@ import {
   NOTHING_BORROWED,
   ownFollows,
   unlistedFollows,
+  withoutFollowed,
 } from "../src/borrowed-follows";
 import { CARD_DELIVERED_ENTRY, CardAges, readCardTimesAhead } from "../src/card-age";
 import {
@@ -1199,6 +1205,7 @@ interface EnvoyExtensionState {
   relay: Relay | undefined;
   stoppedRelay: Relay | undefined;
   openingRecords: RecordRuntime | undefined;
+  topicsUnreadOf: string | undefined;
   releasedStart:
     | { readonly sessionID: string; readonly opened: Promise<string | undefined> }
     | undefined;
@@ -1252,6 +1259,7 @@ function newEnvoyExtensionState(): EnvoyExtensionState {
     relay: undefined,
     stoppedRelay: undefined,
     openingRecords: undefined,
+    topicsUnreadOf: undefined,
     releasedStart: undefined,
     way: undefined,
     nativeMail: undefined,
@@ -1341,6 +1349,8 @@ interface EnvoyExtensionLater {
   registerSession: () => Promise<RegistrationAnswer>;
   pathMoved: (context: SessionContext) => Promise<void>;
   ensureHeartbeat: (context: SessionContext) => void;
+  /** Takes the topics that the agent followed by itself off what is there only for a role or a subagent. */
+  followedByItself: (records: RecordRuntime, followed: readonly string[]) => Promise<void>;
   transcriptRoleRecord: (branch: readonly unknown[]) => RoleClaimEntry["data"] | undefined;
   sharedInterestTurns: Map<string, Promise<void>>;
   inTopicTurns: <T>(
@@ -6115,6 +6125,11 @@ function installDelivery(
     await records.saveEntry(BORROWED_FOLLOWS_ENTRY, { sessionID, ...borrowed });
     savedBorrowed = { sessionID, words };
   };
+  later.followedByItself = async (records, followed) => {
+    const entries = vars.activeSessionContext?.sessionManager.getEntries() ?? [];
+    const borrowed = borrowedFollows(entries, records.binding.sessionId);
+    await saveBorrowed(records, withoutFollowed(borrowed, followed));
+  };
   const nativeFollowedChanged = async ({ records, session }: NativeMail): Promise<void> => {
     const own = new Set(followedSubjects());
     const bySubagents = [...subagentTargets]
@@ -9381,6 +9396,9 @@ function installSessionWays(
     let startsFirst: boolean | undefined;
     const opening = Promise.withResolvers<string | undefined>();
     let failure: string | undefined;
+    const endOpening = (): void => {
+      if (vars.openingRecords === records) vars.openingRecords = undefined;
+    };
     vars.openingRecords = records;
     try {
       const opened = await records.open(() => {
@@ -9389,19 +9407,46 @@ function installSessionWays(
           vars.releasedStart = { sessionID: host, opened: opening.promise };
         }
       });
-      if (vars.openingRecords === records) vars.openingRecords = undefined;
       if (opened.kind !== "found") {
         throw new LoggableError(
           `the records of this session cannot be read: ${opened.kind === "unavailable" ? opened.reason : "its journal lists none"}`
         );
       }
       handle.check();
+      if (process.env[ASKED_FILE_VAR] !== undefined) vars.topicsUnreadOf = host;
+      const isListNew = await takeFollowsOfEnvoyAgent(opened.value, {
+        file: process.env[ASKED_FILE_VAR],
+        session: host,
+        row: async () => {
+          startsFirst ??= isFirstStart();
+          handle.releaseStart();
+          vars.releasedStart = { sessionID: host, opened: opening.promise };
+          const row = await requireEnvoy()
+            .client.getInterest(host)
+            .catch((error: unknown) => {
+              if (error instanceof EnvoyApiError && error.details.status === 404) return undefined;
+              throw error;
+            });
+          handle.check();
+          return row?.topics;
+        },
+        save: async (follows, followed) => {
+          await later.followedByItself(records, followed);
+          await records.save("follow-change", follows);
+        },
+        log: (message, error) => logger.warn(`envoy: ${message}`, { error: messageFor(error) }),
+      });
+      const view = isListNew ? await records.view() : opened.value;
+      handle.check();
+      vars.topicsUnreadOf = undefined;
+      endOpening();
       await openPath({
         records,
-        view: opened.value,
+        view,
         startsFirst: startsFirst ?? isFirstStart(),
       });
     } catch (error) {
+      endOpening();
       records.close();
       failure = messageFor(error);
       throw error;
@@ -12878,7 +12923,11 @@ function installEnvoyToolExecute(
   const refuseFollow = (tool: FollowTool): void => {
     const { inbound } = requireEnvoy().settings;
     const off = "off" in inbound ? inbound.off : undefined;
-    const refusal = followRefusal(tool, { stopping: vars.shuttingDown, off });
+    const refusal = followRefusal(tool, {
+      stopping: vars.shuttingDown,
+      off,
+      topicsUnread: vars.topicsUnreadOf !== undefined && vars.topicsUnreadOf === vars.sessionID,
+    });
     if (refusal !== undefined) throw new LoggableError(refusal);
   };
   later.execute = execute;
