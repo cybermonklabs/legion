@@ -56,7 +56,7 @@ func TestEachComparisonEndsWithTheOutcomeOfWhatItFound(t *testing.T) {
 		{name: "a finder that finds nothing", finder: finds(), judge: notAsked, row: stored{Outcome: "passed"}},
 		{name: "a finder that finds a question that is gone", finder: finds(uuid.NewString()), judge: notAsked, row: stored{Outcome: "passed"}},
 		{name: "a judge that names none", finder: finds(own, agents), judge: names(), row: stored{Outcome: "passed"}},
-		{name: "a judge that names an agent's answer", finder: finds(own, agents), judge: names(1), row: stored{Outcome: "passed"}},
+		{name: "a judge that names an agent's answer", finder: finds(own, agents), judge: names(1), row: stored{Outcome: "passed", ByAgent: true}},
 		{name: "a judge that names the person's own answer", finder: finds(agents, own), judge: names(0, 1),
 			row: stored{Outcome: "refused", Question: "May I push it with password: [redacted]"}},
 		{name: "a refused question with options", change: func(q *New) {

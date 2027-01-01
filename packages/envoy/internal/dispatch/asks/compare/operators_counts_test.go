@@ -49,8 +49,8 @@ func TestTheOperatorsCountsAreRight(t *testing.T) {
 		) forces (detail, ago, session);
 		select pg_temp.checked(gen_random_uuid(), now(), 'one', 'not_made', reason, '{}')
 		from unnest(array['time', 'unread', 'search', 'model', 'unrecorded', 'private', 'off', 'off']) reason;
-		insert into near_copy_checks (project_key, actor_kind, actor_id, outcome, force, title, spec, spec_sha256, refuse_score, nudge_score)
-		values ('DEMO', 'session', 'one', 'refused', false, 'A near copy', '', '', 0, 0)`)
+		insert into near_copy_checks (created_at, project_key, actor_kind, actor_id, outcome, force, title, spec, spec_sha256, refuse_score, nudge_score)
+		values (now() - interval '175 minutes', 'DEMO', 'session', 'one', 'refused', false, 'A near copy', '', '', 0, 0)`)
 
 	type key struct{ outcome, reason string }
 	type counts struct{ comparisons, forced int }

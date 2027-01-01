@@ -254,7 +254,7 @@ func (w *world) tie(tx store.Tx, tie Tie) *Tied {
 
 type stored struct {
 	Actor, Outcome, Reason, Question, Ask, Refusal string
-	Unknown                                        bool
+	Unknown, ByAgent                               bool
 }
 
 func (w *world) row(id string) stored {
@@ -262,9 +262,9 @@ func (w *world) row(id string) stored {
 	var r stored
 	if err := w.database.Pool.QueryRow(context.Background(), `
 		select actor_id, outcome, coalesce(reason, ''), coalesce(detail ->> 'question', ''), coalesce(detail ->> 'ask', ''),
-			coalesce(detail ->> 'refusal', ''), detail ? 'refusal_unknown'
+			coalesce(detail ->> 'refusal', ''), detail ? 'refusal_unknown', coalesce((detail ->> 'by_agent')::boolean, false)
 		from near_copy_checks where id = $1 and kind = 'ask' and actor_kind = 'session'`, id).
-		Scan(&r.Actor, &r.Outcome, &r.Reason, &r.Question, &r.Ask, &r.Refusal, &r.Unknown); err != nil {
+		Scan(&r.Actor, &r.Outcome, &r.Reason, &r.Question, &r.Ask, &r.Refusal, &r.Unknown, &r.ByAgent); err != nil {
 		w.Fatalf("read the row %s: %v", id, err)
 	}
 	return r
