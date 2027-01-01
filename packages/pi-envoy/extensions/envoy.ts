@@ -8645,7 +8645,7 @@ function installReconcile(
       if ((own.has(topic) || notRememberedAsOwn.has(topic)) && !stillOwn.has(topic)) continue;
       if (childTopicHeld(topic) && !parentTopicHeld(topic, stillOwn) && !parentTopicHeld(topic))
         continue;
-      if (!followed.has(topic)) followOnly(topic, followedAt?.[topic] ?? 0, 0);
+      if (!followed.has(topic)) followOnly(topic, followedAt?.[topic] ?? 0);
       roleTopicFollows.claimOwn(topic);
     }
     followed.ask(still?.asked ?? []);

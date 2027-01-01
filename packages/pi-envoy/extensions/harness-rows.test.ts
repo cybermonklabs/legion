@@ -2753,6 +2753,62 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
     }
   });
 
+  test.each([
+    ["was given before that unfollow was asked for", false],
+    ["is given while that unfollow waits", true],
+  ] as const)(
+    "the agent's unfollow of a topic that a role names stands once the role is gone, where the role %s",
+    async (_, isLate) => {
+      process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ reviewer: [TOPIC] });
+      const sessionID = `ses_rows_unfollow_beside_a_role_${isLate}`;
+      const listener = createListenerModel();
+      const processes = useSimProcesses(listener, entry, { seed: 184 });
+      const { scheduler } = processes;
+      const entries: unknown[] = [];
+      const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+        sessionID,
+        entries,
+      });
+      const claim = (role: string) => () => host.tool("envoy_role_set", { role });
+      const unfollow = (topics: readonly string[]) => () =>
+        host.tool("envoy_unsubscribe", { topics });
+      try {
+        await acted(scheduler, host, "follow", () =>
+          host.tool("envoy_subscribe", { topics: [FIRST, TOPIC] })
+        );
+        if (!isLate) await acted(scheduler, host, "claim", claim("reviewer"));
+        const held = listener.holdNext(removes(FIRST), "before-apply");
+        const { pending: first } = await act(scheduler, host, "unfollow-first", unfollow([FIRST]));
+        await scheduler.settled("the first unfollow", held.reached);
+        const calls = [first];
+        const both = await act(scheduler, host, "unfollow-both", unfollow([FIRST, TOPIC]));
+        calls.push(both.pending);
+        if (isLate) {
+          calls.push((await act(scheduler, host, "claim", claim("reviewer"))).pending);
+          await scheduler.settle();
+        }
+        held.release();
+        await scheduler.settled("p1's calls", Promise.all(calls));
+        const beside = await scheduler.settled("the topics beside the role", host.followed());
+        await acted(scheduler, host, "claim-other", claim("other"));
+        const { [TOPIC]: [isFollowed, , isSaved] = [] } = await seenOf(
+          processes,
+          listener,
+          host,
+          entries,
+          [TOPIC]
+        );
+        expect({ isFollowedForRole: beside.includes(TOPIC), isFollowed, isSaved }).toEqual({
+          isFollowedForRole: true,
+          isFollowed: false,
+          isSaved: false,
+        });
+      } finally {
+        await scheduler.settled("p1's shutdown", host.shutdown());
+      }
+    }
+  );
+
   test("a start that takes a wide form out of the listener's row leaves its base topic to a follow that waits", async () => {
     const sessionID = "ses_rows_gone_waiting";
     const listener = createListenerModel();

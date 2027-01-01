@@ -171,7 +171,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - Each follow and each removal of a topic takes the next number of its process (`createTopicTurns` in `src/host/removals.ts`), and both spellings of an issue's topic share one.
   A request ends a follow only where the topic was not followed again since that removal, and an answer of the listener ends a saved unfollow only where it was not followed again since the call was sent.
   The check and the change are one step.
-  A change takes its number when it is asked for, not when its turn comes.
+  A call of the agent is counted from when it is asked for, not from when its turn comes.
+  In Oh My Pi a follow that was carried out keeps the number of its ask beside the one of its landing, the agent's unfollow compares with the former at its turn, and what it ends gets a new number then.
+  A follow that the program makes for a role, a notice or a start is no ask of the agent, so an unfollow that waits does not leave the topic to it.
   Oh My Pi can move to another session in the same process, so the numbers, the follows that wait and the late calls that can still come are kept apart for each session (`moveTo`).
   A session that continues another one, such as a fork, starts with the numbers of that one.
   Each try of a removal reads the newest number when it is sent (`newest`), since an unsubscribe leaves after each subscribe asked for before it, so its answer also ends the debt of a newer unfollow from before that try.
@@ -183,6 +185,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A removal that nobody asks for at that moment takes no number for a topic that a waiting follow asks for, and leaves it at the listener (`removeUnawaited`).
   Such removals are the end of a role or of a task subagent, what a start takes out of the row, and a request that goes on after a kill.
   So a follow that still waits is not carried out where the topic was unfollowed after it, and its answer says so.
+  In Oh My Pi this counts from the turn of the agent's unfollow: a follow whose turn comes first is carried out, and the unfollow then ends it.
   An unsubscribe that names no topic ends each follow that still waits, too (`awaited`).
   The numbers are in memory only: a restart gives each saved follow its saved time, and sends each unfollow again that the listener has not confirmed.
   A host saves that time when the follow is asked for (`adoptFollows`), not when its registration is answered: the registration can wait behind another one, and a saved follow without a time counts as older than every removal.

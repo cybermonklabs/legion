@@ -1451,8 +1451,12 @@ describe("a follow that waits for its answer", () => {
     expect(turns.awaited()).toEqual([]);
   });
 
-  const unfollowed = (turns: TopicTurns, topics: readonly string[], named = topics) =>
-    turns.unfollow(topics, named, turns.askToUnfollow());
+  const unfollowed = (
+    turns: TopicTurns,
+    topics: readonly string[],
+    named = topics,
+    asked = turns.askToUnfollow()
+  ) => turns.unfollow(topics, named, asked);
 
   test("is left a topic by an unfollow of the wide form only where it names the topic itself, in either spelling", () => {
     const turns = createTopicTurns();
@@ -1497,6 +1501,19 @@ describe("a follow that waits for its answer", () => {
       });
     }
   );
+
+  test("is no newer ask where the program makes it while the agent's unfollow waits, and hides none that the agent made", () => {
+    const turns = createTopicTurns();
+    const older = turns.askToUnfollow();
+    turns.follow([TEAM]);
+    expect(unfollowed(turns, [TEAM], [TEAM], older)).toEqual([TEAM]);
+    const before = turns.askToUnfollow();
+    const follow = turns.wait([TEAM], 1);
+    turns.follow([TEAM], 1, follow.turn);
+    follow.end();
+    turns.follow([TEAM]);
+    expect(unfollowed(turns, [TEAM], [TEAM], before)).toEqual([]);
+  });
 
   test("is new to a removal that was sent before it was carried out, whenever it was asked for", () => {
     const turns = createTopicTurns();

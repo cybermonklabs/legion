@@ -282,13 +282,13 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
       if (!isContinued) return;
       for (const [interest, wish] of wishes) open.wishes.set(interest, wish);
     },
-    follow(topics, at = now(), asked = turn + 1) {
+    follow(topics, at = now(), asked = 0) {
       turn += 1;
       for (const topic of topics) {
-        const { removed, followedAt = at } = wishFor(topic);
+        const { asked: askedBefore = 0, removed, followedAt = at } = wishFor(topic);
         open.wishes.set(interestOf(topic), {
           followed: turn,
-          asked,
+          asked: Math.max(askedBefore, asked),
           removed,
           followedAt: latestFollowTime(followedAt, at, now()),
         });
