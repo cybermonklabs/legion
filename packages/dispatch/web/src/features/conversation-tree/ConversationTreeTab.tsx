@@ -62,6 +62,7 @@ import { keptRows, sameLists, servedRowsOf, useSameItems, useSteadyHands } from 
 import { IN_ANSWER } from "./TreeAnswer";
 import { TreeBlankLine } from "./TreeBlankLine";
 import { TreeCrumbs } from "./TreeCrumbs";
+import { DecidedProvider } from "./TreeDecided";
 import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
 import { TreeRefreshLine } from "./TreeRefreshLine";
@@ -104,6 +105,7 @@ import { treeReadError, useConversationTree } from "./useConversationTree";
 import { type NodePlace, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
+import { rowWordsOf } from "./views/tree-views";
 
 const TAP_TWICE = "(max-width: 79.99rem)";
 const TOUCH_FIRST = "(pointer: coarse)";
@@ -209,6 +211,7 @@ function ReadersTree({
   }, [answered, lines.lines]);
   standing.current = nodes;
   const tree = useMemo(() => assembleTree(nodes), [nodes]);
+  const decided = useMemo(() => ({ hrefOf: (id: string) => `#${rowDomId(id)}`, tree }), [tree]);
   treeNow.current = tree;
   const [selected, setSelected] = useState<string | null>(null);
   const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
@@ -819,16 +822,7 @@ function ReadersTree({
   const moveNow = useRef(moveRow);
   moveNow.current = moveRow;
 
-  const rowWords = useMemo<ReadonlyMap<string, string>>(() => {
-    const words = new Map<string, string>();
-    for (const id of tree.order) {
-      const row = tree.rows.get(id);
-      if (row?.address === undefined) continue;
-      if (row.kind !== "requirement" && row.kind !== "check") continue;
-      words.set(row.address, firstLineIn(tree, row, REF_PICKER_TEXT_MAX));
-    }
-    return words;
-  }, [tree]);
+  const rowWords = useMemo(() => rowWordsOf(tree, REF_PICKER_TEXT_MAX), [tree]);
 
   const pickRows = useMemo<readonly RefPickerRow[]>(
     () =>
@@ -1363,7 +1357,7 @@ function ReadersTree({
     return items;
   };
   const map = <TreeMap current={current} entries={entries} onPick={pick} />;
-  return (
+  const outline = (
     <NoTooltips>
       <TreeRowWordsHeld words={rowWords}>
         <TreeTitlesProvider titles={titles}>
@@ -1498,6 +1492,7 @@ function ReadersTree({
       </TreeRowWordsHeld>
     </NoTooltips>
   );
+  return <DecidedProvider value={decided}>{outline}</DecidedProvider>;
 }
 
 const NO_SERVES: readonly never[] = [];

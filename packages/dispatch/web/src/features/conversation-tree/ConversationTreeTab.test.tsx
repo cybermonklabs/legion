@@ -39,6 +39,7 @@ import {
   READER,
   sampleAsks,
   samplePage,
+  sampleNodes,
   treeNode,
 } from "./tree-fixtures";
 import { TREE_WORDS } from "./tree-words";
@@ -2820,4 +2821,45 @@ test("a row above that grows outside the tree's commits moves no row in the wind
   });
   expect(before).toBe(0);
   expect(after).toBe(before);
+});
+
+const decidedUnder = (row: HTMLElement): readonly string[] =>
+  [...row.querySelectorAll("[data-tree-decided]")].map(
+    (each) => each.getAttribute("data-tree-decided") ?? ""
+  );
+
+function informedBy(nodes: ConversationNode[], named: Record<string, string[]>): ConversationNode[] {
+  return nodes.map((node) =>
+    named[node.id] === undefined
+      ? node
+      : ({ ...node, informed_by: named[node.id] } as ConversationNode)
+  );
+}
+
+test("under a statement one quiet line names each decision it does not stand under, from the first paint, and a press on it opens that row", async () => {
+  const given = server(
+    conversationPage(
+      informedBy(sampleNodes(), {
+        [IDS.r1]: [`dispatch://${KEY}/ask/${IDS.q1}`, `dispatch://${KEY}/comment/${IDS.post}`],
+        [IDS.r3]: [`dispatch://${KEY}/ask/${IDS.q1}`],
+      })
+    )
+  );
+  await withTree(given, async ({ row, user }) => {
+    expect(decidedUnder(row(R1)), "the answer R1 stands under gets no line").toEqual([POST]);
+    expect(decidedUnder(row(R3)), "the post R3 stands under gets no line").toEqual([ANSWER_ROW]);
+    expect(row(R2).querySelector("[data-tree-decided-by]")).toBeNull();
+    expect(row(R1).querySelector(`[data-tree-decided="${POST}"]`)?.textContent).toBe(
+      "The map on the left helps me find what waits for me."
+    );
+    const line = row(R3).querySelector<HTMLElement>(`[data-tree-decided="${ANSWER_ROW}"]`);
+    if (line === null) throw new Error("R3 draws no line for the answer that informed it");
+    expect(line.textContent).toBe(
+      "Where should a requirement stand in the tree: under the answer that caused it, or in a list of its own?"
+    );
+    await user.click(line);
+    await waitFor(() => expect(row(ANSWER_ROW).getAttribute("aria-selected")).toBe("true"));
+    expect(document.activeElement).toBe(row(ANSWER_ROW));
+    expect(given.sent).toEqual([]);
+  });
 });
