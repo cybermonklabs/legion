@@ -23,7 +23,6 @@ const (
 type Config struct {
 	Pool       *pg.Pool
 	Project    string
-	Owners     *Owners
 	Messages   []MessageHandler
 	Workers    int
 	QueueBound int
@@ -34,7 +33,6 @@ type Config struct {
 type Engine struct {
 	pool      *pg.Pool
 	project   string
-	owners    *Owners
 	workers   int
 	log       *slog.Logger
 	now       func() time.Time
@@ -100,7 +98,7 @@ func New(cfg Config) (*Engine, error) {
 	}
 	slices.Sort(kinds)
 	e := &Engine{
-		pool: cfg.Pool, project: cfg.Project, owners: cfg.Owners, workers: workers,
+		pool: cfg.Pool, project: cfg.Project, workers: workers,
 		log: log, now: now, handlers: handlers, kinds: kinds, wake: make(chan struct{}, 1),
 		places: make(chan struct{}, queueBound),
 		queues: map[Key][]*run{}, holders: map[Key]int{}, flight: map[Root]int{},
@@ -125,9 +123,6 @@ func (e *Engine) submit(ctx context.Context, t Task) (Done, error) {
 		return Done{}, err
 	}
 	if err := checkTask(&t); err != nil {
-		return Done{}, err
-	}
-	if err := checkFactOwner(e.owners, t.Fact); err != nil {
 		return Done{}, err
 	}
 	keys := lockOrder(t.Keys)
@@ -159,9 +154,6 @@ func (e *Engine) Offer(ctx context.Context, t Task, completed func(Done, error))
 		return false, fmt.Errorf("%w: cannot offer %q from another task's scope", ErrSelfWait, t.Name)
 	}
 	if err := checkTask(&t); err != nil {
-		return false, err
-	}
-	if err := checkFactOwner(e.owners, t.Fact); err != nil {
 		return false, err
 	}
 	select {
