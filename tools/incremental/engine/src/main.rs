@@ -13,6 +13,7 @@ use incremental::plugin::{Plugin, Program};
 use incremental::say::{self, because, line, seen};
 use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
 use incremental::store::{self, Maker, Store, Withdrawal};
+use incremental::views;
 use incremental::world::World;
 use incremental::{Error, Result, host, profile};
 use serde_json::{Value, json};
@@ -466,6 +467,10 @@ fn show(options: &Options) -> Result<()> {
             "outputs": record.outputs,
             "asked": facts(asked),
         });
+        // The digest of the list of all that it saw, and the name of the object with the keys of what it used of that
+        if let Some(sees) = &record.sees {
+            shown["sees"] = json!({"view": views::to_hex(&sees.view), "keys": sees.keys, "list": sees.list});
+        }
         if !carried.is_empty() {
             let lists = record.carried.iter().zip(carried);
             let notes = lists.flat_map(|(runs, list)| list.iter().map(move |note| (runs, *note)));
