@@ -3065,7 +3065,8 @@ func (d decider) maySettle(policyApprover, recordApprover string, groups record.
 // dormancy probe, which decides whether an end of the box leaves the row dormant instead of
 // revoking what it holds, adopt's predecessor query, and mayGrant's third case below — and
 // mayGrant's job is to grant on a lapsed row exactly when the end the sweep is about to write
-// would leave that row dormant. Were this copy the wider of the two, an approval would be
+// would leave that row dormant, save on a row of an ended pod (enrollmentWouldGoDormant). Were
+// this copy the wider of the two, an approval would be
 // granted onto a row the sweep then revokes; were it the narrower, an approval would be denied
 // on a row the sweep then carries. Either way the answer a person gets would turn on which of
 // the two ran first.
@@ -3091,7 +3092,8 @@ const enrollmentHoldsForItsSession = `exists (select 1 from grants g where g.enr
 // belongs to, and still holds a live grant or a request nobody has answered. It is
 // enroll.endEnrollment's own dormancy probe — the same two tests, in the same order, around the
 // same holdsForItsSession text — because it has to answer what that probe will answer about the
-// same row a moment later. Where that end finds a live pod of the row's claim it hands what the
+// same row a moment later. Only endEnrollment also asks whether the operator has ended the row's
+// pod (enroll's ofEndedPod): that end then revokes what was granted here. Where that end finds a live pod of the row's claim it hands what the
 // row holds to that pod instead of leaving it dormant (enroll.handOver), which is a carry all the
 // same: a grant minted here moves with the rest.
 const enrollmentWouldGoDormant = `coalesce(e.session_id,'') <> '' and e.carry_principal is not null and (
