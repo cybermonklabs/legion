@@ -3,14 +3,14 @@ import { usableControl } from "./usable-control";
 
 const APPROVAL_CHIP = "[data-approval-artifact]";
 
-export const CHIP_ACTIONS = ":scope > button, :scope > span > button";
+const CHIP_ACTIONS = ":scope > button, :scope > span > button";
 
 export const ACTION_WORDS = {
   approve: /^Approve( v\d+)?$/,
   "request-changes": /^Request changes$/,
 } as const;
 
-export function chipBox(
+function chipBox(
   from: HTMLElement | null,
   top: Element
 ): { readonly box: HTMLElement; readonly chip: HTMLElement } | null {

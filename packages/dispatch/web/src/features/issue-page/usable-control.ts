@@ -1,16 +1,8 @@
 import { HIDDEN_BY_PAGE } from "../../lib/aria-hidden";
-import { canHoldFocus, FOCUS_ATTRIBUTES } from "./focus-keeper";
+import { canHoldFocus } from "./focus-keeper";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 
 const BUSY = '[aria-disabled="true"]';
-
-export const USABLE_CONTROL_ATTRIBUTES = [
-  ...FOCUS_ATTRIBUTES,
-  "aria-disabled",
-  "aria-hidden",
-  "class",
-  "style",
-] as const;
 
 function hiddenBelow(control: Element, bound: Element | null): boolean {
   for (
