@@ -45,7 +45,7 @@ func newSideQuestionRig(t *testing.T, resolve func(try int64, request listenerwi
 		},
 	}
 	rig.RewriteRig = testserver.NewRewriteRigWith(t, []string{"btw"}, apitest.RewriteRigOptions{
-		Clock: rig.clock, Logger: slog.New(rig.logs), EnvoyDirectory: testserver.Direct(sessions, rig.publisher),
+		Clock: rig.clock, Logger: slog.New(rig.logs), EnvoyDirectory: testserver.Direct(sessions, rig.publisher, nil),
 	})
 	return rig
 }
