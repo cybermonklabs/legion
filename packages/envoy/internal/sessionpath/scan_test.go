@@ -346,6 +346,13 @@ func TestTheMeasurementsOfMoves(t *testing.T) {
 	h.look()
 	require.WithinDuration(t, morning, h.Measure().Oldest, 0)
 	require.WithinDuration(t, morning.Add(2*time.Hour), h.Measure().WentBack, 0, "the way back of a session that moves again")
+
+	h.putRecord("ses_back", closed, went(native.SideLegacy, morning), startsOnTheOldSide, func(r *native.Transfer) {
+		r.OpenedAt = morning.Add(-time.Hour)
+		r.Change.Start.Back = &native.TransferBack{EndOwed: &native.TransferEndOwed{Stay: 1}}
+	})
+	h.look()
+	require.WithinDuration(t, morning.Add(-time.Hour), h.Measure().Oldest, 0, "a closed record that owes the end of the list on the new side")
 }
 
 func TestAListenerForgetsWhatAProgramNamedADayAgo(t *testing.T) {

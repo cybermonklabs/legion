@@ -64,6 +64,7 @@ type KnownSession struct {
 	ProofHash              string                   `json:"proof_hash,omitempty"`
 	PendingMove            *pendingRegistrationMove `json:"pending_registration_move,omitempty"`
 	Expiry                 *KnownExpiry             `json:"expiry,omitempty"`
+	Returned               *KnownReturn             `json:"returned,omitempty"`
 }
 
 type KnownScope struct {
