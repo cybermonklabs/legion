@@ -263,6 +263,9 @@ func reportConsumers(t *testing.T, r *rig, subject string) []*jetstream.Consumer
 	var found []*jetstream.ConsumerInfo
 	listed := stream.ListConsumers(t.Context())
 	for info := range listed.Info() {
+		if info.Config.Durable == "" {
+			continue
+		}
 		if info.Config.FilterSubject == subject || len(info.Config.FilterSubjects) == 1 && info.Config.FilterSubjects[0] == subject {
 			found = append(found, info)
 		}

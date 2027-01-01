@@ -919,6 +919,7 @@ again.
 No other sender gets a receipt.
 A daemon's dead letter has a key beginning `envoy.dead-letter.`, while its receipt has one beginning `envoy.receipt.`.
 Both carry the key the daemon gave the message in `source_dedupe_key`.
+The daemon reads both with `legion-go-<project>-reports`: a dead letter of a kept hook prompt, phase-ended message or task agent's prompt ends that message's outbox row undelivered, and a receipt ends it delivered.
 Other senders' kept dead letters carry a random event id and a minted `publish.<random id>` key, recorded before the first send and reused on a repeat.
 A copy that Dispatch answers for sends neither.
 A role publish that sent a forward the stream may hold, and that the listener did not withdraw, is never answered with a `4xx` refusal or a `504`, which say that nothing was stored.
@@ -1584,8 +1585,8 @@ acknowledges the notice either way, so the next one goes on.
 
 ## The NATS grant a Legion daemon needs
 
-Legion's daemon reads Dispatch events, the Envoy listener's wake reports and notices of unread
-role messages through five durable consumers per project.
+Legion's daemon reads Dispatch events, the Envoy listener's wake reports, notices of unread
+role messages and the reports of its own role messages through six durable consumers per project.
 
 - `legion-go-<project>-dispatch` reads `notifications.dispatch.issue.>` and, with unscoped intake,
   the `project.updated` and `project.access_changed` events of each project its issues' ranks depend on.
@@ -1596,6 +1597,9 @@ role messages through five durable consumers per project.
   `private.<project>.notifications.legion.wake`.
 - `legion-go-<project>-kept` reads `notifications.envoy.kept.daemon.<project>.>`, the
   [notices of unread role messages](#notices-of-a-role-message-envoy-did-not-deliver).
+- `legion-go-<project>-reports` reads `notifications.legion.<project>.reports`, the receipts and
+  dead letters of the role messages that the daemon sent under its own session. A new or lost one
+  starts at the beginning of its subject.
 
 The daemon opens both readers of its project's own wakes at each start, whatever the project's privacy.
 A wake that stands on two of these subjects acts once, by its event id.
