@@ -888,6 +888,9 @@ func v2Extensions(p core.Policy, facts RouteFacts) map[string]any {
 	if len(p.Authorities) > 0 {
 		authorities := make([]authorityExtension, 0, len(p.Authorities))
 		for _, rule := range p.Authorities {
+			if rule.Anyone {
+				continue
+			}
 			authorities = append(authorities, authorityExtension{
 				In: string(rule.Where.In), Name: rule.Where.Name, Value: rule.Value, Absent: rule.Absent,
 				Scopes: slices.Clone([]string(rule.Scopes)), Alternative: rule.Alternative.String(),

@@ -72,6 +72,9 @@ func callerMounts(t *testing.T) []callerMount {
 		mount := callerMount{method: route.Method, pattern: route.Pattern, route: route}
 		mount.hook = !deployed[mount.Name()]
 		listed[mount.Name()] = true
+		if len(route.Cases) > 1 {
+			t.Errorf("%s has %d cases, and the table of the callers has one row for a route and a caller: it would hold the rule of one case alone", mount.Name(), len(route.Cases))
+		}
 		mounts = append(mounts, mount)
 	}
 	var beside []string

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // Cases are the entries of one address, each under the name that the route's By answers.
@@ -19,26 +20,34 @@ type Cases map[string]Case
 // address may still serve it by: it holds its own caller's rule, sight, body and keyed answer, and
 // its own method and pattern stay its name inside the server. Path names, for each wildcard of
 // that pattern, the field of the request that holds its value. A wildcard that the route's own
-// pattern has too needs no line.
+// pattern has too needs no line. Takes are the fields of the route's By that a request of this case
+// sends for the choice alone: the field of CaseBy, and the one that CaseBySent names the case by,
+// need no line. Any other field of By that the entry doesn't read is refused and not left out.
 type Case struct {
 	Entry RouteRow          `json:"-" dispatch:"private"`
 	Path  map[string]string `json:"-" dispatch:"private"`
+	Takes []string          `json:"-" dispatch:"private"`
 }
 
 // CaseChoice says which case of its route a request is. Fields are the members of the body, the
 // parameters of the query and the wildcards of the path that it reads, Names the cases it can
 // answer, and Finds the path values that it looks up itself instead of reading them (CaseFields.Find).
 type CaseChoice struct {
-	Fields []string                                                `json:"-" dispatch:"private"`
-	Names  []string                                                `json:"-" dispatch:"private"`
-	Finds  []string                                                `json:"-" dispatch:"private"`
-	Pick   func(r *http.Request, sent *CaseFields) (string, error) `json:"-" dispatch:"private"`
-	Value  string                                                  `json:"-" dispatch:"private"`
+	Fields []string `json:"-" dispatch:"private"`
+	Names  []string `json:"-" dispatch:"private"`
+	Finds  []string `json:"-" dispatch:"private"`
+	Pick   PickCase `json:"-" dispatch:"private"`
+	Value  string   `json:"-" dispatch:"private"`
 }
+
+// PickCase answers the name of the case that an admitted request is for. viewer reads what the
+// caller sees, once and only where it is called: a choice that looks a thing up asks with it, and
+// answers a thing that the caller does not see with the refusal of one that is not there.
+type PickCase func(r *http.Request, sent *CaseFields, viewer func() (model.Viewer, error)) (string, error)
 
 // CaseBy takes the case that the value of field names.
 func CaseBy(field string) CaseChoice {
-	return CaseChoice{Fields: []string{field}, Value: field, Pick: func(_ *http.Request, sent *CaseFields) (string, error) {
+	return CaseChoice{Fields: []string{field}, Value: field, Pick: func(_ *http.Request, sent *CaseFields, _ func() (model.Viewer, error)) (string, error) {
 		return sent.Text(field), nil
 	}}
 }
@@ -56,7 +65,7 @@ func caseBySent(none string, fields []string) CaseChoice {
 	if none != "" {
 		names = append(names, none)
 	}
-	return CaseChoice{Fields: fields, Names: names, Pick: func(_ *http.Request, sent *CaseFields) (string, error) {
+	return CaseChoice{Fields: fields, Names: names, Pick: func(_ *http.Request, sent *CaseFields, _ func() (model.Viewer, error)) (string, error) {
 		var given []string
 		for _, field := range fields {
 			if sent.Has(field) {
@@ -76,9 +85,11 @@ func caseBySent(none string, fields []string) CaseChoice {
 }
 
 // CaseFields are the fields of a request that its route's choice of a case reads. A member of the
-// body that is null counts as not sent, as the decoder takes it.
+// body that is null counts as not sent, as the decoder takes it, and Null tells it from one that is
+// missing.
 type CaseFields struct {
 	inBody  bool
+	nulls   map[string]bool
 	values  map[string]json.RawMessage
 	texts   map[string]string
 	found   map[string]string
@@ -88,8 +99,19 @@ type CaseFields struct {
 // NewCaseFields holds the members of a body in values, and the parameters of a query and the
 // values of a path in texts. inBody says that the route reads its case from a body.
 func NewCaseFields(inBody bool, values map[string]json.RawMessage, texts map[string]string) *CaseFields {
-	return &CaseFields{inBody: inBody, values: values, texts: texts, found: map[string]string{}}
+	sent := &CaseFields{inBody: inBody, nulls: map[string]bool{}, values: map[string]json.RawMessage{}, texts: texts, found: map[string]string{}}
+	for name, value := range values {
+		if string(value) == "null" {
+			sent.nulls[name] = true
+		} else {
+			sent.values[name] = value
+		}
+	}
+	return sent
 }
+
+// Null reports whether the body sends field as null, which asks some routes to clear it.
+func (sent *CaseFields) Null(field string) bool { return sent.nulls[field] }
 
 // Has reports whether the request sends field.
 func (sent *CaseFields) Has(field string) bool {
@@ -154,6 +176,7 @@ type CaseEntry struct {
 	Name   string            `json:"-" dispatch:"private"`
 	DryRun bool              `json:"-" dispatch:"private"`
 	Path   map[string]string `json:"-" dispatch:"private"`
+	Takes  []string          `json:"-" dispatch:"private"`
 	Route  ApiRoute          `json:"-" dispatch:"private"`
 }
 
@@ -164,7 +187,7 @@ func (route *ApiRoute) MountCases() {
 	for _, stated := range []Cases{route.Cases, route.DryRun} {
 		for _, name := range slices.Sorted(maps.Keys(stated)) {
 			held := stated[name]
-			entry := CaseEntry{Name: name, DryRun: len(route.Entries) >= len(route.Cases), Path: map[string]string{}}
+			entry := CaseEntry{Name: name, DryRun: len(route.Entries) >= len(route.Cases), Path: map[string]string{}, Takes: held.Takes}
 			entry.Route = ApiRoute{RouteRow: held.Entry, Version: ApiV2, Columns: true, Ref: RouteRef{Entry: true}}
 			entry.Route.Versions = OnlyV2
 			entry.Route.ProjectOf = ProjectPathOf(held.Entry.ProjectOf, held.Entry.Pattern)
@@ -216,7 +239,9 @@ func RoutesAndEntries(routes []ApiRoute) []ApiRoute {
 	judged := make([]ApiRoute, 0, len(routes))
 	served := make(map[string]bool, len(routes))
 	for index := range routes {
-		served[routes[index].Method+" "+routes[index].Pattern] = true
+		if !routes[index].HasCases() {
+			served[routes[index].Method+" "+routes[index].Pattern] = true
+		}
 	}
 	for route := range AnsweringRoutes(routes) {
 		if name := route.Method + " " + route.Pattern; route.Ref.Entry {

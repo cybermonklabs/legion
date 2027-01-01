@@ -712,11 +712,9 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 }
 
 func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
-	var handler http.HandlerFunc
-	if route.HasCases() {
-		handler = s.switchHandler(route)
-	} else {
-		handler = apiusecases.Of(s.Server).AddInvocationStepsToRefusals(route, s.routeLayers(route))
+	handler := s.answers(route)
+	if !route.HasCases() {
+		handler = apiusecases.Of(s.Server).AddInvocationStepsToRefusals(route, handler)
 	}
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
@@ -772,6 +770,15 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 // the layers and the handler that answer its single read.
 func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
 	return s.throughLayers(routeLayerTable(), route)
+}
+
+// answers is routeLayers, and for a route with cases its switch, which gives each request to the
+// layers of an entry.
+func (s *server) answers(route core.ApiRoute) http.HandlerFunc {
+	if route.HasCases() {
+		return s.switchHandler(route)
+	}
+	return s.routeLayers(route)
 }
 
 func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {

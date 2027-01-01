@@ -172,6 +172,7 @@ type AuthorityRule struct {
 	Where       AuthorityWhere
 	Value       string
 	Absent      bool
+	Anyone      bool
 	Scopes      Scopes
 	Alternative ScopeRule
 }

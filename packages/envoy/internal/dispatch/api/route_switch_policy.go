@@ -22,6 +22,9 @@ func codesOf(route core.ApiRoute, list func(core.Policy, RouteFacts) []apicode.C
 	default:
 		codes = append(codes, apicode.InvalidKind)
 	}
+	if readsJSON(route.Body) {
+		codes = append(codes, apicode.InvalidJSON, apicode.JSONContentType, apicode.RequestBodyUnreadable, route.BodyLimit.Code)
+	}
 	for _, refusal := range route.Refusals {
 		codes = append(codes, refusal.Code)
 	}

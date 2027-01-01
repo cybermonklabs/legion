@@ -12,11 +12,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apiusecases "github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const dryRunKey = "dry_run"
@@ -31,6 +34,7 @@ type routeSwitch struct {
 	query  core.QuerySchema
 	inBody bool
 	places map[string]core.RequestPart
+	whole  map[string]bool
 	cases  map[string]*switchCase
 	dry    map[string]*switchCase
 }
@@ -39,8 +43,10 @@ type switchCase struct {
 	name    string
 	entry   core.ApiRoute
 	path    map[string]string
+	takes   []string
 	query   core.QuerySchema
 	members map[string]struct{}
+	clears  map[string]bool
 	handler http.HandlerFunc
 	admits  http.HandlerFunc
 }
@@ -48,11 +54,12 @@ type switchCase struct {
 type admittedKey struct{}
 
 func (s *server) newRouteSwitch(route core.ApiRoute) *routeSwitch {
-	served := &routeSwitch{server: s, route: route, places: map[string]core.RequestPart{},
+	served := &routeSwitch{server: s, route: route, places: map[string]core.RequestPart{}, whole: map[string]bool{},
 		cases: map[string]*switchCase{}, dry: map[string]*switchCase{}}
 	served.query, _ = core.V2QuerySchemaFor(reflect.TypeOf(route.Query))
 	for _, entry := range route.Entries {
-		held := &switchCase{name: entry.Name, entry: entry.Route, path: entry.Path, members: membersOfBody(entry.Route.Body)}
+		held := &switchCase{name: entry.Name, entry: entry.Route, path: entry.Path, takes: entry.Takes,
+			members: membersOfBody(entry.Route.Body), clears: membersThatNullClears(entry.Route.Body)}
 		held.query, _ = core.V2QuerySchemaFor(reflect.TypeOf(entry.Route.Query))
 		if entry.DryRun {
 			served.dry[entry.Name] = held
@@ -60,10 +67,10 @@ func (s *server) newRouteSwitch(route core.ApiRoute) *routeSwitch {
 			served.cases[entry.Name] = held
 		}
 	}
-	served.inBody = len(served.cases) > 1 && readsJSON(route.Body)
+	served.inBody = readsJSON(route.Body)
 	for _, field := range served.fields() {
 		served.places[field] = served.placeOf(field)
-		served.inBody = served.inBody || served.places[field] == core.PartBody
+		served.whole[field] = served.places[field] == core.PartBody && declaresWholeNumber(route.Body, field)
 	}
 	return served
 }
@@ -138,41 +145,44 @@ func (s *server) switchHandler(route core.ApiRoute) http.HandlerFunc {
 			held.admits = s.credentialGates(held.entry, served.readsRulePath(held))
 		}
 	}
-	if served.inBody {
-		return requestkit.Of(s.Server).DrainBeforeAnswer(route, served.byBody)
-	}
-	refuse := requestkit.Of(s.Server).DrainBeforeAnswer
-	return func(w http.ResponseWriter, r *http.Request) {
-		chosen, entryRequest, err := served.choose(r, nil)
-		if err != nil {
-			refuse(route, func(w http.ResponseWriter, r *http.Request) { served.refuse(w, r, err) })(w, r)
-			return
-		}
-		chosen.handler(w, entryRequest)
-	}
+	return served.serve
 }
 
-// byBody answers a request whose case or target stands in its body, or whose body can hold a field
-// of another case. So a credential that no case
-// admits is refused before the body is read, and of the body no more is read than the largest
-// limit among the cases that admit it.
-func (served *routeSwitch) byBody(w http.ResponseWriter, r *http.Request) {
-	limit, refused, r := served.admission(w, r)
-	if refused != nil {
-		refused.answer(w)
+// serve asks the gates first, so a credential that no case admits reaches no look-up of a case and
+// no byte of its body is read. Of a body no more is read than the largest limit among the cases
+// that admit the credential.
+func (served *routeSwitch) serve(w http.ResponseWriter, r *http.Request) {
+	admitted := served.admission(r)
+	if admitted.refused != nil {
+		served.refuseBy(w, admitted, admitted.refused.answer)
 		return
 	}
-	body, err := served.readBody(r, limit)
-	if err != nil {
-		served.write(w, r, err)
-		return
+	var body []byte
+	var err error
+	if served.inBody {
+		body, err = served.readBody(admitted.request, admitted.limit)
 	}
-	chosen, entryRequest, err := served.choose(r, body)
+	var chosen *switchCase
+	var entryRequest *http.Request
+	if err == nil {
+		chosen, entryRequest, err = served.choose(admitted.request, body)
+	}
 	if err != nil {
-		served.write(w, r, err)
+		served.refuseBy(w, admitted, func(w http.ResponseWriter, r *http.Request) {
+			addHeader(w.Header(), admitted.header)
+			requestkit.Of(served.server.Server).WriteV2DecodeError(w, r, err)
+		})
 		return
 	}
 	chosen.handler(w, entryRequest)
+}
+
+// refuseBy answers a request that reaches no entry, with what the layers of an entry put around
+// each refusal: the body that is still to come is drained, and in a command of several steps the
+// refusal names the steps that are done.
+func (served *routeSwitch) refuseBy(w http.ResponseWriter, admitted admission, refuse http.HandlerFunc) {
+	refuse = requestkit.Of(served.server.Server).DrainBeforeAnswer(served.route, requestkit.VaryOnDisplayTrees(refuse))
+	apiusecases.Of(served.server.Server).AddInvocationStepsToRefusals(served.route, refuse)(w, admitted.request)
 }
 
 func (served *routeSwitch) readBody(r *http.Request, limit core.BodyLimit) ([]byte, error) {
@@ -185,27 +195,19 @@ func (served *routeSwitch) readBody(r *http.Request, limit core.BodyLimit) ([]by
 	return core.ReadBounded(r, limit)
 }
 
-// refuse answers a request that the switch refuses: with the refusal of its credential, where no
-// case admits it, as each entry refuses that first.
-func (served *routeSwitch) refuse(w http.ResponseWriter, r *http.Request, err error) {
-	_, refused, r := served.admission(w, r)
-	if refused != nil {
-		refused.answer(w)
-		return
-	}
-	served.write(w, r, err)
-}
-
-func (served *routeSwitch) write(w http.ResponseWriter, r *http.Request, err error) {
-	requestkit.VaryOnDisplayTrees(func(w http.ResponseWriter, r *http.Request) {
-		requestkit.Of(served.server.Server).WriteV2DecodeError(w, r, err)
-	})(w, r)
+// admission is what the gates of the cases say of a credential: the limit of a body and the
+// headers of the first case that admits it, or the refusal. The request holds its caller.
+type admission struct {
+	request *http.Request
+	limit   core.BodyLimit
+	header  http.Header
+	refused *keptRefusal
 }
 
 // admission asks each case that the request can still be for whether it admits the credential, from
 // the largest limit of a body down, and answers the limit of the first that does. Where none does,
 // it answers the refusal of the first case by name. The caller is resolved once, for all of them.
-func (served *routeSwitch) admission(w http.ResponseWriter, r *http.Request) (core.BodyLimit, *keptRefusal, *http.Request) {
+func (served *routeSwitch) admission(r *http.Request) admission {
 	if _, decided := r.Context().Value(core.ResolvedCallerKey{}).(core.ResolvedCaller); !decided {
 		r = served.server.WithResolvedCaller(r)
 	}
@@ -222,16 +224,16 @@ func (served *routeSwitch) admission(w http.ResponseWriter, r *http.Request) (co
 	var first *keptRefusal
 	var firstName string
 	for _, held := range asked {
-		admitted, kept := false, &keptRefusal{header: w.Header().Clone()}
+		admitted, kept := false, &keptRefusal{header: http.Header{}}
 		held.admits(kept, r.WithContext(context.WithValue(r.Context(), admittedKey{}, &admitted)))
 		if admitted {
-			return held.entry.BodyLimit, nil, r
+			return admission{request: r, limit: held.entry.BodyLimit, header: kept.header}
 		}
 		if first == nil || held.name < firstName {
 			first, firstName = kept, held.name
 		}
 	}
-	return core.BodyLimit{}, first, r
+	return admission{request: r, refused: first}
 }
 
 // choose finds the case of a request and the request that its entry reads. Each refusal here names
@@ -321,6 +323,9 @@ func (served *routeSwitch) sentFields(r *http.Request, query url.Values, body []
 		}
 	}
 	for _, field := range slices.Sorted(maps.Keys(served.places)) {
+		if err := served.refuseSecondPlace(field, query, members); err != nil {
+			return nil, nil, err
+		}
 		switch served.places[field] {
 		case requestkit.PartPath:
 			texts[field] = r.PathValue(field)
@@ -343,12 +348,43 @@ func (served *routeSwitch) sentFields(r *http.Request, query url.Values, body []
 				if _, twice := values[field]; twice {
 					return nil, nil, core.InputErrorf(field, apicode.InvalidBody, "the body names %s twice; it holds one value", field)
 				}
-				values[field] = member.Value
+				value := member.Value
+				if served.whole[field] && member.Sent() {
+					if value = digitsAsText(value); value == nil {
+						return nil, nil, core.InputErrorf(field, apicode.InvalidBody, "%s must be a whole number, written with digits alone", field)
+					}
+				}
+				values[field] = value
 			}
 		}
 	}
-	maps.DeleteFunc(values, func(_ string, value json.RawMessage) bool { return string(value) == "null" })
 	return members, core.NewCaseFields(served.inBody, values, texts), nil
+}
+
+// refuseSecondPlace refuses a field that stands in two parts of a request, since the switch reads
+// one of them and an entry could read the other.
+func (served *routeSwitch) refuseSecondPlace(field string, query url.Values, members []core.BodyMember) error {
+	place := served.places[field]
+	if _, given := query[field]; given && place != core.PartQuery {
+		return core.InputErrorf(field, apicode.InvalidQuery, "%s stands in the query too; send it in the %s alone", field, place)
+	}
+	if place == core.PartBody {
+		return nil
+	}
+	for _, member := range members {
+		if _, given := query[field]; strings.EqualFold(member.Name, field) && (given || place == requestkit.PartPath) {
+			return core.InputErrorf(field, apicode.InvalidBody, "%s stands in the body too; send it in the %s alone", field, place)
+		}
+	}
+	return nil
+}
+
+func (served *routeSwitch) viewer(r *http.Request) (model.Viewer, error) {
+	caller, _ := r.Context().Value(core.ResolvedCallerKey{}).(core.ResolvedCaller)
+	if caller.Err != nil {
+		return model.Viewer{}, caller.Err
+	}
+	return served.server.ViewerAt(r.Context(), caller.Actor)
 }
 
 func (served *routeSwitch) caseName(r *http.Request, sent *core.CaseFields) (string, error) {
@@ -358,8 +394,8 @@ func (served *routeSwitch) caseName(r *http.Request, sent *core.CaseFields) (str
 			return name, nil
 		}
 	}
-	name, err := by.Pick(r, sent)
-	if err == nil {
+	name, err := by.Pick(r, sent, sync.OnceValues(func() (model.Viewer, error) { return served.viewer(r) }))
+	if err == nil && by.Value == "" {
 		err = sent.Refusal()
 	}
 	if err != nil {
@@ -411,10 +447,16 @@ func (served *routeSwitch) refuseFieldOfAnotherCase(chosen *switchCase, name str
 		}
 	}
 	for _, member := range members {
-		if !member.Sent() || served.ownField(chosen, member.Name) || core.DeclaresMember(chosen.members, member.Name) {
+		if member.Name == dryRunKey && !core.DeclaresMember(chosen.members, member.Name) {
+			return core.InputErrorf(member.Name, apicode.InvalidBody, "dry_run is a parameter of the query, and nothing was written")
+		}
+		if served.ownField(chosen, member.Name) || core.DeclaresMember(chosen.members, member.Name) {
 			continue
 		}
 		if takers := served.takers(func(held *switchCase) bool {
+			if !member.Sent() {
+				return held.clears[member.Name]
+			}
 			return core.DeclaresMember(held.members, member.Name) || served.ownField(held, member.Name)
 		}); takers != "" {
 			return core.InputErrorf(member.Name, apicode.InvalidBody, "%s is taken with %s, and not with %s", member.Name, takers, served.caseText(name))
@@ -423,10 +465,11 @@ func (served *routeSwitch) refuseFieldOfAnotherCase(chosen *switchCase, name str
 	return nil
 }
 
-// ownField reports whether the switch reads the field for this case: to choose it, or as a value of
-// its path.
+// ownField reports whether the switch uses the field up for this case: to choose it, or as a value
+// of its path.
 func (served *routeSwitch) ownField(held *switchCase, field string) bool {
-	if slices.Contains(served.route.By.Fields, field) {
+	if field == served.route.By.Value || slices.Contains(held.takes, field) ||
+		field == held.name && slices.Contains(served.route.By.Fields, field) {
 		return true
 	}
 	for _, value := range held.path {
@@ -471,6 +514,13 @@ func (served *routeSwitch) entryRequest(r *http.Request, chosen *switchCase, val
 	if _, declared := chosen.query.Field(dryRunKey); !declared {
 		parameters = append(parameters, dryRunKey)
 	}
+	cut := url.Values{}
+	for name, given := range entry.URL.Query() {
+		if slices.Contains(parameters, name) {
+			cut[name] = given
+		}
+	}
+	entry = core.WithCutParameters(entry, cut)
 	entry.URL.RawQuery = core.WithoutParameters(entry.URL.RawQuery, parameters)
 	if !served.inBody {
 		return entry
@@ -483,6 +533,60 @@ func (served *routeSwitch) entryRequest(r *http.Request, chosen *switchCase, val
 		entry.Header.Set("Content-Length", strconv.Itoa(len(left)))
 	}
 	return entry
+}
+
+// declaresWholeNumber reports whether a body states field as a whole number, which the path of an
+// entry takes as its digits.
+func declaresWholeNumber(body core.RequestBodyForAPI, field string) bool {
+	for _, member := range bodyMembersNamed(body, field) {
+		typ := member.Type
+		if typ.Kind() == reflect.Pointer {
+			typ = typ.Elem()
+		}
+		return typ.Kind() >= reflect.Int && typ.Kind() <= reflect.Uint64
+	}
+	return false
+}
+
+func digitsAsText(value json.RawMessage) json.RawMessage {
+	for _, digit := range value {
+		if digit < '0' || digit > '9' {
+			return nil
+		}
+	}
+	return slices.Concat(json.RawMessage(`"`), value, json.RawMessage(`"`))
+}
+
+// bodyMembersNamed are the fields that a body's type or its arms give the member name.
+func bodyMembersNamed(body core.RequestBodyForAPI, name string) []reflect.StructField {
+	types := slices.Collect(maps.Values(body.Arms))
+	if body.Type != nil {
+		types = append(types, reflect.TypeOf(body.Type))
+	}
+	var named []reflect.StructField
+	for _, typ := range types {
+		for _, field := range reflect.VisibleFields(typ) {
+			if stated, _, _ := strings.Cut(field.Tag.Get("json"), ","); stated == name {
+				named = append(named, field)
+			}
+		}
+	}
+	return named
+}
+
+// membersThatNullClears are the members of a body whose null is not a member left out: the
+// decoder keeps what was sent there, and the entry clears what the member names.
+func membersThatNullClears(body core.RequestBodyForAPI) map[string]bool {
+	clears := map[string]bool{}
+	for member := range membersOfBody(body) {
+		for _, field := range bodyMembersNamed(body, member) {
+			given := reflect.New(field.Type)
+			if err := json.Unmarshal([]byte("null"), given.Interface()); err == nil && !given.Elem().IsZero() {
+				clears[member] = true
+			}
+		}
+	}
+	return clears
 }
 
 func readsJSON(body core.RequestBodyForAPI) bool {
@@ -500,8 +604,18 @@ func membersOfBody(body core.RequestBodyForAPI) map[string]struct{} {
 	return members
 }
 
+func addHeader(header, more http.Header) {
+	for name, values := range more {
+		if name == "Vary" {
+			values = slices.Concat(header[name], values)
+		}
+		header[name] = values
+	}
+}
+
 // A keptRefusal holds what a case's gates answer a credential, until no other case admits it.
 type keptRefusal struct {
+	name   string
 	header http.Header
 	status int
 	body   bytes.Buffer
@@ -520,10 +634,14 @@ func (kept *keptRefusal) Write(body []byte) (int, error) {
 	return kept.body.Write(body)
 }
 
-func (kept *keptRefusal) answer(w http.ResponseWriter) {
-	maps.Copy(w.Header(), kept.header)
-	requestkit.VaryOnDisplayTrees(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(kept.status)
-		_, _ = w.Write(kept.body.Bytes())
-	})(w, nil)
+// HoldRefusal keeps the name of the refusal for the line of the access log.
+func (kept *keptRefusal) HoldRefusal(name string) { kept.name = name }
+
+func (kept *keptRefusal) answer(w http.ResponseWriter, _ *http.Request) {
+	addHeader(w.Header(), kept.header)
+	if kept.name != "" {
+		accesslog.NoteRefusal(w, kept.name)
+	}
+	w.WriteHeader(kept.status)
+	_, _ = w.Write(kept.body.Bytes())
 }
