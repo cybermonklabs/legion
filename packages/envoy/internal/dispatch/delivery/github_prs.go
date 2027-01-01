@@ -84,8 +84,6 @@ type pullRequestPayload struct {
 		} `json:"repo"`
 	} `json:"base"`
 
-	Mergeable json.RawMessage `json:"mergeable"`
-
 	headRepositoryDeleted bool
 }
 
