@@ -73,7 +73,7 @@ func TestTheSweepKeepsTheConsumerOfALiveSessionAnEarlierBuildRegistered(t *testi
 				session.WithSessionGoneHorizon(time.Hour),
 			)
 			onStillClock(rig.deps, rig.harness.sessionClock)
-			relays := &sessionRelays{}
+			relays := &sessionRelays{term: endlessTerm()}
 			relays.owned.Store(true)
 			sweep := &sessionConsumerSweep{delivery: rig.deps.consumers, sessions: rig.harness.sessions, deps: rig.deps, relays: relays, logger: rig.harness.config.logger}
 			const sessionID = "ses_earlier_build_live"

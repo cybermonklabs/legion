@@ -1,6 +1,11 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
+exports_files(
+    ["golangci.go"],
+    visibility = ["//packages/envoy/loadtest:__pkg__"],
+)
+
 go_library(
     name = "tools",
     srcs = [

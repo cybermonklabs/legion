@@ -1013,9 +1013,9 @@ func (b BlockIndexing) Held() BlockIndex {
 // A pair (block, target) that survives keeps its created version, time and source event. A new
 // pair takes this version and the date and position its plan gives it (planBlockRefs): versionAt
 // and the source event QueueStamp gives it, except where the document's own refs row for that
-// target exists and, on a late pass, no block of the document held that target before it. Then the
-// pair takes that row's created_at on the document's first indexing (no block rows yet), and that
-// row's source_seq on a first indexing or a late pass.
+// target exists, the block's text is not newer than that row and, on a late pass, no block of the
+// document held that target before it. Then the pair takes that row's created_at on the document's
+// first indexing (no block rows yet), and that row's source_seq on a first indexing or a late pass.
 func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 	if !b.won {
 		graphstore.QueueNodes(batch, b.stated)
@@ -1304,42 +1304,133 @@ func scanBlockEmbeddingStates(rows pgx.Rows, kind, ownerKey string) (map[string]
 
 // EmbeddedTextVersion is the version of the text Dispatch embeds for meaning search: an issue's
 // title and the head of its spec (issue_embedding_text), and the windows of blocks this file
-// writes (WriteDocumentWindows and the windows of comments, messages and asks). Today one text is
+// writes (DocumentWindows and the windows of comments, messages and asks). Today one text is
 // embedded, version 1. A search's record names it beside the embedder's identity as the vector set
 // that answered (api's search record), and it is an input of the search's pipeline version
 // (api's searchPipelineInputs), so a change of the embedded text changes the version a record
 // names.
 const EmbeddedTextVersion = 1
 
-// WriteDocumentWindows writes the windows of document artifactID's blocks in the caller's
-// transaction, which holds the document's owner, and stamps the state those blocks are in
-// beside them, so the window arm can tell these windows from ones an older build left behind:
-// blocks are the document's blocks in document order, each parent before its children, and
-// markdown the text they index into. The owner key of a document's windows is its artifact id,
-// and the context of each is the document's own title and the heading above the window
-// (itemblocks.DocumentWindows).
+// documentWindowBatch is the most windows that DocumentWindows writes or deletes in one transaction, which holds
+// the document's owner. The first write of a window takes about 0.2 ms.
+const documentWindowBatch = 2000
+
+// DocumentWindows writes the windows of one read of a document in transactions of a bounded size, so that neither
+// the blocks the document has nor those it lost decide how long its owner is held. The last batch alone stamps the
+// state the blocks are in, so the window arm can tell these windows from ones an older build left behind, and clears
+// the marker, so a document whose windows were begun and not ended stays owed them.
 //
-// It is the one writer of a document's windows. A version write records the blocks and marks
-// the document owed the windows that stand for them, which the block-index tick's window arm
-// writes (BlockIndexing.Queue, docs.windowDocument), windowing the stored latest version's
-// markdown - the text the version write indexed - a tick behind that write.
-//
-// The title the windows embed is read before the first write, so the transaction takes its
+// The blocks are the document's in document order, each parent before its children, and the markdown is the text they
+// index into. The context of each window is the document's own title and the heading above it
+// (itemblocks.DocumentWindows). Each batch reads the title before its first write, so a transaction takes its
 // transaction id at that write and holds it only to the commit.
-func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown string, blocks []pmdoc.BlockOffset) error {
-	title, err := documentTitle(ctx, tx, artifactID)
+//
+// No batch looks again at what an earlier one wrote. So the caller checks under each lock that the document stands as
+// it was read and that its document_block_versions row is the one that the batch before left: each batch writes that
+// row, and a pass with another plan, which can delete these windows, shows there before it has ended.
+type DocumentWindows struct {
+	artifactID string
+	markdown   string
+	blocks     []pmdoc.BlockOffset
+
+	// title is the document's name that unwritten and kept were planned with.
+	title     *string
+	unwritten []windowToWrite
+	kept      []string
+}
+
+func NewDocumentWindows(artifactID, markdown string, blocks []pmdoc.BlockOffset) *DocumentWindows {
+	return &DocumentWindows{artifactID: artifactID, markdown: markdown, blocks: blocks}
+}
+
+func (w *DocumentWindows) plan(title string) {
+	w.title = &title
+	w.unwritten, w.kept = windowsToWrite(w.artifactID, documentWindows(title, w.markdown, w.blocks))
+}
+
+// Write writes or deletes the next batch, for the caller to commit, and answers true where it was the last one. A
+// document that got another name since the batch before starts again. The deletes come last, so a search in between
+// still finds the text that stands.
+func (w *DocumentWindows) Write(ctx context.Context, tx pgx.Tx) (last bool, err error) {
+	title, err := documentTitle(ctx, tx, w.artifactID)
 	if err != nil {
+		return false, err
+	}
+	if w.title == nil || *w.title != title {
+		w.plan(title)
+	}
+	if len(w.unwritten) > documentWindowBatch {
+		return false, w.writeBatch(ctx, tx, documentWindowBatch)
+	}
+	rows, err := tx.Query(ctx, droppedWindows(storedOrQueuedWindows, "$3")+` limit $4`,
+		DocumentWindowKind, w.artifactID, w.kept, documentWindowBatch+1)
+	if err != nil {
+		return false, fmt.Errorf("list the dropped windows of document %s: %w", w.artifactID, err)
+	}
+	dropped, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return false, fmt.Errorf("list the dropped windows of document %s: %w", w.artifactID, err)
+	}
+	switch {
+	case len(dropped) <= documentWindowBatch:
+		return true, w.writeLast(ctx, tx)
+	case len(w.unwritten) > 0:
+		return false, w.writeBatch(ctx, tx, len(w.unwritten))
+	}
+	return false, w.deleteBatch(ctx, tx, dropped[:documentWindowBatch])
+}
+
+// queueStart leaves the document's row with the values that it has.
+func (w *DocumentWindows) queueStart(b *store.WriteBatch) (restore func()) {
+	queueWindowLocks(b, DocumentWindowKind, w.artifactID)
+	restore = b.QueueStatementTimeout(windowsStatementTimeout)
+	b.Queue(fmt.Sprintf("write the row of document %s beside a batch of its windows", w.artifactID),
+		`update document_block_versions set windows_owed_at = windows_owed_at where artifact_id = $1::uuid`, w.artifactID)
+	return restore
+}
+
+func (w *DocumentWindows) writeBatch(ctx context.Context, tx pgx.Tx, size int) error {
+	payload, err := json.Marshal(w.unwritten[:size])
+	if err != nil {
+		return fmt.Errorf("encode a batch of the windows of document %s: %w", w.artifactID, err)
+	}
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		restore := w.queueStart(b)
+		b.Queue(fmt.Sprintf("write a batch of the windows of document %s", w.artifactID),
+			`select embedding_windows_enqueue($1, $2, $3::jsonb)`, DocumentWindowKind, w.artifactID, payload)
+		restore()
+		return nil
+	}); err != nil {
 		return err
 	}
+	w.unwritten = w.unwritten[size:]
+	return nil
+}
+
+func (w *DocumentWindows) deleteBatch(ctx context.Context, tx pgx.Tx, batch []string) error {
+	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		restore := w.queueStart(b)
+		b.Queue(fmt.Sprintf("delete a batch of the dropped windows of document %s", w.artifactID),
+			`delete from embeddings where kind = $1 and id = any($2::text[])`, DocumentWindowKind, batch)
+		restore()
+		queueDequeue(b, DocumentWindowKind, w.artifactID,
+			`array(select id from public.embedding_queue_windows($1, $2) where id <> all($3::text[]))`, batch)
+		return nil
+	})
+}
+
+func (w *DocumentWindows) writeLast(ctx context.Context, tx pgx.Tx) error {
 	// The state is read from document_block_versions inside the statement, which also clears the
 	// marker that listed the document, so the clear and the windows it stands for cannot come
 	// apart (DocumentsOwedWindows).
-	return writeWindows(ctx, tx, DocumentWindowKind, artifactID,
-		documentWindows(title, markdown, blocks), blockState{
-			query: `update document_block_versions v set windows_owed_at = null
-			          where v.artifact_id = $5::uuid returning ` + documentBlockState + ` as block_state`,
-			args: []any{artifactID},
-		})
+	state := blockState{
+		query: `update document_block_versions v set windows_owed_at = null
+		          where v.artifact_id = $5::uuid returning ` + documentBlockState + ` as block_state`,
+		args: []any{w.artifactID},
+	}
+	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		return queueWindowsBounded(b, DocumentWindowKind, w.artifactID, w.unwritten, w.kept, state, windowsStatementTimeout)
+	})
 }
 
 // SettleUnindexedDocumentWindows settles the window marker (windows_owed_at) of document
@@ -1414,7 +1505,7 @@ func documentBlockTexts(markdown string, nodes versionNodes) []itemblocks.Window
 // queries are updates: an item's clears the marker that listed it on the kind's state row and
 // returns the state that row holds (clearItemWindowsOwed), and a document's clears the same
 // marker on document_block_versions and returns the version its blocks are indexed at
-// (WriteDocumentWindows). The query numbers its parameters from $5 and passes their values in
+// (DocumentWindows). The query numbers its parameters from $5 and passes their values in
 // args, since writeWindows holds $1 to $4.
 type blockState struct {
 	query string
@@ -1431,11 +1522,11 @@ type blockState struct {
 // One statement writes every window, sent with its locks before it and the delete of the owner's
 // queued windows after it, once the first lock's lift has run (store.WriteBatch.Send), so a document
 // of fifty windows costs two round trips, and the marker that listed the owner is settled with the
-// write, an item's and a document's alike (clearItemWindowsOwed, WriteDocumentWindows). The owner's
+// write, an item's and a document's alike (clearItemWindowsOwed, DocumentWindows). The owner's
 // slot (takeWindowSlot) goes before the rows (lockWindows), the order that the embedder and the
 // activation of search upkeep take them in. These are the last statements of the transaction that
 // sends them, and everything they write was decided before the locks, so the transaction takes its
-// transaction id here and holds it only to the commit (WriteDocumentWindows, WriteItemWindows).
+// transaction id here and holds it only to the commit (DocumentWindows, WriteItemWindows).
 //
 // The state query, the stamp of what it returns and the delete are common table expressions, and
 // Postgres runs a data-modifying one exactly once and to completion whether or not the select reads
@@ -1453,7 +1544,8 @@ type blockState struct {
 // rows through that index.
 func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
 	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		return queueWindowsBounded(b, kind, ownerKey, windows, state, windowsStatementTimeout)
+		rows, ids := windowsToWrite(ownerKey, windows)
+		return queueWindowsBounded(b, kind, ownerKey, rows, ids, state, windowsStatementTimeout)
 	})
 }
 
@@ -1471,17 +1563,17 @@ const lockWindows = `
 // that decides the windows before it writes anything and sends its writes as one batch: the delete
 // of a post, whose item is left with no block and so with no window (TombstoneItem).
 func queueWindows(b *store.WriteBatch, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
-	return queueWindowsBounded(b, kind, ownerKey, windows, state, 0)
+	rows, ids := windowsToWrite(ownerKey, windows)
+	return queueWindowsBounded(b, kind, ownerKey, rows, ids, state, 0)
 }
 
-func queueWindowsBounded(b *store.WriteBatch, kind, ownerKey string, windows []itemblocks.Window, state blockState, bound time.Duration) error {
-	statement, args, ids, err := windowsStatement(kind, ownerKey, windows, state)
+// queueWindowsBounded writes rows and deletes each window of the owner that ids does not name.
+func queueWindowsBounded(b *store.WriteBatch, kind, ownerKey string, rows []windowToWrite, ids []string, state blockState, bound time.Duration) error {
+	statement, args, err := windowsStatement(kind, ownerKey, rows, ids, state)
 	if err != nil {
 		return err
 	}
-	b.QueueLockWait("lock the window input tables", `lock table issues, embeddings in access share mode`)
-	b.QueueLockWait(fmt.Sprintf("take the search upkeep slot of %s %s", kind, ownerKey), takeWindowSlot, kind, ownerKey)
-	b.QueueLockWait(fmt.Sprintf("lock the windows of %s %s", kind, ownerKey), lockWindows, kind, ownerKey)
+	queueWindowLocks(b, kind, ownerKey)
 	restore := func() {}
 	if bound > 0 {
 		restore = b.QueueStatementTimeout(bound)
@@ -1492,38 +1584,57 @@ func queueWindowsBounded(b *store.WriteBatch, kind, ownerKey string, windows []i
 	return nil
 }
 
-// queueDroppedQueuedWindows deletes the owner's queued windows that ids does not name. The delete runs inside a function,
-// whose generic plan would compare each queued window with every id, so it is planned for its values.
+func queueWindowLocks(b *store.WriteBatch, kind, ownerKey string) {
+	b.QueueLockWait("lock the window input tables", `lock table issues, embeddings in access share mode`)
+	b.QueueLockWait(fmt.Sprintf("take the search upkeep slot of %s %s", kind, ownerKey), takeWindowSlot, kind, ownerKey)
+	b.QueueLockWait(fmt.Sprintf("lock the windows of %s %s", kind, ownerKey), lockWindows, kind, ownerKey)
+}
+
+// queueDroppedQueuedWindows deletes the owner's queued windows that ids does not name.
 func queueDroppedQueuedWindows(b *store.WriteBatch, kind, ownerKey string, ids []string) {
+	queueDequeue(b, kind, ownerKey, `$3::text[]`, ids)
+}
+
+// queueDequeue deletes the owner's queued windows but those that the SQL of kept names, which reads ids as $3. The
+// delete runs inside a function, whose generic plan would compare each queued window with every kept id, so it is
+// planned for its values.
+func queueDequeue(b *store.WriteBatch, kind, ownerKey, kept string, ids []string) {
 	b.Queue("plan the delete of the dropped queued windows for its values", planForItsValues)
 	b.Queue(fmt.Sprintf("delete the dropped queued windows of %s %s", kind, ownerKey),
-		`select embedding_windows_dequeue($1, $2, $3::text[])`, kind, ownerKey, ids)
+		`select embedding_windows_dequeue($1, $2, `+kept+`)`, kind, ownerKey, ids)
 	b.Queue("plan the statements after it as the session does", planAsTheSession)
 }
 
-func droppedWindows(wanted string) string {
+const storedWindows = `
+				select id from embeddings
+				where kind = $1 and kind in ` + WindowKinds + ` and split_part(id, '#', 1) = $2`
+
+const storedOrQueuedWindows = storedWindows + `
+				union
+				select id from public.embedding_queue_windows($1, $2)`
+
+func droppedWindows(stored, wanted string) string {
 	return `
 			select stored.id
-			from (
-				select id from embeddings
-				where kind = $1 and kind in ` + WindowKinds + ` and split_part(id, '#', 1) = $2
+			from (` + stored + `
 			) stored
 			full join unnest(` + wanted + `::text[]) as wanted (id) on wanted.id = stored.id
 			where wanted.id is null
 		`
 }
 
-func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state blockState) (string, []any, []string, error) {
-	type row struct {
-		Suffix string   `json:"suffix"`
-		Text   string   `json:"text"`
-		Covers []string `json:"covers"`
-	}
-	rows := make([]row, 0, len(windows))
-	ids := make([]string, 0, len(windows))
+type windowToWrite struct {
+	Suffix string   `json:"suffix"`
+	Text   string   `json:"text"`
+	Covers []string `json:"covers"`
+}
+
+func windowsToWrite(ownerKey string, windows []itemblocks.Window) (rows []windowToWrite, ids []string) {
+	rows = make([]windowToWrite, 0, len(windows))
+	ids = make([]string, 0, len(windows))
 	places := make(map[string]int, len(windows))
 	for _, window := range windows {
-		written := row{Suffix: window.IDSuffix, Text: window.Text, Covers: window.Covers}
+		written := windowToWrite{Suffix: window.IDSuffix, Text: window.Text, Covers: window.Covers}
 		// A block can carry the very id that names a piece of a longer one (itemblocks.Windows), and
 		// one insert cannot write a row twice.
 		if place, named := places[window.IDSuffix]; named {
@@ -1533,9 +1644,13 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 		places[window.IDSuffix] = len(rows)
 		rows, ids = append(rows, written), append(ids, ownerKey+"#"+window.IDSuffix)
 	}
+	return rows, ids
+}
+
+func windowsStatement(kind, ownerKey string, rows []windowToWrite, ids []string, state blockState) (string, []any, error) {
 	payload, err := json.Marshal(rows)
 	if err != nil {
-		return "", nil, nil, fmt.Errorf("encode the windows of %s %s: %w", kind, ownerKey, err)
+		return "", nil, fmt.Errorf("encode the windows of %s %s: %w", kind, ownerKey, err)
 	}
 	return `
 		with state as (
@@ -1547,12 +1662,12 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 			on conflict (kind, owner_key) do update
 			  set block_state = excluded.block_state, written_at = excluded.written_at
 		),
-		gone as materialized (` + droppedWindows("$4") + `),
+		gone as materialized (` + droppedWindows(storedWindows, "$4") + `),
 		dropped as (
 			delete from embeddings e using gone where e.kind = $1 and e.id = gone.id
 		)
 		select embedding_windows_enqueue($1, $2, $3::jsonb)
-	`, append([]any{kind, ownerKey, payload, ids}, state.args...), ids, nil
+	`, append([]any{kind, ownerKey, payload, ids}, state.args...), nil
 }
 
 const documentBlockState = `coalesce(v.version::text, '')`
@@ -1572,12 +1687,12 @@ const documentBlockState = `coalesce(v.version::text, '')`
 // that end without a new version set it (docs.oweDocumentWindows), rebuild-refs reaches it through the re-index, and
 // migration 20261108070100 set it once for every document whose windows were already stale
 // when the column arrived. The one statement that writes a document's windows clears it,
-// beside the stamp of the version those windows were written from (WriteDocumentWindows,
+// beside the stamp of the version those windows were written from (DocumentWindows,
 // writeWindows), so the clear and the windows cannot come apart; that statement's own
-// `dropped` is the only delete of a window row in the server, and a route that removes one
-// otherwise marks its owner here, or this read will not see it. The marker of a retired
-// document that holds no block index is cleared alone, with no window written
-// (SettleUnindexedDocumentWindows).
+// `dropped` is the only delete of a window row in the server beside DocumentWindows' batches, which
+// leave the marker standing, and a route that removes one otherwise marks its owner here, or this
+// read will not see it. The marker of a retired document that holds no block index is cleared
+// alone, with no window written (SettleUnindexedDocumentWindows).
 //
 // The reading this replaced decided owedness from state - whether a stamp stood at the
 // version the blocks are indexed at, and whether a window row existed at all - which is two
@@ -1614,7 +1729,7 @@ func DocumentsOwedWindows(ctx context.Context, q store.Queryer, after string, li
 //     carries a spec.md whose markdown is empty, so the index holds no row of
 //     document_blocks for it to be found by. The arm windows such a document to no window,
 //     which deletes whatever windows a version that did hold blocks left behind and clears
-//     the marker in the one statement (WriteDocumentWindows, writeWindows). The semi-join
+//     the marker in the one statement (DocumentWindows, writeWindows). The semi-join
 //     this replaced dropped it, and since that statement is the only one that clears the
 //     marker, the row stayed marked for ever: an entry in the partial index that every later
 //     pass paid a probe for and no pass could ever remove (INFRA-988).
@@ -2072,41 +2187,6 @@ func BlockLinks(ctx context.Context, q store.Queryer, who model.Actor, fromArtif
 	return result, nil
 }
 
-// BlockChange is when a block of a document last changed: the version its text last changed in
-// and that version's time, as document_blocks records them (BlockIndexing.Queue).
-type BlockChange struct {
-	Version int
-	At      time.Time
-}
-
-// BlockChanges is each current block of document artifactID, by block id, with when its text last
-// changed. It is the document's own half of the out-of-date rule a decision record is read by: a
-// decision's changed version and time are the greatest of its blocks', and BlockLinks gives the
-// same facts for the blocks it links to. A document the block index has not reached has no rows
-// and answers an empty map.
-func BlockChanges(ctx context.Context, q store.Queryer, artifactID string) (map[string]BlockChange, error) {
-	rows, err := q.Query(ctx, `
-		select block_id, changed_version, changed_at from document_blocks where artifact_id = $1::uuid
-	`, artifactID)
-	if err != nil {
-		return nil, fmt.Errorf("list the block changes of %s: %w", artifactID, err)
-	}
-	defer rows.Close()
-	changes := map[string]BlockChange{}
-	for rows.Next() {
-		var blockID string
-		var change BlockChange
-		if err := rows.Scan(&blockID, &change.Version, &change.At); err != nil {
-			return nil, fmt.Errorf("scan a block change of %s: %w", artifactID, err)
-		}
-		changes[blockID] = change
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list the block changes of %s: %w", artifactID, err)
-	}
-	return changes, nil
-}
-
 // DocumentAddress is where a document sits: the reference key its blocks' node ids are built
 // from, the issue holding it, the parent of an issue this transaction creates too, and the
 // dispatch:// address a citation of the document reports. A write hands the address over rather
@@ -2448,7 +2528,7 @@ type OwedBlock struct {
 }
 
 // OwedBlockNode is block nodeID, `<ref_key>#<block id>`, of a document whose block index is owed
-// (blockIndexOwedSQL), read for who, and owed false, with nothing else, for a block of any other
+// (BlockIndexOwedSQL), read for who, and owed false, with nothing else, for a block of any other
 // document. document_blocks then holds an earlier version's rows of the document, or none, and no
 // row says which blocks the owed version holds, so loadBlockNodes would answer the block as that
 // earlier version left it.
@@ -2505,7 +2585,7 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 			from graph_nodes n
 			where n.kind = '`+BlockNodeKind+`' and n.id = $1 and `+writeStatedBlock("n")+` and `+VisibleKind(BlockNodeKind, "$1", "$3")+`
 		) stated on true
-		where a.ref_key = $2 and `+blockIndexOwedSQL("a", "owed.number"),
+		where a.ref_key = $2 and `+BlockIndexOwedSQL("a", "owed.number"),
 		args...).Scan(targets...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OwedBlock{}, false, nil
@@ -2540,10 +2620,10 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 }
 
 // OwedDocuments is the ref_key of each of documents, ref_keys, whose block index is owed
-// (blockIndexOwedSQL), read in one query.
+// (BlockIndexOwedSQL), read in one query.
 func OwedDocuments(ctx context.Context, q store.Queryer, documents []string) ([]string, error) {
 	rows, err := q.Query(ctx, `select a.ref_key from artifacts a `+owedVersionJoin("owed", "a")+`
-		where a.ref_key = any($1) and `+blockIndexOwedSQL("a", "owed.number"), documents)
+		where a.ref_key = any($1) and `+BlockIndexOwedSQL("a", "owed.number"), documents)
 	if err != nil {
 		return nil, fmt.Errorf("read which of %d documents owe their block index: %w", len(documents), err)
 	}
@@ -2568,8 +2648,9 @@ func owedVersionJoin(alias, document string) string {
 	) ` + alias
 }
 
-// blockIndexOwedSQL is the rule by which the routes that name a block of a document read its
-// block index as owed, which OwedBlockNode and OwedDocuments both read: the predicate that the
+// BlockIndexOwedSQL is the rule by which the routes that name a block of a document read its
+// block index as owed, which OwedBlockNode, OwedDocuments and docs' query for the documents that
+// can show a question (issueDocumentsToShow) all read: the predicate that the
 // document of the artifacts row document owes its block index at version, the SQL of its newest
 // document version (owedVersionJoin). No document_block_versions row of it holds a
 // version, as a write of a large document leaves the index to the block-index reconciliation (docs'
@@ -2580,9 +2661,12 @@ func owedVersionJoin(alias, document string) string {
 // answer its blocks as they did before the mark. The Decisions reads keep the test of the row
 // alone (decisionread's read of the decisions and api's decisionEntriesRead), which reads such a
 // document as owed as well.
-func blockIndexOwedSQL(document, version string) string {
-	return `not exists (select 1 from document_block_versions b where b.artifact_id = ` + document + `.id and b.version is not null)
-		and not exists (select 1 from document_indexed_versions i where i.artifact_id = ` + document + `.id and i.version = ` + version + `)`
+//
+// Each part compares a scalar subquery with null, because PostgreSQL can answer a not exists
+// inside an or by reading document_block_versions whole.
+func BlockIndexOwedSQL(document, version string) string {
+	return `(select b.version from document_block_versions b where b.artifact_id = ` + document + `.id) is null
+		and (select i.version from document_indexed_versions i where i.artifact_id = ` + document + `.id and i.version = ` + version + `) is null`
 }
 
 // writeStatedBlock is the rule of which block of a document whose block index is owed resolves

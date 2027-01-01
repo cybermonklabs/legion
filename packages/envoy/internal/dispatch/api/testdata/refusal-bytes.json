@@ -290,7 +290,7 @@
         "\u003c/api/v2/issues/TEST-1/artifacts\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\",\"version\":1},\"error\":\"picture upload precondition failed: \\\"diagram.png\\\" stands at version 1, whose token is not the one this upload names; read the picture with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"current\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\"}]}\n"
+    "body": "{\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\",\"version\":1},\"error\":\"picture upload precondition failed: \\\"diagram.png\\\" stands at version 1, whose token is not the one this upload names; read the picture with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as `--precondition-json '{\\\"document\\\":\\\"sha256:…\\\"}'` (in a call of the API, the same JSON as `precondition`)\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"current\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\"}]}\n"
   },
   "v1/foreign-child-open": {
     "status": 409,
@@ -567,16 +567,6 @@
     },
     "body": "{\"code\":\"STREAM_UNAVAILABLE\",\"error\":\"this deployment's relay takes frames from sessions, not from a test hook\"}\n"
   },
-  "v1/unsubscribe-earlier-page": {
-    "status": 409,
-    "content_type": "application/json",
-    "headers": {
-      "Link": [
-        "\u003c/api/v2/issues/TEST-1/subscribers/planner\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"EARLIER_PAGE_REFUSED\",\"error\":\"This page is out of date: it would say \\\"unsubscribed\\\" for what is only a request to the agent. Nothing was written. Reload the page, then unsubscribe the agent again.\"}\n"
-  },
   "v1/upload-issue-closed": {
     "status": 409,
     "content_type": "application/json",
@@ -595,7 +585,7 @@
         "\u003c/api/v2/issues/TEST-1/artifacts\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\",\"version\":2},\"error\":\"document edit precondition failed: document changed; read the document with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0391664dbcb51c8a91281b2eb93f3725c63aa85b967b42601302ee2f65da0cea\",\"current\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\"}]}\n"
+    "body": "{\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\",\"version\":2},\"error\":\"document edit precondition failed: document changed; read the document with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as `--precondition-json '{\\\"document\\\":\\\"sha256:…\\\"}'` (in a call of the API, the same JSON as `precondition`)\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0391664dbcb51c8a91281b2eb93f3725c63aa85b967b42601302ee2f65da0cea\",\"current\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\"}]}\n"
   },
   "v1/user-state-stale": {
     "status": 409,
@@ -677,7 +667,7 @@
     "status": 409,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#precondition_failed\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"picture upload precondition failed: \\\"diagram.png\\\" stands at version 1, whose token is not the one this upload names; read the picture with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\",\"version\":1},\"error\":\"picture upload precondition failed: \\\"diagram.png\\\" stands at version 1, whose token is not the one this upload names; read the picture with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"current\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\"}]}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#precondition_failed\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"picture upload precondition failed: \\\"diagram.png\\\" stands at version 1, whose token is not the one this upload names; read the picture with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as `--precondition-json '{\\\"document\\\":\\\"sha256:…\\\"}'` (in a call of the API, the same JSON as `precondition`)\",\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\",\"version\":1},\"error\":\"picture upload precondition failed: \\\"diagram.png\\\" stands at version 1, whose token is not the one this upload names; read the picture with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as `--precondition-json '{\\\"document\\\":\\\"sha256:…\\\"}'` (in a call of the API, the same JSON as `precondition`)\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"current\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\"}]}\n"
   },
   "v2/github-app-installation-unreadable": {
     "status": 502,
@@ -847,6 +837,12 @@
     "headers": {},
     "body": "{\"code\":\"TEST_HOOK_UNAVAILABLE\",\"error\":\"this process's test-hook listener did not take its lock\"}"
   },
+  "v2/unsubscribe-earlier-page": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#earlier_page_refused\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"This page is out of date: it would say \\\"unsubscribed\\\" for what is only a request to the agent. Nothing was written. Reload the page, then unsubscribe the agent again.\",\"code\":\"EARLIER_PAGE_REFUSED\",\"error\":\"This page is out of date: it would say \\\"unsubscribed\\\" for what is only a request to the agent. Nothing was written. Reload the page, then unsubscribe the agent again.\"}\n"
+  },
   "v2/upload-issue-closed": {
     "status": 409,
     "content_type": "application/problem+json",
@@ -857,7 +853,7 @@
     "status": 409,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#precondition_failed\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"document edit precondition failed: document changed; read the document with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\",\"version\":2},\"error\":\"document edit precondition failed: document changed; read the document with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0391664dbcb51c8a91281b2eb93f3725c63aa85b967b42601302ee2f65da0cea\",\"current\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\"}]}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#precondition_failed\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"document edit precondition failed: document changed; read the document with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as `--precondition-json '{\\\"document\\\":\\\"sha256:…\\\"}'` (in a call of the API, the same JSON as `precondition`)\",\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\",\"version\":2},\"error\":\"document edit precondition failed: document changed; read the document with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as `--precondition-json '{\\\"document\\\":\\\"sha256:…\\\"}'` (in a call of the API, the same JSON as `precondition`)\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0391664dbcb51c8a91281b2eb93f3725c63aa85b967b42601302ee2f65da0cea\",\"current\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\"}]}\n"
   },
   "ws/deploys-only-token": {
     "status": 403,

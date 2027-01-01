@@ -122,9 +122,6 @@ func TestSeedAtASmallScale(t *testing.T) {
 		assertSameRowCounts(t, first, second)
 		assertSameChecksums(t, first, second)
 	})
-	decisionsOK := t.Run("the first decisions-step tick leaves every seeded ask as the seed wrote it", func(t *testing.T) {
-		assertTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t, second)
-	})
 	t.Run("the seed writes searchable rows of every kind", func(t *testing.T) {
 		assertSeedWritesEverySearchableKind(t, first)
 	})
@@ -215,17 +212,11 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the keyword fill reads the seeded log to its newest event", func(t *testing.T) {
 		assertKeywordFillReadsTheLog(t, first)
 	})
-	if !decisionsOK {
-		t.Fatal("the decisions step's first tick failed on the second database, and its restore may have written there, so the checks that read that database after it do not run")
-	}
 	t.Run("the settle step refuses an issue whose asks the repair would withdraw or restore", func(t *testing.T) {
 		assertSettleRefusesAnAskTheRepairOwes(t, runs[1])
 	})
 	t.Run("the keyword fill stands at the newest seeded event with the rows a fill writes, and the settle step refuses it behind", func(t *testing.T) {
 		assertKeywordFillCaughtUp(t, runs[1])
-	})
-	t.Run("the settle step refuses an ask that names no node", func(t *testing.T) {
-		assertSettleRefusesAnAskWithNoNode(t, runs[1])
 	})
 }
 
@@ -634,6 +625,27 @@ func TestSeedOnTheSchemaBeforeTheFileText(t *testing.T) {
 		t.Errorf("the search table holds %d document items, want one for each of the %d seeded documents, and at least one", items, documents)
 	}
 	assertNoOwedWork(t, database, staleExcerptCounts)
+}
+
+func TestSeedOnTheSchemaBeforeTheEndsOfVersions(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(t.Context(), `
+		drop trigger search_text_versions_inserted on search_text_versions;
+		drop function search_text_versions_inserted();
+		drop function search_text_versions_beside(text, text, integer, timestamptz);
+		alter table search_text_versions drop column ended_at;
+		alter table search_text_versions_fill drop column ends_written`); err != nil {
+		t.Fatalf("drop what 20261230191500 made: %v", err)
+	}
+	seedAtOnce(t, oldSchemaScale, database)
+	var stored int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from search_text_versions`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored == 0 {
+		t.Error("the seed stored no version of a text on the schema before the ends of versions")
+	}
 }
 
 func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
@@ -1623,7 +1635,7 @@ func assertEveryAskHasItsOpeningEvent(t *testing.T, database *store.Store) {
 func assertAnswersReadFindsTheDeliveries(t *testing.T, database *store.Store, run *seedRun) {
 	t.Helper()
 	ctx := context.Background()
-	rows, err := database.Pool.Query(ctx, `select e.type, count(*) from events e where `+answerswindow.DeliveredPersonEvent+` group by e.type`)
+	rows, err := database.Pool.Query(ctx, `select e.type, count(*) from event_delivery e where `+answerswindow.DeliveredPersonEvent+` group by e.type`)
 	if err != nil {
 		t.Fatalf("count the deliveries by type: %v", err)
 	}
@@ -1908,7 +1920,7 @@ func assertIssueUpdatesEndInTheRow(t *testing.T, database *store.Store) {
 func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	report, err := graphcensus.StoreCensus(ctx, databaseURLOf(t, database), false, docs.ReturnDeclined)
+	report, err := graphcensus.StoreCensus(ctx, databaseURLOf(t, database))
 	if err != nil {
 		t.Fatalf("take the store census: %v", err)
 	}

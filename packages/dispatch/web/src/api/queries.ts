@@ -69,7 +69,7 @@ function signedInUser({ event_head: _eventHead, ...user }: AuthenticatedUser): S
 export const whoAmIQuery = () =>
   queryOptions({
     queryKey: ["whoami"],
-    queryFn: () => api.whoAmI(),
+    queryFn: ({ signal }) => api.whoAmI(signal),
     select: signedInUser,
   });
 
@@ -807,12 +807,6 @@ function subscribeLive<K extends keyof DeliveryLiveBodies>(
 }
 
 export { GITHUB, LIVE, subscribeLive };
-
-export const deliverySettingsQuery = () =>
-  queryOptions({
-    queryKey: ["delivery-settings"],
-    queryFn: () => api.getDeliverySettings(),
-  });
 
 export const nextOffsetPage = (last: {
   offset: number;

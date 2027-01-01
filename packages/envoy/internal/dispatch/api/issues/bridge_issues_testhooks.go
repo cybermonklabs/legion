@@ -83,7 +83,7 @@ var IssueListReadReleaseForTest = (*issueListRead).release
 
 var IssueListReadSendForTest = (*issueListRead).send
 
-const IssueListRowColumnsForTest = core.IssueListRowColumns
+const IssueListRowColumnsForTest = issueListRowColumns
 
 type IssueMapArrowForTest = issueMapArrow
 
@@ -309,6 +309,8 @@ func ServerDeleteNewIssueSettingsFuncForTest(v *Server) func(w http.ResponseWrit
 }
 
 var ServerPublishPendingRankOrderForTest = (*Server).publishPendingRankOrder
+
+var ServerPublishPendingRankOrdersForTest = (*Server).publishPendingRankOrders
 
 var ServerTakeIssueListReadForTest = (*Server).takeIssueListRead
 

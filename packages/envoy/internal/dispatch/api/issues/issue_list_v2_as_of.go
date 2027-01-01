@@ -18,6 +18,30 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// IssueListAtACutText says what the /api/v2 issue lists answer at a past time and what they refuse there.
+const IssueListAtACutText = "At a cut the route lists the issues that existed then, each as it stood then, and the filters, the order " +
+	"and total read the same state. Each page is a read of its own: send the same as_of with every offset, and " +
+	"the pages are parts of one list, whatever is written after the cut. A write that began before the cut and " +
+	"is stored only after it reads as made when it began, so it can still change the list between two pages. An " +
+	"issue made after the cut is in no page. What the reader may read is what they may read now, at every " +
+	"cut. A project made after the cut lists nothing. last_event_id " +
+	"is absent, since it is the cursor of changed_after, which reads the present alone. Each of these is 400 " +
+	"AS_OF_NOT_SERVED at a cut, and the refusal names it: route_status, claim=takeable, pinned=true, unread=true, " +
+	"changed_after, continuation=true, page_token, include=steps, include=billing_owner_email, q, open_asks=true, " +
+	"roots=true, claim=unclaimed and ancestor."
+
+const issueRefAtACutText = " ref= follows the links of that time."
+
+// IssueListAbsentFields are the members of a row that an /api/v2 issue list leaves out at a past time.
+func IssueListAbsentFields() []asof.AbsentField {
+	return append(asof.StillRequiring(requiredByBoardRow, asof.IssueListingFields("/items/*"),
+		"/items/*/route_status", "/items/*/route_holder", "/items/*/route_status_reason",
+		"/items/*/components/ids", "/items/*/components/unknown",
+	), asof.AbsentField{Pointer: "/items/*/last_event_id", Reason: asof.ReasonPresentCursor})
+}
+
+const requiredByBoardRow = "The web app reads each issue of a list as a row of its Board, whose type requires this member, and asks for no past time."
+
 // RefuseIssueListAtCut refuses the filters and the forms of an /api/v2 issue list that a past time
 // does not answer. A handler calls it before it reads anything for one of them.
 func RefuseIssueListAtCut(w http.ResponseWriter, r *http.Request, filters IssueFiltersV2) bool {
@@ -56,7 +80,7 @@ var issueProgressLateralV2AtCut = `
 
 var issueListFiltersV2AtCut = `where ` + issueListProjectFilterV2 + `
 		  and ` + IssueListStatusFilter + `
-		  and ` + issueListParentFilterV2 + strings.Replace(IssueListFilterTermsAfterParent, IssueListOpenFilter, core.IssueListOpenFilterAtCut, 1) + `
+		  and ` + issueListParentFilterV2 + strings.Replace(IssueListFilterTermsAfterParent, IssueListOpenFilter, issueListOpenFilterAtCut, 1) + `
 		  and ` + issueListUpdatedToFilter + `
 		  and ` + issueListAccessFilterV2
 
@@ -69,16 +93,16 @@ var issueListV2AtCutQueries = func() map[v2Order]string {
 }()
 
 func issueListV2AtCutQuery(order v2Order) string {
-	const chain = core.IssueListV2ChainAtCut
+	const chain = listingChainAtCut
 	param := NextParameters(issueListV2SharedParameters)
 	keys, cut := param(), param()+`::timestamptz`
-	rows := asof.IssueRowsAtCut(cut, core.ListingChangedAtCut)
+	rows := asof.IssueRowsAtCut(cut, listingChangedAtCut)
 	values := listingValuesSeenV2
 	values.RankRevision = store.StoredIssueRankRevision("i.key")
 	return `with recursive ` + issuekit.PrioritiesLiveAtCutTerm + `, ` +
 		IssueAdvancesFilterTermsWalking(`priorities_live_at_cut n on n.id = newest.to_id`, true, issueSeenV2("$19")) + `, ` +
-		core.ListingChangedTermAtCut(cut, issueListProjectFilterV2, `($4::timestamptz is not null or $18::timestamptz is not null)`) + `, ` +
-		core.IssuePriorityFilterTermsAtCut(rows, cut, issueListProjectFilterV2) + `, matched as (
+		listingChangedTermAtCut(cut, issueListProjectFilterV2, `($4::timestamptz is not null or $18::timestamptz is not null)`) + `, ` +
+		issuePriorityFilterTermsAtCut(rows, cut, issueListProjectFilterV2) + `, matched as (
 		select i.key, i.status, i.rank, i.created_at
 		from ` + rows + ` i
 		` + issueListFiltersV2AtCut + `
@@ -92,12 +116,12 @@ func issueListV2AtCutQuery(order v2Order) string {
 		union all
 		select (select m.key from matched m limit 1), false where not exists (select 1 from page)
 	), built as (
-		select ` + core.IssueListRowColumns + `, listed.in_page
+		select ` + issueListRowColumns + `, listed.in_page
 		from listed cross join lateral (select one.* from issues one where one.key = listed.key offset 0) i
 	), subjects as (
 		select key from built
 	), ` + refs.IssueChainTermByKey(chain, "built i", issueSeenV2("$19")) + `, ` +
-		core.IssueKeyedSummaryTermsReading(chain, issuekit.IssueAdvancesLiveAtCut, issuekit.IssueComponentsTermsAtCutOn(chain)) + `
+		issueKeyedSummaryTermsReading(chain, issuekit.IssueAdvancesLiveAtCut, issueComponentsTermsAtCutOn(chain)) + `
 	select (select count(*) from matched) as total, i.in_page,
 	       ` + issueSummaryColumnsV2Of(values) + `, null::bigint
 	from built i
@@ -148,5 +172,5 @@ func (s *Server) readIssueListV2AtCut(ctx context.Context, cut asof.Cut, order v
 		summaries[index] = &items[index].IssueSummary
 		asof.LeaveOut(ctx, place(index)+"/last_event_id")
 	}
-	return items, total, s.IssueSummariesAtTheCut(ctx, summaries, place)
+	return items, total, s.issueSummariesAtTheCut(ctx, summaries, place)
 }

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 
 	"net/http"
 
@@ -30,8 +29,9 @@ type borrowedTokenKey struct{}
 
 type borrowedToken struct{ verified *ciphertoken.Verified }
 
-// WithBorrowedToken marks a request to a route that writes, so that BrokerTokenActor leaves the
-// record of whose session a token that a Legion daemon borrowed proves to RecordBorrowedSession.
+// WithBorrowedToken marks a request to a route that writes, so that BrokerTokenActor leaves two
+// records of a token that a Legion daemon borrowed to RecordBorrowedSession: the use of the session
+// that the token proves, and whose session it is.
 func WithBorrowedToken(r *http.Request) *http.Request {
 	if route, mounted := MountedRoute(r.Context()); !mounted || route.Method == http.MethodGet {
 		return r
@@ -39,11 +39,12 @@ func WithBorrowedToken(r *http.Request) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), borrowedTokenKey{}, &borrowedToken{}))
 }
 
-// RecordBorrowedSession records, before handler runs, whose session the token that a Legion daemon
-// borrowed for this write proves. It runs once the daemon's fence has let the write through, on
-// the context whose transactions check that fence again. Its refusal of a token that has ended says
-// nothing about the caller (ForgetEndedCaller). A stale epoch and an outage of the broker end no
-// token, so their answers still name it.
+// RecordBorrowedSession records, before handler runs, the use of the session that the token a Legion
+// daemon borrowed for this write proves, and then whose session it is. Last, it has the broker check
+// the token again where its earlier answer has run out. It runs once the daemon's fence has let the
+// write through, on the context whose transactions check that fence again. Its refusal of a
+// token that has ended says nothing about the caller (ForgetEndedCaller). A stale epoch and an
+// outage of the broker end no token, so their answers still name it.
 func (s *Server) RecordBorrowedSession(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		borrowed, _ := r.Context().Value(borrowedTokenKey{}).(*borrowedToken)
@@ -284,7 +285,7 @@ func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
 			Cut:           caller.Cut,
 			ProjectScope:  caller.ProjectScope,
 			Projects:      append([]string(nil), caller.Projects...),
-			LostProjects:  lostEveryProject(caller),
+			LostProjects:  caller.RefusedProjects(),
 			ResultsOnly:   caller.ResultsOnly,
 			CI:            caller.CI,
 			DeploysOnly:   caller.DeploysOnly,
@@ -330,14 +331,15 @@ func (s *Server) BrokerTokenRefusal(r *http.Request, err error) (*apicode.Refuse
 		return Errorf(apicode.BrokerTokenNotASession,
 			"this access token is not a session's credential: the secrets broker names no session for it"), true
 	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
-		s.Log().WarnContext(r.Context(), "dispatch: the secrets broker could not be reached to check an access token",
-			RefusalConversionFields(r, err, apicode.BrokerUnavailable.Name(), apicode.BrokerUnavailable.Status())...)
 		refusal := Errorf(apicode.BrokerUnavailable,
 			"the secrets broker cannot be reached; try again in a minute")
 		if wait, named := ciphertoken.RetryAfter(err); named {
 			refusal.RetryAfter = ratelimit.RetryAfterSeconds(wait)
 		}
-		return refusal, true
+		return DependencyRefusal(r.Context(), err, refusal, func() {
+			s.Log().WarnContext(r.Context(), "dispatch: the secrets broker could not be reached to check an access token",
+				RefusalConversionFields(r, err, apicode.BrokerUnavailable.Name(), apicode.BrokerUnavailable.Status())...)
+		}), true
 	}
 	return nil, false
 }
@@ -353,11 +355,12 @@ func (s *Server) VerifyRefusal(r *http.Request, err error) error {
 		refusal.RetryAfter = ratelimit.RetryAfterSeconds(wait)
 		return refusal
 	}
-	slog.Warn("dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(r.Context(), err))
 	refusal := Errorf(apicode.ProofStoreUnavailable,
 		"Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second")
 	refusal.RetryAfter = 1
-	return refusal
+	return DependencyRefusal(r.Context(), err, refusal, func() {
+		s.Log().WarnContext(r.Context(), "dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(r.Context(), err))
+	})
 }
 
 const sessionRecordsLimit = 4096

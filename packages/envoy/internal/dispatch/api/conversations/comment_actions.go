@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -168,17 +167,10 @@ func (s *Server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := core.QueueExec(ledger, `
-		update comments
-		set resolved = false, resolved_by = null, resolved_at = null
-		where id = $1
-	`, comment.ID); err != nil {
+	if err := conversationkit.QueueReopen(ledger, &comment); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	comment.Resolved = false
-	comment.ResolvedBy = nil
-	comment.ResolvedAt = nil
 	if err := s.projectThreadMark(documentCtx, tx, ledger, comment, actor); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -258,7 +250,7 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	var parties threads.Parties
-	threads.ReadParties(&parties, map[string]struct{}{}, text.ExtractAt(input.Body, s.Deps.Origins))
+	threads.ReadParties(&parties, map[string]struct{}{}, pmdoc.ReadBodyPartyReferences(input.Body, s.Deps.Origins))
 	if !s.requireCommentReads(w, r) {
 		return
 	}
@@ -400,6 +392,13 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			return
 		}
 	}
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		graphstore.QueueCaused(b, commentNode, graphstore.LatestEvent)
+		return nil
+	}); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if match != nil {
 		var written commentBodyV2
 		if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
@@ -426,7 +425,6 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	edited := displaymodel.EditedComment{}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		refs.QueueWordsRevision(b, refs.ItemComment, comment.ID, &edited.WordsRevision)
-		graphstore.QueueCaused(b, commentNode, graphstore.LatestEvent)
 		return nil
 	}); err != nil {
 		s.WriteHandlerError(w, r, err)

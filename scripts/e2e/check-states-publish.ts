@@ -734,7 +734,7 @@ note(`the project holds ${repo} by repository ID ${recordedRepository}`);
 }
 
 {
-  const created = (await asPerson("POST", "/api/v1/issues", {
+  const created = (await asPerson("POST", "/api/v2/issues", {
     force: true,
     project,
     spec: "Each change of a check's state is published.\n\n:::requirement{#r1}\nA state event comes for each change of a check's state.\n:::\n",
@@ -749,7 +749,7 @@ note(`the project holds ${repo} by repository ID ${recordedRepository}`);
   }).catch((error: unknown) => setupFailed(`${issue}'s Verification document`, error));
   await call(
     "PUT",
-    issuePath("/role-holders"),
+    `/api/v2/issues/${encodeURIComponent(issue)}/role-holder-set`,
     { Authorization: `Bearer ${agentToken}` },
     {
       actor: { id: `legion-daemon:${project}`, kind: "session" },

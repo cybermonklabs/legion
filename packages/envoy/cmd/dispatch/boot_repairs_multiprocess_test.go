@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -41,7 +42,6 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			delete(env, "DATABASE_URL")
 			env["DISPATCH_MIGRATE_STEP"] = "on"
 			env["DISPATCH_TEST_BOOT_REPAIR_RETRY"] = takeoverRepairRetry.String()
-			env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
 			var issuer *oidctest.Issuer
 			if job.name == "retire-plain-refresh-tokens" {
 				issuer = oidctest.New(t)
@@ -89,7 +89,6 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			for _, p := range processes {
 				waitReadyz(t, p)
 			}
-			const leaseNamespace = int32(0x4C4F4F50)
 			holderNow := func() string {
 				t.Helper()
 				read, cancel := context.WithTimeout(ctx, holderReadBound)
@@ -107,7 +106,7 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 						      and split_part(writer.application_name, ' ', 1) = coalesce(nullif($4, ''), split_part(owner.application_name, '/', 1))
 						      and `+lockwaittest.WaitingOn("transactionid")+`
 						      and $3 = any(pg_blocking_pids(writer.pid)))), '')`,
-					leaseNamespace, job.name, blocker, job.writer).Scan(&holder); err != nil {
+					advisorystore.LeaseNamespace, job.name, blocker, job.writer).Scan(&holder); err != nil {
 					t.Fatalf("read the holder of %s: %v", job.name, err)
 				}
 				return holder
@@ -120,7 +119,7 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 						  and l.classid = $1::oid and l.objid = hashtext($2)::oid
 						  and owner.datname = current_database()
 						  and split_part(owner.application_name, '/', 1) in ('repair-a', 'repair-b'))`,
-					leaseNamespace, job.name)
+					advisorystore.LeaseNamespace, job.name)
 			}
 			writesBy := func(name string) int {
 				return migrateRead[int](t, db, `select coalesce(sum(writes), 0) from boot_repair_updates where writer = $1`, name)
@@ -307,6 +306,23 @@ var bootRepairTakeovers = []struct {
 				t.Errorf("TaskRunStartsOwed after the survivor's end = %t, %v; want false", owed, err)
 			}
 		},
+	},
+	{
+		name: "seed-event-delivery-state", first: 500,
+		seed: func(t *testing.T, db *store.Store) {
+			migrateSQL(t, db, `
+				insert into events (id, seq, type, actor, payload, notify, published_at)
+				select n, n, 'loadtest.delivery_seed', '{"kind":"system","id":"dispatch"}', '{}'::jsonb, false, now()
+				from generate_series(1, 501) n;
+				select setval(pg_get_serial_sequence('events', 'id'), 501);
+				delete from event_delivery_queue;
+				delete from event_delivery_publications;
+				delete from event_delivery_state;
+				update event_delivery_rollout set cursor_id = 0, through_id = 501, seeded = false;`)
+		},
+		triggers: `create trigger repair_count after insert on event_delivery_state for each row when (new.id <= 501) execute function record_boot_repair_update('id');`,
+		lock:     `insert into event_delivery_state (id) values (501) returning pg_backend_pid()`,
+		done:     `select count(*) from event_delivery_state where id <= 501`,
 	},
 	{
 		name: "issue-ask-repair", first: 1,
