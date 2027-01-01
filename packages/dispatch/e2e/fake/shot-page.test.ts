@@ -214,6 +214,20 @@ test("third-round a loading screen captured between two ready states fails", asy
   expect(failures(taken)).toEqual([expect.stringContaining("changed during capture")]);
 }, 10_000);
 
+test("a ready page with an editable control passes capture", async () => {
+  const taken = await observedPage("/ok.html", ["Projects ready"], async (page) => {
+    await page.addInitScript(() => {
+      addEventListener("DOMContentLoaded", () => {
+        const input = document.createElement("input");
+        input.setAttribute("aria-label", "Search projects");
+        document.body.append(input);
+      });
+    });
+  });
+  expect(failures(taken)).toEqual([]);
+  expect(taken.sizes[0]?.png).toBeDefined();
+}, 10_000);
+
 test("third-round an embedded frame's live socket does not count", async () => {
   const taken = await observedPage("/no-socket.html", ["Projects ready"], async (page) => {
     await page.addInitScript(() => {

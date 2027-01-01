@@ -897,7 +897,9 @@ async function shootSize(
     const activity = state.lastActivity;
     const png = join(options.out, pngName(options.route, size.name, options.dark));
     const shot = await within(
-      page.screenshot({ path: png, timeout: LIMITS.settleMs }).catch(() => undefined),
+      page
+        .screenshot({ caret: "initial", path: png, timeout: LIMITS.settleMs })
+        .catch(() => undefined),
       captureDeadline
     );
     const expects = await within(expectChecks(page, options.expects, false), captureDeadline);
