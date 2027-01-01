@@ -58,6 +58,9 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if core.ViewerHidesRows(r.Context()) {
+		answer.TaskWorkflow.KeepStepsByWriter(core.RunSeen(r.Context()))
+	}
 	reader := core.IssueWriter{Actor: caller, Credential: caller.Credential, CallerProject: tie}
 	project := tie.Key()
 	seen := core.ReferenceSeen(r.Context())

@@ -19,8 +19,18 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightPathForAPI, Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Description: "Close the issue with {request_id, expected_revision, reason?}. The request_id is a UUID and expected_revision " +
 			"is the issue's last_seq. A person or the issue's proven project daemon may request verified close without a reason. " +
-			"A person or the current managing parent's proven architect may supply a nonblank reason to cancel unfinished work. An unauthorized caller " +
-			"gets 403 CLOSE_CALLER_FORBIDDEN. An invalid UUID, missing or negative revision, or blank reason gives 400 CLOSE_INPUT. " +
+			"A reason asks to cancel unfinished work. It takes a person, or the proven architect session of the current managing parent or, when the issue " +
+			"has no other proven architect, of the nearest issue above it in its Legion tree that has one. The tree of the issue, and of each ancestor, " +
+			"is the one the Legion daemon reports for it or, where it reports none, for its nearest ancestor that reports one. The walk stops at the " +
+			"Legion-labelled root, at an issue that reports itself as its tree's root, at an ancestor whose key is the issue's tree, and before an " +
+			"ancestor whose tree differs from the issue's. " +
+			"An ancestor whose key is the issue's tree counts as reporting that tree. While the issue's tree is known, an ancestor whose tree is " +
+			"unknown, as neither it nor any issue above it reports one, counts as another tree: it stops the walk, and as the parent it bars the " +
+			"parent's architect. While the issue's own tree is unknown, no tree stops the walk. " +
+			"The parent's architect may not cancel an issue that reports itself as a tree root, an issue whose key is its own tree, or one whose " +
+			"tree differs from the parent's. " +
+			"An unauthorized caller gets 403 CLOSE_CALLER_FORBIDDEN. An invalid UUID, a missing or negative revision, or a reason " +
+			"with no visible character (a letter, digit, punctuation mark or symbol) gives 400 CLOSE_INPUT. " +
 			"Dispatch stores request IDs in lowercase. A repeat returns the first close record, and its reason names only what its caller sees. " +
 			"A repeat of a CLOSE_CHECK_FAILED or CLOSE_CHECK_PENDING refusal is judged again, because a change to the project's gated steps changes which checks count " +
 			"without a new revision: when nothing blocks the close any more, the close's record replaces the refusal. When Dispatch cannot judge the repeat again, " +
@@ -44,8 +54,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"whatever the other checks say, until a later attempt of that check passes or its slot is cancelled. " +
 			"A defect gives CLOSE_DEFECT_OPEN until at least one task names it and every such task is delivered " +
 			"or cancelled with a recorded reason. An ask that is still open gives CLOSE_ASK_OPEN. " +
-			"A reason from a person or the current managing parent's proven architect permits cancellation when verification finds unfinished work and no direct child is open. " +
-			"Dispatch records the reason on the close request and appends issue.closed with close {disposition: cancelled, request_id, actor}. " +
+			"A permitted reason cancels the close when verification finds unfinished work and no direct child is open. " +
+			"Dispatch records the reason on the close request and appends issue.closed with close {disposition: cancelled, request_id, actor, reason}, " +
+			"and keeps the issue's check results. A cancelled close never records a pass. " +
 			"A verified close instead records disposition verified. The event and record commit in one transaction. " +
 			"The close record gives 200 for closed or already_closed, and 409 with error for a close refusal. " +
 			"The refusal names only what the caller may read, and says without a number that something of another project is open. A refusal from the shared PATCH status " +
@@ -59,7 +70,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 				{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
 			},
 		},
-		NoRequestKey: true, NoCommand: "program-only:verified-close",
+		NoRequestKey: true,
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(
 			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, documentkit.IssueMissingRefusal, closeInputRefusal, closeCallerRefusal, closeRequestRefusal,
 			closeRevisionRefusal, closeChildRefusal, closePullRequestRefusal, closeDeliveryRefusal, closeCheckFailedRefusal,

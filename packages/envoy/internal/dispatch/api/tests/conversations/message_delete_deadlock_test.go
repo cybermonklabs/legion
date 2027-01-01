@@ -273,7 +273,7 @@ func TestAMessageDeleteRunsAgainAfterLosingADeadlockDuringTheMessagesFill(t *tes
 func TestAMessageDeleteStopsAfterThreeConflicts(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
-		for _, state := range []string{"40P01", "40001"} {
+		for _, state := range []string{pgerrcode.DeadlockDetected, pgerrcode.SerializationFailure} {
 			t.Run(version+"/"+state, func(t *testing.T) {
 				t.Parallel()
 				apitest.ExpectConflict(t)

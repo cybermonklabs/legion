@@ -18,7 +18,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -31,16 +34,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type scriptedDecisions struct {
-	yes   []string
-	picks map[string]string
-	held  chan struct{}
-	left  chan struct{}
+	yes    []string
+	picks  map[string]string
+	faults chan struct{}
+	held   chan struct{}
+	left   chan struct{}
 }
 
 type scriptedTitles string
@@ -60,6 +65,12 @@ func startChangePlanner(t *testing.T, served *api.ServerForTest, first *scripted
 		}
 		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
 			t.Errorf("decode the decision request: %v", err)
+		}
+		select {
+		case <-script.faults:
+			_, _ = w.Write([]byte("{}"))
+			return
+		default:
 		}
 		if script.held != nil {
 			select {
@@ -367,25 +378,18 @@ func TestCommandBarWritesApprovedChangesOnceTheDatabaseTakesThem(t *testing.T) {
 		writes  int
 		kills   int
 	}{
-		{"within the time of one change", "P0001", 1, time.Hour, 2, 0},
-		{"after the run went back to the queue", "P0001", 1, 0, 2, 1},
-		{"after its write met another at each attempt", "40001", 3, 0, 4, 1},
+		{"within the time of one change", pgerrcode.RaiseException, 1, time.Hour, 2, 0},
+		{"after the run went back to the queue", pgerrcode.RaiseException, 1, 0, 2, 1},
+		{"after its write met another at each attempt", pgerrcode.SerializationFailure, 3, 0, 4, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if tc.fault == "40001" {
+			if tc.fault == pgerrcode.SerializationFailure {
 				apitest.ExpectConflict(t)
 			}
 			w := testserver.NewCommandWitness(t)
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
-			apitest.SeedExec(t, w.Db, "count refused writes", `create sequence refused_writes`)
-			apitest.SeedExec(t, w.Db, "make the refusal", fmt.Sprintf(`create function refuse_write() returns trigger language plpgsql as $$
-				begin
-					if nextval('refused_writes') <= %d then raise exception 'planted fault' using errcode = '%s'; end if;
-					return new;
-				end $$`, tc.refused, tc.fault))
-			apitest.SeedExec(t, w.Db, "refuse the first writes", `create trigger refuse_write before insert on going_plan_landings
-				for each row execute function refuse_write()`)
+			refuseFirst(t, w, "insert on going_plan_landings", tc.fault, tc.refused)
 			startChangePlanner(t, w.Server, &scriptedDecisions{yes: []string{"op:status"}, picks: map[string]string{"status:" + issue: "done"}}, "",
 				func(a *going.AgentListener) { *going.AgentListenerRowTimeForTest(a) = tc.rowTime })
 			path := w.Ask(t, going.GoingRunInputForTest{Words: "close " + issue, Line: "do"})
@@ -401,6 +405,82 @@ func TestCommandBarWritesApprovedChangesOnceTheDatabaseTakesThem(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCommandBarWaitsLongerBeforeEachTryOfAWriteUpToFiveSeconds(t *testing.T) {
+	t.Parallel()
+	served := clocktest.New(time.Now())
+	w := testserver.NewCookieCommandWitnessOn(t, testserver.TestServerOptions{Store: storetest.Open(t), Clock: served})
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	path := w.ApproveClose(t, issue)
+	pauses := []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 5 * time.Second, 5 * time.Second}
+	refuseFirst(t, w, "insert on going_plan_landings", pgerrcode.RaiseException, len(pauses))
+	written := w.PlannerCarriesOutAside(t, time.Hour)
+	for i, pause := range pauses {
+		served.AwaitArmedAt(t, fmt.Sprintf("the pause of %v after refused write %d", pause, i+1), served.Now().Add(pause))
+		served.Advance(pause)
+	}
+	testwait.Receive(t, "the planner to carry out the change", written)
+	w.RequireClosedOnce(t, path, issue)
+}
+
+func TestCommandBarEndsItsTriesOfAWriteOnTheServersClock(t *testing.T) {
+	t.Parallel()
+	served := clocktest.New(time.Now())
+	w := testserver.NewCookieCommandWitnessOn(t, testserver.TestServerOptions{Store: storetest.Open(t), Clock: served})
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	path := w.ApproveClose(t, issue)
+	apitest.SeedExec(t, w.Db, "make this the run's last try", `update going_runs set kills = 2 where id = $1::uuid`, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
+	refuseFirst(t, w, "insert on going_plan_landings", pgerrcode.RaiseException, 2)
+	written := w.PlannerCarriesOutAside(t, time.Minute)
+	served.AwaitArmedAt(t, "the pause after the first refused write", served.Now().Add(500*time.Millisecond))
+	served.Advance(time.Minute)
+	testwait.Receive(t, "the planner to make its final try once the write's minute is over", written)
+	w.RequireClosedOnce(t, path, issue) // a write that never came to its final try ends unwritten with the run's own limit
+}
+
+func TestThePlannerPausesOnTheServersClockBeforeItTriesAgain(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		after, refused string
+		faults         int
+		pause          time.Duration
+	}{
+		{after: "a refused claim", refused: "update on going_runs", pause: time.Second},
+		{after: "a failed call", refused: "insert on going_plans", pause: 500 * time.Millisecond},
+		{after: "a fault of the model", faults: 1, pause: 500 * time.Millisecond},
+	} {
+		t.Run(tc.after, func(t *testing.T) {
+			t.Parallel()
+			served := clocktest.New(time.Now())
+			w := testserver.NewCookieCommandWitnessOn(t, testserver.TestServerOptions{Store: storetest.Open(t), Clock: served})
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+			path := w.Ask(t, going.GoingRunInputForTest{Words: "close " + issue, Line: "do"})
+			if tc.refused != "" {
+				refuseFirst(t, w, tc.refused, pgerrcode.RaiseException, 1)
+			}
+			faults := make(chan struct{}, 1)
+			for range tc.faults {
+				faults <- struct{}{}
+			}
+			startChangePlanner(t, w.Server, &scriptedDecisions{yes: []string{"op:status"}, picks: map[string]string{"status:" + issue: "done"}, faults: faults}, "")
+			served.AwaitArmedAt(t, fmt.Sprintf("the pause of %v after %s", tc.pause, tc.after), served.Now().Add(tc.pause))
+			served.Advance(tc.pause)
+			w.Reaches(t, path, "waiting")
+		})
+	}
+}
+
+func refuseFirst(t *testing.T, w testserver.CommandWitness, write, fault string, count int) {
+	t.Helper()
+	apitest.SeedExec(t, w.Db, "count refused writes", `create sequence refused_writes`)
+	apitest.SeedExec(t, w.Db, "make the refusal", fmt.Sprintf(`create function refuse_write() returns trigger language plpgsql as $$
+		begin
+			if nextval('refused_writes') <= %d then raise exception 'planted fault' using errcode = '%s'; end if;
+			return new;
+		end $$`, count, fault))
+	apitest.SeedExec(t, w.Db, "refuse the first writes", `create trigger refuse_write before `+write+`
+		for each row execute function refuse_write()`)
 }
 
 func TestThePlannerReadsAsItsPerson(t *testing.T) {

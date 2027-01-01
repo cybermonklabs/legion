@@ -193,7 +193,7 @@ func (s *Server) gateProjectController(route ApiRoute, next http.HandlerFunc) ht
 }
 
 func (s *Server) issueCloseWriter(r *http.Request, caller model.Actor, human bool) (IssueWriter, error) {
-	if human || CredentialProvesSession(caller) {
+	if !ClosesAsItsPerson(human, caller) {
 		return s.RequestWriter(r, nil)
 	}
 	person, err := s.ActingPersonFrom(r, caller)
@@ -221,10 +221,8 @@ func (s *Server) gateIssueCloser(route ApiRoute, next http.HandlerFunc) http.Han
 			return
 		}
 		key := r.PathValue(keyPath)
-		project := LegionProjectOf(key)
 		input := V2Body[IssueCloseInput](r)
-		if !person && !writer.ProvesProjectDaemon(project) &&
-			(input.Reason == nil || !provesManagingCloseSession(writer, project)) {
+		if !issueCloserAdmits(person, writer, LegionProjectOf(key), input.Reason) {
 			s.RefuseCaller(w, r, rule)
 			return
 		}
