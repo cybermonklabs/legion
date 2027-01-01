@@ -154,6 +154,7 @@ After a push to the default branch, the last result of a pull request into it co
 A member of a staging that passed has no such exception: it is about to land, so it counts only at the head of the default branch, where the readiness repair reads it at once.
 An `UNKNOWN` answer replaces the last result and leaves that pull request’s conflict result unread.
 Where nothing else that GitHub answers keeps the pull request out, the readiness repair asks GitHub again 5 seconds later, and then later each time, at most 5 minutes apart, until GitHub answers.
+A new head or base commit, and an event that makes the pull request's facts unread again, as a title edit or a review request does, start the questions again at 5 seconds.
 While a release rolls, the release before still owes GitHub's mergeable answer under the repair reason `mergeable`, in the same table, `merge_window_repairs`, and its write of that reason replaces the reason of a row already there, a real one too.
 The snapshot takes a row's owed time, which decides when a pull request is overdue and Not judged, where `read_owed or reason <> 'mergeable'` (`read_owed` is true on each row this release writes or takes over): a row only the release before wrote whose reason is `mergeable` never makes a pull request overdue.
 The repair pass reads every row, since that reason can hide a real repair, and ends it after a whole read.

@@ -484,6 +484,7 @@ func TestAFailedReadinessReadAtStartIsTriedAgainWithDoublingWaits(t *testing.T) 
 	fake.failListOf = "acme/widgets"
 	fake.mu.Unlock()
 	run := startWindowRun(t, r, nil)
+	run.next(t, "the loop's wait after its failed boot pass, whose one-second limits are due with the first retry")
 	at := windowTestStart
 	for _, wait := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second,
 		32 * time.Second, 64 * time.Second, 128 * time.Second, 256 * time.Second, 5 * time.Minute, 5 * time.Minute} {
