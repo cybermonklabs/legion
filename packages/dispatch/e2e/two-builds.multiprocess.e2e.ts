@@ -1747,6 +1747,24 @@ async function roll(
     await expect
       .poll(liveEntries, { ...registry, message: "both processes are live before the stop" })
       .toEqual([from.dist.entry, to.dist.entry].sort());
+    const planted = lazy
+      .filter((file) => file.endsWith(".js") && !loaded.beforeTheStop.has(file))
+      .slice(0, 4);
+    const sent = Promise.all(
+      planted.map((file) =>
+        page.waitForRequest((request) => new URL(request.url()).pathname === file)
+      )
+    );
+    await page.evaluate((files) => {
+      for (const file of files) {
+        const link = document.createElement("link");
+        link.rel = "modulepreload";
+        link.href = file;
+        document.head.append(link);
+      }
+    }, planted);
+    await sent;
+    console.log(`PLANT asked for ${planted.join(", ")}`);
     stopped = true;
     await stopProcess(outgoing);
     const mark = (await proxied()).length;
