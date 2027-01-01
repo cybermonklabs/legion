@@ -276,6 +276,9 @@ func TestVerifyProjectionReportsAMismatch(t *testing.T) {
 		require.Empty(t, answer.Error)
 		var verification bus.ControllerProjectionVerification
 		require.NoError(t, json.Unmarshal(answer.Value, &verification))
+		require.Equal(t, worker, verification.WorkerID)
+		require.NotNil(t, verification.Witness, "a census with a holder names a release witness")
+		verification.WorkerID, verification.Witness = "", nil
 		return verification
 	}
 	installed := store.ControllerMembershipDigest(map[string]string{projectionRole: oldHolder})

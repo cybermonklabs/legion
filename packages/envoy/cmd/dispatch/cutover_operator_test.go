@@ -1,0 +1,264 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+var cutoverWitness = bus.WorkerOutboxReleaseRequest{
+	SessionID: "ses_cutover_holder", Expected: listenerwire.ControllerDeliveryState{Epoch: 3, Controller: true},
+}
+
+const cutoverRefusal = "controller delivery projection cannot be replaced: a worker outbox release is recorded"
+
+type fakeHeldWorker struct {
+	id        string
+	silent    string
+	refuse    string
+	stale     string
+	census    string
+	pending   int
+	witness   *bus.WorkerOutboxReleaseRequest
+	noWitness bool
+}
+
+type cutoverRig struct {
+	url      string
+	dial     func(*testing.T) *nats.Conn
+	mu       sync.Mutex
+	subjects []string
+}
+
+func startCutoverRig(t *testing.T, workers ...fakeHeldWorker) *cutoverRig {
+	t.Helper()
+	_, url := testnats.Start(t)
+	return startCutoverRigOn(t, url, func(t *testing.T) *nats.Conn { return envoybustest.ConnectFixture(t, url) }, workers...)
+}
+
+func startCutoverRigOn(t *testing.T, url string, dial func(*testing.T) *nats.Conn, workers ...fakeHeldWorker) *cutoverRig {
+	t.Helper()
+	rig := &cutoverRig{url: url, dial: dial}
+	watch := dial(t)
+	t.Cleanup(watch.Close)
+	_, err := watch.Subscribe(">", func(message *nats.Msg) {
+		if !strings.HasPrefix(message.Subject, bus.ControllerProjectionReplyPrefix) {
+			rig.mu.Lock()
+			defer rig.mu.Unlock()
+			rig.subjects = append(rig.subjects, message.Subject)
+		}
+	})
+	require.NoError(t, err)
+	require.NoError(t, watch.Flush())
+	for _, worker := range workers {
+		rig.serve(t, worker)
+	}
+	return rig
+}
+
+func (r *cutoverRig) serve(t *testing.T, w fakeHeldWorker) {
+	t.Helper()
+	conn := r.dial(t)
+	t.Cleanup(conn.Close)
+	witness := &cutoverWitness
+	if w.witness != nil {
+		witness = w.witness
+	}
+	if w.noWitness {
+		witness = nil
+	}
+	census := "digest"
+	if w.census != "" {
+		census = w.census
+	}
+	named := func(operation string) string {
+		if w.stale != "" && strings.HasPrefix(operation, w.stale) {
+			return w.id + "-before-restart"
+		}
+		return w.id
+	}
+	answers := map[string]func(operation string, data []byte) any{
+		bus.ControllerProjectionHeldWorkersOperation: func(string, []byte) any {
+			return bus.ControllerProjectionHeldWorker{WorkerID: w.id}
+		},
+		bus.ControllerProjectionInstallOperationPrefix + w.id: func(operation string, _ []byte) any {
+			return bus.ControllerProjectionInstallReceipt{WorkerID: named(operation), ChangedSessions: []string{}, MembershipDigest: "digest"}
+		},
+		bus.ControllerProjectionVerifyOperationPrefix + w.id: func(operation string, _ []byte) any {
+			return bus.ControllerProjectionVerification{
+				WorkerID: named(operation), CensusDigest: census, MembershipDigest: "digest", PendingClaimChanges: w.pending, Witness: witness,
+			}
+		},
+		bus.WorkerOutboxReleaseOperationPrefix + w.id: func(operation string, data []byte) any {
+			var request bus.WorkerOutboxReleaseRequest
+			if err := json.Unmarshal(data, &request); err != nil {
+				return nil
+			}
+			return bus.WorkerOutboxReleaseReceipt{WorkerID: named(operation), State: request.Expected}
+		},
+	}
+	for operation, value := range answers {
+		_, err := conn.Subscribe(bus.ControllerProjectionOperatorPrefix+operation, func(message *nats.Msg) {
+			if w.silent != "" && strings.HasPrefix(operation, w.silent) {
+				return
+			}
+			answer := bus.ControllerDeliveryAnswer{Error: cutoverRefusal}
+			if w.refuse == "" || !strings.HasPrefix(operation, w.refuse) {
+				encoded, err := json.Marshal(value(operation, message.Data))
+				if err != nil {
+					return
+				}
+				answer = bus.ControllerDeliveryAnswer{Value: encoded}
+			}
+			data, err := json.Marshal(answer)
+			if err != nil {
+				return
+			}
+			_ = message.Respond(data)
+		})
+		require.NoError(t, err)
+	}
+	require.NoError(t, conn.Flush())
+}
+
+func runCutover(t *testing.T, url string, args ...string) (int, string) {
+	t.Helper()
+	return runCutoverWith(t, map[string]string{"NATS_URLS": url}, args...)
+}
+
+func runCutoverWith(t *testing.T, settings map[string]string, args ...string) (int, string) {
+	t.Helper()
+	env := bootEnvironment(settings)
+	var out, errOut bytes.Buffer
+	code := runSubcommand(testwait.Context(t), append([]string{"cutover-operator"}, args...), env, &out, &errOut)
+	return code, out.String() + errOut.String()
+}
+
+func cutoverArgs(step string, expect int) []string {
+	return []string{step, "--expect-workers", strconv.Itoa(expect), "--find-window", "1s", "--wait", "2s"}
+}
+
+func TestTheCutoverOperatorExitsZeroOnTwoCurrentMatchingSuccesses(t *testing.T) {
+	t.Parallel()
+	rig := startCutoverRig(t, fakeHeldWorker{id: "held-a"}, fakeHeldWorker{id: "held-b"})
+	for _, step := range cutoverSteps {
+		code, output := runCutover(t, rig.url, cutoverArgs(step, 2)...)
+		require.Zero(t, code, "%s:\n%s", step, output)
+	}
+	sent := slices.Concat(bus.ControllerProjectionOperatorSubjects("held-a"), bus.ControllerProjectionOperatorSubjects("held-b"))
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	require.NotEmpty(t, rig.subjects)
+	for _, subject := range rig.subjects {
+		require.Contains(t, sent, subject, "the cutover operator sent a subject outside bus.ControllerProjectionOperatorSubjects")
+	}
+}
+
+func TestTheCutoverOperatorExitCodes(t *testing.T) {
+	t.Parallel()
+	other := bus.WorkerOutboxReleaseRequest{SessionID: cutoverWitness.SessionID, Expected: listenerwire.ControllerDeliveryState{Epoch: 4, Controller: true}}
+	two := func(second fakeHeldWorker) []fakeHeldWorker {
+		second.id = "held-b"
+		return []fakeHeldWorker{{id: "held-a"}, second}
+	}
+	for _, row := range []struct {
+		name    string
+		workers []fakeHeldWorker
+		args    []string
+		want    int
+		says    string
+	}{
+		{"no held worker answers", nil, cutoverArgs("verify", 2), cutoverUnreached, "no held worker answered"},
+		{"one of two find answers is suppressed", two(fakeHeldWorker{silent: bus.ControllerProjectionHeldWorkersOperation}), cutoverArgs("install", 2), cutoverUnreached, "1 held workers answered"},
+		{"an extra held worker answers", append(two(fakeHeldWorker{}), fakeHeldWorker{id: "held-c"}), cutoverArgs("install", 2), cutoverUnreached, "3 held workers answered"},
+		{"one of two install replies is suppressed", two(fakeHeldWorker{silent: bus.ControllerProjectionInstallOperationPrefix}), cutoverArgs("install", 2), cutoverUnreached, "install on held-b: no answer"},
+		{"one of two verify replies is suppressed", two(fakeHeldWorker{silent: bus.ControllerProjectionVerifyOperationPrefix}), cutoverArgs("verify", 2), cutoverUnreached, "verify on held-b: no answer"},
+		{"one of two release replies is suppressed", two(fakeHeldWorker{silent: bus.WorkerOutboxReleaseOperationPrefix}), cutoverArgs("release", 2), cutoverUnreached, "release on held-b: no answer"},
+		{"a restarted worker's old install receipt", two(fakeHeldWorker{stale: bus.ControllerProjectionInstallOperationPrefix}), cutoverArgs("install", 2), cutoverUnreached, "install on held-b: the answer does not name that process"},
+		{"a restarted worker's old release receipt", two(fakeHeldWorker{stale: bus.WorkerOutboxReleaseOperationPrefix}), cutoverArgs("release", 2), cutoverUnreached, "release on held-b: the answer does not name that process"},
+		{"a refusal", two(fakeHeldWorker{refuse: bus.ControllerProjectionInstallOperationPrefix}), cutoverArgs("install", 2), cutoverRefused, "install on held-b refused: " + cutoverRefusal},
+		{"the census digest differs from the membership digest", two(fakeHeldWorker{census: "census"}), cutoverArgs("verify", 2), cutoverRefused, "verify on held-b failed: census digest census, membership digest digest"},
+		{"a claim change is pending", two(fakeHeldWorker{pending: 1}), cutoverArgs("verify", 2), cutoverRefused, "1 pending claim changes"},
+		{"the held workers report two states of the holder", two(fakeHeldWorker{witness: &other}), cutoverArgs("release", 2), cutoverRefused, "do not report one state"},
+		{"no controller role has a holder", []fakeHeldWorker{{id: "held-a", noWitness: true}, {id: "held-b", noWitness: true}}, cutoverArgs("release", 2), cutoverRefused, "do not report one state"},
+		{"N is 0", two(fakeHeldWorker{}), cutoverArgs("install", 0), cutoverUnreached, "usage: envoy-dispatch cutover-operator"},
+		{"N is missing", two(fakeHeldWorker{}), []string{"install", "--find-window", "1s"}, cutoverUnreached, "usage: envoy-dispatch cutover-operator"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := startCutoverRig(t, row.workers...)
+			code, output := runCutover(t, rig.url, row.args...)
+			require.Equal(t, row.want, code, output)
+			require.Contains(t, output, row.says)
+		})
+	}
+}
+
+func TestTheCutoverOperatorInstallsVerifiesAndReleasesEveryHeldWorker(t *testing.T) {
+	t.Parallel()
+	const oldHolder, newHolder = "ses_cutover_old", "ses_cutover_new"
+	rig := startProjectionRig(t, oldHolder)
+	first := rig.startWorker(t, "cutover-first", true)
+	second := rig.startWorker(t, "cutover-second", true)
+	rig.startWorker(t, "cutover-unheld", false)
+	rig.writeHolder(t, newHolder)
+	args := func(step string) []string {
+		return []string{step, "--expect-workers", "2", "--find-window", "2s", "--wait", "10s"}
+	}
+	code, output := runCutover(t, rig.url, args("verify")...)
+	require.Equal(t, cutoverRefused, code, "a holder written past the gate fails verify until the install:\n%s", output)
+	for _, step := range cutoverSteps {
+		code, output := runCutover(t, rig.url, args(step)...)
+		require.Zero(t, code, "%s:\n%s", step, output)
+	}
+	require.True(t, rig.state(t, newHolder).Controller)
+	requireOutboxReleased(t, first)
+	requireOutboxReleased(t, second)
+	recorded, worker, session := readRecordedOutboxRelease(t, rig)
+	require.True(t, recorded)
+	require.Contains(t, []string{"cutover-first", "cutover-second"}, worker)
+	require.Equal(t, newHolder, session, "the witness is the holder of the first controller role")
+	code, output = runCutover(t, rig.url, args("install")...)
+	require.Equal(t, cutoverRefused, code, output)
+	require.Contains(t, output, store.ErrControllerProjectionReleased.Error())
+}
+
+func TestTheCutoverOperatorNeedsNoRightBeyondTheCutoverOperatorGrant(t *testing.T) {
+	t.Parallel()
+	operatorSeed, operator := testnats.User(t)
+	workerSeed, worker := testnats.User(t)
+	cutover := natsgrant.ControllerCutoverOperator()
+	server := testnats.StartGranted(t,
+		testnats.GrantedUser{Public: operator, Grant: testnats.Grant{
+			Publish: testnats.GrantRules{Allow: cutover.Publish}, Subscribe: testnats.GrantRules{Allow: cutover.Subscribe},
+		}},
+		testnats.GrantedUser{Public: worker, Grant: testnats.Grant{
+			Publish: testnats.GrantRules{Allow: []string{">"}}, Subscribe: testnats.GrantRules{Allow: []string{">"}},
+		}},
+	)
+	dial := func(t *testing.T) *nats.Conn {
+		conn, err := bus.Dial("cutover-fake-worker", []string{server.URL()}, testnats.SeedOnly(workerSeed))
+		require.NoError(t, err)
+		return conn
+	}
+	rig := startCutoverRigOn(t, server.URL(), dial, fakeHeldWorker{id: "held-a"}, fakeHeldWorker{id: "held-b"})
+	for _, step := range cutoverSteps {
+		code, output := runCutoverWith(t, map[string]string{"NATS_URLS": rig.url, "NATS_NKEY_SEED": operatorSeed}, cutoverArgs(step, 2)...)
+		require.Zero(t, code, "%s as the ControllerCutoverOperator grant:\n%s", step, output)
+	}
+}
