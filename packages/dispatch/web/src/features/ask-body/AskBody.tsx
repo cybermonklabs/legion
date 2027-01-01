@@ -523,7 +523,16 @@ export function AskBody({
   );
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const growing = active && rewriting.running;
-  const placement = useBlockQuestionPlacement({
+  const {
+    handBackScroll,
+    onSavedRendered,
+    optionWording: placedOptionWording,
+    ref: placeQuestion,
+    saved: savedPainted,
+    savedQuestion,
+    showSaved,
+    wording: placedWording,
+  } = useBlockQuestionPlacement({
     ask: displayedAsk,
     draft: rewriting.blockDraft,
     editor: questionSlot === null ? undefined : blockQuestionSlot?.editorQuestion,
@@ -535,25 +544,24 @@ export function AskBody({
     runAt: rewriting.runAt,
     slot: questionSlot,
   });
-  const optionWording = original ?? placement.optionWording;
+  const optionWording = original ?? placedOptionWording;
   const optionsBox = useGrowingBox(!inBlock && drafting, !inBlock && drafting);
   const decisionQuestion =
-    questionSlot === null ||
-    (placement.wording === undefined && placement.savedQuestion === undefined)
+    questionSlot === null || (placedWording === undefined && savedQuestion === undefined)
       ? null
       : createPortal(
           <>
-            {placement.wording === undefined ? null : (
+            {placedWording === undefined ? null : (
               <div
                 aria-busy={growing || undefined}
                 aria-live="polite"
                 data-ask-question=""
                 data-ask-wording="shown"
-                ref={placement.ref}
+                ref={placeQuestion}
               >
                 <div className="flow-root">
                   {renderText({
-                    markdown: placement.wording,
+                    markdown: placedWording,
                     source,
                     surface: "ask-card-question",
                     tree: originalTree,
@@ -561,23 +569,21 @@ export function AskBody({
                 </div>
               </div>
             )}
-            {placement.savedQuestion === undefined ? null : (
+            {savedQuestion === undefined ? null : (
               <div
-                aria-live={placement.showSaved ? "polite" : undefined}
-                data-ask-question={placement.showSaved ? "" : undefined}
+                aria-live={showSaved ? "polite" : undefined}
+                data-ask-question={showSaved ? "" : undefined}
                 data-ask-saved-question=""
-                data-ask-wording={
-                  placement.showSaved ? (placement.saved ? "saved" : "shown") : undefined
-                }
-                hidden={!placement.showSaved}
-                key={`${placement.savedQuestion.runAt}:${placement.savedQuestion.snapshot}`}
-                ref={placement.showSaved ? placement.ref : undefined}
+                data-ask-wording={showSaved ? (savedPainted ? "saved" : "shown") : undefined}
+                hidden={!showSaved}
+                key={`${savedQuestion.runAt}:${savedQuestion.snapshot}`}
+                ref={showSaved ? placeQuestion : undefined}
               >
                 {renderText({
                   inheritBlockProse: true,
                   keepsPlace: false,
-                  markdown: placement.savedQuestion.words,
-                  onCurrentRendered: placement.onSavedRendered,
+                  markdown: savedQuestion.words,
+                  onCurrentRendered: onSavedRendered,
                   source,
                   surface: "ask-card-question",
                 })}
@@ -1335,6 +1341,7 @@ export function AskBody({
   );
   return (
     <>
+      {handBackScroll}
       {decisionQuestion}
       {controls}
     </>

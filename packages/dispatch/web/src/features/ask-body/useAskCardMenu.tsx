@@ -50,7 +50,7 @@ type SplitButtonProps = ComponentProps<typeof SplitButton>;
 export function AskMenuButton({
   form,
   look,
-  menu,
+  menu: { actionsRef, split },
   menuOnly = false,
   onRefusedPress,
   reasonId,
@@ -63,10 +63,10 @@ export function AskMenuButton({
   reasonId?: string;
 }): ReactNode {
   return (
-    <div className="inline-flex" ref={menu.actionsRef}>
+    <div className="inline-flex" ref={actionsRef}>
       <SplitButton
-        {...menu.split}
-        action={menuOnly ? undefined : menu.split.action}
+        {...split}
+        action={menuOnly ? undefined : split.action}
         actionForm={form}
         actionRefusalShownBy={reasonId}
         look={look}
