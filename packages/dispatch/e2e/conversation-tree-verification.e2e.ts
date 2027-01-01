@@ -1,0 +1,293 @@
+/** @stack real with ?conversation=tree, at 1440, 800 and 390 px: Spec gives each statement the
+ *  count of its checks with its state, and the count opens Verification at that statement, focused
+ *  and at the top, Back returns to Spec where it was; Verification draws each statement's state,
+ *  each check's state and newest result, the earlier results behind one press, the checks that
+ *  serve no statement last, and a filter by state; nothing in it moves from its first paint to the
+ *  settled page. The results of check nodes are fed in the shape the checks read will give them. */
+
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
+import { sessionIds } from "./session-ids";
+import { expect, type Page, test } from "./test";
+
+declare global {
+  interface Window {
+    __viewFrames?: string[];
+  }
+}
+
+const SESSION = { id: sessionIds.planner, kind: "session" as const };
+
+const COMMIT = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+const OLDER = "ffeeddccbbaa99887766554433221100ffeeddcc";
+
+const WIDTHS = [1440, 800, 390] as const;
+
+const WORDS = {
+  draft: "A saved draft comes back after a reload.",
+  offline: "The page works with the network off.",
+  tabs: "Two tabs never write over each other.",
+  reload: "Reload the page with a draft open and read it back.",
+  slow: "Open the page on a slow phone and read the first screen.",
+  twoTabs: "Type in two tabs and compare the saved words.",
+};
+
+async function personPost(key: string, body: string): Promise<string> {
+  const response = await fetch(new URL(`/api/v2/issues/${key}/comments`, baseUrl), {
+    body: JSON.stringify({ body, under: `dispatch://${key}` }),
+    headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(response.ok, `the person's post: ${await response.clone().text()}`).toBe(true);
+  const written: { readonly id: string } = await response.json();
+  return written.id;
+}
+
+async function operate(key: string, op: object): Promise<string> {
+  const response = await fetch(new URL(`/api/v2/issues/${key}/node-operations`, baseUrl), {
+    body: JSON.stringify({ actor: SESSION, ops: [op] }),
+    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(response.status, `the session's operation: ${await response.clone().text()}`).toBe(200);
+  const answer: { readonly nodes: readonly { readonly address: string }[] } = await response.json();
+  const [written] = answer.nodes;
+  if (written === undefined) throw new Error("the operation wrote no node");
+  return written.address.replace(/^dispatch:\/\//, "");
+}
+
+function resultOf(
+  key: string,
+  ref: string,
+  id: string,
+  verdict: string,
+  commit: string,
+  at: string
+) {
+  return {
+    actor: { id: "tester-1", kind: "agent" },
+    check_artifact_id: "",
+    check_block_id: ref,
+    check_issue_key: key,
+    check_sha256: "",
+    check_version: 0,
+    commit_sha: commit,
+    commit_stands: { answer: commit === COMMIT ? "at_basis" : "other_commit" },
+    created_at: at,
+    id,
+    issue_key: key,
+    negative_control: "",
+    observed: `Read back ${verdict === "pass" ? "the same" : "different"} words at ${at}.`,
+    role: "tester",
+    run: "",
+    screenshots: [],
+    session: "",
+    surface: "",
+    verdict,
+  };
+}
+
+function blockOf(key: string, row: string, results: readonly object[], answer: string) {
+  const ref = `dispatch://${row}`;
+  return {
+    artifact_id: "",
+    block_id: ref,
+    issue_key: key,
+    negative_control: "",
+    pass_stands: { answer },
+    ref,
+    result_count: results.length,
+    results,
+    run: "",
+    sha256: "",
+    surface: "",
+    text: "",
+    version: 0,
+    when: "before_merge",
+  };
+}
+
+function pictures(): string {
+  const place = process.env.TEST_UNDECLARED_OUTPUTS_DIR ?? test.info().outputPath("pictures");
+  mkdirSync(place, { recursive: true });
+  return place;
+}
+
+async function frames(page: Page): Promise<readonly string[]> {
+  return page.evaluate(() => window.__viewFrames ?? []);
+}
+
+// SLOW(>=2s): one issue with three statements and three checks, read at three widths, each with a
+// press into Verification, a filter, a press for earlier results and Back.
+test("Spec's check count opens Verification at its statement, Verification draws states, results, gaps and a filter, and nothing moves", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    history.scrollRestoration = "manual";
+    const seen: string[] = [];
+    window.__viewFrames = seen;
+    const record = () => {
+      const view = document.querySelector('[data-tree-view="verification"]');
+      if (view !== null && view.getClientRects().length > 0) {
+        const top = view.getBoundingClientRect().top;
+        const rows = [...view.querySelectorAll("[data-view-requirement], [data-view-check]")].map(
+          (each) =>
+            `${Math.round(each.getBoundingClientRect().top - top)}:${each.querySelector("[data-view-state], [data-view-check-state]")?.textContent ?? ""}`
+        );
+        if (rows.length > 0) seen.push(rows.join("|"));
+      }
+      requestAnimationFrame(record);
+    };
+    requestAnimationFrame(record);
+  });
+  await createProject({ key: "TVERIFY", name: "Verification of the tree" });
+  const key = (await createIssue({ project: "TVERIFY", title: "Keep drafts safe" })).key;
+  const post = await personPost(key, "Drafts must survive a reload and a second tab.");
+  const under = `dispatch://${key}/comment/${post}`;
+  const draft = await operate(key, { kind: "requirement", op: "create", text: WORDS.draft, under });
+  const tabs = await operate(key, { kind: "requirement", op: "create", text: WORDS.tabs, under });
+  const offline = await operate(key, {
+    kind: "requirement",
+    op: "create",
+    text: WORDS.offline,
+    under,
+  });
+  const check = (text: string, serves: readonly string[]) =>
+    operate(key, {
+      fields: { negative_control: "The words read back differ from the words typed." },
+      kind: "check",
+      op: "create",
+      serves: serves.map((row) => `dispatch://${row}`),
+      text,
+      under,
+    });
+  const reload = await check(WORDS.reload, [draft]);
+  const twoTabs = await check(WORDS.twoTabs, [tabs]);
+  const slow = await check(WORDS.slow, []);
+  const standing = {
+    checks: [
+      blockOf(
+        key,
+        reload,
+        [resultOf(key, `dispatch://${reload}`, "res-1", "pass", COMMIT, "2027-01-01T08:00:00Z")],
+        "yes"
+      ),
+      blockOf(
+        key,
+        twoTabs,
+        [
+          resultOf(key, `dispatch://${twoTabs}`, "res-3", "fail", COMMIT, "2027-01-01T07:00:00Z"),
+          resultOf(key, `dispatch://${twoTabs}`, "res-2", "pass", OLDER, "2026-12-31T07:00:00Z"),
+        ],
+        "no"
+      ),
+    ],
+    issue: key,
+    verification_artifact_id: "",
+  };
+  await page.route("**/api/v1/issues/*/results**", async (route) => {
+    await sleep(700);
+    await route.fulfill({ json: standing });
+  });
+
+  const place = pictures();
+  const spec = page.locator('[data-tree-view="spec"]');
+  const verification = page.locator('[data-tree-view="verification"]');
+  for (const width of WIDTHS) {
+    await page.setViewportSize({ height: 900, width });
+    await page.goto(`/issues/${key}/spec?conversation=tree`);
+    await expect(spec.locator("[data-view-requirement]")).toHaveCount(3);
+    await spec.screenshot({ path: join(place, `spec-${width}.png`) });
+    await page.goto(`/issues/${key}/verification?conversation=tree`);
+    await expect(verification.locator("[data-view-requirement]")).toHaveCount(3);
+    await page.waitForTimeout(1000);
+    await verification.screenshot({ path: join(place, `verification-${width}.png`) });
+  }
+
+  const soft = expect.configure({ soft: true });
+  for (const width of WIDTHS) {
+    await page.setViewportSize({ height: 900, width });
+    await page.goto(`/issues/${key}/spec?conversation=tree`);
+    const count = (row: string) =>
+      spec.locator(`[data-view-requirement="${row}"] [data-view-check-count]`);
+    await soft(count(draft), `${width}: the count and state of a met statement`).toHaveText(
+      "1 check · Met"
+    );
+    await soft(count(tabs), `${width}: the count and state of a statement not met`).toHaveText(
+      "1 check · Not met"
+    );
+    await soft(count(offline), `${width}: a statement with no check`).toHaveText(
+      "No check · Unknown"
+    );
+    const link = spec.locator(`[data-view-verify="${tabs}"]`);
+    await link.scrollIntoViewIfNeeded();
+    const before = await link.evaluate((each) => each.getBoundingClientRect().top);
+    await page.evaluate(() => {
+      window.__viewFrames?.splice(0);
+    });
+    await link.click();
+    await expect(page).toHaveURL(
+      (url) =>
+        url.pathname === `/issues/${key}/verification` &&
+        url.searchParams.get("statement") === tabs.replace(/^requirement\//, "")
+    );
+    const landed = verification.locator(`[data-view-requirement="${tabs}"]`);
+    await expect(landed).toBeVisible();
+    await page.waitForTimeout(1500);
+    await soft
+      .poll(() => landed.evaluate((each) => Math.round(each.getBoundingClientRect().top)), {
+        message: `${width}: the statement stands at the top of the window`,
+      })
+      .toBeLessThanOrEqual(40);
+    soft(
+      await landed.evaluate((each) => each.contains(document.activeElement)),
+      `${width}: the focus is on the statement`
+    ).toBe(true);
+    const seen = await frames(page);
+    soft(seen.length, `${width}: no frame of Verification was recorded`).toBeGreaterThan(0);
+    soft(
+      [...new Set(seen)],
+      `${width}: a row moved or a state changed between the first paint and the settled page`
+    ).toEqual([seen.at(-1)]);
+    const state = (row: string) =>
+      verification.locator(`[data-view-requirement="${row}"] [data-view-state]`).first();
+    await soft(state(draft)).toHaveText("Met");
+    await soft(state(tabs)).toHaveText("Not met");
+    await soft(state(offline)).toHaveText("Unknown");
+    const checkState = (row: string) =>
+      verification.locator(`[data-view-check="${row}"] [data-view-check-state]`).first();
+    await soft(checkState(reload)).toHaveText("Passed");
+    await soft(checkState(twoTabs)).toHaveText("Failed");
+    await soft(verification.locator(`[data-view-loose] [data-view-check="${slow}"]`)).toHaveCount(
+      1
+    );
+    await soft(checkState(slow)).toHaveText("No result");
+    soft(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      `${width}: the page is wider than the window`
+    ).toBe(true);
+    const lines = verification.locator(`[data-view-check="${twoTabs}"] [data-view-result]`);
+    await soft(lines).toHaveCount(1);
+    await verification.locator(`[data-view-check="${twoTabs}"] [data-view-earlier]`).click();
+    await soft(lines).toHaveCount(2);
+    await verification.locator('[data-view-filter="met"]').click();
+    await soft(verification.locator("[data-view-requirement]")).toHaveCount(1);
+    await soft(verification.locator("[data-view-loose]")).toHaveCount(0);
+    await verification.locator('[data-view-filter="all"]').click();
+    await soft(verification.locator("[data-view-requirement]")).toHaveCount(3);
+    await page.goBack();
+    await expect(page).toHaveURL((url) => url.pathname === `/issues/${key}/spec`);
+    await soft
+      .poll(
+        async () =>
+          Math.abs((await link.evaluate((each) => each.getBoundingClientRect().top)) - before),
+        {
+          message: `${width}: Back returns to the same place in Spec`,
+        }
+      )
+      .toBeLessThanOrEqual(2);
+  }
+});
