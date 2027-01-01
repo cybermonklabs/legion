@@ -98,11 +98,19 @@ func TieOf(actor model.Actor) ProjectTie {
 // CallerProject is the project that the request's broker token is bound to. Every other
 // credential is bound to none.
 func (s *Server) CallerProject(r *http.Request) (ProjectTie, error) {
-	actor, broker, err := s.BrokerCredentialActor(r)
-	if err != nil || !broker {
-		return ProjectTie{}, err
+	actor, _, ok := AdmittedCallerOf(r)
+	if !ok {
+		return ProjectTie{}, ErrNoAdmittedCaller
 	}
-	return TieOf(actor), nil
+	return ProjectOfCaller(r, actor), nil
+}
+
+// ProjectOfCaller is CallerProject for the caller of a request that carries no admitted one.
+func ProjectOfCaller(r *http.Request, actor model.Actor) ProjectTie {
+	if _, presented := ciphertoken.Presented(r); !presented {
+		return ProjectTie{}
+	}
+	return TieOf(actor)
 }
 
 func (s *Server) CallerSession(r *http.Request) (string, bool, error) {

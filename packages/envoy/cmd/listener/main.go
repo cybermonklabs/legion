@@ -1259,7 +1259,7 @@ func main() {
 
 	knownCacheReadyCtx, knownCacheReadyCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	if err := known.WaitForCacheReady(knownCacheReadyCtx); err != nil {
-		logger.Warn("known-session cache warm-up did not complete; until it does a send to a session with no live entry answers 404 and a publish carries no recipient counts",
+		logger.Warn("known-session cache warm-up did not complete; until it does a send to a session with no live entry and a list that includes the unresponsive sessions can answer 503, and a publish carries no recipient counts",
 			slog.String("bucket", bus.KnownSessionBucket), slog.String("error", err.Error()))
 	}
 	knownCacheReadyCancel()

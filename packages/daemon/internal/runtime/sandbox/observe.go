@@ -52,6 +52,9 @@ func (r *Runtime) viewOf(name string, s *sandbox) view {
 	return v
 }
 
+// FindTaskProcess looks for the process of a launch that the claim does not name. A launcher that does not
+// answer proves nothing, except in a pod that the daemon ends: no process of that pod goes on, and the next
+// start waits until the pod is gone. So a pod that does not answer is ended here too: nothing else looks at it.
 func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
 	name := r.sandboxOf(token)
 	s, err := r.readSandbox(ctx, name)
@@ -69,15 +72,21 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 		return runtime.Locator{}, false, nil
 	}
 	slot, _ := token.Slot()
-	if podLack(pod, slot, claim.Role(slot)).Any() {
-		return runtime.Locator{}, false, nil
-	}
+	loc := r.locatorFor(token, claim.Role(slot), pod.UID, generation)
 	state, connected := r.launchers.State(token, string(pod.UID))
-	if !connected {
+	switch {
+	case !connected && endAskedFor(s, loc):
+		return runtime.Locator{}, false, nil
+	case r.lost(pod):
+		r.endIf(ctx, r.lost, loc)
+		return runtime.Locator{}, false, fmt.Errorf("the launcher of %s does not answer in pod %s, and the daemon is ending the pod", token, pod.UID)
+	case podLack(pod, slot, claim.Role(slot)).Any():
+		return runtime.Locator{}, false, nil
+	case !connected:
 		return runtime.Locator{}, false, fmt.Errorf("the launcher of %s has not reported its process in pod %s", token, pod.UID)
 	}
 	if state.Child != nil && state.Child.Generation == generation || state.LastExit != nil && state.LastExit.Generation == generation {
-		return r.locatorFor(token, claim.Role(slot), pod.UID, generation), true, nil
+		return loc, true, nil
 	}
 	return runtime.Locator{}, false, nil
 }
@@ -128,6 +137,9 @@ func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) runtime.Obs
 	}
 	if endsProcess(obs.Kind) {
 		if end, ok := r.endReadingOf(loc.Sandbox.PodUID); ok {
+			if end.words == deletedByAnother && strings.HasSuffix(endedPod(v.sandbox, loc), endedForSilence) {
+				end.reading, end.words = runtime.PodEndOurs, "the daemon ended the pod before its last restart"
+			}
 			if end.reading != "" {
 				obs.EndReading = end.reading
 				obs.Detail += "; " + end.detail()
@@ -222,6 +234,13 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		ended.markOutOfMemory(pod, ranOutOfMemory)
 		ended.PodEnd = runtime.PodEnd(pod.Status.Reason, pod.Status.Message)
 		return ended
+	}
+	if endAskedFor(v.sandbox, loc) {
+		return withEndedPod(observe(runtime.Gone, "the daemon asked for the end of pod %s (uid %s)", name, pod.UID), v.sandbox, loc)
+	}
+	if frozen(pod) {
+		r.endIf(ctx, frozen, loc)
+		return observe(runtime.Uncertain, "the launcher of pod %s (uid %s) no longer answers, and the daemon is ending the pod", name, pod.UID)
 	}
 	if blocked := r.keptPodBlocked(pod); blocked != "" {
 		return observe(runtime.Uncertain, "%s", blocked)

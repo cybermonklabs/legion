@@ -173,6 +173,7 @@ type plan struct {
 	exitAwaits              func(ctx context.Context, c supervise.Claim) (bool, error)
 	cacheRepositories       func() []ghrepo.Repository
 	memoryGuardKills        *memoryGuardKills
+	podFailures             *podFailures
 	agentRuns               *taskwayRuns
 	taskEnds                *taskEnds
 	agentRegistry           *taskway.Registry

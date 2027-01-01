@@ -72,6 +72,9 @@ func callerMounts(t *testing.T) []callerMount {
 		mount := callerMount{method: route.Method, pattern: route.Pattern, route: route}
 		mount.hook = !deployed[mount.Name()]
 		listed[mount.Name()] = true
+		if entries := len(route.Entries); entries > 1 {
+			t.Errorf("%s has %d cases and dry runs, and the table of the callers has one row for a route and a caller: it would hold the rule of one alone", mount.Name(), entries)
+		}
 		if !route.AtSecondAddress() {
 			mounts = append(mounts, mount)
 		}
