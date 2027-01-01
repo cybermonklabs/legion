@@ -143,7 +143,8 @@ func TestFullRecord_GP2_AfterAReconnectOnlyTheGapGoesBeforeTheFirstPage(t *testi
 	t.Parallel()
 	w := signedCore(t)
 	w.hears(1)
-	w.page(pageOf(1, 1))
+	w.page(coreGapPage(1, caseGap(9), 1))
+	w.savesGap(caseGap(9))
 	w.reconnects("ours")
 	w.handles(nameOf(1))
 	before := len(w.receipts)
@@ -157,8 +158,8 @@ func TestFullRecord_GP2_AfterAReconnectOnlyTheGapGoesBeforeTheFirstPage(t *testi
 	}
 	w.page(pageOf(1))
 	last := w.receipts[len(w.receipts)-1]
-	if len(last.Gaps) != 0 || last.Handled == nil || last.Handled.MessageID != nameOf(1) || !maps.Equal(last.Places, map[string]native.SessionPlace{me: spotOf(1)}) {
-		t.Fatalf("the receipt is %+v, want the place of the handled message", last)
+	if len(last.Gaps) != 1 || last.Gaps[0].GapID != callID(9) || last.Handled == nil || last.Handled.MessageID != nameOf(1) || !maps.Equal(last.Places, map[string]native.SessionPlace{me: spotOf(1)}) {
+		t.Fatalf("the receipt is %+v, want the place of the handled message and the older gap", last)
 	}
 }
 
