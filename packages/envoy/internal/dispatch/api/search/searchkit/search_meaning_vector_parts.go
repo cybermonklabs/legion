@@ -104,7 +104,7 @@ func meaningVectorTestNeutral(test string) string {
 }
 
 func meaningVectorTextUnchanged(kind, id, hash string) string {
-	return meaningVectorTestNeutral("not exists (select 1 from embedding_queue w where w.kind = '" + kind + "' and w.id = " + id + " and w.content_hash <> " + hash + ")")
+	return meaningVectorTestNeutral("not exists (select 1 from (select w.id, w.content_hash from embedding_queue w where w.kind = '" + kind + "' and w.id >= " + id + " order by w.id limit 1) w where w.id = " + id + " and w.content_hash <> " + hash + ")")
 }
 
 func meaningVectorSourceRead(kind, model, cut string) string {

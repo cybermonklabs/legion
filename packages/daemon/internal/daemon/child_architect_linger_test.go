@@ -16,7 +16,6 @@ func TestAChildsArchitectFirstStartHeldByALingerIsQueuedWhenTheTreeReopens(t *te
 
 	reopenTheRoot(rig, token)
 	resumeTheChild(rig)
-	registerTheRootsGateAgain(rig)
 	wantAdmittedChild(rig)
 	wantSlot(rig, doorChild, true)
 	wantOneStartOfTheChildsRun(rig)

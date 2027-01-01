@@ -173,8 +173,8 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 }
 
 func (m *sessionRelays) expiryStartFloor(sessionID, streamID string) (floor uint64, starting bool) {
-	if creating := m.delivery.inFlight(sessionID); creating != nil {
-		return creating.start.AckFloor, true
+	if start, creating := m.expiryCreating(sessionID); creating {
+		return start.AckFloor, true
 	}
 	if started, relayed := m.expiryStarted(sessionID); started || !relayed {
 		return 0, false
@@ -584,6 +584,15 @@ type answerWrite struct {
 	answers []owedAnswer
 	ended   chan struct{}
 	err     error
+}
+
+func (w *answerWrite) over() bool {
+	select {
+	case <-w.ended:
+		return true
+	default:
+		return false
+	}
 }
 
 // owedAnswer is the session's answer to the message under key. Where withheld names a delivery, it is the word that the
