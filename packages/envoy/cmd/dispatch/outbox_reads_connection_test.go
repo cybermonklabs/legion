@@ -75,9 +75,17 @@ func awaitPublishing(t *testing.T, what string, process *startupState) {
 
 func (p *outboxReadsPair) write(t *testing.T, label string) model.Event {
 	t.Helper()
+	return p.writeThrough(t, p.broker, label)
+}
+
+// writeThrough commits an event through broker, which wakes the outbox of that process alone. A
+// real process also runs a LogWaker, which wakes its outbox for every other process's commit; this
+// pair runs none, so an event that the second process must publish is committed through its broker.
+func (p *outboxReadsPair) writeThrough(t *testing.T, broker *events.Broker, label string) model.Event {
+	t.Helper()
 	written := []model.Event{{IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: "T-1-" + label, IssueKey: new("T-1"), Body: label}}}}
-	appendEvents(t, p.database, p.broker, written)
+	appendEvents(t, p.database, broker, written)
 	return written[0]
 }
 
@@ -277,7 +285,7 @@ func TestAProcessWhoseOutboxConnectionFailsInAPassGivesThePublisherToTheOther(t 
 				if first, connected := pair.first.outboxPublisher.Publishing(), pair.sharedClient.Connected(); first || !connected {
 					t.Fatalf("after the take-over the first process publishes %t and its shared client is connected %t, want it to publish nothing with that client connected", first, connected)
 				}
-				next := pair.write(t, "next")
+				next := pair.writeThrough(t, pair.second.broker, "next")
 				pair.awaitPublished(t, interrupted, next)
 				pair.requireHolderSent(t, "after the take-over", interrupted, next)
 				requireStoredOnceInOrder(t, pair.server.AdminURL, "T-1", []model.Event{interrupted, next})
