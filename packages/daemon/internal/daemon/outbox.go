@@ -2601,9 +2601,6 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		payload.Reason = workflow.WithOwnerAcceptanceGuidance(payload.Reason)
 	}
-	if payload.Kind == record.ClaimWriteRefusedNotice && r.runsByCommand(architect, claim.RoleArchitect) {
-		payload.Reason = workflow.EscalatesByCommand(payload.Reason, notify.RoleTopicPrefix+string(claim.ControllerToken(r.project)))
-	}
 	if read := tree.phaseRead; read != nil && !read.holds {
 		r.log.Info("outbox notice finished without publishing: its issue left verifying",
 			append([]any{"row", row.ID, "kind", payload.Kind, "issue", row.Issue}, read.fields()...)...)

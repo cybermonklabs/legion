@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -132,15 +133,6 @@ func (e *Engine) claimWriteRefused(ctx context.Context, tx pgx.Tx, fact intake.C
 	return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(notice))
 }
 
-const toolEscalates = "send the claim and this notice to the controller with the legion tool's escalate"
-
-// EscalatesByCommand gives the reason of a notice to an architect that runs commands in place of the legion
-// tool. controller is the role topic of the project's controller.
-func EscalatesByCommand(reason, controller string) string {
-	return strings.Replace(reason, toolEscalates,
-		"send the claim and this notice to the controller: give the text on standard input to `envoy send --message-file - "+controller+"`", 1)
-}
-
 func claimWriteRefusedReason(issue string, fact intake.ClaimWriteRefused, tellsArchitect bool) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "The daemon did not keep the new state of the %s claim of %s at generation %d, because the store refused the claim write. ",
@@ -160,7 +152,8 @@ func claimWriteRefusedReason(issue string, fact intake.ClaimWriteRefused, tellsA
 	}
 	out.WriteString("The daemon put the claim back to the row in the store, and it asks the agent for its state. ")
 	if tellsArchitect {
-		out.WriteString("Architect: if the role stays stuck for more than one probe interval (probe_interval_seconds), " + toolEscalates + ". ")
+		out.WriteString("Architect: if the role stays stuck for more than one probe interval (probe_interval_seconds), send the claim and this notice to the project's controller, whose role topic is `" +
+			notify.RoleTopicPrefix + string(claim.ControllerToken(strings.ToLower(claim.ProjectOfKey(issue)))) + "`. ")
 	}
 	fmt.Fprintf(&out, "Operator: treat this as a defect of the daemon. In the daemon's log, find the lines %s and %s for this claim. "+
 		"File the defect with the claim, the SQLSTATE and the constraint.", strconv.Quote(supervise.RefusedWriteLine), strconv.Quote(supervise.RereadLine))
