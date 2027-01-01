@@ -39,7 +39,19 @@ func Ask(ctx context.Context, root, label string, command, flags []string) (*Ans
 		return nil, err
 	}
 	tree.Base = strings.TrimSpace(string(base))
-	listed, err := output(bazel("aquery", "--output=jsonproto", "--include_param_files", "--include_artifacts", "--include_file_write_contents", "deps("+label+")"))
+	list := func() ([]byte, error) {
+		return output(bazel("aquery", "--output=jsonproto", "--include_param_files", "--include_artifacts", "--include_file_write_contents", "deps("+label+")"))
+	}
+	listed, err := list()
+	if err != nil && strings.Contains(err.Error(), "Inconsistent filesystem operations") {
+		// A running Bazel can take a change of commits that removed a directory for damage, and says so each time until it starts anew.
+		stop := exec.CommandContext(ctx, command[0], append(slices.Clone(command[1:]), "shutdown")...)
+		stop.Dir = root
+		if _, err := output(stop); err != nil {
+			return nil, err
+		}
+		listed, err = list()
+	}
 	if err != nil {
 		return nil, err
 	}

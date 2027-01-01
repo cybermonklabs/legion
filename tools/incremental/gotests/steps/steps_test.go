@@ -46,6 +46,16 @@ var given = []string{"app/clock/clock.go", "app/bus/bus_test.go", "app/bus/testd
 // ask writes the list as Bazel does, and the files, and reads it.
 func ask(t *testing.T, steps []step, edit map[string]string) *Answer {
 	t.Helper()
+	text, tree := write(t, steps, edit)
+	out, err := Read(strings.NewReader(text), test, tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func write(t *testing.T, steps []step, edit map[string]string) (string, Tree) {
+	t.Helper()
 	tree := Tree{Root: filepath.Join(t.TempDir(), "root"), Base: filepath.Join(t.TempDir(), "base"), Module: "app"}
 	files := map[string]string{}
 	for _, name := range given {
@@ -116,11 +126,7 @@ func ask(t *testing.T, steps []step, edit map[string]string) *Answer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := Read(strings.NewReader(string(text)), test, tree)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return out
+	return string(text), tree
 }
 
 func TestOnlyWhatTheCodeOfTheTestDoesNotSayCounts(t *testing.T) {
@@ -230,5 +236,64 @@ func TestAListThatSaysTooLittleIsNoAnswer(t *testing.T) {
 		if a, err := Read(strings.NewReader(text), test, Tree{}); err == nil {
 			t.Errorf("%s: it gives %v", name, a)
 		}
+	}
+}
+
+// The stand-in for Bazel gives the made-up list. Where broken is there, it fails as a running Bazel does after a change of commits, until it is shut down.
+const standIn = `#!/bin/sh
+case "$1" in
+info) echo "$BASE" ;;
+shutdown) rm -f "$LIST.broken" ;;
+aquery) [ ! -e "$LIST.broken" ] || { echo "Inconsistent filesystem operations. bazel is no longer an existing directory." >&2; exit 1; }; cat "$LIST" ;;
+cquery) cat "$LIST.given" ;;
+esac
+`
+
+func TestTheAnswerHoldsTheVariablesAndTheSettingsToo(t *testing.T) {
+	text, tree := write(t, target(), nil)
+	at := t.TempDir()
+	list := filepath.Join(at, "list")
+	put := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(name, []byte(text), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(filepath.Join(at, "bazel"), standIn)
+	put(list, text)
+	put(list+".given", "[[], []]")
+	put(filepath.Join(tree.Root, "app", "go.mod"), "module app\n")
+	put(filepath.Join(tree.Root, ".bazelrc"), "# all\ntest --test_output=errors\n")
+	t.Setenv("LIST", list)
+	t.Setenv("BASE", tree.Base)
+	get := func() *Answer {
+		t.Helper()
+		a, err := Ask(t.Context(), tree.Root, test, []string{filepath.Join(at, "bazel")}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	was := get()
+	if want := []string{"app/bus/testdata/words.txt"}; !slices.Equal(was.Files, want) {
+		t.Errorf("only the tests read %q, want %q", was.Files, want)
+	}
+	put(filepath.Join(tree.Root, ".bazelrc"), "# every target\ntest --test_output=errors\n\n")
+	if now := get(); now.Steps != was.Steps {
+		t.Error("a comment in .bazelrc counts")
+	}
+	put(filepath.Join(tree.Root, ".bazelrc"), "test --test_output=errors --test_env=A=1\n")
+	if now := get(); now.Steps == was.Steps {
+		t.Error("another flag in .bazelrc does not count")
+	}
+	put(filepath.Join(tree.Root, ".bazelrc"), "test --test_output=errors\n")
+	put(list+".given", `[[["WORD", "one"]], []]`)
+	if now := get(); now.Steps == was.Steps {
+		t.Error("a variable that the rule sets does not count")
+	}
+	put(list+".given", "[[], []]")
+	put(list+".broken", "")
+	if now := get(); now.Steps != was.Steps || now.Data != was.Data {
+		t.Error("after Bazel was started anew it is another answer")
 	}
 }
