@@ -75,6 +75,7 @@ MOVED = re.compile(r"moved from (//\S+)(?: (.+))?")
 ATTEMPT_DIR = re.compile(r"run-\d+-shard-\d+-attempt-\d+|[0-9a-f]{64}|shard_\d+_of_\d+|run_\d+_of_\d+|test_attempts")
 REPORT = re.compile(r"test\.xml|attempt_\d+\.xml")
 GO_CLOCK = "native Go case clock"
+GO_XML_CLOCK = "test.outputs/casecap/go-cases.jsonl"
 GO_OUTPUT = re.compile(r"test[.]outputs/(?:[^/]+[.][^/]+/)?casecap/go-(?:cases|[0-9]+)[.]jsonl")
 ATTEMPT_OUTPUTS = re.compile(r"(?:test|attempt_[0-9]+)[.]outputs")
 MISSING_LOG = "test.log is missing, so it is read as paused: the longest case of its suite"
@@ -188,15 +189,24 @@ def go_clock_paths(outputs):
 
 
 def go_clocks(paths):
-    """Use complete clocks independently when a target ran multiple Go binaries."""
-    timed, problems = {}, []
-    for _, path in paths:
+    """Return all complete case times and the cases from the clock of this XML's binary.
+
+    The ordinary wrapper writes go-cases.jsonl beside its XML. Numbered clocks are
+    from native invocations with XML disabled, and clocks in subdirectories are
+    from another invocation. They still supply independent case times.
+    """
+    timed, xml_cases, problems = {}, set(), []
+    for name, path in paths:
         try:
-            for case, took in read_go_clock(path).items():
-                timed[case] = max(timed.get(case, 0), took)
+            cases = read_go_clock(path)
         except (OSError, ValueError) as error:
             problems.append(str(error))
-    return timed, problems
+            continue
+        if name == GO_XML_CLOCK:
+            xml_cases.update(cases)
+        for case, took in cases.items():
+            timed[case] = max(timed.get(case, 0), took)
+    return timed, xml_cases, problems
 
 
 def go_times(root, log, threshold=LIMIT):
@@ -540,11 +550,13 @@ def judge(dirs, rows, bep=None):
             key = results[index]["key"] if index is not None else attempt_of(within(report, target), entry["keys"]) if entry else None
             cached = bool(entry) and (entry["cached"][key] == entry["keys"][key] > 0 if key else
                                       +entry["cached"] == entry["keys"])
+            has_companion = not bep or (index is not None and results[index]["wrote"]
+                                        and GO_XML_CLOCK in results[index]["clocks"])
             clocks_by_xml, timings = {}, []
             for xml, paths in found_clocks.get(report, ()):
                 observed_clocks[index].update(name for name, _ in paths)
-                clocks, clock_problems = go_clocks(paths)
-                clocks_by_xml[xml] = clocks
+                clocks, xml_cases, clock_problems = go_clocks(paths)
+                clocks_by_xml[xml] = xml_cases if has_companion else set()
                 for reason in clock_problems:
                     print(f"slow tests: {label}: Go clock unavailable: {reason}")
                 missing_clocks += len(clock_problems)
@@ -561,14 +573,14 @@ def judge(dirs, rows, bep=None):
                 kinds[kind] += 1
                 if not times and kind != "bazel":
                     problems.append((index, f"{xml} holds no case"))
-                clocks = clocks_by_xml.get(xml, {})
+                xml_cases = clocks_by_xml.get(xml, ())
                 if index is not None and len(copies) == len(clocks_by_xml) == 1:
-                    clocks = next(iter(clocks_by_xml.values()))
+                    xml_cases = next(iter(clocks_by_xml.values()))
                 xml_counts = Counter(case for case, took, _ in times if took is not None)
                 for case, took, how in times:
                     if took is None:
                         problems.append((index, how))
-                    elif kind != "go" or case not in clocks or xml_counts[case] != 1:
+                    elif kind != "go" or case not in xml_cases or xml_counts[case] != 1:
                         timings.append((case, took, how, deadline))
             for case, took, how, deadline in timings:
                 row = limits.get((row_label, case))

@@ -798,6 +798,24 @@ class RecorderTest(LocalBuildStep):
             full=("test-build.timeout", "test-build.exit")) for client in ("stops-on-term", "ignores-term")}
         cls.both, ran = cls.build_and_test("both", **BOTH)
         cls.both_exit = ran.returncode
+        base = cls.temp / "collector base"
+        collector = Path(".github/scripts/ci-collect-test-reports.py")
+        (base / collector).parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / collector, base / collector)
+        git_environment = dict(cls.environment, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=test", "-c", "user.email=test@example.com", *args],
+                                           cwd=base, env=git_environment, text=True).strip()
+
+        git("init", "-q")
+        git("commit", "-qm", "before the collector", "--allow-empty")
+        before = git("rev-parse", "HEAD")
+        git("add", collector)
+        git("commit", "-qm", "comparison base with collector")
+        current = git("rev-parse", "HEAD")
+        cls.collector_base = dict(GIT_DIR=str(base / ".git"), LEGION_BASE_SHA=current)
+        cls.collector_bootstrap = dict(cls.collector_base, LEGION_BASE_SHA=before, TESTED_SHA=current)
 
     def test_keeps_go_clocks_for_passing_and_failed_attempts(self):
         runner = self.temp / "two attempts"
@@ -826,7 +844,7 @@ class RecorderTest(LocalBuildStep):
                 ]},
             })
         (reports / "bep.json").write_text(events(*attempts) + "\n")
-        ran = self.step("Collect test reports", runner)
+        ran = self.step("Collect test reports", runner, **self.collector_base)
         self.assertEqual(ran.returncode, 0, ran.stderr)
         failed = reports / "failed-tests/pkg/go_test/run-1-shard-1-attempt-1"
         passed = reports / "test-reports/pkg/go_test/run-1-shard-1-attempt-2"
@@ -938,7 +956,7 @@ class RecorderTest(LocalBuildStep):
                 with (private / "raw/bep.json").open("a") as raw:
                     raw.write(events(summary("//:after_cleanup", "FAILED")) + "\n")
                 for step in ("Collect test reports", "Record failed targets and how Bazel ended"):
-                    ran = self.step(step, runner)
+                    ran = self.step(step, runner, **self.collector_base)
                     self.assertEqual(ran.returncode, 0, ran.stderr)
                 self.assertEqual(json.loads((records / "test-xml-index.json").read_text()), {})
                 record = json.loads((records / "ci-failed-targets.json").read_text())
@@ -972,7 +990,7 @@ class RecorderTest(LocalBuildStep):
         with (records / "bep.json").open("a") as late:
             late.write(events(summary("//:after_cleanup", "FAILED")) + "\n")
         for step in ("Collect test reports", "Record failed targets and how Bazel ended"):
-            ran = self.step(step, runner, GITHUB_WORKSPACE=str(old))
+            ran = self.step(step, runner, GITHUB_WORKSPACE=str(old), **self.collector_bootstrap)
             self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assertEqual(json.loads((records / "test-xml-index.json").read_text()), {})
         record = json.loads((records / "ci-failed-targets.json").read_text())
