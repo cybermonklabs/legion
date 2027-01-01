@@ -5,6 +5,8 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -45,4 +47,30 @@ func TestARelayWhoseLookIsRefusedTheGrantEndsUntilTheNextRegistration(t *testing
 	r.subscribe(t, consumerRegistration(r.sessionID, "epoch-1"))
 	requireFrames(t, r.standIn.receive(t, 1), r.item)
 	r.requireOneCreate(t)
+}
+
+func TestAReturnWhoseConsumerGoesWhileAnOldCreateIsUnderWayKeepsTheStartItAsksFor(t *testing.T) {
+	t.Parallel()
+	c := startCutOffCreate(t, "ses_gone_beside_its_create", true, nil)
+	c.makeAt(t, c.asked)
+	consumers, name := c.deps.consumers.consumers, fixedConsumerName(t, c.sessionID)
+	var reads atomic.Int32
+	consumers.SetInfoFault(func(read string) error {
+		if read == name && reads.Add(1) == 2 {
+			return c.harness.client.JS().DeleteConsumer(bus.Stream, name)
+		}
+		return nil
+	})
+	again := c.subscribe(t, consumerResumeRegistration(c.sessionID, "epoch-2", c.streamID, c.asked-1))
+	consumers.SetInfoFault(nil)
+	if !slices.ContainsFunc(again.Warnings, warnsStarting) {
+		t.Fatalf("control: the return whose consumer went warned %q, want that the older create is under way", again.Warnings)
+	}
+	requireLateCreateAnswer(t, again, c.sessionID, c.streamID, c.asked)
+
+	c.makeAt(t, c.later)
+	c.subscribe(t, consumerRegistration(c.sessionID, "epoch-2"))
+	if start := c.startSeq(t, c.sessionID); start != c.asked {
+		t.Errorf("the consumer of %s starts at %d once the older create has landed, want %d, the start that the session was told", c.sessionID, start, c.asked)
+	}
 }
