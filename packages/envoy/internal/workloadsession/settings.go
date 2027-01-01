@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/identity/oidcissuer"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 const (
@@ -104,6 +105,17 @@ func KubernetesOwner(owner string) bool { return oauthwire.AccountSubject.MatchS
 
 // KubernetesOwnerForm is KubernetesOwner's rule in words.
 const KubernetesOwnerForm = "a Kubernetes service account's subject, " + oauthwire.AccountSubjectPrefix + "<namespace>:<name>"
+
+// EnvoyOwner reports whether owner is one Envoy's listener verifies as a caller of its API: a
+// Kubernetes service account's subject, which ENVOY_OIDC_ISSUER's tokens name, or a Google account's
+// address, which ENVOY_OIDC_GOOGLE_AUDIENCE's tokens name. The NATS auth service takes the same
+// values as the listener.
+func EnvoyOwner(owner string) bool {
+	return KubernetesOwner(owner) || oidc.EmailShape.MatchString(owner)
+}
+
+// EnvoyOwnerForm is EnvoyOwner's rule in words.
+const EnvoyOwnerForm = KubernetesOwnerForm + ", or a Google account's address"
 
 // LoadConfig reads the issuers setting, in the form of the broker's BROKER_OIDC_ISSUERS
 // (oidcissuer.ParseIssuers), and the accounts setting: whitespace-separated

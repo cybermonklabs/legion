@@ -569,6 +569,14 @@ func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Re
 			listenerwire.APIError{Code: listenerwire.CodeServiceStarting, Error: listenerwire.ServiceStarting})
 	case errors.Is(err, ciphertoken.ErrStandingLapsed):
 		refuseLapsedBrokerToken(w, r, refusals)
+	case workloadRetried(err):
+		code, text, _ := workloadUnavailable(err)
+		retryAfter := 1
+		if wait, named := ciphertoken.RetryAfter(err); named {
+			retryAfter = ratelimit.RetryAfterSeconds(wait)
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		refusals.writeJSON(w, r, refusal.BrokerUnreachable, http.StatusServiceUnavailable, listenerwire.APIError{Code: code, Error: text})
 	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
 		retryAfter := 1
 		if wait, named := ciphertoken.RetryAfter(err); named {

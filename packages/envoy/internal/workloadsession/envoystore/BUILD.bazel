@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "envoystore",
+    srcs = ["envoystore.go"],
+    importpath = "github.com/sjawhar/envoy/internal/workloadsession/envoystore",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/ends",
+        "//packages/envoy/internal/workloadsession",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

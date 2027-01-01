@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -199,7 +200,7 @@ func (rt *Routes) Release(w http.ResponseWriter, r *http.Request) {
 func (rt *Routes) unavailable(w http.ResponseWriter, r *http.Request, err error) {
 	rt.logger().WarnContext(r.Context(), "workloadsession: the store of the sessions' assignments failed", "error", err)
 	w.Header().Set("Retry-After", "1")
-	rt.write(w, http.StatusServiceUnavailable, refuse(http.StatusServiceUnavailable, "ASSIGNMENTS_UNAVAILABLE",
+	rt.write(w, http.StatusServiceUnavailable, refuse(http.StatusServiceUnavailable, listenerwire.CodeAssignmentsUnavailable,
 		"the store of the sessions' assignments could not be read or written; try again"))
 }
 

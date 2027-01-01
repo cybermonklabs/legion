@@ -19,6 +19,7 @@ go_library(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/serverwait",
+        "//packages/envoy/listenerwire",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
