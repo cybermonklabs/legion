@@ -49,7 +49,9 @@ export function answerIssuePageReads(
         as_of: "2026-09-09T00:00:00Z",
         closed_at: null,
         due_date: null,
+        estimate_ratio: null,
         issue_key: String(params.key),
+        omitted_tasks: 0,
         outputs: [],
         tasks: [],
       } satisfies IssueTimeline)

@@ -1039,7 +1039,7 @@ test("a press on a task's name opens its step, and a press on a task outside the
   }
 });
 
-test("selecting words in a task's name, or pressing its track, opens nothing", async () => {
+test("a drag across a task's name, or a press on its track, opens nothing", async () => {
   const onOpenStep = mock((_stepId: string) => {});
   renderTab(plan(), blocks, "/issues/CORE-1/plan", false, {
     onOpenStep,
@@ -1049,15 +1049,14 @@ test("selecting words in a task's name, or pressing its track, opens nothing", a
   await screen.findByTestId("plan-task");
   const [row] = chartRows();
   const name = within(row as HTMLElement).getByText("Task t1");
-  const words = document.createRange();
-  words.selectNodeContents(name);
-  window.getSelection()?.removeAllRanges();
-  window.getSelection()?.addRange(words);
-  fireEvent.click(name);
-  window.getSelection()?.removeAllRanges();
-  fireEvent.click(row?.querySelector("[data-timeline-track]") as Element);
+  const press = (target: Element, to: number) => {
+    fireEvent.pointerDown(target, { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.pointerUp(target, { button: 0, clientX: to, clientY: 10, pointerId: 1 });
+  };
+  press(name, 80);
+  press(row?.querySelector("[data-timeline-track]") as Element, 10);
   expect(onOpenStep).not.toHaveBeenCalled();
-  fireEvent.click(name);
+  press(name, 10);
   expect(onOpenStep.mock.calls).toEqual([["t1"]]);
 });
 
