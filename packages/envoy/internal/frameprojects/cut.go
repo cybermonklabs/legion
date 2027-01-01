@@ -88,6 +88,7 @@ func recoverCut(event *map[string]json.RawMessage, err *error) {
 
 const (
 	messageAccepted             = "message.accepted"
+	stepRecorded                = "step.recorded"
 	subscriptionRemoveRequested = "subscription.remove_requested"
 )
 
@@ -154,7 +155,11 @@ func (t Text) Cut(reader Reader) (shown []byte, err error) {
 		event["actor"] = json.RawMessage(`{"kind":"system","id":"` + contracts.DispatchHiddenWorkflowActorID + `"}`)
 		actorHidden = true
 	}
-	if sessionsHidden || resultsHidden || recipientsHidden {
+	attemptHidden := kind == stepRecorded && payload["attempt"] != nil && !reader.seesUnplaced()
+	if attemptHidden {
+		delete(payload, "attempt")
+	}
+	if sessionsHidden || resultsHidden || recipientsHidden || attemptHidden {
 		if projected, err = contracts.EncodeInStoredOrder(event["payload"], payload); err != nil {
 			return nil, ErrDispatchProjectUnread
 		}
@@ -313,7 +318,7 @@ const approvalFollowers = "approval_followers"
 var sessionMembers = map[string][]string{
 	"issue.role_failed":          {"session"},
 	"project.controller_changed": {"session", "previous_session"},
-	"step.recorded":              {"session"},
+	stepRecorded:                 {"session"},
 }
 
 const blankSession = `""`
