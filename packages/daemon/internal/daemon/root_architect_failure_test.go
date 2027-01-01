@@ -224,6 +224,8 @@ func rootFailureDispatch(t *testing.T, project, key string) string {
 			!strings.Contains(strings.TrimPrefix(r.URL.Path, "/api/v1/issues/"+key+"/steps/"), "/"):
 			// The daemon writes the root's step records to Dispatch, as it does for the stored claim of the session row.
 			answer = map[string]any{"id": strings.TrimPrefix(r.URL.Path, "/api/v1/issues/"+key+"/steps/")}
+		case servedRanOutQuestion(t, w, r):
+			return
 		default:
 			t.Errorf("the rig's Dispatch board serves no %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
