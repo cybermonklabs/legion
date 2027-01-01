@@ -190,7 +190,7 @@ func TestASpecSourceRowNamesItsRepositoryAsOwnerAndName(t *testing.T) {
 	t.Parallel()
 	catalogue, err := goingapi.New([]goingapi.Operation{{Name: putSpecSource, Method: "PUT", Pattern: "/api/v2/projects/{key}/spec-sources/{owner}/{repo}",
 		Group: "checks", Description: "Take the approved specs of the project from a repository.", Row: "Take approved specs from",
-		Heading: "Take approved specs for {key} from {owner}/{repo}", Words: map[string]string{"owner": "repository owner", "repo": "repository"}}}, nil, nil)
+		Heading: "Take approved specs from {owner}/{repo} for {key}", Words: map[string]string{"owner": "repository owner", "repo": "repository"}}}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +202,7 @@ func TestASpecSourceRowNamesItsRepositoryAsOwnerAndName(t *testing.T) {
 	if got := shownCall(t, outcome.Proposal.Changes[0]); got != "PUT projects/DEMO/spec-sources/acme/specs" {
 		t.Fatalf("plan = %s, want the spec source acme/specs of DEMO", got)
 	}
-	if outcome.Proposal.Summary != "Take approved specs for DEMO from acme/specs" {
+	if outcome.Proposal.Summary != "Take approved specs from acme/specs for DEMO" {
 		t.Errorf("summary = %q, want the repository named as acme/specs", outcome.Proposal.Summary)
 	}
 }
