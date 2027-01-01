@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -1683,6 +1684,19 @@ class ReplayClosureTest(unittest.TestCase):
         for path in (STORE + "store_test.go", STORE + "testdata/golden.txt"):
             with self.subTest(path=path):
                 self.assertSelects(self.base, {path: GO_TREE[path] + "\n// edited\n"})
+
+    def test_a_gitattributes_that_git_archive_reads_for_the_closure_selects_the_template_replay(self):
+        # The replay's extractTree and plan's extract write the tree with git archive, which applies the
+        # .gitattributes of the directory and each directory above.
+        reasons = self.assertSelects(self.base, {".gitattributes": f"{PG}tx.go export-ignore\n"})
+        self.assertIn("changes: .gitattributes", reasons[-1])
+        archived = subprocess.run(["git", "archive", "HEAD"], cwd=self.repo.root, stdout=subprocess.PIPE, check=True).stdout
+        with tarfile.open(fileobj=io.BytesIO(archived)) as tar:
+            self.assertNotIn(PG + "tx.go", tar.getnames())
+        reasons = self.assertSelects(self.base, {STORE + ".gitattributes": "claim_indexes.go export-ignore\n"})
+        self.assertIn(f"changes: {STORE}.gitattributes", reasons[-1])
+        # Control: a .gitattributes above no closure package.
+        self.assertSelectsNothing(self.base, {"packages/daemon/internal/unrelated/.gitattributes": "unrelated.go export-ignore\n"})
 
     # Guards that only a file outside every closure package's directory reaches (Reviewer19718's L1).
 

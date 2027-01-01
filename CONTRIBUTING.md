@@ -319,6 +319,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change to the check itself (`CHECK` in `.github/scripts/ci-daemon-rollback.py`, and the step of `ci` that waits for the run) runs all three jobs.
   A change to the Go dependency closure of what that replay builds runs `replay of this merge's tests` alone: the packages the checker's `replayPackages` names, with their tests; the test-database setup under `packages/daemon/internal/testpg` and the checker, which the release check builds with `go build`, without their tests; and every package and embedded file they reach (`go list -deps`, at the base and at the merge), with `go.work`, `go.work.sum`, and the `go.mod` and `go.sum` of each module of the workspace and of each module a listed package is in.
   A file in the directory of a closure package counts, except a Bazel file and a test file of a package whose tests the replay does not build, which go does not read for it.
+  So does a `.gitattributes` in or above the directory of a closure package, which `git archive` applies to the tree the replay builds in.
+  A file that a replayed test reads only when it runs counts only when it is in the directory of a closure package, such as a `testdata` file: the fixtures under `packages/contracts` do not.
   When the plan cannot list that closure, it runs that job.
 
 - From the output of each test and each package in that replay, the Release Packages check takes out the unindented records that the store's logger and the tree lock write to standard error: the timestamp layout, level and message that the previous releases use, then only `key=value` fields in slog's text form.
