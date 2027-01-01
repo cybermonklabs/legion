@@ -716,6 +716,12 @@ _CONTROLS = [(
     services = [],
     target_compatible_with = ["@platforms//os:linux"],
     test = ":hidden_refusal_control_test",
+    test_args = [
+        "-test.run=" + "/".join(["^" + part + "$" for part in filter.split("/")]),
+        "-test.v",
+        "-test.count=1",
+        "-test.timeout=20s",
+    ] if fault in ("discarded-connection-kept", "discarded-connections-report-kept") else None,
 ) for name, fault, filter, message in _CONTROLS]
 
 # keep

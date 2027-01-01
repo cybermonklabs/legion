@@ -2924,6 +2924,12 @@ _FANOUT_CONTROLS = [
         services = [],
         tags = [],
         test = ":fanout_faults_program",
+        test_args = [
+            "-test.run=" + "/".join(["^" + part + "$" for part in case.split("/")]),
+            "-test.v",
+            "-test.count=1",
+            "-test.timeout=20s",
+        ] if fault == "late_refusal_untold" else None,
     )
     for fault, case, message in _FANOUT_CONTROLS
 ]
