@@ -116,7 +116,7 @@ func NowAnswerWithdrawn(who model.Actor, at time.Time, given Given) Ending {
 	return ending
 }
 
-// RepeatsWithdrawal checks the newest state event of an open ask under its owner's lock.
+// RepeatsWithdrawal checks the latest answer or answer withdrawal of an open ask under its owner's lock.
 func RepeatsWithdrawal(ctx context.Context, q store.Queryer, askID string, who model.Actor, at time.Time) (bool, error) {
 	var repeats bool
 	err := q.QueryRow(ctx, `
@@ -124,8 +124,9 @@ func RepeatsWithdrawal(ctx context.Context, q store.Queryer, askID string, who m
 			select type = 'ask.opened' and actor->>'kind' = 'user' and actor->>'id' = $2
 			       and (payload->'withdrawn_answer'->>'at')::timestamptz = $3
 			from events
-			where type in ('ask.opened', 'ask.answered', 'ask.resolved')
+			where type in ('ask.opened', 'ask.answered')
 			  and created_at is not null and payload->>'id' = $1
+			  and (type = 'ask.answered' or payload ? 'withdrawn_answer')
 			order by id desc limit 1
 		), false)
 	`, askID, model.CanonicalLogin(who.ID), at).Scan(&repeats)
