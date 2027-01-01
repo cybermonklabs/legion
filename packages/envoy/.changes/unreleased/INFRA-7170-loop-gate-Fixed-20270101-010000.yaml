@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The search upkeep no longer deletes old enqueue records and mark texts once its marking has ended,
+  which an older server's registration does in a database that has not switched yet: a look that finds
+  no mark now proves that it may still write, as each batch does. The embedding queue asks at most once
+  a second whether it may run; until now it could ask twice.
+time: 2027-01-01T01:00:00Z
+custom:
+  Issue: INFRA-7170

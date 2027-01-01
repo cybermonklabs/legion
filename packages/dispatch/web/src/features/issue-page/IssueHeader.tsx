@@ -12,9 +12,9 @@ import {
 } from "../../theme/shell-classes";
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { stoppedNote } from "../writes/useKeyedWrite";
+import { SendStoppedError, stoppedWriteNote, writeFailure } from "../writes/keyed-write";
 import { chipOfLostAction } from "./approval-chip-box";
+import { standingDetailsControl } from "./DetailsControl";
 import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
 import { ISSUE_ACTIONS_BUTTON, type IssueAction } from "./IssueActionsMenu";
 import type { IssueField } from "./IssueFieldForms";
@@ -29,6 +29,7 @@ import { useIssuePalette } from "./useIssuePalette";
 
 const HEADER_FOCUS_FALLBACKS: readonly FocusFallback[] = [
   chipOfLostAction,
+  standingDetailsControl,
   ({ root }) => root.querySelector<HTMLElement>(ISSUE_ACTIONS_BUTTON),
   ({ root }) => root.querySelector<HTMLElement>(EDIT_TITLE_BUTTON),
 ];
@@ -100,6 +101,12 @@ export function IssueHeader({
     updateIssue.isError &&
     !statusPickOnly(updateIssue.variables?.input) &&
     !writes.parentSaveFailed;
+  const pinFailure = writeFailure(
+    writes.pin,
+    "the pin status",
+    "saved",
+    "Could not save pin status."
+  );
 
   return (
     <header
@@ -165,10 +172,8 @@ export function IssueHeader({
         {}
         <RefusalLine
           failed={writes.pin.isError}
-          message={
-            stoppedNote(writes.pin, "the pin status", "saved") ?? "Could not save pin status."
-          }
-          onRetry={() => writes.pinGuard.retryLast(writes.pin)}
+          message={pinFailure.message}
+          onRetry={pinFailure.retryable ? () => writes.pinGuard.retryLast(writes.pin) : undefined}
           pending={writes.pin.isPending}
         />
         {writes.titleRefusal !== null ? (
@@ -206,7 +211,7 @@ function RefusalLine({
 }: {
   failed: boolean;
   message: string;
-  onRetry: () => void;
+  onRetry: (() => void) | undefined;
   pending: boolean;
 }): ReactNode {
   const [drawn, setDrawn] = useState(failed);

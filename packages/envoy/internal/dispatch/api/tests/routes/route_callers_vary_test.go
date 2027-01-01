@@ -20,15 +20,18 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type callerValueCheck struct {
@@ -48,6 +51,15 @@ func callerALayer(callerMount, callerCredential) bool { return true }
 // written to it, so a credential without the person scope reads them only for a session of its own
 // person (refuseAnswersOfAnotherPerson).
 var callerSessionAnswersMounts = []string{"GET /api/v1/agents/{session_id}/answers", "GET /api/v2/agents/{session_id}/answers"}
+
+const callerAgentMark = "PUT /api/v1/me/agents/{session_id}/state"
+
+func takeBackFilledPairs(t *testing.T, w *callerWorld) {
+	t.Helper()
+	testcleanup.Add(t, func() {
+		apitest.SeedExec(t, w.database, "take back the mark that the session pairs are filled", `delete from session_projects_filled`)
+	})
+}
 
 var callerValueChecks = []callerValueCheck{
 	{code: apicode.ActorSessionMismatch, check: "the Referenced by page's and count's hold of a session's credential to its own session (referencedByListing)",
@@ -261,6 +273,20 @@ var callerValueChecks = []callerValueCheck{
 			v.Exec(t, reassign, issue, run, *actor.Project)
 			return v.Send(t, built.send, built.target)
 		}},
+	{code: apicode.SessionScope, check: "the mark of an agent whose conversation the credential reads (requireMarkableSession)",
+		value: "the session the path names", why: "a person marks any agent at their own sign-in, and their token or their agent only one that it reads",
+		mounts:  []string{callerAgentMark},
+		witness: callerMounted{mount: callerAgentMark},
+		vary: func(t *testing.T, v callerVary) callerReply {
+			const turn = `update projects set visibility = $2 where key = $1`
+			v.Exec(t, turn, callerOtherProject, model.ProjectPublic)
+			defer v.Exec(t, turn, callerOtherProject, model.ProjectPrivate)
+			ofPublic := "a-session-of-a-public-project-" + uuid.NewString()
+			v.w.placeSession(t, ofPublic, callerOtherProject)
+			send := v.built.send.rekeyed()
+			send.target = callerFilled(t, v.mount.pattern, map[string]string{"session_id": ofPublic}, nil)
+			return v.Send(t, send, v.built.target)
+		}},
 	callerAuthority("GET /api/v2/projects", "the query's include=default_assignee, the person each project defaults to, which only a credential holding person reads",
 		func(t *testing.T, v callerVary) callerReply {
 			return v.Send(t, callerQueryEdited(v.built.send, func(query url.Values) { query.Del("include") }), v.built.target)
@@ -349,7 +375,7 @@ func (v callerVary) moved(t *testing.T, check callerValueCheck, moved callerRepl
 	if ran > 0 || reply.status != moved.status || reply.code != name {
 		return fmt.Sprintf("%s, and through the route's own chain it was answered %s and ran the handler %d times", wanted, reply, ran), false
 	}
-	if core.KeyedMethodForTest(v.mount.route) && (!v.w.keyless(t, moved, v.sent.key) || !v.w.keyless(t, reply, key)) {
+	if usecases.KeyedMethodForTest(v.mount.route) && (!v.w.keyless(t, moved, v.sent.key) || !v.w.keyless(t, reply, key)) {
 		return fmt.Sprintf("%s, naming no Idempotency-Key and leaving no row under the key its request sent; through the route's own chain it was answered %s", wanted, reply), false
 	}
 	return "the caller rule's own 403 " + name + " from its late part", true
@@ -521,7 +547,7 @@ func (v callerVary) Send(t *testing.T, send callerSend, target callerTarget) cal
 }
 
 func declaresActor(body core.RequestBodyForTest) bool {
-	return slices.ContainsFunc(core.BodyTypesForTest(body), func(typ reflect.Type) bool {
+	return slices.ContainsFunc(access.BodyTypesForTest(body), func(typ reflect.Type) bool {
 		return core.DeclaresMemberForTest(core.MembersDeclaredByForTest(typ), "actor")
 	})
 }

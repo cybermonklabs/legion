@@ -25,6 +25,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/ratelimit",
+        "//packages/envoy/internal/roleframe",
         "//packages/envoy/internal/roleservice",
         "//packages/envoy/internal/rolestore",
         "//packages/envoy/internal/serviceboot",

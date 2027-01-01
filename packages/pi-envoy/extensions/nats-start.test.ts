@@ -70,7 +70,10 @@ async function withPacedReads(
 ): Promise<void> {
   const spent = Object.getOwnPropertyDescriptor(RecordLoopSlice.prototype, "spent");
   if (spent === undefined) throw new Error("the harness gave a record slice no spent time");
-  Object.defineProperty(RecordLoopSlice.prototype, "spent", { configurable: true, get: () => true });
+  Object.defineProperty(RecordLoopSlice.prototype, "spent", {
+    configurable: true,
+    get: () => true,
+  });
   if (next !== undefined) {
     Object.defineProperty(RecordLoopSlice.prototype, "next", { configurable: true, value: next });
   }
@@ -423,9 +426,7 @@ describe("envoy OMP extension", () => {
       };
       try {
         await withPacedReads(undefined, async () => {
-          const { default: envoyExtension }: EnvoyModule = await import(
-            "./envoy.ts?paced-switch"
-          );
+          const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?paced-switch");
           const fixture = createPi();
           await envoyExtension(fixture.pi);
           await onPassClock(async (clock) => {
@@ -473,9 +474,7 @@ describe("envoy OMP extension", () => {
         await withPacedReads(
           () => held.promise,
           async () => {
-            const { default: envoyExtension }: EnvoyModule = await import(
-              "./envoy.ts?paced-tool"
-            );
+            const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?paced-tool");
             const fixture = createPi();
             await envoyExtension(fixture.pi);
             const follow = fixture.tools.find(({ name }) => name === "envoy_subscribe");
@@ -772,7 +771,7 @@ describe("envoy OMP extension", () => {
               "the follow",
               subscribe.execute("", { topics: ["team.relay-lost"] })
             );
-            expect(String(followed.details.registrationError)).toContain(reason);
+            expect(String(followed.details.registration_error)).toContain(reason);
             for (const part of Object.values(told())) {
               expect(part).toHaveLength(1);
               expect(part[0]).toContain(reason);
@@ -925,7 +924,9 @@ describe("envoy OMP extension", () => {
         stillOn(ownRow, `following ${topic}`);
         const subscribe = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
         if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
-        return String((await subscribe.execute("", { topics: [topic] })).details.registrationError);
+        return String(
+          (await subscribe.execute("", { topics: [topic] })).details.registration_error
+        );
       },
       stop: async () => {
         stopSink();

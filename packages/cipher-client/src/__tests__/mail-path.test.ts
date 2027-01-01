@@ -272,20 +272,17 @@ test.each([
   ["envoy_list_differs", 7, "a envoy_list_differs that is no text"],
   ["envoy_path_place", "1", "an envoy_path_place that is no count"],
   ["envoy_path_place", -1, "an envoy_path_place that is no count"],
-])(
-  "an answer whose %s is malformed is no token: %p",
-  async (name, value, said) => {
-    const { client } = await rig((count) => granted(count, { [name]: value }), {
-      sleep: (_ms, closed) => {
-        const { promise, resolve } = Promise.withResolvers<void>();
-        closed?.addEventListener("abort", () => resolve(), { once: true });
-        return promise;
-      },
-    });
-    const refusal = await refusalOf(() => client.token());
-    expect(refusal?.message).toContain(`answered ${said}`);
-  }
-);
+])("an answer whose %s is malformed is no token: %p", async (name, value, said) => {
+  const { client } = await rig((count) => granted(count, { [name]: value }), {
+    sleep: (_ms, closed) => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      closed?.addEventListener("abort", () => resolve(), { once: true });
+      return promise;
+    },
+  });
+  const refusal = await refusalOf(() => client.token());
+  expect(refusal?.message).toContain(`answered ${said}`);
+});
 
 const TOKEN_FILES: readonly [
   string,

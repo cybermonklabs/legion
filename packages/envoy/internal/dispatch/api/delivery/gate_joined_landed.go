@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -110,7 +111,7 @@ func (g *GateReader) settleLandedJoinedTask(ctx context.Context, prior *workflow
 		if !errors.As(err, &live) {
 			return err
 		}
-		live.checks, err = core.LiveCheckBlocks(ctx, g.S.Deps.Store.Pool, g.S.Deps.Docs, live.artifact, nil)
+		live.checks, err = checkkit.LiveCheckBlocks(ctx, g.S.Deps.Store.Pool, g.S.Deps.Docs, live.artifact, nil)
 		if err != nil {
 			return err
 		}
@@ -259,11 +260,23 @@ func (g *GateReader) withdrawJoinedCarry(ctx context.Context, tx pgx.Tx, held *w
 // (forwardMergeAwaitsDecisions). A joined approval of the receipt at this head and an earlier base
 // ends too, and its row loses its scopes and is withdrawn, so neither the approval nor its carry
 // outlives the missing result: such a row with no scopes that is not withdrawn would count at a
-// merge, and a later plan change, which ends rows with scopes or with carry_kept
-// (endChangedPlanApprovals), would not find it. A merge in that state delivers the source's work
-// through the carry kept at base, as for a delivery of one task, and the joined inputs' work only
-// once a read of the merge commit finds it there (workflowstore.TaskWorkflow.UnheldJoinedInputs):
-// the kept carry proves no joined input. The caller has proved the carry again in the same
+// merge, and a later plan change would not end it. A plan change ends every carry that has not
+// landed at each head and base where a row of a receipt it affects, not withdrawn, holds joined
+// scopes or, while the pull request is open, holds the kept carry of a join, whether or not an
+// approval stood behind that carry (endChangedPlanApprovals). It affects a receipt whose merge
+// contributors differ under the plan before the change and the new plan
+// (workflowstore.TaskWorkflow.MergeContributors over the stored inputs, with their stored
+// definitions and their delivery as read before the change), whose task's merge work or checks it
+// changes, or where it changes the definition, the separate merge or the attesting checks of another
+// of those contributors; a join's receipt has more than one contributor under either plan. The kept
+// carry of a delivery of one task stands. A merge in that state delivers the
+// source's work through the carry kept at base, as for a delivery of one task, and the joined inputs'
+// work only once a read of the merge commit finds it there
+// (workflowstore.TaskWorkflow.UnheldJoinedInputs): the kept carry proves no joined input. A merge
+// made while the ended approval still held, with none of its Verification results retracted before
+// the recorded merge time, delivers through that approval where the merge commit holds the tree that
+// the approval names and its Verification still holds, also when Dispatch records it later
+// (workflowstore.TaskWorkflow.HasJoinedApproval). The caller has proved the carry again in the same
 // transaction (recordTaskCarry). It answers whether a row changed.
 func withdrawJoinedApprovalKeepingCarry(ctx context.Context, tx pgx.Tx, issue, repo string, number int, baseRef, base, head, receipt string) (bool, error) {
 	changed, err := tx.Exec(ctx, `

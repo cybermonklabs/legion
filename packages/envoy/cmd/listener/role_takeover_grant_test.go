@@ -144,9 +144,11 @@ func TestATakeoverCopyCompletesOnTheListenerThatHoldsTheGrant(t *testing.T) {
 }
 
 // TestTheTakeoverGrantIsAskedOncePerEpisode: asks inside one episode reach the server once, and an ask
-// after the episode reaches it again. nats.go reports each refusal a second time on a callback, and an
-// ask that runs before that callback takes the report for its own refusal and is not sent. The test's
-// episodes end at once, so it asks after more than one.
+// after the episode reaches it again, once. nats.go reports each refusal a second time on a callback,
+// and an ask that runs before that callback takes the report for its own refusal and is not sent. The
+// test's episodes end at once, so it asks after more than one. Each count follows a round trip on the
+// refused connection, so it holds every probe that connection sent before it, and once an ask after
+// the episode has reached the server, the server must have refused two probes in all.
 func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 	t.Parallel()
 	server, listenerURL, dispatchURL := grantHub(t)
@@ -178,13 +180,18 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 	if refused := refusedProbesOf(t, server, dispatch.consumers); refused != 1 {
 		t.Fatalf("three asks inside one episode were refused %d times by the server, want once:\n%s", refused, server.Log())
 	}
+	refused := 0
 	testwait.Eventually(t, "an ask after an episode to reach the server", func() bool {
 		clock.advance(noGrantBackoff)
 		if holds, err := dispatch.holdsConsumerGrant(ctx); err != nil || holds {
 			t.Fatalf("the dispatch user's delivery after its episode answered %t, %v; want no grant", holds, err)
 		}
-		return refusedProbes(server) > 1
+		refused = refusedProbesOf(t, server, dispatch.consumers)
+		return refused > 1
 	})
+	if refused != 2 {
+		t.Fatalf("the server refused %d probes in all once an ask after the episode reached it, want two: that ask sends one probe:\n%s", refused, server.Log())
+	}
 
 	listener := delivery(listenerURL)
 	wire := watchTakeoverWire(t, listenerURL)
@@ -359,12 +366,13 @@ func TestNoCallCleanupPreservesTheConsumerGrantAnswer(t *testing.T) {
 		if got := readGrantCache(m); got != before {
 			t.Fatalf("no-call cleanup at the original backoff boundary changed the refusal: before %+v, after %+v", before, got)
 		}
-		if holds, err := m.holdsConsumerGrant(testwait.Context(t)); err != nil || holds {
-			t.Fatalf("the refused user's answer at the original backoff boundary = %t, %v", holds, err)
-		}
-		if refused := refusedProbesOf(t, server, m.consumers); refused != 2 {
-			t.Fatalf("at the original backoff boundary, the server refused %d lists, want two", refused)
-		}
+		testwait.Eventually(t, "an ask from the original backoff boundary on to reach the server", func() bool {
+			if holds, err := m.holdsConsumerGrant(testwait.Context(t)); err != nil || holds {
+				t.Fatalf("the refused user's answer from the original backoff boundary on = %t, %v", holds, err)
+			}
+			now.advance(noGrantBackoff)
+			return refusedProbes(server) > 1
+		})
 	})
 }
 

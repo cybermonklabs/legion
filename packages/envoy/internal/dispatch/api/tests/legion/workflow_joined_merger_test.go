@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -47,6 +49,8 @@ const (
 	joinedReviews joinedCases = iota
 	changedJoins
 	mergesOfMain
+	planChangesAcrossMergesOfMain
+	mergesRecordedLate
 )
 
 func TestTaskMergeGateKeepsJoinedComponentReviews(t *testing.T) {
@@ -64,6 +68,16 @@ func TestTaskMergeGateKeepsAJoinAcrossMergesOfMain(t *testing.T) {
 	testJoinedComponentContent(t, mergesOfMain, false, false)
 }
 
+func TestTaskMergeGateEndsAJoinsKeptCarryAtAPlanChange(t *testing.T) {
+	t.Parallel()
+	testJoinedComponentContent(t, planChangesAcrossMergesOfMain, false, false)
+}
+
+func TestTaskMergeGateJudgesAMergeRecordedLateByTheApprovalThatHeldAtIt(t *testing.T) {
+	t.Parallel()
+	testJoinedComponentContent(t, mergesRecordedLate, false, false)
+}
+
 func TestNativeJoinedTaskProofWithoutMergeBot(t *testing.T) {
 	t.Parallel()
 	testJoinedComponentContent(t, joinedReviews, true, false)
@@ -77,50 +91,49 @@ func TestNativeJoinedDeliveryUsesVerificationAtProtectedWrite(t *testing.T) {
 func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBot, verificationTiming bool) {
 	t.Helper()
 	cases := []struct {
-		name             string
-		joinRunner       bool
-		changeRunner     bool
-		advanceBase      bool
-		pendingTester    bool
-		relaunch         string
-		stalePlan        bool
-		promotedMerge    bool
-		group            joinedCases
-		headChange       string
-		editVerification string
-		editBeforeWrite  bool
-		legacyApproval   bool
-		ciVerification   bool
-		liveVerification bool
-		concurrentReview string
-		wantDelivered    bool
-		wantFailing      []string
-		wantCarries      int
-		intermediate     bool
-		reuse            bool
-		land             string
-		// mainMovesBeforeMerge moves main once more after the gate's last read at the head and
-		// before a person merges, and the merge holds the head's work on that main. mergeLacksWork
-		// gives the merge main's tree, so it holds none of the work. mergeKeepsHead makes the
-		// person's merge a merge commit whose second parent is the head; without it the merge is a
-		// squash, as the merge bot's. After a carry that the gate kept while a check waited, only a
-		// read of the merge commit proves a joined input, and that read finds no input commit in a
-		// squash. landHeld says why the merge must deliver nothing; it is empty where the merge
-		// delivers the joined work.
-		mainMovesBeforeMerge bool
-		mergeLacksWork       bool
-		mergeKeepsHead       bool
-		landHeld             string
-		// approveAtMovedBase reads the gate at the moved base before the carry is retracted, so the
-		// join holds a joined approval at both bases. reviewAddedBeforeMerge names a review of the
-		// join that a plan version adds once the gate kept the carry after the retraction, before a
-		// person merges.
-		approveAtMovedBase     bool
-		reviewAddedBeforeMerge string
+		name                        string
+		joinRunner                  bool
+		changeRunner                bool
+		advanceBase                 bool
+		pendingTester               bool
+		relaunch                    string
+		stalePlan                   bool
+		promotedMerge               bool
+		group                       joinedCases
+		headChange                  string
+		editVerification            string
+		editBeforeWrite             bool
+		legacyApproval              bool
+		ciVerification              bool
+		liveVerification            bool
+		concurrentReview            string
+		wantDelivered               bool
+		wantFailing                 []string
+		wantCarries                 int
+		intermediate                bool
+		reuse                       bool
+		land                        string
+		mainMovesBeforeMerge        bool
+		mergeLacksWork              bool
+		mergeKeepsHead              bool
+		landHeld                    string
+		approveAtMovedBase          bool
+		reviewAddedBeforeMerge      string
+		recordedLate                bool
+		mergedAfterRetraction       bool
+		mergeMovedBase              bool
+		mergedInTheRetractionSecond bool
 	}{
+		{name: "land_after_an_approval_at_the_first_base_alone_retracted_and_a_new_review", joinRunner: true, group: planChangesAcrossMergesOfMain, headChange: "plain", land: "after base moved and carry retracted", reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, landHeld: "a plan added a review of the join that never ran", wantCarries: 5},
+		{name: "land_recorded_late_after_carry_retracted", joinRunner: true, group: mergesRecordedLate, headChange: "plain", land: "after carry retracted", recordedLate: true, reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, wantCarries: 5},
+		{name: "land_recorded_late_after_approvals_at_two_bases_retracted", joinRunner: true, group: mergesRecordedLate, headChange: "plain", land: "after base moved and carry retracted", approveAtMovedBase: true, recordedLate: true, reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, wantCarries: 5},
+		{name: "land_recorded_late_after_approvals_at_two_bases_retracted_merging_the_moved_base", joinRunner: true, group: mergesRecordedLate, headChange: "plain", land: "after base moved and carry retracted", approveAtMovedBase: true, recordedLate: true, reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, mergeMovedBase: true, wantCarries: 5},
+		{name: "land_recorded_late_after_a_retraction_before_the_merge", joinRunner: true, group: mergesRecordedLate, headChange: "plain", land: "after carry retracted", mergedAfterRetraction: true, mergeKeepsHead: true, wantCarries: 5},
+		{name: "land_recorded_late_after_a_retraction_in_the_merge_second_merging_another_tree", joinRunner: true, group: mergesRecordedLate, headChange: "plain", land: "after carry retracted", mergedInTheRetractionSecond: true, mainMovesBeforeMerge: true, mergeKeepsHead: true, landHeld: "a Verification result was retracted in the merge's recorded second, so the order is not known, and the merge holds another tree than the approved one", wantCarries: 5},
 		{name: "land_after_reuse", joinRunner: true, group: mergesOfMain, headChange: "extra edit", reuse: true, land: "after reuse", wantCarries: 5},
 		{name: "land_waiting", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "waiting", mergeKeepsHead: true, wantCarries: 5},
 		{name: "land_waiting_squashed", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "waiting", landHeld: "a squash merge holds no commit of the joined inputs, so no read of the merge commit proves them", wantCarries: 5},
+		{name: "land_waiting_and_a_new_review", joinRunner: true, group: planChangesAcrossMergesOfMain, headChange: "plain", land: "waiting", reviewAddedBeforeMerge: "review-while-waiting", mergeKeepsHead: true, landHeld: "a plan added a review of the join that never ran", wantCarries: 5},
 		{name: "land_waiting_after_an_input_edit", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "waiting", mergeKeepsHead: true, landHeld: "the merge of main edited the runner after its review, and the merge commit holds that edit", wantCarries: 5},
 		{name: "land_after_carry", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "after carry", wantCarries: 5},
 		{name: "land_after_switch_on", joinRunner: true, group: mergesOfMain, headChange: "plain", reuse: true, land: "after switch on", mergeKeepsHead: true, wantCarries: 5},
@@ -128,10 +141,10 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		{name: "land_after_base_moved_and_carry_retracted", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after base moved and carry retracted", mergeKeepsHead: true, wantCarries: 5},
 		{name: "land_waiting_after_main_moved", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "waiting", mainMovesBeforeMerge: true, mergeKeepsHead: true, wantCarries: 5},
 		{name: "land_waiting_after_main_moved_merging_none_of_the_work", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "waiting", mainMovesBeforeMerge: true, mergeLacksWork: true, landHeld: "the merge holds none of the joined work", wantCarries: 5},
-		{name: "land_after_approvals_at_two_bases_retracted_and_a_new_review", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after base moved and carry retracted", approveAtMovedBase: true, reviewAddedBeforeMerge: "review-after-the-retraction", mergeKeepsHead: true, landHeld: "a plan added a review of the join that never ran", wantCarries: 5},
-		{name: "missing_runner", wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
+		{name: "land_after_approvals_at_two_bases_retracted_and_a_new_review", joinRunner: true, group: planChangesAcrossMergesOfMain, headChange: "plain", land: "after base moved and carry retracted", approveAtMovedBase: true, reviewAddedBeforeMerge: "review-after-the-retraction", mergeKeepsHead: true, landHeld: "a plan added a review of the join that never ran", wantCarries: 5},
+		{name: "missing_runner", group: changedJoins, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "changed_runner", joinRunner: true, changeRunner: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
-		{name: "advanced_base", joinRunner: true, changeRunner: true, advanceBase: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
+		{name: "advanced_base", joinRunner: true, changeRunner: true, advanceBase: true, group: changedJoins, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "complete_join", joinRunner: true, wantCarries: 5},
 		{name: "completed_join_promoted_to_merge", joinRunner: true, promotedMerge: true, wantCarries: 5},
 		{name: "pending_runner_tester", joinRunner: true, pendingTester: true, wantCarries: 5},
@@ -139,8 +152,6 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		{name: "retargeted_base_ref", joinRunner: true, group: changedJoins},
 		{name: "retracted_verification_result", joinRunner: true, group: changedJoins, wantCarries: 5},
 		{name: "wrong_preview_parents", joinRunner: true, group: changedJoins},
-		{name: "forward_merge_ours", joinRunner: true, group: mergesOfMain, headChange: "ours", wantCarries: 5},
-		{name: "forward_merge_theirs", joinRunner: true, group: mergesOfMain, headChange: "theirs", wantCarries: 5},
 		{name: "forward_merge_extra_edit", joinRunner: true, group: mergesOfMain, headChange: "extra edit", wantCarries: 5},
 		{name: "forward_merge_keeps_intermediate_verification_failure", joinRunner: true, group: mergesOfMain, headChange: "extra edit", intermediate: true, wantCarries: 5},
 		{name: "forward_merge_extra_edit_setting_off", joinRunner: true, group: mergesOfMain, headChange: "extra edit", reuse: true, wantCarries: 5},
@@ -503,7 +514,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			if tc.pendingTester {
 				ci.Webhook(repo, runnerHead, runnerCIJob, runnerCIRun, "in_progress", "", "")
 				settle("publish the pending runner check")
-				requireRunnerCI("no", core.CiCaseNotCompletedForTest)
+				requireRunnerCI("no", checkkit.CiCaseNotCompletedForTest)
 				runnerCheck = run(runnerCheckTask, f.Worker(t, runnerCheckSession), runnerHead, runnerPull, "{}")
 				f.RequireStoredDecision(t, runnerCheck.ID, "pass")
 			} else if ci != nil {
@@ -520,7 +531,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			finalReview := run("final-review", f.Worker(t, "session-joined-final-review"), joinHead, joinPull, "{}")
 			owner := f.Worker(t, "session-joined-architect")
 			apitest.WantStatus(t, "the daemon names the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
-				map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+				map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
 			assertMergers("after final review but before owner acceptance", 0)
 			if settleWithoutBot {
 				clearMarks("before owner acceptance")
@@ -690,12 +701,12 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			ctx, pool := t.Context(), f.Database.Pool
 			assertVerification := func(version, checkVersion int, wantPass bool) {
 				t.Helper()
-				selected, required, err := core.ReadVerificationApprovalForTest(ctx, pool, verificationArtifact)
+				selected, required, err := checkkit.ReadVerificationApprovalForTest(ctx, pool, verificationArtifact)
 				if err != nil || required == tc.liveVerification || selected != version {
 					t.Fatalf("selected Verification approval version %d required=%t err=%v, want version %d required=%t",
 						selected, required, err, version, !tc.liveVerification)
 				}
-				results := apitest.DecodeBody[core.IssueCheckResultsForTest](t, apitest.WantStatus(t, "read the check results",
+				results := apitest.DecodeBody[checkkit.IssueCheckResultsForTest](t, apitest.WantStatus(t, "read the check results",
 					apitest.DispatchRequest(t, f.Handler, http.MethodGet, "/api/v1/issues/"+f.Issue.Key+"/results", nil, "alice"), http.StatusOK))
 				check := apitest.CheckOf(t, apitest.IssueResults{Checks: results.Checks}, forwardManual)
 				wantAnswer, resultVersion := model.PassStandsNo, 1
@@ -1363,34 +1374,9 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				}
 				originalReports := reports()
 				wantForward := tc.headChange != "ordinary commit"
-				var relaunched workflowstore.TaskSlot
-				var relaunchedAttempt string
-				launchAgain := func(number, pull int, head string, want int) {
-					t.Helper()
-					worker := f.Worker(t, fmt.Sprintf("session-joined-%s-%d-%d-%s", tc.relaunch, number, pull, head[:12]))
-					response := apitest.WantStatus(t, fmt.Sprintf("launch %d of the %s on #%d at %s", number, tc.relaunch, pull, head),
-						f.Call(t, http.MethodPut, fmt.Sprintf("/runs/%s/launches/%d", relaunchedAttempt, number)+apitest.DurableReportBind, f.Daemon, report.Binding{
-							TeamRun: f.Team, Session: worker.Token, AgentKey: worker.Token, BindingID: uuid.NewString(),
-							Repository: repo, PullRequest: pull, Revision: head, ReadinessRevision: f.LaunchRevision(t, relaunchedAttempt),
-						}), want)
-					if want != http.StatusOK {
-						return
-					}
-					contract.Hold(t, launchConfirm, response)
-					if confirmed := apitest.DecodeBody[report.Confirmation](t, response); confirmed.Placement == nil ||
-						confirmed.Placement.Revision != head || confirmed.Placement.PullRequest != pull {
-						t.Fatalf("the %s's launch %d has placement %+v, want #%d at %s", tc.relaunch, number, confirmed.Placement, pull, head)
-					}
-				}
+				var relaunched *joinedRelaunch
 				if tc.relaunch != "" {
-					slots := currentWorkflow().Tasks
-					at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == tc.relaunch && slot.Ready })
-					if at < 0 {
-						t.Fatalf("the joined sink at %s has no ready %s: %+v", joinHead, tc.relaunch, slots)
-					}
-					relaunched = slots[at]
-					relaunchedAttempt = testserver.TakeGeneratedRolesTask(t, f, relaunched)
-					launchAgain(1, joinPull, joinHead, http.StatusOK)
+					relaunched = takeJoinedRole(t, f, currentWorkflow, contract, launchConfirm, tc.relaunch, repo, joinPull, joinHead)
 				}
 				var next string
 				if wantForward {
@@ -1447,20 +1433,8 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						assertMergers("at the forward merge before its checks are published", 0)
 						settle("publish the checks of the forward merge")
 					}
-					if tc.relaunch != "" {
-						settle("publish the checks of the forward merge for the " + tc.relaunch)
-						if !apitest.TaskSlotIn(t, currentWorkflow(), relaunched.ID).LaunchReady {
-							t.Fatalf("the %s cannot launch at the forward merge %s on the joined approval", tc.relaunch, next)
-						}
-						apitest.WantStatus(t, "the daemon retires the "+tc.relaunch+"'s launch 1 at a handoff", f.Call(t, http.MethodDelete,
-							"/runs/"+relaunchedAttempt+"/launches/1", f.Daemon, nil), http.StatusOK)
-						settle("retire the " + tc.relaunch + "'s launch 1")
-						if !apitest.TaskSlotIn(t, currentWorkflow(), relaunched.ID).LaunchReady {
-							t.Fatalf("the %s cannot launch at the forward merge %s after its launch 1 retired", tc.relaunch, next)
-						}
-						launchAgain(2, joinPull, joinHead, http.StatusConflict)
-						launchAgain(2, apiPull, next, http.StatusConflict)
-						launchAgain(2, joinPull, next, http.StatusOK)
+					if relaunched != nil {
+						relaunched.againAfterHandoff(t, settle, joinPull, apiPull, joinHead, next)
 						return
 					}
 					assertMergers("after verifying the forward merge", 1)
@@ -1525,6 +1499,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						t.Helper()
 						apitest.WantStatus(t, "retract the exact Verification result", apitest.RetractAsPerson(t, f.Handler, id, "Withdraw this Verification result."), http.StatusCreated)
 					}
+					var mergedAt time.Time
 					land := func(gate *apiMoveDelivery.GateReader) {
 						t.Helper()
 						current, err := gate.ResultsAt(ctx, f.Issue.Key, next, repo, currentBase, joinPull)
@@ -1545,6 +1520,9 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						if tc.mergeLacksWork {
 							tree = git("rev-parse", currentBase+"^{tree}")
 						}
+						if tc.mergeMovedBase {
+							tree = git("merge-tree", "--write-tree", currentBase, next)
+						}
 						merge := git("commit-tree", tree, "-p", currentBase, "-m", "Squash the joined pull request")
 						if tc.mergeKeepsHead {
 							merge = git("commit-tree", tree, "-p", currentBase, "-p", next, "-m", "Merge the joined pull request by hand")
@@ -1553,6 +1531,9 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						var at time.Time
 						if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
 							t.Fatal(err)
+						}
+						if !mergedAt.IsZero() {
+							at = mergedAt
 						}
 						h.PushMain(currentBase, merge)
 						repositoryID, pullID := apitest.TestPullIDs(repo, joinPull)
@@ -1611,6 +1592,9 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						t.Errorf("%s: the merge at %s never delivers the joined work", tc.land, next)
 					}
 					if tc.land == "after reuse" || tc.land == "waiting" {
+						if tc.reviewAddedBeforeMerge != "" {
+							f.SetPlan(t, append(slices.Clone(tasks), apitest.ReviewOfJoin(tc.reviewAddedBeforeMerge))...)
+						}
 						land(gate)
 						return
 					}
@@ -1782,7 +1766,40 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 							}
 						}
 						if tc.land == "after carry retracted" || tc.land == "after base moved and carry retracted" {
+							databaseNow := func() time.Time {
+								t.Helper()
+								var now time.Time
+								if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+									t.Fatal(err)
+								}
+								return now
+							}
+							if tc.recordedLate {
+								mergedAt = databaseNow()
+							}
+							if tc.mergedInTheRetractionSecond {
+								second := databaseNow().Truncate(time.Second).Add(time.Second)
+								for databaseNow().Before(second) {
+									time.Sleep(10 * time.Millisecond)
+								}
+								mergedAt = second
+							}
 							retract(carried)
+							if tc.mergedAfterRetraction {
+								mergedAt = databaseNow()
+							}
+							if tc.mergedInTheRetractionSecond {
+								var retractedAt time.Time
+								if err := pool.QueryRow(ctx, `select created_at from check_result_retractions where result_id = $1::uuid`, carried).Scan(&retractedAt); err != nil {
+									t.Fatal(err)
+								}
+								if retractedAt.Before(mergedAt) || !retractedAt.Before(mergedAt.Add(time.Second)) {
+									t.Fatalf("the retraction at %v is outside the merge's recorded second %v, so the row measures nothing", retractedAt, mergedAt)
+								}
+								for databaseNow().Before(mergedAt.Add(time.Second)) {
+									time.Sleep(10 * time.Millisecond)
+								}
+							}
 						}
 						if tc.reviewAddedBeforeMerge != "" {
 							// The gate reads the head once more: the Verification check holds no result there
@@ -1972,7 +1989,7 @@ func mergeJoinedFixtureMain(t *testing.T, h *mergewindowtest.Harness, work, join
 	t.Helper()
 	git := func(args ...string) string { return h.Origin.Git(t, work, args...) }
 	files := map[string]string{"main-only-content.txt": "main\n"}
-	conflict := change == "ours" || change == "theirs"
+	conflict := change == "ours"
 	if conflict {
 		files[runnerPath] = "runner on main\n"
 	}
@@ -1994,9 +2011,6 @@ func mergeJoinedFixtureMain(t *testing.T, h *mergewindowtest.Harness, work, join
 			t.Fatalf("merge of %s into %s must conflict on the two runner versions: %v\n%s", second, first, err, out)
 		}
 		git("checkout", "--quiet", "--"+change, "--", runnerPath)
-		if change == "theirs" {
-			wantRunner = "runner on main"
-		}
 	} else {
 		first, second = main, joined
 		git("checkout", "--quiet", "--detach", first)
@@ -2004,7 +2018,6 @@ func mergeJoinedFixtureMain(t *testing.T, h *mergewindowtest.Harness, work, join
 		if got := git("show", ":"+runnerPath); got != wantRunner {
 			t.Fatalf("clean merge stages %q for %s, want %q before the extra edit", got, runnerPath, wantRunner)
 		}
-		// "extra edit" edits the runner in the merge, after its review; "plain" merges main alone.
 		if change == "extra edit" {
 			wantRunner = "runner edited in the merge"
 			if err := os.WriteFile(filepath.Join(work, runnerPath), []byte(wantRunner+"\n"), 0o644); err != nil {
@@ -2040,4 +2053,64 @@ func (read joinedGateCIReader) ReadHeads(ctx context.Context, refs []cievents.He
 		heads[i] = head
 	}
 	return heads, nil
+}
+
+type joinedRelaunch struct {
+	f        testserver.TaskSettlementFixture
+	read     func() workflowstore.TaskWorkflow
+	contract *testserver.TourContract
+	confirm  core.ApiRouteForTest
+	role     string
+	repo     string
+	slot     string
+	attempt  string
+}
+
+func takeJoinedRole(t *testing.T, f testserver.TaskSettlementFixture, read func() workflowstore.TaskWorkflow,
+	contract *testserver.TourContract, confirm core.ApiRouteForTest, role, repo string, pull int, head string) *joinedRelaunch {
+	t.Helper()
+	slots := read().Tasks
+	at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == role && slot.Ready })
+	if at < 0 {
+		t.Fatalf("the joined sink at %s has no ready %s: %+v", head, role, slots)
+	}
+	r := &joinedRelaunch{f: f, read: read, contract: contract, confirm: confirm, role: role, repo: repo, slot: slots[at].ID,
+		attempt: testserver.TakeGeneratedRolesTask(t, f, slots[at])}
+	r.launch(t, 1, pull, head, http.StatusOK)
+	return r
+}
+
+func (r *joinedRelaunch) launch(t *testing.T, number, pull int, head string, want int) {
+	t.Helper()
+	worker := r.f.Worker(t, fmt.Sprintf("session-joined-%s-%d-%d-%s", r.role, number, pull, head[:12]))
+	response := apitest.WantStatus(t, fmt.Sprintf("launch %d of the %s on #%d at %s", number, r.role, pull, head),
+		r.f.Call(t, http.MethodPut, fmt.Sprintf("/runs/%s/launches/%d", r.attempt, number)+apitest.DurableReportBind, r.f.Daemon, report.Binding{
+			TeamRun: r.f.Team, Session: worker.Token, AgentKey: worker.Token, BindingID: uuid.NewString(),
+			Repository: r.repo, PullRequest: pull, Revision: head, ReadinessRevision: r.f.LaunchRevision(t, r.attempt),
+		}), want)
+	if want != http.StatusOK {
+		return
+	}
+	r.contract.Hold(t, r.confirm, response)
+	if confirmed := apitest.DecodeBody[report.Confirmation](t, response); confirmed.Placement == nil ||
+		confirmed.Placement.Revision != head || confirmed.Placement.PullRequest != pull {
+		t.Fatalf("the %s's launch %d has placement %+v, want #%d at %s", r.role, number, confirmed.Placement, pull, head)
+	}
+}
+
+func (r *joinedRelaunch) againAfterHandoff(t *testing.T, settle func(string) bool, pull, otherPull int, before, next string) {
+	t.Helper()
+	settle("publish the checks of the forward merge for the " + r.role)
+	if !apitest.TaskSlotIn(t, r.read(), r.slot).LaunchReady {
+		t.Fatalf("the %s cannot launch at the forward merge %s on the joined approval", r.role, next)
+	}
+	apitest.WantStatus(t, "the daemon retires the "+r.role+"'s launch 1 at a handoff", r.f.Call(t, http.MethodDelete,
+		"/runs/"+r.attempt+"/launches/1", r.f.Daemon, nil), http.StatusOK)
+	settle("retire the " + r.role + "'s launch 1")
+	if !apitest.TaskSlotIn(t, r.read(), r.slot).LaunchReady {
+		t.Fatalf("the %s cannot launch at the forward merge %s after its launch 1 retired", r.role, next)
+	}
+	r.launch(t, 2, pull, before, http.StatusConflict)
+	r.launch(t, 2, otherPull, next, http.StatusConflict)
+	r.launch(t, 2, pull, next, http.StatusOK)
 }

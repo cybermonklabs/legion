@@ -1,10 +1,11 @@
 /** @stack real writes a priority and a pin, then reloads; the server's refusal; asserts what was
  *  written */
-import { createAsk, createIssue, createProject, getIssue } from "./api";
+import { createAsk, createIssue, createMessage, createProject, getIssue } from "./api";
 import { barAction, selectEditorText } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { focusThePage } from "./issue-page-g";
+import { expectView, type IssueView, openView, viewPanel } from "./issue-views";
 import { onBody, openIssue } from "./keyboard-issue";
 import { expect, type Request, test } from "./test";
 import { asUser } from "./users";
@@ -110,9 +111,15 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     await page.keyboard.press("t");
     await page.keyboard.press("e");
     await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/plan$`));
-    await expect(tablist.getByRole("tab", { name: "Plan", selected: true })).toBeVisible();
+    await expectView(page, "Plan");
     await expect(tablist.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
-    await expect(page.getByRole("tabpanel", { name: "Plan" })).toBeVisible();
+    await expect(viewPanel(page, "Plan")).toBeVisible();
+    const views = (
+      await page
+        .getByRole("group", { exact: true, name: "View" })
+        .getByRole("button")
+        .allTextContents()
+    ).filter((name) => name !== "All") as IssueView[];
 
     await page.keyboard.press("?");
     const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" });
@@ -130,6 +137,12 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
       const entry = issueSection.getByRole("listitem").filter({ hasText: `${name} tab` });
       await expect(entry).toBeVisible();
       advertised.set(name, await entry.locator("kbd").allTextContents());
+    }
+    const advertisedViews = new Map<IssueView, string[]>();
+    for (const name of views) {
+      const entry = issueSection.getByRole("listitem").filter({ hasText: `${name} view` });
+      await expect(entry).toBeVisible();
+      advertisedViews.set(name, await entry.locator("kbd").allTextContents());
     }
     await expect(issueSection.getByRole("listitem").filter({ hasText: "Steps tab" })).toHaveCount(
       0
@@ -149,10 +162,123 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
       await expect(page.getByRole("tabpanel", { name })).toBeVisible();
       await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/${name.toLowerCase()}$`));
     }
+    for (const [name, keys] of advertisedViews) {
+      const [prefix, key] = keys;
+      if (prefix !== "t" || !key) throw new Error(`Missing view chord for ${name}`);
+      await page.keyboard.press(prefix);
+      await page.keyboard.press(key);
+      await expectView(page, name);
+      await expect(viewPanel(page, name)).toBeVisible();
+      await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/${name.toLowerCase()}$`));
+    }
     await page.keyboard.press("t");
     await page.keyboard.press("p");
     await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/plan$`));
-    await expect(page.getByRole("tabpanel", { name: "Plan" })).toBeVisible();
+    await expect(viewPanel(page, "Plan")).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): an issue, the Priorities page and a project are each loaded and walked tab by tab.
+test("on an issue, Priorities and a project, an arrow key, Home and End move the focus between the tabs and open none, Enter opens one, and the Tab key comes back to the open one", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const { key } = await createIssue({ project: "CORE", title: "Keyboard tabs" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    for (const [name, address] of [
+      ["Issue detail", `/issues/${key}/conversation`],
+      ["Priorities page", "/priorities"],
+      ["Project", "/projects/CORE/issues"],
+    ] as const) {
+      await page.goto(address);
+      const tabs = page.getByRole("tablist", { exact: true, name }).getByRole("tab");
+      const open = tabs.and(page.locator("[aria-selected=true]"));
+      await expect(open).toHaveCount(1);
+      const first = await open.evaluate((tab) =>
+        [...(tab.parentElement?.children ?? [])].indexOf(tab)
+      );
+      const last = (await tabs.count()) - 1;
+      const before = page.url();
+      await open.focus();
+      for (const [press, to] of [
+        ["ArrowRight", first + 1],
+        ["ArrowLeft", first],
+        ["End", last],
+        ["ArrowRight", 0],
+        ["ArrowLeft", last],
+        ["Home", 0],
+      ] as const) {
+        await page.keyboard.press(press);
+        await expect(tabs.nth(to), `${press} on ${name}`).toBeFocused();
+        await expect(tabs.nth(first), `${press} on ${name}`).toHaveAttribute(
+          "aria-selected",
+          "true"
+        );
+        expect(page.url(), `the address after ${press} on ${name}`).toBe(before);
+      }
+      await page.keyboard.press("End");
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Shift+Tab");
+      await expect(tabs.nth(first), `Tab back to ${name}`).toBeFocused();
+      await page.keyboard.press("ArrowRight");
+      await page.keyboard.press("Enter");
+      await expect(tabs.nth(first + 1), `Enter on ${name}`).toHaveAttribute(
+        "aria-selected",
+        "true"
+      );
+      await expect(tabs.nth(first + 1), `Enter on ${name}`).toBeFocused();
+      expect(page.url(), `the address after Enter on ${name}`).not.toBe(before);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): thirty messages are written, and the conversation is read, left and read again.
+test("a tab left by Enter is at the same scroll place when Enter opens it again, also after a press that ended outside a tab", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const { key } = await createIssue({ project: "CORE", title: "Keyboard tabs keep the place" });
+  for (let index = 0; index < 30; index += 1) {
+    await createMessage(key, { body: `Existing message ${index}` }, session);
+  }
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${key}/conversation`);
+    await expect(page.getByText("Existing message 29")).toBeVisible();
+    const tabs = page.getByRole("tablist", { exact: true, name: "Issue detail" });
+    const conversation = tabs.getByRole("tab", { name: "Conversation" });
+    const children = tabs.getByRole("tab", { name: "Children" });
+    const scrolled = () => page.evaluate(() => window.scrollY);
+    for (const [place, pressed] of [
+      [90, false],
+      [60, true],
+    ] as const) {
+      if (pressed) {
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await children.hover();
+        await page.mouse.down();
+        await page.mouse.move(4, 4);
+        await page.mouse.up();
+      }
+      await conversation.focus();
+      await page.evaluate((to) => window.scrollTo(0, to), place);
+      await expect.poll(scrolled).toBe(place);
+      await page.keyboard.press("ArrowRight");
+      await expect(children).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(children).toHaveAttribute("aria-selected", "true");
+      await page.keyboard.press("ArrowLeft");
+      await page.keyboard.press("Enter");
+      await expect(conversation).toHaveAttribute("aria-selected", "true");
+      await expect.poll(scrolled, `the place, pressed outside first: ${pressed}`).toBe(place);
+    }
   } finally {
     await context.close();
   }
@@ -228,11 +354,8 @@ test("Escape leaves a focused header list's trigger, so the next chord is a chor
       await page.keyboard.press("t");
       await expect(page.getByTestId("chord-indicator")).toHaveText(/t/);
       await page.keyboard.press("c");
-      await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
-        "aria-selected",
-        "true"
-      );
-      await page.getByRole("tab", { name: "Spec" }).click();
+      await expectView(page, "All");
+      await openView(page, "Spec");
       await focusThePage(page);
     }
 
