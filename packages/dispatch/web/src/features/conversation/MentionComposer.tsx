@@ -1848,7 +1848,7 @@ function OutlineControls({
             onKindChange={onKindChange}
           />
           {}
-          <div className="flex max-md:-my-1 max-[761px]:group-focus-within:my-0 md:ml-1">
+          <div className="ml-1 flex max-md:-my-1 max-[761px]:group-focus-within:my-0">
             <PageSend
               busy={controls.sendBusy}
               onRefusedPress={refusedPress}
