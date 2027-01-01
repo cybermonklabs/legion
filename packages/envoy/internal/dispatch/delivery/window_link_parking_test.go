@@ -7,15 +7,12 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const parkedLinkRepo = "acme/widgets"
 const parkedLinkURL = "https://github.com/acme/widgets/pull/20"
-
-var parkLinkReads, _ = advisorystore.LockPullRequestLinkReads("", nil).SQL()
 
 func TestAParkedLinkReadRunsAfterReopen(t *testing.T) {
 	t.Parallel()
