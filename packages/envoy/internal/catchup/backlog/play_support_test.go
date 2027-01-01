@@ -27,6 +27,7 @@ type fullText struct{ Number, Before uint64 }
 
 func (text fullText) BacklogNumber() uint64 { return text.Number }
 func (text fullText) BacklogBefore() uint64 { return text.Before }
+func (text fullText) BacklogBytes() int     { return 1 }
 
 func playSID(session int) string { return fmt.Sprintf("present%06d", session) }
 
@@ -131,7 +132,7 @@ func newFullPlay(t *testing.T, most, sessions int) *fullPlay {
 		place: make([]uint64, sessions), got: make([]int, sessions), asksAt: make([]time.Duration, sessions), came: make([]time.Duration, sessions), done: make([]time.Duration, sessions), open: make([]bool, sessions),
 		lost: map[int][]uint64{}, gaps: map[int]int{}, beside: map[int][]uint64{}, waits: map[int]int{}, loads: map[uint64]int{},
 	}
-	p.mail = New[fullText](most, fullOldAhead, fullOldNear, playWait, func(sid, what string) { p.alerts = append(p.alerts, sid+": "+what) })
+	p.mail = New[fullText](most, 1, fullOldAhead, fullOldNear, playWait, func(sid, what string) { p.alerts = append(p.alerts, sid+": "+what) })
 	p.mail.SetMailbox("first")
 	p.lacks = func() uint64 { return 0 }
 	p.takes = func(take func()) { take() }
