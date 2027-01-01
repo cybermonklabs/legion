@@ -908,11 +908,12 @@ func TestAListenerThatStartsAsksForAnOldRerunOnlyWhereSomebodyWaits(t *testing.T
 func TestAReadThatLearnsTheRunOfAnOldRerunListsItsJobsToo(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		late bool
+		name   string
+		late   bool
+		within time.Duration
 	}{
-		{"one job's attempt lost", false},
-		{"one job's attempt lost, another's told after the suite's end", true},
+		{"one job's attempt lost", false, rerunSettlesIn},
+		{"one job's attempt lost, the others' told after the suite's end", true, 21 * time.Minute},
 	} {
 		for _, verify := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, verification %t", row.name, verify), func(t *testing.T) {
@@ -924,21 +925,25 @@ func TestAReadThatLearnsTheRunOfAnOldRerunListsItsJobsToo(t *testing.T) {
 				h.listHead()
 				settlements := h.subscribe()
 				h.stopLoop()
-				lost := func(j *rerunJob) { j.noteLost = true }
-				again := rerunAllJobs("success").withoutRun().but("test", lost)
+				again := rerunAllJobs("success").withoutRun().but("test", func(j *rerunJob) { j.noteLost = true })
 				told := again
 				if row.late {
-					told = again.but("build", lost)
+					told.jobs = slices.Clone(again.jobs)
+					for i := range told.jobs {
+						told.jobs[i].noteLost = true
+					}
 				}
 				h.rerunListed(again, rerunFirst())
 				h.rerunDelivered(rerunFirst().withoutRun())
 				h.rerunDelivered(told)
 				if row.late {
-					h.jobDelivered(rerunOf(again), again.jobs[slices.IndexFunc(again.jobs, func(j rerunJob) bool { return j.name == "build" })])
+					for _, job := range again.jobs {
+						h.jobDelivered(rerunOf(again), job)
+					}
 				}
 				h.ciClock.Advance(7 * time.Hour)
 				h.startListener()
-				h.wantRerunSettled(settlements, rerunSettlesIn, 2, 0, 2)
+				h.wantRerunSettled(settlements, row.within, 2, 0, 2)
 				if listed := h.github.countPath(rerunJobsPath); listed != 1 {
 					t.Fatalf("GitHub was asked for the re-run's jobs %d times, want once", listed)
 				}
