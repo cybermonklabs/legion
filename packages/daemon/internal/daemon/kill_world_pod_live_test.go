@@ -363,6 +363,10 @@ func (w *killWorld) tellWhatOutlived(p *killWorldPod, waited error) {
 	}
 	w.t.Logf("the launcher of pod %s ended %s after the kill: %v; alive of the %d below it: %q; in its PID namespace: %q; hold its output: %q",
 		p.uid, time.Since(killed), waited, len(below), killWorldDescribed(living(below)), killWorldInSpace(space), killWorldHolders(p.pipe))
+	for len(living(below)) > 0 && time.Since(killed) < 20*time.Second {
+		time.Sleep(5 * time.Millisecond)
+	}
+	w.t.Logf("%s after the kill of pod %s there live of the %d below it: %q", time.Since(killed), p.uid, len(below), killWorldDescribed(living(below)))
 }
 
 // awaitLaunchers waits for the end of each pod's launcher, and names and ends those that nobody ended.
