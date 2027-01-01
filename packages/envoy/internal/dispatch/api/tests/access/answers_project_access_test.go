@@ -401,7 +401,9 @@ func TestAMarkThatEitherRuleOfItsAskHidesStaysHidden(t *testing.T) {
 	if _, err := f.database.Pool.Exec(ctx, `alter table issues disable trigger issues_key_has_project_prefix`); err != nil {
 		t.Fatalf("turn off the key-prefix guard, which refuses the move of an issue's project under its old key: %v", err)
 	}
-	moved, err := f.database.Pool.Exec(ctx, `update issues set project_key = case key when $1 then $3 else $4 end where key in ($1, $2)`,
+	// Both issues are number 1, and the unique (project_key, number) is checked row by row: the swap
+	// gives them a number that neither project holds.
+	moved, err := f.database.Pool.Exec(ctx, `update issues set project_key = case key when $1 then $3 else $4 end, number = 1000 where key in ($1, $2)`,
 		f.openIssue, f.hiddenIssue, answersHiddenProject, answersOpenProject)
 	if err != nil || moved.RowsAffected() != 2 {
 		t.Fatalf("move OPEN's issue %s to HUSH and HUSH's issue %s to OPEN: %v (%d rows)", f.openIssue, f.hiddenIssue, err, moved.RowsAffected())
