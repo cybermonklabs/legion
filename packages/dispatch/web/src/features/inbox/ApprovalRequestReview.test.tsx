@@ -27,7 +27,7 @@ import {
 } from "../doc/form-refusals";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import {
   ApprovalRequestReview,
   approvalSubject,

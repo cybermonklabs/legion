@@ -98,7 +98,7 @@ func WindowReadiness(pr PullRequest, base string, producer AdmissionProducer, po
 func (pr *PullRequest) gitHubReadinessAt(base string) *GitHubReadiness {
 	o := pr.GitHubReadiness
 	if o == nil || pr.Head == "" || o.Head != pr.Head || o.BaseRef != pr.BaseRef ||
-		base == "" || o.Base != base && !pr.ReadinessBeforePush || slices.Contains(pr.Unread, UnreadState) || pr.ReadOwedSince != nil {
+		base == "" || o.Base != base && !pr.ReadinessBeforePush || StateUnread(*pr) {
 		return nil
 	}
 	return o
@@ -106,6 +106,13 @@ func (pr *PullRequest) gitHubReadinessAt(base string) *GitHubReadiness {
 
 func (pr PullRequest) owedReadFact() string {
 	return fmt.Sprintf("the GitHub facts of #%d, not read since %s", pr.Number, pr.ReadOwedSince.UTC().Format(time.RFC3339))
+}
+
+// StateUnread is whether p's GitHub state is not read now: its last read failed (UnreadState), or
+// a read it owes has passed GitHubReadBound (ReadOwedSince). Its draft flag is then the last
+// read's, and GitHub may have changed it since.
+func StateUnread(p PullRequest) bool {
+	return slices.Contains(p.Unread, UnreadState) || p.ReadOwedSince != nil
 }
 
 // GitHubAdmission evaluates the observed GitHub facts, and Dispatch's git worker's answer for the

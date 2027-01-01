@@ -82,7 +82,7 @@ func fireBehind(t *testing.T, ctx context.Context, holder, waiter pgx.Tx, constr
 		_, err := waiter.Exec(ctx, `set constraints `+constraint+` immediate`)
 		fired <- err
 	}()
-	answer, early := storetest.WaitForQueuedBehind(t, holder, store.BackendPID(waiter), fired)
+	answer, early := storetest.WaitForQueuedBehind(t, holder, storetest.ConnOf(waiter).PgConn().PID(), fired)
 	if early {
 		t.Logf("%s ran without waiting for the other transaction", constraint)
 		return func() error { return answer }

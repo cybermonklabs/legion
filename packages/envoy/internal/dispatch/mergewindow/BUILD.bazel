@@ -103,6 +103,7 @@ go_test(
         "journal_prune_test.go",
         "lock_waits_test.go",
         "main_test.go",
+        "member_state_test.go",
         "mint_backoff_replicas_test.go",
         "named_test.go",
         "observed_rank_test.go",
