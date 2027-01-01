@@ -152,6 +152,10 @@ func (r *Reader) Issues(keys []string) (map[string]bool, error) {
 	return answer, nil
 }
 
+func (r *Reader) readIssuesAhead(bodies []string) {
+	_, _ = r.Issues(mentions.BareIssueKeys(bodies))
+}
+
 func (r *Reader) Questions() (mentions.Questions, error) {
 	source := r.source
 	if source.asked {
