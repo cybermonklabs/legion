@@ -3870,7 +3870,7 @@ forwards to, and a read that did not answer ends the walk as a failed one. Each 
 carries `kept_at`, the Unix-millisecond time its message was first kept, so the holder can judge
 the message's age, and the forward's headers carry the same time (`Envoy-Keep-Since`,
 `bus.Keep.Since`): a takeover's copy of the frame keeps it, and a copy's keep window counts from
-it, not from the copy's own store time (`keptCopyStart`), so a message moved from holder to holder
+it, not from the copy's own store time (`bus.KeptCopyStart`), so a message moved from holder to holder
 ends, with its dead letter, one window after its publish.
 
 A copy on the lane of a private project's role is forwarded only to a holder whose session entry names that project as one that Dispatch did not refuse it (`keptRoleWithheld`).
@@ -4005,8 +4005,10 @@ role lost its holder, its next holder does not take the delivery mode, or a late
 refused. A forward the send then finds withdrawn is no longer unsettled, and a send with no other
 refuses as one that stored nothing. A refusal says that nothing was stored,
 and a sender may send a refused message again under another key, which the stream stores beside the
-first copy. A send that a later pass keeps for the next holder or hands to the role's daemon answers
-that. 504 `delivery_failed` is left for a send no forward of which could have stored the message:
+first copy.
+Where a later pass finds that nobody holds the role while a forward is unsettled, the send answers that 503 at once: it keeps nothing for the next holder, hands nothing to the role's daemon and raises no wake, since the session that held the role may have the message.
+The sender's next request under the same key has no forward in doubt, and is delivered, kept or handed over.
+504 `delivery_failed` is left for a send no forward of which could have stored the message:
 each refused by the stream, answered no-responders, or ended before its publish.
 
 On shutdown, the listener cancels every handover of a kept role lane. It waits for them within
@@ -4150,7 +4152,7 @@ Keyed storage derives its id from the operation kind and that logical id alone, 
 The stream's duplicate window holds across subjects, and the read at the sequence a duplicate names (`readKeptRoleAt`, which names no subject) takes the message on whichever of the role's lanes holds it.
 A repeat whose copy is still kept names that copy's `kept_until` whatever keep time it asks.
 A repeat whose copy ended stores a new copy under the `:after:<seq>` rule on the lane of the keep time it asks.
-The copy carries the keep time and the send's own dedupe key (`publish.<idempotency_key>` for a publish, the send's key for a send) in the NATS headers `Envoy-Keep-For` and `Envoy-Keep-Key` (`bus.KeptKeepForHeader`, `bus.KeptKeepKeyHeader`, read into `bus.StoredMessage.Keep` by `bus.KeepOf`), which only the listener writes, and only after it proved Dispatch's principal, so every reader of the copy measures it by its own keep (`keptCopyWindow`).
+The copy carries the keep time and the send's own dedupe key (`publish.<idempotency_key>` for a publish, the send's key for a send) in the NATS headers `Envoy-Keep-For` and `Envoy-Keep-Key` (`bus.KeptKeepForHeader`, `bus.KeptKeepKeyHeader`, read into `bus.StoredMessage.Keep` by `bus.KeepOf`), which only the listener writes, and only after it proved Dispatch's principal, so every reader of the copy measures it by its own keep (`bus.KeptCopyWindow`).
 A keyed takeover or withdrawal omits `Envoy-Keep-Key` when its explicit original-key metadata carries the same value as NATS writes it; metadata retains the original key's bytes.
 Stored-envelope conversion recovers the omitted key only after validating the physical id, trusted kept lane, envelope, stored sequence and copy coordinates; header-only `KeepOf` does not recover it.
 A distinct keep key and every clear-mode header remain present.
@@ -5035,8 +5037,9 @@ Its source event id is `dispatch-post:<kind>:<id>`, which names the post and not
 The walk judges the kind of each copy by `bus.ClassifyKeptCopyFor` over the envelope and the keep time read from its header.
 The listener's keep and its wake scan use the same rule.
 There are five kinds:
-an outbox copy (source `dispatch`, no role mark, a key that does not begin with `publish.` and no
-post in its source event id), a copy of a Dispatch post (the same, under a `publish.` key and with
+an outbox copy (source `dispatch`, no role mark, and either a key that does not begin with `publish.` and no
+post in its source event id, or a key that begins `publish.takeover.` and an event's number in its source
+event id, which is a takeover's copy of an event that went out under a mention's key), a copy of a Dispatch post (the same, under a `publish.` key and with
 a post in its source event id), a copy Dispatch asked to keep for a time of its own (every other
 copy that carries `Envoy-Keep-For` and source `dispatch`, `keep_for` above), a copy owed a dead
 letter (every other copy that names a source session, a Legion daemon's copy kept for its keep
@@ -5123,6 +5126,7 @@ refuses a copy over the size limit before it sends anything, so what goes in its
 place, before the next event (`refusedAtOnce`).
 When the three-try bound (`maxRoleKeeps`) is used up, the outbox stops and writes one comment that names the event, the role, when the event was first kept, when the outbox stopped, why, and what to do (`rolesend.UndeliveredSend`).
 During mixed clear and keyed writes, each stored copy's expiry can use a try, including both forms of the same keep, so an unclaimed role message can end after two hours rather than three.
+So can each copy of an event that the outbox kept a second time because its first copy was near its end (`bus.KeptCopyMargin`), where both notices come after the event's record.
 The sender's explanation says that the message was kept for the role until its three tries were used up.
 Where the last notice carries `forward_unconfirmed`, the comment does not say that the event was not delivered: it says that Dispatch does not know (`rolesend.MayHaveArrived`).
 The comment is on the event's issue, on the issue of the document the event is about, or on the project document.
@@ -5186,7 +5190,9 @@ The comment is stored once for everybody who reads its issue or document, so it 
 another project. A role whose name holds one is not named, nor is an event about an issue of one. For
 such a role the reason stands only where it is Dispatch's own sentence (`rolesend.Account.Own`), since
 a text of Envoy or of the listener can hold the role's name. The line in the log that goes with the
-comment has the role, the event's id and the reason.
+comment has the role, the event's id and the reason. While somebody who wrote what was sent, or who
+asked for an ended attempt of it, may not see a project of the role, no comment is written and the log
+alone tells of it (`roleHiddenFromASender`): the comment would tell them whether anybody holds the role.
 
 A Retry of a mention stores a key of its own, so the session can receive it even after an earlier
 attempt reached that same session.
@@ -5289,6 +5295,9 @@ Caller-supplied headers on ordinary lanes confer no authority, and malformed or 
 The stream compares message ids over all its subjects, so the message that a duplicate names can be one that the drain of the role's kept lanes hands to nobody, and no writer takes such a message for its own copy, except a withdrawal mark.
 A takeover copy or a withdrawal that meets the mark of its own frame lets that mark stand, because the message was withdrawn on purpose; a mark whose source the listener's check refuses does not stand.
 The listener's keep, its takeover copies and withdrawal marks, and a publish window each store the message again under the identity that follows that one.
+For the outbox's keep, a copy that left the stream, or that has less than `bus.KeptCopyMargin` of its hour left, is no copy of its own either: the notice of that copy's end could come before the event's record, and the outbox passes over a notice of an event with no record.
+The margin covers every send of a chain as long as a batch, each answered at the end of its wait, and then the record, and the outbox's package does not compile with a shorter one.
+The listener's keep takes a copy until the end of its keep, and asks as well whether the lane's cursor is past it.
 `bus.ReadKeptCopy` judges the copy's frame, its place on one of the role's kept lanes and its coordinates, for the drain and for each of these writers; the listener alone also judges the copy's source, in its drain and in its writers, where its source check is on.
 A compatible direct-send reader accepts the exact legacy id or a canonical keyed id without recalculating it with a key.
 It retains subject, sequence, body, publication-coordinate and compare-and-set checks, and refuses missing or malformed ids and server-written records, including `no_hdr` answers.
