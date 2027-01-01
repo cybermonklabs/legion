@@ -24,20 +24,24 @@ ControllerCutoverOperator NATS identity. It reads NATS_URLS and the NATS credent
 NATS_NKEY_SEED_FILE or NATS_SERVICE_TOKEN_FILE.
 It asks envoy.dispatch.controller-projection.held-workers for the process IDs of the held workers
 for D (default 5s), and it needs exactly N distinct ones, where N is the replica count of the held
-worker Deployment. Then it sends the step to each process and waits D (default 30s) for each answer:
+worker Deployment. Each answer also says whether that process's outbox is already released. Then it
+sends the step to each process and waits D (default 30s) for each answer:
 
   install  install-projection-<process>
   verify   verify-projection-<process>: the census digest must equal the membership digest, with
            no pending claim change
-  release  verify, then release-outbox-<process> with the state of the holder of the controller
-           role of project KEY, which every held worker must report the same
+  release  print "already released <process>" with the witness session and epoch of its release
+           for each released process and send it nothing; verify each other process, then send it
+           release-outbox-<process> with the state of the holder of the controller role of project
+           KEY, which each of them must report the same
 
 KEY is the Dispatch project key whose controller role's holder witnesses the release, such as INFRA.
-Each receipt names KEY, the witness session and its epoch.
-It exits 0 only when each of the N processes answered with a success that names it and KEY; 1 on a
-refusal, a failed verify, or a controller role of KEY with no holder at release; 2 when N is missing
-or 0, KEY is missing or not a project key, fewer or more than N held workers answered, an answer is
-missing or names another process or project, or NATS fails.
+Each receipt names KEY, the witness session and its epoch. A repeated release, after a restart of
+the operator or of some workers, releases only the processes that are still held.
+It exits 0 only when each of the N processes answered with a success that names it and KEY, or, at
+release, was already released; 1 on a refusal, a failed verify, or a controller role of KEY with no
+holder at release; 2 when N is missing or 0, KEY is missing or not a project key, fewer or more than
+N held workers answered, an answer is missing or names another process or project, or NATS fails.
 `
 
 const (
@@ -99,9 +103,13 @@ func cutoverOperatorCommand(ctx context.Context, args []string, env settingValue
 	}
 	defer conn.Close()
 	operator := cutoverOperator{conn: conn, wait: *wait, project: *project, role: role, stdout: stdout, stderr: stderr}
-	workers, status := operator.findHeldWorkers(ctx, *window, *expect)
+	found, status := operator.findHeldWorkers(ctx, *window, *expect)
 	if status != cutoverSucceeded {
 		return status
+	}
+	workers := make([]string, 0, len(found))
+	for _, worker := range found {
+		workers = append(workers, worker.WorkerID)
 	}
 	switch step {
 	case "install":
@@ -110,7 +118,7 @@ func cutoverOperatorCommand(ctx context.Context, args []string, env settingValue
 		_, status := operator.verify(ctx, workers)
 		return status
 	default:
-		return operator.release(ctx, workers)
+		return operator.release(ctx, found)
 	}
 }
 
@@ -165,7 +173,7 @@ func (o cutoverOperator) ask(ctx context.Context, operation string, input any) (
 	return decodeCutoverAnswer(message.Data)
 }
 
-func (o cutoverOperator) findHeldWorkers(ctx context.Context, window time.Duration, expect int) ([]string, int) {
+func (o cutoverOperator) findHeldWorkers(ctx context.Context, window time.Duration, expect int) ([]bus.ControllerProjectionHeldWorker, int) {
 	answers, err := o.send(bus.ControllerProjectionHeldWorkersOperation, []byte("{}"))
 	if err != nil {
 		fmt.Fprintf(o.stderr, "cutover-operator: ask for the held workers: %v\n", err)
@@ -174,7 +182,7 @@ func (o cutoverOperator) findHeldWorkers(ctx context.Context, window time.Durati
 	defer func() { _ = answers.Unsubscribe() }()
 	ctx, cancel := context.WithTimeout(ctx, window)
 	defer cancel()
-	var found []string
+	var found []bus.ControllerProjectionHeldWorker
 	usable := true
 	for {
 		message, err := answers.NextMsgWithContext(ctx)
@@ -197,11 +205,15 @@ func (o cutoverOperator) findHeldWorkers(ctx context.Context, window time.Durati
 			usable = false
 			continue
 		}
-		if !slices.Contains(found, held.WorkerID) {
-			found = append(found, held.WorkerID)
+		if !slices.ContainsFunc(found, func(worker bus.ControllerProjectionHeldWorker) bool { return worker.WorkerID == held.WorkerID }) {
+			found = append(found, held)
 		}
 	}
-	slices.Sort(found)
+	slices.SortFunc(found, func(a, b bus.ControllerProjectionHeldWorker) int { return strings.Compare(a.WorkerID, b.WorkerID) })
+	ids := make([]string, 0, len(found))
+	for _, worker := range found {
+		ids = append(ids, worker.WorkerID)
+	}
 	switch {
 	case !usable:
 		return nil, cutoverUnreached
@@ -209,10 +221,10 @@ func (o cutoverOperator) findHeldWorkers(ctx context.Context, window time.Durati
 		fmt.Fprintf(o.stderr, "cutover-operator: no held worker answered within %s\n", window)
 		return nil, cutoverUnreached
 	case len(found) != expect:
-		fmt.Fprintf(o.stderr, "cutover-operator: %d held workers answered (%s), but --expect-workers is %d\n", len(found), strings.Join(found, ", "), expect)
+		fmt.Fprintf(o.stderr, "cutover-operator: %d held workers answered (%s), but --expect-workers is %d\n", len(found), strings.Join(ids, ", "), expect)
 		return nil, cutoverUnreached
 	}
-	fmt.Fprintf(o.stdout, "held workers: %s\n", strings.Join(found, ", "))
+	fmt.Fprintf(o.stdout, "held workers: %s\n", strings.Join(ids, ", "))
 	return found, cutoverSucceeded
 }
 
@@ -279,7 +291,23 @@ func (o cutoverOperator) verify(ctx context.Context, workers []string) ([]bus.Co
 	return verifications, status
 }
 
-func (o cutoverOperator) release(ctx context.Context, workers []string) int {
+func (o cutoverOperator) release(ctx context.Context, found []bus.ControllerProjectionHeldWorker) int {
+	var workers []string
+	for _, worker := range found {
+		if worker.Released {
+			line := "already released " + worker.WorkerID
+			if worker.Witness != nil {
+				line += fmt.Sprintf(": witness session %s, epoch %d", worker.Witness.SessionID, worker.Witness.Expected.Epoch)
+			}
+			fmt.Fprintln(o.stdout, line)
+			continue
+		}
+		workers = append(workers, worker.WorkerID)
+	}
+	if len(workers) == 0 {
+		fmt.Fprintln(o.stdout, "every held worker is already released; nothing was sent")
+		return cutoverSucceeded
+	}
 	verifications, status := o.verify(ctx, workers)
 	if status != cutoverSucceeded {
 		return status

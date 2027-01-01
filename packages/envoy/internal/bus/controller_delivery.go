@@ -115,9 +115,12 @@ func ControllerProjectionOperatorSubjects(workerID string) []string {
 }
 
 // ControllerProjectionHeldWorker is one held worker's answer to ControllerProjectionHeldWorkersOperation.
+// Released reports that the worker's outbox is released, and Witness is then the release request
+// that released it; Witness is nil while the outbox is held.
 type ControllerProjectionHeldWorker struct {
-	WorkerID string `json:"worker_id"`
-	Released bool   `json:"released"`
+	WorkerID string                      `json:"worker_id"`
+	Released bool                        `json:"released"`
+	Witness  *WorkerOutboxReleaseRequest `json:"witness,omitempty"`
 }
 
 // ControllerProjectionWitnessRequest is the body of the install-projection and verify-projection

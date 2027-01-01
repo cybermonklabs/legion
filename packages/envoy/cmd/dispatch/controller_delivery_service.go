@@ -276,7 +276,12 @@ func (p *controllerProjection) heldWorker(_ context.Context, _ string, data []by
 	return answerControllerDelivery(data, func(struct{}) (bus.ControllerProjectionHeldWorker, error) {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		return bus.ControllerProjectionHeldWorker{WorkerID: p.workerID, Released: p.released.SessionID != ""}, nil
+		answer := bus.ControllerProjectionHeldWorker{WorkerID: p.workerID}
+		if p.released.SessionID != "" {
+			released := p.released
+			answer.Released, answer.Witness = true, &released
+		}
+		return answer, nil
 	})
 }
 
