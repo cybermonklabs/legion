@@ -543,12 +543,17 @@ func (s *SessionConsumers) HoldEarlierRefusalForTest(ctx context.Context, subjec
 	}), nil
 }
 
-// BeforeConfirmedPublishForTest runs before as each confirmed publish on the consumers' connection
-// begins, once its send is open and before its publish goes to nats.go.
-func (s *SessionConsumers) BeforeConfirmedPublishForTest(before func()) (restore func()) {
+// BeforePublishForTest runs before as each send of the consumers' client begins, before its publish
+// goes out: as a confirmed publish on the client's connection begins, once its send is open, and
+// before the dial of a connection for a definite answer.
+func (s *SessionConsumers) BeforePublishForTest(before func()) (restore func()) {
 	hook := func(context.Context) { before() }
 	s.client.beforeConfirmedPublish.Store(&hook)
-	return func() { s.client.beforeConfirmedPublish.Store(nil) }
+	s.client.beforeDefiniteDial.Store(&before)
+	return func() {
+		s.client.beforeConfirmedPublish.Store(nil)
+		s.client.beforeDefiniteDial.Store(nil)
+	}
 }
 
 func (s *SessionConsumers) SetCreateFault(fault func(consumer string) error) {

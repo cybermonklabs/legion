@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"regexp"
 	"slices"
@@ -658,10 +659,14 @@ func definiteOn[T any](ctx context.Context, dial DefiniteDial, call func(context
 		if denial := refusalOn(ctx, nc); denial != nil {
 			return none, denial
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || endedUnanswered(got.err) {
 			return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, got.err)
 		}
 		return got.value, got.err
+	case <-ctx.Done():
+		// A call that does not watch ctx, such as a nats.go call whose wait its own options set, ends
+		// when nc closes; the caller does not wait for it.
+		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx))
 	case <-refused:
 		select {
 		case got := <-answered:
@@ -675,6 +680,14 @@ func definiteOn[T any](ctx context.Context, dial DefiniteDial, call func(context
 		}
 		return none, fmt.Errorf("%w: the server refused the publish, and the flush after it answered nothing within the caller's budget", errNoDefiniteAnswer)
 	}
+}
+
+// endedUnanswered reports whether err, the outcome of a definite call, says that the call's connection
+// ended or its wait ran out before any answer: the call gave no verdict, so the first send's uncertain
+// outcome stands.
+func endedUnanswered(err error) bool {
+	return sendUnanswered(err) || errors.Is(err, nats.ErrNoServers) || errors.Is(err, nats.ErrConnectionDraining) ||
+		errors.Is(err, nats.ErrStaleConnection) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 // refusalOn is the refusal of a publish on nc, a connection of definiteCall, that a flush within ctx
@@ -787,26 +800,39 @@ func publishDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg) (*nats
 	return &answer.PubAck, nil
 }
 
+// consumerUpdate reports whether data, the body of a consumer create request, asks to update a consumer
+// that exists ("action": "update"), which a second copy could do over a newer configuration.
+func consumerUpdate(data []byte) bool {
+	var body struct {
+		Action string `json:"action"`
+	}
+	return json.Unmarshal(data, &body) == nil && body.Action == "update"
+}
+
 // sendsSafelyTwice reports whether msg has the outcome of one send when it goes out twice, so a
 // definite answer may send it again (answeredDefinitely): a JetStream read (account, stream and
 // consumer info, names and lists, message and direct gets), the create of a named consumer, whose
 // second copy carries the same name and configuration, and a publish outside $ that a stream stores
 // under a message id with no expected last sequence, subject sequence or message id and outside a
 // batch, whose second copy the stream drops by that id. The rest are not: a publish with no message id,
-// a key-value write, a delete, a purge, a stream create or update, which can overwrite a newer
-// configuration, and the create of a consumer with no name, which can make a second consumer.
+// a key-value write, a delete, a purge, a stream create or update and a consumer update, which can
+// overwrite a newer configuration, and the create of a consumer with no name, which can make a second
+// consumer.
 func sendsSafelyTwice(msg *nats.Msg) bool {
 	if rest, ok := strings.CutPrefix(msg.Subject, "$JS.API."); ok {
 		if rest == "INFO" || rest == "STREAM.NAMES" || rest == "STREAM.LIST" {
 			return true
 		}
-		for _, prefix := range []string{"STREAM.INFO.", "CONSUMER.INFO.", "CONSUMER.NAMES.", "CONSUMER.LIST.", "STREAM.MSG.GET.", "DIRECT.GET.", "CONSUMER.DURABLE.CREATE."} {
+		for _, prefix := range []string{"STREAM.INFO.", "CONSUMER.INFO.", "CONSUMER.NAMES.", "CONSUMER.LIST.", "STREAM.MSG.GET.", "DIRECT.GET."} {
 			if strings.HasPrefix(rest, prefix) {
 				return true
 			}
 		}
+		if strings.HasPrefix(rest, "CONSUMER.DURABLE.CREATE.") {
+			return !consumerUpdate(msg.Data)
+		}
 		named, ok := strings.CutPrefix(rest, "CONSUMER.CREATE.")
-		return ok && strings.Contains(named, ".")
+		return ok && strings.Contains(named, ".") && !consumerUpdate(msg.Data)
 	}
 	if strings.HasPrefix(msg.Subject, "$") || msg.Header.Get(nats.MsgIdHdr) == "" {
 		return false

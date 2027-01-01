@@ -275,7 +275,7 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 		{"a stored send refused where another send could have drawn the refusal", fmt.Errorf("bus: publish to %q: %w: %w", "notifications.team.uncertain", bus.ErrUnacknowledged, uncertain), listenerwire.CodeMaybeStored},
 		{"control: a full stream that sent nothing", fmt.Errorf("%w: maximum bytes exceeded", bus.ErrStreamFull), listenerwire.CodeStreamFull},
 		{"control: a keep that stored nothing", fmt.Errorf("keep the message for role r's next holder: %w", errors.New("nats: no responders")), listenerwire.CodeBusUnanswered},
-		{"control: a confirmed publish whose refusal another send could have drawn", uncertain, listenerwire.CodeBusUnanswered},
+		{"a confirmed publish whose refusal another send could have drawn", uncertain, listenerwire.CodeMaybeStored},
 		{"a kept role-route send denied after the stream knew the message", fmt.Errorf("keep the message for role r's next holder: %w", fmt.Errorf("%w: %w", errStoredCopyUnread, denied)), listenerwire.CodeStoredCopyUnread},
 		{"a keep in process until its request ended, after the stream knew the message", fmt.Errorf("%w: %w", errStoredCopyUnread, errEarlierAttemptInProcess), listenerwire.CodeMaybeStored},
 		{"control: a first send's duplicate whose copy could not be read", unread(false), listenerwire.CodeStoredCopyUnread},

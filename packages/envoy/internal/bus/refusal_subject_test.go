@@ -250,13 +250,10 @@ func TestAConsumerCreateTakesOnlyTheRefusalOfTheSubjectItSends(t *testing.T) {
 			wait, releaseWait := fakeWait(t.Context(), clocktest.New(time.Now()))
 			defer releaseWait()
 
-			// An UpdateConsumer is one named create, which the bus sends again as the one publish of a
-			// connection of its own, where the refusal is its own (ErrPublishDenied). An AddConsumer reads
-			// the consumer first and then creates it, two publishes, so its refusal stays uncertain.
+			// Neither is sent twice: an UpdateConsumer could overwrite a newer configuration with its
+			// second copy, and an AddConsumer reads the consumer first and then creates it, two
+			// publishes. So the refusal stays uncertain.
 			want, sends := ErrPublishUncertain, 1
-			if strings.HasPrefix(create.name, "UpdateConsumer") {
-				want, sends = ErrPublishDenied, 2
-			}
 			relay.Arm(0)
 			created := runCall(func() (struct{}, error) { return struct{}{}, create.call(client.JS(), &cfg, wait) })
 			_, err := created.await(t, "the "+create.name+" the grant refuses to end on the refusal: its wait runs on a clock the row never moves")

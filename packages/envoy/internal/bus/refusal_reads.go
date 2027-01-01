@@ -216,9 +216,10 @@ func (r refusalReads) UpdateConsumer(stream string, cfg *nats.ConsumerConfig, op
 		if cfg == nil || cmp.Or(cfg.Name, cfg.Durable) == "" {
 			return r.servedJetStream.UpdateConsumer(stream, cfg, opts...)
 		}
+		// An update is not sent twice: a second copy could overwrite a newer configuration.
 		return refusedVia(r, requestContext(opts), []string{consumerCreateSubject(r.conn.ConnectedServerVersion(), stream, cfg)}, func() (*nats.ConsumerInfo, error) {
 			return r.servedJetStream.UpdateConsumer(stream, cfg, opts...)
-		}, func(js servedJetStream) (*nats.ConsumerInfo, error) { return js.UpdateConsumer(stream, cfg, opts...) })
+		}, nil)
 	})
 }
 
@@ -354,8 +355,9 @@ func (r refusalReads) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error)
 // creates it. Dispatch's take-over sends with it the update that moves a durable it keeps
 // (internal/dispatch/delivery, keepDurable).
 //
-// It goes through requestConfirmed, so a request the connection's grant refuses ends at once with
-// ErrPublishDenied rather than at the end of ctx, and one whose connection is lost before the
+// It goes through requestConfirmed, so a refusal of its subject while it is open ends it at once
+// with ErrPublishUncertain rather than at the end of ctx (the bus does not send an update twice, since
+// a second copy could overwrite a newer configuration), and one whose connection is lost before the
 // answer comes ends as requestConfirmed's request does; its errors come back wrapped, and errors.Is
 // finds them. An API error the server answers, that refusal among them, comes back wrapped as the
 // *nats.APIError it is. A config that names no consumer is nats.ErrConsumerNameRequired, and

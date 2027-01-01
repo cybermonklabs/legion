@@ -281,9 +281,11 @@ func TestAConfirmedRequestTakesItsRefusalAfterAnotherSubjectReplacesTheLastError
 			if row.atFlush || row.atReply {
 				// The client has no address to dial a connection of its own, so it cannot send the request
 				// again alone, and the refusal it heard stays uncertain.
-				if !errors.Is(got.err, ErrPublishUncertain) || errors.Is(got.err, ErrPublishDenied) || !errors.Is(got.err, nats.ErrPermissionViolation) ||
+				// It names the refusal but does not match nats.ErrPermissionViolation, so no caller reads it as
+				// a refusal of the grant.
+				if !errors.Is(got.err, ErrPublishUncertain) || errors.Is(got.err, ErrPublishDenied) || errors.Is(got.err, nats.ErrPermissionViolation) ||
 					!strings.Contains(got.err.Error(), subject) || strings.Contains(got.err.Error(), other) {
-					t.Fatalf("the request answered %v, want ErrPublishUncertain naming only the refusal of %s", got.err, subject)
+					t.Fatalf("the request answered %v, want ErrPublishUncertain naming only the refusal of %s, and not matching nats.ErrPermissionViolation", got.err, subject)
 				}
 			} else if got.err != nil || got.reply == nil || string(got.reply.Data) != "answer" {
 				t.Fatalf("the request beside another subject's refusal answered %v, %v, want its server reply", got.reply, got.err)
