@@ -168,7 +168,7 @@ func (s *Start) namedByNewest(ctx context.Context, session string) ([]readMessag
 	if named := namedBy(r, raw.Data, s.Stores.Log.ID()); len(named) > 0 {
 		return named, nil
 	}
-	floor, _, err := s.entries.floor(ctx, raw, nil)
+	floor, err := s.entries.floor(ctx, raw, nil)
 	if err != nil || floor == nil {
 		return nil, err
 	}

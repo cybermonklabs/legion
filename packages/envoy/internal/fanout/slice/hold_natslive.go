@@ -6,7 +6,7 @@ type holds struct {
 	beforeCopy, afterCopy func(session string, logSeq uint64)
 	afterList             func(logSeq uint64)
 	beforeNewest          func(session string)
-	beforeMail            func(seq uint64)
+	beforeMail, beforeLog func(seq uint64)
 	afterCount            func(session string)
 	beforeCompare         func(session string)
 }
@@ -32,6 +32,12 @@ func (h holds) newestDue(session string) {
 func (h holds) mailDue(seq uint64) {
 	if h.beforeMail != nil {
 		h.beforeMail(seq)
+	}
+}
+
+func (h holds) logDue(seq uint64) {
+	if h.beforeLog != nil {
+		h.beforeLog(seq)
 	}
 }
 

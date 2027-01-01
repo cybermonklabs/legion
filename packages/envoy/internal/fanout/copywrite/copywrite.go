@@ -455,16 +455,16 @@ func storedResult(raw *nats.RawStreamMsg) (Result, error) {
 	return r, err
 }
 
-// Floor is what a session's mailbox holds up to newest: the entry that its log number comes from, and the gaps
-// that stand above that one. A word can be written late, and a gap can name no number, so below either the
-// number is the highest one down to the next message or numbered gap of the same stay and log. It follows
-// Envoy-Mailbox-Before through get, which gives nats.ErrMsgNotFound for an entry that does not stand; the
-// mailbox ends there. An entry that cannot be read, or that names none of its own mailbox below it, is an error:
-// what lies under it is not known. The entry is nil where nothing gives a number.
-func Floor(newest *nats.RawStreamMsg, get func(seq uint64) (*nats.RawStreamMsg, error)) (floor *Result, gaps []Result, err error) {
+// Floor is the entry of a session's mailbox up to newest that the session's log number comes from. A word can
+// be written late, and a gap can name no number, so below either the number is the highest one down to the next
+// message or numbered gap of the same stay and log. It follows Envoy-Mailbox-Before through get, which gives
+// nats.ErrMsgNotFound for an entry that does not stand; the mailbox ends there. An entry that cannot be read, or
+// that names none of its own mailbox below it, is an error: what lies under it is not known. The entry is nil
+// where nothing gives a number.
+func Floor(newest *nats.RawStreamMsg, get func(seq uint64) (*nats.RawStreamMsg, error)) (floor *Result, err error) {
 	entry, err := storedResult(newest)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	session, of := newest.Subject[:strings.LastIndex(newest.Subject, ".")+1], entry.stay()
 	for {
@@ -474,30 +474,27 @@ func Floor(newest *nats.RawStreamMsg, get func(seq uint64) (*nats.RawStreamMsg, 
 				floor = &highest
 			}
 			if entry.number() != 0 && !entry.isRemoval() {
-				return floor, gaps, nil
-			}
-			if entry.isGap() {
-				gaps = append(gaps, entry)
+				return floor, nil
 			}
 		}
 		if entry.Before == 0 || entry.Header.LogID == of.logID && entry.Header.Change < of.change {
-			return floor, gaps, nil
+			return floor, nil
 		}
 		if entry.Before >= entry.Answer.Seq {
-			return nil, nil, errors.New("copywrite: mailbox chain does not go down; recovery is required")
+			return nil, errors.New("copywrite: mailbox chain does not go down; recovery is required")
 		}
 		raw, err := get(entry.Before)
 		if errors.Is(err, nats.ErrMsgNotFound) {
-			return floor, gaps, nil
+			return floor, nil
 		}
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if !strings.HasPrefix(raw.Subject, session) {
-			return nil, nil, errors.New("copywrite: mailbox chain reached another session; recovery is required")
+			return nil, errors.New("copywrite: mailbox chain reached another session; recovery is required")
 		}
 		if entry, err = storedResult(raw); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 }
