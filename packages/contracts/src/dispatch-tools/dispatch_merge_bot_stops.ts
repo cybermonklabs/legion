@@ -1,17 +1,34 @@
-import type { DispatchToolSpec } from "./shared";
+import { type DispatchToolSpec, mergeBotStopsProblem } from "./shared";
 
 export function dispatch_merge_bot_stops() {
   return {
     name: "dispatch_merge_bot_stops",
     order: 3675,
-    example: {},
+    example: { repo: "acme/widgets", limit: 20 },
     description:
-      "List the standing stops of the merge bot's landings, one for each repository, with who set each stop, when and why. " +
-      "Use a person's credential: a person's sign-in or personal token, or an agent token that names a person. " +
-      "While a stop stands, the bot posts no merge-bot success and sends no merge call in its repository, and a merge already sent finishes.",
+      "List the record of the stops of the merge bot's landings, newest first: in which repository, who stopped the landings, when and why, and who started them again, when and why. " +
+      "Any signed-in caller may read it, except a restricted member. " +
+      "A stop with no one who started the landings again still stands, and while it stands the bot sends no merge call in its repository. " +
+      "Where more stops follow, it prints the next page's token, which --page takes with the same --repo.",
     arguments: (z) => ({
+      repo: z.string().describe("Only the stops in this repository, owner/name.").optional(),
+      limit: z
+        .number({ int: true, min: 0, max: 200 })
+        .describe("Maximum stops, 0-200; default 50. 0 prints the number of stops alone.")
+        .optional(),
+      page: z
+        .string({ min: 1 })
+        .describe(
+          "The next page's token, as the page before it printed it; it holds that page's --repo."
+        )
+        .optional(),
       json: z.boolean().describe("Print the full response as JSON.").optional(),
     }),
+    validation: {
+      check: (value) => mergeBotStopsProblem(value) === undefined,
+      message: "repo must be owner/name",
+      refusal: (value) => mergeBotStopsProblem(value) ?? "repo must be owner/name",
+    },
     strict: true,
   } as const satisfies DispatchToolSpec;
 }

@@ -169,9 +169,10 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   deploys: (client) => client.deploys("acme/widgets"),
   mergeBotShadow: (client) => client.mergeBotShadow("acme/widgets", "2026-12-07"),
   mergeBotStaging: (client) => client.mergeBotStaging("acme/widgets", "2026-12-07"),
-  mergeBotStops: (client) => client.mergeBotStops(),
+  mergeBotStops: (client) =>
+    client.mergeBotStops({ repo: "acme/widgets", limit: 20, page_token: "next-page" }),
   mergeBotStop: (client) => client.mergeBotStop("acme/widgets", "main is red"),
-  mergeBotResume: (client) => client.mergeBotResume("acme/widgets"),
+  mergeBotResume: (client) => client.mergeBotResume("acme/widgets", "main is green again"),
   issueCoverage: (client) => client.issueCoverage("DSP-1"),
   editAsk: (client) => client.editAsk("ask-1", { question: "Which one?", actor } as never),
   comment: (client) => client.comment("DSP-1", { body: "Shipped.", actor }),

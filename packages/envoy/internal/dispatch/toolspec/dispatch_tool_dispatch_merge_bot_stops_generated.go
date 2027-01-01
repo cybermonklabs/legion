@@ -7,9 +7,12 @@ import "encoding/json"
 
 var _ = declareTool(3675, DispatchTool{
 	Name:        "dispatch_merge_bot_stops",
-	Description: "List the standing stops of the merge bot's landings, one for each repository, with who set each stop, when and why. Use a person's credential: a person's sign-in or personal token, or an agent token that names a person. While a stop stands, the bot posts no merge-bot success and sends no merge call in its repository, and a merge already sent finishes.",
+	Description: "List the record of the stops of the merge bot's landings, newest first: in which repository, who stopped the landings, when and why, and who started them again, when and why. Any signed-in caller may read it, except a restricted member. A stop with no one who started the landings again still stands, and while it stands the bot sends no merge call in its repository. Where more stops follow, it prints the next page's token, which --page takes with the same --repo.",
 	Arguments: []ToolField{
+		{Name: "repo", Kind: ToolFieldString, Description: "Only the stops in this repository, owner/name."},
+		{Name: "limit", Kind: ToolFieldNumber, Description: "Maximum stops, 0-200; default 50. 0 prints the number of stops alone.", Min: new(float64(0)), Max: new(float64(200))},
+		{Name: "page", Kind: ToolFieldString, Description: "The next page's token, as the page before it printed it; it holds that page's --repo.", Min: new(float64(1))},
 		{Name: "json", Kind: ToolFieldBoolean, Description: "Print the full response as JSON."},
 	},
-	Example: json.RawMessage("{}"),
+	Example: json.RawMessage("{\"repo\":\"acme/widgets\",\"limit\":20}"),
 })

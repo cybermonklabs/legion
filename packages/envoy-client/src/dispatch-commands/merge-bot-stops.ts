@@ -1,27 +1,109 @@
-import type { MergeBotStops } from "../dispatch-http";
+import type {
+  MergeBotActor,
+  MergeBotStopPage,
+  MergeBotStopRecord,
+  MergeBotStopsQuery,
+} from "../dispatch-http";
+import { printable } from "../runner-log";
+import { shellQuote } from "../shell-quote";
 import { printsJson } from "./as-of";
-import type { DispatchToolResult, SessionContext } from "./context";
+import {
+  type DispatchToolResult,
+  optionalNumber,
+  optionalString,
+  type SessionContext,
+} from "./context";
 import { refusalWithCode } from "./failures";
-import { stoppedBy } from "./merge-bot-stop";
 
-function stopsText({ stops }: MergeBotStops): string {
-  if (stops.length === 0) return "No stop of the merge bot's landings stands.";
+const HEADER = [
+  "STOPPED",
+  "REPOSITORY",
+  "BY",
+  "STARTED AGAIN",
+  "BY",
+  "WHY STOPPED",
+  "WHY STARTED AGAIN",
+] as const;
+
+function who(actor: MergeBotActor | null): string {
+  return actor === null ? "-" : printable(actor.id);
+}
+
+function cells(stop: MergeBotStopRecord): readonly string[] {
   return [
-    `Merge bot landings stopped in ${stops.length === 1 ? "1 repository" : `${stops.length} repositories`}:`,
-    ...stops.map((stop) => `- ${stop.repo} ${stoppedBy(stop)}`),
-  ].join("\n");
+    printable(stop.stopped_at),
+    printable(stop.repo),
+    who(stop.stopped_by),
+    stop.cleared_at === null ? "stands" : printable(stop.cleared_at),
+    who(stop.cleared_by),
+    printable(stop.reason),
+    stop.cleared_reason === null ? "-" : printable(stop.cleared_reason),
+  ];
+}
+
+function table(rows: readonly (readonly string[])[]): string[] {
+  const widths = HEADER.map((_, column) =>
+    Math.max(...rows.map((row) => row[column]?.length ?? 0))
+  );
+  return rows.map((row) =>
+    row
+      .map((cell, column) => (column === row.length - 1 ? cell : cell.padEnd(widths[column] ?? 0)))
+      .join("  ")
+  );
+}
+
+function nextPageToken(next: string | null): string | null {
+  if (next === null) return null;
+  return new URL(next, "http://dispatch.invalid").searchParams.get("page_token");
+}
+
+function stopsText(query: MergeBotStopsQuery, answer: MergeBotStopPage): string {
+  const where = query.repo === undefined ? "" : ` in ${printable(query.repo)}`;
+  const token = nextPageToken(answer.next);
+  const stops = answer.total === 1 ? "stop" : "stops";
+  const lines =
+    answer.total === 0
+      ? [`No stop of the merge bot's landings${where} is on record.`]
+      : answer.items.length === 0
+        ? [`${answer.total} ${stops}${where} on record.`]
+        : [
+            ...table([HEADER, ...answer.items.map(cells)]),
+            `${answer.items.length} of ${answer.total} ${stops}${where}, newest first.`,
+          ];
+  if (answer.next !== null) {
+    lines.push(
+      token === null
+        ? `More stops follow at ${printable(answer.next)}.`
+        : [
+            "Next page: dispatch merge-bot-stops",
+            ...(query.repo === undefined ? [] : [`--repo ${shellQuote(query.repo)}`]),
+            ...(query.limit === undefined ? [] : [`--limit ${query.limit}`]),
+            `--page ${shellQuote(token)}`,
+          ].join(" ")
+    );
+  }
+  return lines.join("\n");
 }
 
 export async function mergeBotStopsCommand(context: SessionContext): Promise<DispatchToolResult> {
   const { args, newClient } = context;
-  let answer: MergeBotStops;
+  const query: MergeBotStopsQuery = {
+    repo: optionalString(args, "repo"),
+    limit: optionalNumber(args, "limit"),
+    page_token: optionalString(args, "page"),
+  };
+  let answer: MergeBotStopPage;
   try {
-    answer = await newClient().mergeBotStops();
+    answer = await newClient().mergeBotStops(query);
   } catch (error) {
     throw refusalWithCode(error);
   }
   return {
-    text: printsJson(args) ? JSON.stringify(answer, null, 2) : stopsText(answer),
-    details: { repos: answer.stops.map((stop) => stop.repo) },
+    text: printsJson(args) ? JSON.stringify(answer, null, 2) : stopsText(query, answer),
+    details: {
+      stops: answer.items.map(({ id, repo }) => ({ id, repo })),
+      total: answer.total,
+      next_page: nextPageToken(answer.next),
+    },
   };
 }

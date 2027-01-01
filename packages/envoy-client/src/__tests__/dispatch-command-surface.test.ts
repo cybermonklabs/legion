@@ -95,11 +95,17 @@ function projectDocumentBody(project = "DSP", name = "guide.md") {
   };
 }
 
-const mergeBotStop = {
+const mergeBotActor = { kind: "user", id: "octo@example.com" };
+
+const mergeBotStopRecord = {
+  id: "0193f0aa-0000-7000-8000-0000000000aa",
   repo: "acme/widgets",
-  stopped_by: "octo",
+  stopped_by: mergeBotActor,
   reason: "main is red",
   stopped_at: AT,
+  cleared_by: mergeBotActor,
+  cleared_at: AT,
+  cleared_reason: "main is green again",
 };
 
 function answerFor(
@@ -164,13 +170,25 @@ function answerFor(
     case "GET /api/v2/merge-bot/staging":
       return response({ stagings: [] });
     case "GET /api/internal/merge-bot/stops":
-      return response({ stops: [] });
-    case "PUT /api/internal/merge-bot/stops/acme/widgets": {
-      const sent = JSON.parse(String(body)) as { reason: string };
-      return response({ ...mergeBotStop, reason: sent.reason, set: true });
+      return response({
+        items: [mergeBotStopRecord],
+        total: 2,
+        next: "/api/internal/merge-bot/stops?repo=acme%2Fwidgets&limit=20&page_token=page-2",
+      });
+    case "PATCH /api/v2/settings": {
+      const sent = JSON.parse(String(body)) as { merge_bot: Record<string, object> };
+      return response({
+        merge_bot: {
+          "acme/gadgets": { stopped: false, reason: null, updated_by: null, updated_at: null },
+          ...Object.fromEntries(
+            Object.entries(sent.merge_bot).map(([repo, state]) => [
+              repo.toLowerCase(),
+              { ...state, updated_by: mergeBotActor, updated_at: AT },
+            ])
+          ),
+        },
+      });
     }
-    case "DELETE /api/internal/merge-bot/stops/acme/widgets":
-      return response({ repo: mergeBotStop.repo, cleared: true, stop: mergeBotStop });
     case "GET /api/v2/merge-bot/shadow":
       return response({
         groups: [],
@@ -1143,7 +1161,22 @@ const refusals: readonly RefusalCase[] = [
   {
     tool: "dispatch_merge_bot_resume",
     call: "repo that is no GitHub repository's name",
-    args: { repo: "-acme/widgets" },
+    args: { repo: "-acme/widgets", reason: "main is green again" },
+  },
+  {
+    tool: "dispatch_merge_bot_resume",
+    call: "blank reason",
+    args: { repo: "acme/widgets", reason: "" },
+  },
+  {
+    tool: "dispatch_merge_bot_stops",
+    call: "repo that is no GitHub repository's name",
+    args: { repo: "acme" },
+  },
+  {
+    tool: "dispatch_merge_bot_stops",
+    call: "limit over 200",
+    args: { limit: 201 },
   },
 ];
 

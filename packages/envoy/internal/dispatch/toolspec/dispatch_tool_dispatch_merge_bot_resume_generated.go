@@ -7,10 +7,11 @@ import "encoding/json"
 
 var _ = declareTool(3650, DispatchTool{
 	Name:        "dispatch_merge_bot_resume",
-	Description: "Clear the stop of the merge bot's landings in one repository, so the bot lands there again, and print the stop it cleared. Use a person's credential: a person's sign-in or personal token, or an agent token that names a person. A staging that waited in flight while the stop stood lands after the stop is cleared. Where no stop stands, Dispatch changes nothing and says so.",
+	Description: "Start the merge bot's landings again in one repository that the merge window serves, where dispatch merge-bot-stop stopped them, and say why. Use a person's credential: a person's sign-in or personal token, or the owner proxy's person token; Dispatch refuses an agent token that acts for no person, and a restricted member. The bot then posts merge-bot success and sends merge calls in the repository again, and the stagings that stayed in place while the stop stood are kept. Sending the state that already stands changes nothing, and dispatch api GET '/api/v2/settings?include=merge_bot' reads the state without a write.",
 	Arguments: []ToolField{
 		{Name: "repo", Kind: ToolFieldString, Required: true, Description: "The repository, owner/name."},
+		{Name: "reason", Kind: ToolFieldString, Required: true, Description: "Why the landings start again, in your words, 1 to 500 characters."},
 		{Name: "json", Kind: ToolFieldBoolean, Description: "Print the full response as JSON."},
 	},
-	Example: json.RawMessage("{\"repo\":\"acme/widgets\"}"),
+	Example: json.RawMessage("{\"repo\":\"acme/widgets\",\"reason\":\"main is green again\"}"),
 })

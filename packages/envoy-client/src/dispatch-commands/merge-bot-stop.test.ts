@@ -1,17 +1,15 @@
 import { expect, test } from "bun:test";
+import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { keyedLayer } from "../../test/keyed-layer";
 import { runDispatchCli } from "../dispatch-cli";
 
 const directory = temporaryDirectories("dispatch-merge-bot-stop");
-const stop = {
-  repo: "acme/widgets",
-  stopped_by: "octo",
-  reason: "main is red",
-  stopped_at: "2027-01-01T15:00:00.123456Z",
-};
-const stoppedLine =
-  "Merge bot landings stopped in acme/widgets by octo at 2027-01-01T15:00:00.123456Z: main is red";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const AT = "2027-01-01T15:00:00.123456Z";
+const octo = { kind: "user", id: "octo@example.com" };
+const gadgets = { stopped: false, reason: null, updated_by: null, updated_at: null };
 
 interface Sent {
   readonly request: string;
@@ -19,7 +17,19 @@ interface Sent {
   readonly body: unknown;
 }
 
-async function cli(argv: string[], answer: unknown, status = 200) {
+type Answer = (request: string, body: unknown) => Response;
+
+function settingsAnswer(state: Record<string, unknown>): Answer {
+  return () =>
+    Response.json({
+      merge_bot: {
+        "acme/gadgets": gadgets,
+        "acme/widgets": { updated_by: octo, updated_at: AT, ...state },
+      },
+    });
+}
+
+async function cli(argv: string[], answer: Answer) {
   const root = directory();
   const sent: Sent[] = [];
   let output = "";
@@ -43,19 +53,17 @@ async function cli(argv: string[], answer: unknown, status = 200) {
         throw new Error("this command reads no file");
       },
       fetchImpl: Object.assign(
-        async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
-          const request = new Request(input, init);
-          const url = new URL(request.url);
-          const text = await request.text();
-          sent.push({
-            request: `${request.method} ${url.pathname}${url.search}`,
-            key: request.headers.get("Idempotency-Key"),
-            body: text === "" ? null : JSON.parse(text),
-          });
-          if (!url.pathname.startsWith("/api/internal/merge-bot/stops"))
-            return Response.json({ error: "unexpected route" }, { status: 500 });
-          return Response.json(answer, { status });
-        },
+        keyedLayer(
+          async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+            const request = new Request(input, init);
+            const url = new URL(request.url);
+            const text = await request.text();
+            const body: unknown = text === "" ? null : JSON.parse(text);
+            const line = `${request.method} ${url.pathname}${url.search}`;
+            sent.push({ request: line, key: request.headers.get(IDEMPOTENCY_KEY_HEADER), body });
+            return answer(line, body);
+          }
+        ),
         { preconnect: fetch.preconnect }
       ),
     }
@@ -63,149 +71,233 @@ async function cli(argv: string[], answer: unknown, status = 200) {
   return { code, output, sent };
 }
 
-test("dispatch merge-bot-stop sends the reason in a PUT of the repository's stop and prints who stopped the landings, when and why", async () => {
+test("dispatch merge-bot-stop sends a PATCH of the settings that stops the repository, under a new Idempotency-Key, and prints the repository's state", async () => {
+  const answer = settingsAnswer({ stopped: true, reason: "main is red" });
   const result = await cli(
     ["merge-bot-stop", "--repo", "acme/widgets", "--reason", "main is red"],
-    {
-      ...stop,
-      set: true,
-    }
+    answer
   );
   expect(result.code, result.output).toBe(0);
   expect(result.sent).toEqual([
     {
-      request: "PUT /api/internal/merge-bot/stops/acme/widgets",
-      key: null,
-      body: { reason: "main is red" },
+      request: "PATCH /api/v2/settings",
+      key: expect.stringMatching(UUID),
+      body: { merge_bot: { "acme/widgets": { stopped: true, reason: "main is red" } } },
     },
   ]);
-  expect(result.output.trim()).toBe(stoppedLine);
+  expect(result.output.trim()).toBe(
+    `Merge bot landings in acme/widgets are stopped, set by octo@example.com at ${AT}: main is red`
+  );
+
+  const again = await cli(
+    ["merge-bot-stop", "--repo", "acme/widgets", "--reason", "main is red"],
+    answer
+  );
+  expect(again.sent[0]?.key).toMatch(UUID);
+  expect(again.sent[0]?.key).not.toBe(result.sent[0]?.key);
 
   const json = await cli(
     ["merge-bot-stop", "--repo", "acme/widgets", "--reason", "main is red", "--json"],
-    { ...stop, set: true }
+    answer
   );
-  expect(JSON.parse(json.output)).toEqual({ ...stop, set: true });
+  expect(JSON.parse(json.output)).toEqual({
+    merge_bot: {
+      "acme/gadgets": gadgets,
+      "acme/widgets": { stopped: true, reason: "main is red", updated_by: octo, updated_at: AT },
+    },
+  });
 });
 
-test("dispatch merge-bot-stop names the stop that already stood, and says that it changed nothing", async () => {
+test("dispatch merge-bot-resume sends the same PATCH with stopped false and its reason, and prints that the landings run", async () => {
   const result = await cli(
-    ["merge-bot-stop", "--repo", "acme/widgets", "--reason", "release freeze"],
-    { ...stop, set: false }
+    ["merge-bot-resume", "--repo", "acme/widgets", "--reason", "main is green again"],
+    settingsAnswer({ stopped: false, reason: "main is green again" })
   );
   expect(result.code, result.output).toBe(0);
-  expect(result.sent.map(({ body }) => body)).toEqual([{ reason: "release freeze" }]);
-  expect(result.output.trim()).toBe(`A stop already stood, so nothing changed. ${stoppedLine}`);
-});
-
-test("dispatch merge-bot-stop sends the repository as GitHub names it, in lower case and without .git", async () => {
-  const result = await cli(
-    ["merge-bot-stop", "--repo", "Acme/Widgets.git", "--reason", "main is red"],
-    { ...stop, set: true }
-  );
-  expect(result.code, result.output).toBe(0);
-  expect(result.sent.map(({ request }) => request)).toEqual([
-    "PUT /api/internal/merge-bot/stops/acme/widgets",
+  expect(result.sent).toEqual([
+    {
+      request: "PATCH /api/v2/settings",
+      key: expect.stringMatching(UUID),
+      body: { merge_bot: { "acme/widgets": { stopped: false, reason: "main is green again" } } },
+    },
   ]);
+  expect(result.output.trim()).toBe(
+    `Merge bot landings in acme/widgets are running, set by octo@example.com at ${AT}: main is green again`
+  );
+});
+
+test("dispatch merge-bot-stop sends the repository as typed and reads its state under the lower-case name", async () => {
+  const result = await cli(
+    ["merge-bot-stop", "--repo", "Acme/Widgets", "--reason", "main is red"],
+    settingsAnswer({ stopped: true, reason: "main is red" })
+  );
+  expect(result.code, result.output).toBe(0);
+  expect(result.sent.map(({ body }) => body)).toEqual([
+    { merge_bot: { "Acme/Widgets": { stopped: true, reason: "main is red" } } },
+  ]);
+  expect(result.output).toContain("Merge bot landings in acme/widgets are stopped");
 });
 
 test("dispatch merge-bot-stop prints a reason's line breaks and controls as escapes, on one line", async () => {
-  const result = await cli(["merge-bot-stop", "--repo", "acme/widgets", "--reason", "red"], {
-    ...stop,
-    reason: "main is red\n##[error]fake",
-    set: true,
-  });
+  const result = await cli(
+    ["merge-bot-stop", "--repo", "acme/widgets", "--reason", "red"],
+    settingsAnswer({ stopped: true, reason: "main is red\n##[error]fake" })
+  );
   expect(result.code, result.output).toBe(0);
   expect(result.output.trim().split("\n")).toEqual([
-    "Merge bot landings stopped in acme/widgets by octo at 2027-01-01T15:00:00.123456Z: main is red\\n##\\x5berror]fake",
+    `Merge bot landings in acme/widgets are stopped, set by octo@example.com at ${AT}: main is red\\n##\\x5berror]fake`,
   ]);
 });
 
-test("dispatch merge-bot-stop refuses a blank reason, a reason over 500 characters and a repository that is no GitHub name before a request", async () => {
-  for (const [repo, reason, says] of [
-    ["acme/widgets", " ", "reason must say why, in 1 to 500 characters"],
-    ["acme/widgets", "x".repeat(501), "reason must say why, in 1 to 500 characters"],
-    ["acme/widgets/x", "main is red", "repo must be owner/name, a GitHub repository's name"],
-  ] as const) {
-    const result = await cli(["merge-bot-stop", "--repo", repo, "--reason", reason], {});
-    expect(result.code, repo + reason).not.toBe(0);
-    expect(result.output, repo + reason).toContain(says);
-    expect(result.sent, repo + reason).toEqual([]);
+test("dispatch merge-bot-stop says so when the answer holds no state for the repository", async () => {
+  const result = await cli(
+    ["merge-bot-stop", "--repo", "acme/widgets", "--reason", "main is red"],
+    () => Response.json({ merge_bot: { "acme/gadgets": gadgets } })
+  );
+  expect(result.code, result.output).toBe(0);
+  expect(result.output.trim()).toBe(
+    "Dispatch's answer holds no merge bot state for acme/widgets; dispatch api GET '/api/v2/settings?include=merge_bot' reads each repository's state."
+  );
+});
+
+test("dispatch merge-bot-stop and merge-bot-resume refuse a missing, blank or long reason and a repository that is no GitHub name before a request", async () => {
+  for (const command of ["merge-bot-stop", "merge-bot-resume"]) {
+    for (const [repo, reason, says] of [
+      ["acme/widgets", undefined, "reason"],
+      ["acme/widgets", " ", "reason must say why, in 1 to 500 characters"],
+      ["acme/widgets", "x".repeat(501), "reason must say why, in 1 to 500 characters"],
+      ["acme/widgets/x", "main is red", "repo must be owner/name, a GitHub repository's name"],
+    ] as const) {
+      const argv = [command, "--repo", repo, ...(reason === undefined ? [] : ["--reason", reason])];
+      const result = await cli(argv, () => Response.json({}));
+      const label = `${command} ${repo} ${reason}`;
+      expect(result.code, label).not.toBe(0);
+      expect(result.output, label).toContain(says);
+      expect(result.sent, label).toEqual([]);
+    }
   }
   const longest = await cli(
     ["merge-bot-stop", "--repo", "acme/widgets", "--reason", "🛑".repeat(500)],
-    { ...stop, set: true }
+    settingsAnswer({ stopped: true, reason: "🛑".repeat(500) })
   );
   expect(longest.code, longest.output).toBe(0);
 });
 
-test("dispatch merge-bot-stop prints Dispatch's refusal with its code", async () => {
-  const result = await cli(
-    ["merge-bot-stop", "--repo", "acme/widgets", "--reason", "main is red"],
-    { code: "MERGE_BOT_STOP_INPUT", error: "reason is longer than 500 characters" },
-    400
-  );
-  expect(result.code).not.toBe(0);
-  expect(result.output).toContain("MERGE_BOT_STOP_INPUT");
-  expect(result.sent).toHaveLength(1);
+test("dispatch merge-bot-stop prints Dispatch's refusals with their codes", async () => {
+  for (const [status, code] of [
+    [400, "INVALID_INPUT"],
+    [403, "FORBIDDEN"],
+  ] as const) {
+    const result = await cli(
+      ["merge-bot-stop", "--repo", "acme/widgets", "--reason", "main is red"],
+      () => Response.json({ code, error: "the merge window serves no acme/widgets" }, { status })
+    );
+    expect(result.code, code).not.toBe(0);
+    expect(result.output, code).toContain(code);
+    expect(result.sent, code).toHaveLength(1);
+  }
 });
 
-test("dispatch merge-bot-resume sends a DELETE of the repository's stop and prints the stop it cleared", async () => {
-  const result = await cli(["merge-bot-resume", "--repo", "acme/widgets"], {
-    repo: "acme/widgets",
-    cleared: true,
-    stop,
-  });
-  expect(result.code, result.output).toBe(0);
-  expect(result.sent).toEqual([
-    { request: "DELETE /api/internal/merge-bot/stops/acme/widgets", key: null, body: null },
-  ]);
-  expect(result.output.trim()).toBe(
-    "Merge bot landings resume in acme/widgets. It cleared the stop set by octo at 2027-01-01T15:00:00.123456Z: main is red"
-  );
+const record = {
+  id: "0193f0aa-0000-7000-8000-0000000000aa",
+  repo: "acme/widgets",
+  stopped_by: octo,
+  reason: "main is red",
+  stopped_at: AT,
+  cleared_by: { kind: "user", id: "ada@example.com" },
+  cleared_at: "2027-01-01T16:00:00Z",
+  cleared_reason: "main is green again",
+};
+const standing = {
+  id: "0193f0aa-0000-7000-8000-0000000000bb",
+  repo: "acme/gadgets",
+  stopped_by: octo,
+  reason: "release freeze",
+  stopped_at: "2027-01-01T17:00:00Z",
+  cleared_by: null,
+  cleared_at: null,
+  cleared_reason: null,
+};
 
-  const none = { repo: "acme/widgets", cleared: false, stop: null };
-  const unchanged = await cli(["merge-bot-resume", "--repo", "acme/widgets"], none);
-  expect(unchanged.code, unchanged.output).toBe(0);
-  expect(unchanged.output.trim()).toBe(
-    "No stop of the merge bot's landings stood in acme/widgets, so nothing changed."
-  );
-  const json = await cli(["merge-bot-resume", "--repo", "acme/widgets", "--json"], none);
-  expect(JSON.parse(json.output)).toEqual(none);
-});
-
-test("dispatch merge-bot-resume refuses a repository that is no GitHub name before a request", async () => {
-  const result = await cli(["merge-bot-resume", "--repo", "acme"], {});
-  expect(result.code).not.toBe(0);
-  expect(result.output).toContain("repo must be owner/name, a GitHub repository's name");
-  expect(result.sent).toEqual([]);
-});
-
-test("dispatch merge-bot-stops reads the standing stops and lists each, or says none stands", async () => {
-  const other = {
-    repo: "acme/gadgets",
-    stopped_by: "hubot",
-    reason: "release freeze",
-    stopped_at: "2027-01-01T16:30:00Z",
+test("dispatch merge-bot-stops reads the record with only the flags given, prints it as a table, and names the next page", async () => {
+  const page = {
+    items: [standing, record],
+    total: 3,
+    next: "/api/internal/merge-bot/stops?repo=acme%2Fwidgets&limit=2&page_token=page+2",
   };
-  const result = await cli(["merge-bot-stops"], { stops: [other, stop] });
-  expect(result.code, result.output).toBe(0);
-  expect(result.sent).toEqual([
+  const bare = await cli(["merge-bot-stops"], () => Response.json(page));
+  expect(bare.code, bare.output).toBe(0);
+  expect(bare.sent).toEqual([
     { request: "GET /api/internal/merge-bot/stops", key: null, body: null },
   ]);
-  expect(result.output.trim().split("\n")).toEqual([
-    "Merge bot landings stopped in 2 repositories:",
-    "- acme/gadgets by hubot at 2027-01-01T16:30:00Z: release freeze",
-    "- acme/widgets by octo at 2027-01-01T15:00:00.123456Z: main is red",
+  expect(bare.output.trimEnd().split("\n")).toEqual([
+    "STOPPED                      REPOSITORY    BY                STARTED AGAIN         BY               WHY STOPPED     WHY STARTED AGAIN",
+    "2027-01-01T17:00:00Z         acme/gadgets  octo@example.com  stands                -                release freeze  -",
+    `${AT}  acme/widgets  octo@example.com  2027-01-01T16:00:00Z  ada@example.com  main is red     main is green again`,
+    "2 of 3 stops, newest first.",
+    "Next page: dispatch merge-bot-stops --page 'page 2'",
   ]);
 
-  const one = await cli(["merge-bot-stops"], { stops: [stop] });
-  expect(one.output).toContain("Merge bot landings stopped in 1 repository:");
+  const flagged = await cli(
+    ["merge-bot-stops", "--repo", "acme/widgets", "--limit", "2", "--page", "page 1"],
+    () => Response.json(page)
+  );
+  expect(flagged.code, flagged.output).toBe(0);
+  expect(flagged.sent.map(({ request }) => request)).toEqual([
+    "GET /api/internal/merge-bot/stops?repo=acme%2Fwidgets&limit=2&page_token=page+1",
+  ]);
+  expect(flagged.output).toContain("2 of 3 stops in acme/widgets, newest first.");
+  expect(flagged.output).toContain(
+    "Next page: dispatch merge-bot-stops --repo acme/widgets --limit 2 --page 'page 2'"
+  );
 
-  const none = await cli(["merge-bot-stops"], { stops: [] });
+  const last = await cli(["merge-bot-stops"], () =>
+    Response.json({ items: [record], total: 1, next: null })
+  );
+  expect(last.output).toContain("1 of 1 stop, newest first.");
+  expect(last.output).not.toContain("Next page");
+
+  const none = await cli(["merge-bot-stops", "--repo", "acme/widgets"], () =>
+    Response.json({ items: [], total: 0, next: null })
+  );
   expect(none.code, none.output).toBe(0);
-  expect(none.output.trim()).toBe("No stop of the merge bot's landings stands.");
+  expect(none.output.trim()).toBe(
+    "No stop of the merge bot's landings in acme/widgets is on record."
+  );
 
-  const json = await cli(["merge-bot-stops", "--json"], { stops: [stop] });
-  expect(JSON.parse(json.output)).toEqual({ stops: [stop] });
+  const json = await cli(["merge-bot-stops", "--json"], () => Response.json(page));
+  expect(JSON.parse(json.output)).toEqual(page);
+});
+
+test("dispatch merge-bot-stops with --limit 0 sends limit=0 and prints the number of stops alone", async () => {
+  const result = await cli(["merge-bot-stops", "--repo", "acme/widgets", "--limit", "0"], () =>
+    Response.json({ items: [], total: 3, next: null })
+  );
+  expect(result.code, result.output).toBe(0);
+  expect(result.sent.map(({ request }) => request)).toEqual([
+    "GET /api/internal/merge-bot/stops?repo=acme%2Fwidgets&limit=0",
+  ]);
+  expect(result.output.trim()).toBe("3 stops in acme/widgets on record.");
+});
+
+test("dispatch merge-bot-stops prints Dispatch's refusals of a page token with their codes", async () => {
+  for (const code of ["PAGE_TOKEN_FILTERS", "PAGE_TOKEN_INVALID"]) {
+    const result = await cli(
+      ["merge-bot-stops", "--repo", "acme/gadgets", "--page", "page 2"],
+      () => Response.json({ code, error: "the page token does not fit this list" }, { status: 400 })
+    );
+    expect(result.code, code).not.toBe(0);
+    expect(result.output, code).toContain(code);
+    expect(result.sent.map(({ request }) => request)).toEqual([
+      "GET /api/internal/merge-bot/stops?repo=acme%2Fgadgets&page_token=page+2",
+    ]);
+  }
+});
+
+test("dispatch merge-bot-stops refuses a limit outside 0 to 200 and a repository that is no GitHub name before a request", async () => {
+  for (const argv of [["--limit=-1"], ["--limit", "201"], ["--limit", "2.5"], ["--repo", "acme"]]) {
+    const result = await cli(["merge-bot-stops", ...argv], () => Response.json({}));
+    expect(result.code, argv.join(" ")).not.toBe(0);
+    expect(result.sent, argv.join(" ")).toEqual([]);
+  }
 });

@@ -170,7 +170,6 @@ import {
   type WorkflowWaitAcknowledgement,
   type WorkflowWaitRequest,
 } from "@legion/contracts/dispatch-api-v2";
-import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 import { holdSecret, holdUrlUserinfo, scrubError } from "@legion/contracts/held-secrets";
 import {
   isAttachment,
@@ -218,6 +217,24 @@ const legacyWorkflowMerges = /* @__PURE__ */ lazySchema("legacyWorkflowMerges", 
   })
 );
 
+const mergeBotSettingsRow = /* @__PURE__ */ lazySchema("mergeBotSettingsRow", () => {
+  const actor = z.looseObject({ kind: z.string(), id: z.string() });
+  return z.looseObject({
+    merge_bot: z
+      .record(
+        z.string(),
+        z.looseObject({
+          stopped: z.boolean(),
+          reason: z.string().nullable(),
+          updated_by: actor.nullable(),
+          updated_at: z.string().nullable(),
+        })
+      )
+      .optional(),
+    write_recipients: z.unknown().optional(),
+  });
+});
+
 const DISPATCH_URL_SETTING = "the configured Dispatch URL";
 
 export type {
@@ -241,25 +258,43 @@ export interface ArtifactFileVersion {
   readonly bytes: Uint8Array;
 }
 
-export interface MergeBotStop {
+export interface MergeBotActor {
+  readonly kind: string;
+  readonly id: string;
+}
+
+export interface MergeBotState {
+  readonly stopped: boolean;
+  readonly reason: string | null;
+  readonly updated_by: MergeBotActor | null;
+  readonly updated_at: string | null;
+}
+
+export interface MergeBotSettings {
+  readonly merge_bot?: Readonly<Record<string, MergeBotState>>;
+}
+
+export interface MergeBotStopRecord {
+  readonly id: string;
   readonly repo: string;
-  readonly stopped_by: string;
+  readonly stopped_by: MergeBotActor;
   readonly reason: string;
   readonly stopped_at: string;
+  readonly cleared_by: MergeBotActor | null;
+  readonly cleared_at: string | null;
+  readonly cleared_reason: string | null;
 }
 
-export interface MergeBotStops {
-  readonly stops: readonly MergeBotStop[];
+export interface MergeBotStopPage {
+  readonly items: readonly MergeBotStopRecord[];
+  readonly total: number;
+  readonly next: string | null;
 }
 
-export interface MergeBotStopSet extends MergeBotStop {
-  readonly set: boolean;
-}
-
-export interface MergeBotStopCleared {
-  readonly repo: string;
-  readonly cleared: boolean;
-  readonly stop: MergeBotStop | null;
+export interface MergeBotStopsQuery {
+  readonly repo?: string | undefined;
+  readonly limit?: number | undefined;
+  readonly page_token?: string | undefined;
 }
 
 export type DispatchLimitSet = DispatchLimits & {
@@ -2448,24 +2483,29 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v2", "merge-bot", "staging"], undefined, { repo, day });
   }
 
-  async mergeBotStops(): Promise<MergeBotStops> {
-    return this.#json("GET", ["api", "internal", "merge-bot", "stops"]);
+  async mergeBotStops(query: MergeBotStopsQuery = {}): Promise<MergeBotStopPage> {
+    return this.#json("GET", ["api", "internal", "merge-bot", "stops"], undefined, query);
   }
 
-  async mergeBotStop(repo: string, reason: string): Promise<WithWriteRecipients<MergeBotStopSet>> {
-    return this.#json("PUT", this.#mergeBotStopPath(repo), { reason });
+  async mergeBotStop(repo: string, reason: string): Promise<WithWriteRecipients<MergeBotSettings>> {
+    return this.#mergeBotState(repo, true, reason);
   }
 
-  async mergeBotResume(repo: string): Promise<WithWriteRecipients<MergeBotStopCleared>> {
-    return this.#json("DELETE", this.#mergeBotStopPath(repo));
+  async mergeBotResume(
+    repo: string,
+    reason: string
+  ): Promise<WithWriteRecipients<MergeBotSettings>> {
+    return this.#mergeBotState(repo, false, reason);
   }
 
-  #mergeBotStopPath(repo: string): readonly string[] {
-    const named = parseGitHubRepository(repo);
-    if (named === undefined) {
-      throw new Error(`repo ${JSON.stringify(repo)} is not owner/name, a GitHub repository's name`);
-    }
-    return ["api", "internal", "merge-bot", "stops", named.owner, named.name];
+  async #mergeBotState(
+    repo: string,
+    stopped: boolean,
+    reason: string
+  ): Promise<WithWriteRecipients<MergeBotSettings>> {
+    return this.#write("PATCH", ["api", "v2", "settings"], mergeBotSettingsRow, {
+      merge_bot: { [repo]: { stopped, reason } },
+    });
   }
 
   async retractResult(

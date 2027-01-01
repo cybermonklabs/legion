@@ -1170,8 +1170,14 @@ const MERGE_BOT_REPO_RULE = "repo must be owner/name, a GitHub repository's name
 
 const MERGE_BOT_STOP_REASON_RULE = `reason must say why, in 1 to ${MERGE_BOT_STOP_REASON_MAX} characters`;
 
+function memberOf(value: unknown, name: string): unknown {
+  return typeof value === "object" && value !== null && name in value
+    ? Reflect.get(value, name)
+    : undefined;
+}
+
 function mergeBotRepoProblem(value: unknown): string | undefined {
-  const { repo } = value as { readonly repo?: unknown };
+  const repo = memberOf(value, "repo");
   return typeof repo === "string" && parseGitHubRepository(repo) !== undefined
     ? undefined
     : MERGE_BOT_REPO_RULE;
@@ -1180,12 +1186,16 @@ function mergeBotRepoProblem(value: unknown): string | undefined {
 function mergeBotStopProblem(value: unknown): string | undefined {
   const repo = mergeBotRepoProblem(value);
   if (repo !== undefined) return repo;
-  const { reason } = value as { readonly reason?: unknown };
+  const reason = memberOf(value, "reason");
   return typeof reason === "string" &&
     goTrimSpace(reason) !== "" &&
     [...reason].length <= MERGE_BOT_STOP_REASON_MAX
     ? undefined
     : MERGE_BOT_STOP_REASON_RULE;
+}
+
+function mergeBotStopsProblem(value: unknown): string | undefined {
+  return memberOf(value, "repo") === undefined ? undefined : mergeBotRepoProblem(value);
 }
 
 function deployProblem(value: unknown): string | undefined {
@@ -1670,6 +1680,7 @@ export {
   mergeBotDayProblem,
   mergeBotRepoProblem,
   mergeBotStopProblem,
+  mergeBotStopsProblem,
   messageValidation,
   OWNER_REFERENCE,
   PLAN_TASK_WRITE_RULES,
