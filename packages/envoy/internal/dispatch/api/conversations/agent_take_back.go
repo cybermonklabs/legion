@@ -85,9 +85,17 @@ func (s *Server) takeBackAgentTurn(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := core.OutlivingTheClient(r)
+	if err := s.BeforeOutsideWrite(ctx); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	press, admitted := s.ReadPressTime(ctx, started.Add(takeBackWait))
+	if !admitted {
+		s.WriteHandlerError(w, r, core.ErrShuttingDown)
+		return
+	}
 	wait, cancel := clock.WithTimeout(ctx, takeBackWait)
 	defer cancel()
-	press := s.readPressTime(ctx, started.Add(takeBackWait))
 	gone, err := s.Deps.AgentStream.TakeBack(wait, sessionID, place.Cursor, place.Seq, agentWriter(actor))
 	elapsed := clock.Now().Sub(started)
 	recorded, recordErr := s.recordTakenBack(ctx, actor, sessionID, gone, press)

@@ -174,6 +174,7 @@ func (s *Server) writeAgentAnswer(ctx context.Context, w http.ResponseWriter, r 
 		writeAgentInterruptNoAnswer(w, r, noSettingResponder, cause)
 	case errors.Is(err, agentstream.ErrNoAnswer), errors.Is(err, context.DeadlineExceeded):
 		cause = "timeout"
+		core.OutsideWriteMayStand(ctx)
 		s.answerIfSeen(ctx, w, r, sessionID, noSettingResponder, func() { writeAgentInterruptNoAnswer(w, r, late, cause) })
 	case errors.Is(err, agentstream.ErrTooManyViews):
 		cause = "too_many_views"
