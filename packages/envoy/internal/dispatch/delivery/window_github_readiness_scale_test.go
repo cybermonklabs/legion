@@ -1284,13 +1284,16 @@ type countedClock struct {
 }
 
 func (c countedClock) Now() time.Time {
+	now := c.Fake.Now()
 	c.reads.Add(1)
-	return c.Fake.Now()
+	return now
 }
 
 func TestMergedReviewChecksTimeTheirPeriodFromTheirTurn(t *testing.T) {
 	t.Parallel()
 	r, fake := seedPassingMergedReview(t)
+	var buffer lockedBuffer
+	r.logger = slog.New(slog.NewJSONHandler(&buffer, nil))
 	var reads atomic.Int64
 	r.readinessSweepTurn.Lock()
 	clock := startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
@@ -1304,6 +1307,7 @@ func TestMergedReviewChecksTimeTheirPeriodFromTheirTurn(t *testing.T) {
 	turn := windowTestStart.Add(time.Minute)
 	clock.Set(turn)
 	r.readinessSweepTurn.Unlock()
+	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass ran", windowReadinessSweepLease)
 	next := clock.AwaitArmed(t, "the merged-review pass after its turn", 1)[0]
 	requireMergedReviewRead(t, r, fake, 1)
 	if want := turn.Add(windowReadinessSweepInterval); !next.Equal(want) {

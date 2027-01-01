@@ -69,6 +69,8 @@ type WindowReconcile struct {
 	readinessWaitMu     sync.Mutex
 	readinessWaitWarned map[string]time.Time
 	readinessSweepTurn  sync.Mutex
+	readinessRuleCarry  map[windowReadinessRuleKey]windowReadinessRuleResult
+	readinessCarryAt    time.Time
 	selection           string
 	mergeableReadSince  time.Time
 	mergeableLiveWindow time.Duration

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -1556,11 +1557,16 @@ func seedNativeReviewPolicySubject(t *testing.T, r *WindowReconcile, fake *windo
 	fake.pulls, fake.direct[number] = append(fake.pulls, p), p
 }
 
-func ageReadinessRead(t *testing.T, r *WindowReconcile, number int, age time.Duration) {
+const (
+	staleReadinessRead  = `clock_timestamp() - interval '5 minutes 1 second'`
+	periodReadinessRead = `date_bin('5 minutes', clock_timestamp(), timestamptz '2000-01-01 00:00:00+00')`
+)
+
+func setReadinessRead(t *testing.T, r *WindowReconcile, number int, at string) {
 	t.Helper()
 	if _, err := r.pool.Exec(t.Context(), `update pull_request_window_facts
-		set github_readiness = jsonb_set(github_readiness, '{read_at}', to_jsonb(clock_timestamp() - $2::interval))
-		where repo = 'acme/widgets' and number = $1`, number, age); err != nil {
+		set github_readiness = jsonb_set(github_readiness, '{read_at}', to_jsonb(`+at+`))
+		where repo = 'acme/widgets' and number = $1`, number); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1571,7 +1577,7 @@ func TestReadinessRepairReadsTheRollupOfAPendingNativeReviewPolicyPull(t *testin
 	if held := readGitHubReadinessTest(t, r); held["mergeability_pending"] != true {
 		t.Fatalf("control: expected pending mergeability, got %v", held)
 	}
-	ageReadinessRead(t, r, 7, 5*time.Minute+time.Second)
+	setReadinessRead(t, r, 7, staleReadinessRead)
 	before := fake.initialReads[7]
 	if _, err := r.refreshGitHubReadiness(t.Context()); err != nil {
 		t.Fatal(err)
@@ -1591,16 +1597,16 @@ func TestReadinessRereadsANativeReviewPolicyPullEveryFiveMinutes(t *testing.T) {
 		t.Fatalf("control: expected settled mergeability, got %v", held)
 	}
 	for _, step := range []struct {
-		age  time.Duration
+		read string
 		want int
-	}{{time.Minute, 0}, {5*time.Minute + time.Second, 1}} {
-		ageReadinessRead(t, r, 7, step.age)
+	}{{periodReadinessRead, 0}, {staleReadinessRead, 1}} {
+		setReadinessRead(t, r, 7, step.read)
 		before := fake.initialReads[7]
 		if _, err := r.refreshGitHubReadiness(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		if got := fake.initialReads[7] - before; got != step.want {
-			t.Fatalf("after %s, got %d by-number reads, want %d", step.age, got, step.want)
+			t.Fatalf("after a read at %s, got %d by-number reads, want %d", step.read, got, step.want)
 		}
 	}
 }
@@ -1614,8 +1620,8 @@ func TestReadinessRereadsStaggeredNativeReviewPolicyPullsTogether(t *testing.T) 
 		from pull_request_window_facts where repo = 'acme/widgets' and number = 8`).Scan(&stored); err != nil || !stored {
 		t.Fatalf("control: #8 is not stored as a native review-policy pull: %t, %v", stored, err)
 	}
-	ageReadinessRead(t, r, 7, 5*time.Minute+time.Second)
-	ageReadinessRead(t, r, 8, 2*time.Minute)
+	setReadinessRead(t, r, 7, periodReadinessRead+` - interval '5 minutes 1 second'`)
+	setReadinessRead(t, r, 8, periodReadinessRead+` - interval '1 second'`)
 	var queries, rules atomic.Int64
 	fake.mu.Lock()
 	fake.readinessQueryTime = func(string, string) { queries.Add(1) }
@@ -1648,6 +1654,10 @@ func TestReadinessLeavesANativeReviewPolicyPullToItsCensus(t *testing.T) {
 			values ('acme/widgets', 'test gap', clock_timestamp());
 			update merge_window_repositories set github_readiness_census_failures = 1 where repo = 'acme/widgets'`, 1},
 		{"a closed task issue", `update issues set closed_at = clock_timestamp(), status = 'done' where key = 'LINK-1'`, 0},
+		{"an incomplete census waiting to retry", `insert into merge_window_event_gaps (repo, reason, recorded_at)
+			values ('acme/widgets', 'test gap', clock_timestamp());
+			update merge_window_repositories set github_readiness_retry_at = clock_timestamp() + interval '5 minutes'
+			where repo = 'acme/widgets'`, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1655,7 +1665,7 @@ func TestReadinessLeavesANativeReviewPolicyPullToItsCensus(t *testing.T) {
 			if _, err := r.pool.Exec(t.Context(), tc.setup); err != nil {
 				t.Fatal(err)
 			}
-			ageReadinessRead(t, r, 7, 5*time.Minute+time.Second)
+			setReadinessRead(t, r, 7, staleReadinessRead)
 			before := readinessByNumberReads(fake, 7)
 			if _, err := r.refreshGitHubReadiness(t.Context()); err != nil {
 				t.Fatal(err)
@@ -1664,5 +1674,61 @@ func TestReadinessLeavesANativeReviewPolicyPullToItsCensus(t *testing.T) {
 				t.Fatalf("with %s the repair read #7 %d times, want %d", tc.name, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestReadinessDoesNotRereadAServedReviewPolicyPullBesideAMissingOne(t *testing.T) {
+	t.Parallel()
+	r, fake := primeNativeReviewPolicyPull(t, "MERGEABLE", 8)
+	setReadinessRead(t, r, 7, staleReadinessRead)
+	setReadinessRead(t, r, 8, staleReadinessRead)
+	fake.mu.Lock()
+	fake.omitDirect = map[int]bool{7: true}
+	before := fake.initialReads[8]
+	fake.mu.Unlock()
+	for pass := range 3 {
+		if _, err := r.refreshGitHubReadiness(t.Context()); err != nil {
+			t.Logf("pass %d: %v", pass, err)
+		}
+	}
+	if got := readinessByNumberReads(fake, 8) - before; got != 1 {
+		t.Fatalf("beside a pull GitHub left out, three repairs read #8 %d times, want 1", got)
+	}
+}
+
+func TestReadinessReadsEachOfFortyOneReviewPolicyPullsOnce(t *testing.T) {
+	t.Parallel()
+	more := make([]int, 0, windowRepairReads)
+	for number := 8; number < 8+windowRepairReads; number++ {
+		more = append(more, number)
+	}
+	last := more[len(more)-1]
+	r, fake := primeNativeReviewPolicyPull(t, "MERGEABLE", more...)
+	if _, err := r.pool.Exec(t.Context(), `update pull_request_window_facts
+		set github_readiness = jsonb_set(github_readiness, '{read_at}', to_jsonb(`+staleReadinessRead+`)),
+			github_readiness_fence = case when number = $1 then coalesce(github_readiness_fence, '{}'::jsonb) ||
+				jsonb_build_object('head_repair_at', clock_timestamp() - interval '6 minutes') else github_readiness_fence end
+		where repo = 'acme/widgets'`, last); err != nil {
+		t.Fatal(err)
+	}
+	var rules atomic.Int64
+	fake.mu.Lock()
+	fake.readinessRuleTime = func(string) { rules.Add(1) }
+	before := maps.Clone(fake.initialReads)
+	fake.mu.Unlock()
+	for pass := range 2 {
+		if _, err := r.refreshGitHubReadiness(t.Context()); err != nil {
+			t.Fatalf("pass %d: %v", pass, err)
+		}
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	for _, number := range append([]int{7}, more...) {
+		if got := fake.initialReads[number] - before[number]; got != 1 {
+			t.Errorf("two repairs read #%d %d times, want 1", number, got)
+		}
+	}
+	if rules.Load() != 1 {
+		t.Errorf("two repairs of %d review-policy pulls read the rules %d times, want once", 1+len(more), rules.Load())
 	}
 }
