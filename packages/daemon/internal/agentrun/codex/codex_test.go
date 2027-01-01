@@ -261,6 +261,18 @@ func TestAConversationIsReadWithoutASymlink(t *testing.T) {
 	}
 }
 
+func TestConversationShowsAMessageBehindEachNoteOfTheLauncher(t *testing.T) {
+	t.Parallel()
+	for _, note := range []string{agentrun.StoppedNote + "subagent One.", agentrun.NewWorkspaceNote + "2026-12-30T05:30:00Z."} {
+		program, settings := prepare(t)
+		keep(t, settings, first, `{"timestamp":"2026-12-30T05:37:06.810Z","type":"response_item","payload":{"type":"message","id":"msg_4","role":"user","content":[{"type":"input_text","text":"`+note+`"},{"type":"input_text","text":"Does it run?"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text","user.text"]}}}`)
+		places, err := program.Shows(conversation, agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Does it run?")}})
+		if err != nil || len(places) != 1 || places[0].Row != "msg_4" || places[0].Block != 1 {
+			t.Errorf("behind %q the message is at %+v (%v), want the second block of msg_4", note, places, err)
+		}
+	}
+}
+
 func TestConversationShowsAMessage(t *testing.T) {
 	t.Parallel()
 	program, settings := prepare(t)

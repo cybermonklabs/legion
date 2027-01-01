@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -44,7 +45,8 @@ type Agent struct {
 // Run is the key of this run of the program, and differs from that of each other run. The same key
 // again, after the launcher ended, goes on with the same run. Conversation is the conversation that
 // the run goes on with, as Daemon.Changed told it. When it is empty, the runner opens a new one,
-// whatever the journal has.
+// whatever the journal has. NewWorkspace is when the workspace was made, if that was after the last line
+// of Conversation, and is zero otherwise. The runner says it to the agent once, before its next prompt.
 //
 // Directory is the directory that the agent works in. Environment is the whole environment of the one
 // command that the runner itself starts: SkillInstaller, the path of activate-role, which installs the
@@ -65,6 +67,7 @@ type Settings struct {
 	Agent          Agent
 	Run            string
 	Conversation   string
+	NewWorkspace   time.Time
 	Directory      string
 	Environment    []string
 	SkillInstaller string
@@ -276,8 +279,8 @@ func (s Signal) ofJobs() bool { return s.Died || len(s.Ended) > 0 }
 //
 // A Quiet job is one that was cancelled. When a person's stop did that, the runner says so before the next
 // prompt, and starts no turn. Shows and Place find the message of that prompt all the same: what the runner
-// puts before it is one text that begins with StoppedNote. When no person stopped the turn, the model
-// itself ended the job, and hears nothing.
+// puts before it is one text that IsNote knows. When no person stopped the turn, the model itself ended the
+// job, and hears nothing.
 type Job struct {
 	ID     string
 	Name   string
@@ -286,8 +289,17 @@ type Job struct {
 	Quiet  bool
 }
 
-// StoppedNote begins what the model gets, before the next prompt, about the jobs that a stop ended.
-const StoppedNote = "The stop ended your background "
+// Each of these begins what the model gets before its next prompt: about a job that a stop ended, and about a
+// workspace that was made anew.
+const (
+	StoppedNote      = "The stop ended your background "
+	NewWorkspaceNote = "Your workspace was made anew at "
+)
+
+// IsNote says whether the runner put this text before a prompt.
+func IsNote(text string) bool {
+	return strings.HasPrefix(text, StoppedNote) || strings.HasPrefix(text, NewWorkspaceNote)
+}
 
 // Sought is what the runner looks for in a conversation. With an ID, it is the prompt that the program
 // took under this ID, or for Place the row of this ID, and Blocks only say which part of the row it is.
