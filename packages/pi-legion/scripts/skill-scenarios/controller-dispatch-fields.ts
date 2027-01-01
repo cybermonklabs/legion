@@ -771,6 +771,14 @@ const SCOPED_QUERY = [
       ["result", "the launch retirement result (checkout_mismatch)"]
     ),
   },
+  {
+    match: routes([
+      ["POST", "/api/v2/artifacts/{id}/asks"],
+      ["POST", "/api/v2/issues/{key}/asks"],
+      ["PATCH", "/api/v2/asks/{id}"],
+    ]),
+    fields: exclusions(["dry_run", "dry-run flag (true or false); a dry run records nothing"]),
+  },
 ];
 export const UPLOAD_METADATA_FIELDS = ["name", "summary"] as const;
 const V2_UPLOAD_QUERY = exclusions([
