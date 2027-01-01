@@ -536,15 +536,16 @@ func TestASlowViewDelaysNoOther(t *testing.T) {
 		patchHubIssue(t, rig.Handler, pages[n].issue, map[string]any{"title": "Changed"})
 		committed[n] = time.Now()
 	}
+	heldUntil := time.Now().Add(heldFor)
 	time.AfterFunc(heldFor, release)
 	deltas := make([]core.DeliveryLiveDelta, len(pages))
 	for n := 1; n < len(pages); n++ {
 		delta, shown := pages[n].conn.DeltaSent(t, "t")
 		testwait.EndedOnTime(t, meter, "the change of view "+strconv.Itoa(n)+" beside a view whose read is held", committed[n], shown, hubActsWithin, 0)
+		if shown.After(heldUntil) {
+			t.Fatalf("view %d showed its change %v after the slow view's read could end", n, shown.Sub(heldUntil))
+		}
 		deltas[n] = delta
-	}
-	if held.Err() != nil {
-		t.Fatal("the slow view's read ended before the other views had shown their changes")
 	}
 	release()
 	for n := 1; n < len(pages); n++ {
