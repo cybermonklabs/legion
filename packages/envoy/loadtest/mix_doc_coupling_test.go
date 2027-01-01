@@ -1,7 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"crypto/md5"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -304,5 +306,52 @@ func TestUnmappedAndUntailedDocumentIdentitiesStayUnsent(t *testing.T) {
 		if share := shareOf(byKey[key], draws); share < w-0.02 || share > w+0.02 {
 			t.Errorf("the held owner %s went out in %.3f of the arrivals, want %.1f (%v)", key, share, w, byKey)
 		}
+	}
+}
+
+func issuesInTheOrderOfTheirDigests(n int) []int {
+	at := make([]int, n)
+	for i := range at {
+		at[i] = i
+	}
+	digest := func(i int) string { return fmt.Sprintf("%x", md5.Sum(fmt.Appendf(nil, "ACME-%d", i+1))) }
+	slices.SortFunc(at, func(a, b int) int { return cmp.Compare(digest(a), digest(b)) })
+	return at
+}
+
+func TestTheOwnersOfADaysDocumentsHoldTheirSlugs(t *testing.T) {
+	t.Parallel()
+	const name = "GET " + docReadRoute
+	order := issuesInTheOrderOfTheirDigests(4)
+	gone := func(hole string, n int) mixKeySpread {
+		var top []mixKeyWeight
+		for i := range n {
+			top = append(top, mixKeyWeight{Key: fmt.Sprintf("GONE-%d", i+1), Weight: 1 / float64(n)})
+		}
+		return weighted(hole, n, 0, top...)
+	}
+	for _, tc := range []struct {
+		name         string
+		alone        int
+		only         []string
+		rest         []string
+		owner, slugs mixKeySpread
+	}{
+		{"the first issue holds none of the slugs that most issues hold", order[0], []string{"z.md"}, []string{"a.md", "b.md", "c.md"}, gone("key", 3), gone("slug", 3)},
+		{"the last issue alone holds a slug of the day", order[3], []string{"b.md"}, []string{"a.md"},
+			weighted("key", 3, 0.8, mixKeyWeight{Key: "GONE-1", Weight: 0.2}),
+			weighted("slug", 2, 0, mixKeyWeight{Key: "a-md", Weight: 0.6}, mixKeyWeight{Key: "b-md", Weight: 0.4})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			holdings := [][]string{tc.rest, tc.rest, tc.rest, tc.rest}
+			holdings[tc.alone] = tc.only
+			_, _, plan := docCouplingCopy(t, holdings...)
+			const draws = 4000
+			_, unsent := drawDocReads(t, plan(readRoute(http.MethodGet, docReadRoute, 2*mixRefuseAbove, tc.owner, tc.slugs)), name, 3, draws)
+			if share := shareOf(len(unsent), draws); share > 0.005 {
+				t.Errorf("%.3f of the day's reads found no document, though three issues of the copy can carry them all", share)
+			}
+		})
 	}
 }

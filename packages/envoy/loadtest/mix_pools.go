@@ -668,39 +668,9 @@ func loadMixDocs(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup, 
 		p.docIssues = owners
 	}
 	for _, route := range routes {
-		population := mixSources{list: owners}
-		population.spread(holeSpread(route.Keys, "key"))
-		p.docRoutes[route.Route] = population
-		counts := map[string]int{}
-		for _, owner := range owners {
-			for _, doc := range p.docs[owner] {
-				counts[doc.slug]++
-			}
-		}
-		slugs := sortedKeys(counts)
-		slices.SortStableFunc(slugs, func(a, b string) int { return cmp.Compare(counts[b], counts[a]) })
 		spread := holeSpread(route.Keys, "slug")
-		available := mixSources{list: slugs, stand: map[string]string{}}
-		named := map[string]bool{}
-		for _, kw := range spread.Top {
-			named[kw.Key] = true
-		}
-		var others []string
-		for _, slug := range slugs {
-			if !named[slug] {
-				others = append(others, slug)
-			}
-		}
-		next := 0
-		for _, kw := range spread.Top {
-			if !slices.Contains(slugs, kw.Key) && next < len(others) {
-				available.stand[kw.Key] = others[next]
-				next++
-			}
-		}
-		if rest := spreadRest(spread); rest > 0 {
-			available.tail = others[next:min(len(others), next+rest)]
-		}
+		population, available := chooseMixDocs(holeSpread(route.Keys, "key"), spread, owners, p.docs)
+		p.docRoutes[route.Route] = population
 		p.docSlugs[route.Route] = available
 		coupling, err := newMixDocCoupling(
 			mixDocClasses(holeSpread(route.Keys, "key"), population.tail, func(key string) string {
@@ -716,7 +686,7 @@ func loadMixDocs(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup, 
 				if stand, ok := available.stand[key]; ok {
 					return stand
 				}
-				if slices.Contains(slugs, key) {
+				if slices.Contains(available.list, key) {
 					return key
 				}
 				return ""

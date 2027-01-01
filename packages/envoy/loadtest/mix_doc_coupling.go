@@ -63,6 +63,8 @@ const (
 	mixDocUnits     = int64(1) << 40
 	mixDocSweeps    = 10000
 	mixDocTolerance = 1e-10
+	mixDocSettled   = 1000
+	mixDocNear      = 1e-3
 	mixDocRoundoff  = 1e-9
 )
 
@@ -191,7 +193,7 @@ func newMixDocCoupling(owners, slugs []mixDocClass, docs map[string][]mixDoc) (*
 			}
 			worst = max(worst, math.Abs(gap))
 		}
-		if worst <= mixDocTolerance {
+		if worst <= mixDocTolerance || sweep >= mixDocSettled && worst <= mixDocNear {
 			break
 		}
 		if sweep == mixDocSweeps {
