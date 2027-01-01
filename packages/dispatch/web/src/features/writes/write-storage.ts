@@ -243,7 +243,7 @@ function sentWithoutTheKeyItsRouteReads(
   );
 }
 
-function refusedOutright(state: KeptState): boolean {
+export function refusedOutright(state: KeptState): boolean {
   return (
     state.status === "refused" && (state.refusal.kind === "api" || state.refusal.kind === "error")
   );

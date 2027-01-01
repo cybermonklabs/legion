@@ -237,7 +237,7 @@ func TestTheJudgeIsRefusedEveryOtherQueryOfItsV2Reads(t *testing.T) {
 
 // GET /asks/{id}/rewrite reads as GET /asks/{id} reads, in JSON and as a stream, save for the judge:
 // its credential reads the ask, and the rewrite as the ask carries it, and is answered 401 at the
-// rewrite's own address in both forms, as at the stream that address replaces.
+// rewrite's own address in both forms.
 func TestARewriteReadsAsItsAskReadsSaveToTheJudge(t *testing.T) {
 	t.Parallel()
 	f := newJudgeDispatchFixture(t)
@@ -261,7 +261,6 @@ func TestARewriteReadsAsItsAskReadsSaveToTheJudge(t *testing.T) {
 			{ask, "", http.StatusOK},
 			{ask + "/rewrite", "", row.rewrite},
 			{ask + "/rewrite", apitest.EventStream, row.rewrite},
-			{ask + "/rewrites/stream", apitest.EventStream, row.rewrite},
 		} {
 			response := f.rig.Serve(apitest.Accepting(read.accept, row.request(t, http.MethodGet, read.path, nil)))
 			if response.Code != read.want {

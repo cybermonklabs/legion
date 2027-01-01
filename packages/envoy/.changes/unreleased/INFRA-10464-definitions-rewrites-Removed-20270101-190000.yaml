@@ -1,0 +1,16 @@
+kind: Removed
+body: |-
+  Five `/api/v2` routes of definitions and of the rewrite of an ask are gone. Each now answers 410 `API_ROUTE_ENDED` and names the route that takes its place:
+
+  - `GET /api/v2/me/definitions`: `GET /api/v2/definitions`.
+  - `GET /api/v2/definitions/{id}/stream`: `GET /api/v2/definitions/{id}` with `Accept: text/event-stream`.
+  - `POST /api/v2/asks/{id}/rewrites`: `PUT /api/v2/asks/{id}/rewrite` with no body.
+  - `POST /api/v2/asks/{id}/instructed-rewrites`: `PUT /api/v2/asks/{id}/rewrite` with the same body.
+  - `GET /api/v2/asks/{id}/rewrites/stream`: `GET /api/v2/asks/{id}/rewrite` with `Accept: text/event-stream`.
+
+  The code `REWRITE_INSTRUCTIONS_TOO_LONG` is gone with them: instructions over their limit are 400 `CAP_EXCEEDED`.
+
+  A Rewrite that a page of an earlier build kept goes to the new address after a reload. Where that build sent it and got no answer, the page says that it may have been saved and shows the person's instructions.
+time: 2027-01-01T19:00:00Z
+custom:
+  Issue: INFRA-10464
