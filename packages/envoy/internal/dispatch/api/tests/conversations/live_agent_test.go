@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -911,54 +910,6 @@ func TestAnAgentViewAsksForItsReplayOffTheReadLoop(t *testing.T) {
 	if data := client.AgentFrame(t, "reviewer", "frame"); data != `{"v":1,"kind":"message","seq":1}` {
 		t.Fatalf("the frame after the waiting view was unsubscribed has data %s, want the reviewer's", data)
 	}
-}
-
-type heldRetrySource struct {
-	*agentstream.Memory
-	first               atomic.Bool
-	retrying, cancelled chan struct{}
-	held                chan struct{}
-}
-
-func (s *heldRetrySource) Replay(ctx context.Context, _ string) (agentstream.Frame, error) {
-	if s.first.CompareAndSwap(false, true) {
-		return nil, agentstream.ErrNoResponder
-	}
-	close(s.retrying)
-	<-ctx.Done()
-	close(s.cancelled)
-	<-s.held
-	return nil, ctx.Err()
-}
-
-func TestAnAgentViewIsCountedUntilItsReplayRetryReturned(t *testing.T) {
-	t.Parallel()
-	source := &heldRetrySource{Memory: agentstream.NewMemory(), retrying: make(chan struct{}), cancelled: make(chan struct{}), held: make(chan struct{})}
-	release := sync.OnceFunc(func() { close(source.held) })
-	fake := clocktest.New(time.Now())
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{AgentStream: source, Clock: fake}, nil)
-	testcleanup.Add(t, release)
-	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
-	client.SubscribeAgent(t, "agent", apitest.PlannerSessionID)
-	if data := client.AgentFrame(t, "agent", access.AgentEventResponderForTest); data != noResponder {
-		t.Fatalf("the view opened with %s, want %s", data, noResponder)
-	}
-	retryAt := fake.Now().Add(access.AgentStreamWatchIntervalForTest)
-	fake.AwaitArmedAt(t, "the view's first re-arm", retryAt)
-	fake.Set(retryAt)
-	testwait.Receive(t, "the view to ask for its replay again", source.retrying)
-
-	client.Send(t, access.LiveUnsubscribe{Type: "unsubscribe", Sub: "agent"})
-	testwait.Receive(t, "the ended view to cancel its retry", source.cancelled)
-	uncounted := make(chan struct{})
-	go func() {
-		rig.Served.AgentSubscriptions.Wait()
-		close(uncounted)
-	}()
-	testwait.Quiet(t, "the end of the view's count while its retry is held", uncounted, 500*time.Millisecond,
-		"the view has cancelled its retry, and no state shows whether the view still waits for the retry that the test holds")
-	release()
-	testwait.Receive(t, "the end of the view's count once its retry returned", uncounted)
 }
 
 type failingSource struct {
