@@ -37,9 +37,11 @@ test("a topic's filter goes by each call's time, repository and packing, whateve
 test("the filter keeps at most 4,096 topics' readings, and a topic read again after the table empties gives the same filter", () => {
   let most = 0;
   let emptied = false;
+  // A topic with an empty token reads as corrupt before it is matched against any publisher's
+  // shapes, and its reading is kept like any other, so these fill the table at little cost.
   for (let n = 0; n < 5_000; n++) {
     const before = keptTopicReadings();
-    envoyFilter(`weather.day${n}`, "example/project", 0);
+    expect(envoyFilter(`weather..day${n}`, "example/project", 0)).toBe("corrupt");
     most = Math.max(most, keptTopicReadings());
     emptied ||= keptTopicReadings() < before;
   }
