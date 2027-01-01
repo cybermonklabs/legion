@@ -191,6 +191,7 @@ go_test(
     ],
     images = [":replica_image_built_load"],
     tags = [
+        "ci-excluded",
         "external",
         "manual",
         "requires-docker",

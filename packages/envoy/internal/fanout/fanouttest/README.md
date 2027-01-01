@@ -143,7 +143,7 @@ With `-steady-p99=<time>` the servers start only after one whole minute in which
 
 `-lead=<server>` gives one server, `n1` to `n3`, the lead of the log, the mailboxes and fan-out's bucket before anything is written. Before the first message `pace run` looks again. It plays nothing where that server lacks a lead. A lead that moves during the play gives no result, but a lost or doubled copy stays a miss. With or without the flag the record says who led each stream and since when: once the streams were made, before the first message, at the window's start and after the replica's end. It also names the server of each slice's reader of the log.
 Nor does it play anything where a server started again since the run began, since such a server reads the old blocks of filled stores anew.
-Servers on other machines than the loader get no play either where their clocks can differ by more than 20 ms just before the first message.
+Servers on other machines than the loader get no play either where their clocks can differ by more than `-steady-clocks` allows, 20 ms unless it is set, just before the first message.
 
 - `TestNoPlayStartsWithoutItsLeads` fails under `faults/play-without-its-leads.patch`.
 - `TestNoPlayStartsOnceAServerRestarted` fails under `faults/play-after-a-restart.patch`.

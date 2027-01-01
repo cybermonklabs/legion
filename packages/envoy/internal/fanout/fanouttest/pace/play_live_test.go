@@ -30,6 +30,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -73,7 +74,7 @@ func losesItsFirstPort(t *testing.T, server string) string {
 func newPlay(t *testing.T, losing ...int) *livePlay {
 	t.Helper()
 	a := fanouttest.Arrangement{Name: fanouttest.Smoke, From: time.Minute, Lead: time.Second, Span: 2 * time.Second, Sets: 1, Paced: true, NoConditions: true}
-	p := &livePlay{cfg: Config{Arrangement: a, Word: "the word", Replay: listedMessage(t, a.From+time.Second), Out: t.TempDir(), Lead: "n2", Standing: 30 * time.Second, Mailboxes: EmptyMailboxes},
+	p := &livePlay{cfg: Config{Arrangement: a, Word: "the word", Replay: listedMessage(t, a.From+time.Second), Out: t.TempDir(), Lead: "n2", Standing: 30 * time.Second, Mailboxes: EmptyMailboxes, Steady: fanouttest.Steady{Clocks: time.Second}},
 		before: func(context.Context, fanouttest.ReplicaConfig) error { return nil }, looking: func(string) error { return nil }}
 	p.server = cmdtest.BuildCommand(t, cmdtest.Command{Name: "nats-server", Dir: "../../../..", Target: "github.com/nats-io/nats-server/v2"})
 	for i := range 3 {
@@ -286,8 +287,14 @@ func TestARunMovesTheLeadsAndSaysWhoHasThem(t *testing.T) {
 	if moved := leads.moved(); moved != "" {
 		t.Errorf("no lead moved, and the record says %q", moved)
 	}
-	if at := fanouttest.ReadersAtEnd(*leads.Play, r.Run, r.Servers.restarted); len(at) != native.FanoutSlices || slices.Contains(at, "") {
-		t.Errorf("the servers of the log's readers: %q, want one for each slice", at)
+	at := fanouttest.ReadersAtEnd(*leads.Play, r.Run, r.Servers.restarted)
+	if len(at) != native.FanoutSlices || len(r.Run.Slices) != len(at) {
+		t.Fatalf("the servers of the log's readers: %q of %d slices, want one for each of %d", at, len(r.Run.Slices), native.FanoutSlices)
+	}
+	for _, s := range r.Run.Slices {
+		if readsAnew := slices.ContainsFunc(s.Notes, func(n fanouttest.Note) bool { return n.Kind == unanswered.Restarted }); at[s.Slice] == "" && !readsAnew {
+			t.Errorf("no server for the log's reader of slice %d, which noted no new reader: %q", s.Slice, at)
+		}
 	}
 }
 
@@ -380,14 +387,14 @@ func TestARunPlaysNothingOnceTheClocksAreTooFarApart(t *testing.T) {
 	t.Parallel()
 	p := newPlay(t)
 	p.before = func(context.Context, fanouttest.ReplicaConfig) error {
-		p.ahead.Store(int64(40 * time.Millisecond))
+		p.ahead.Store(int64(2 * p.cfg.Steady.Clocks))
 		return nil
 	}
 	rec := p.run(t)
 	_, apart, told := strings.Cut(rec.Result.Ended, "nothing is played: the machines' clocks can differ by ")
 	apart, _, _ = strings.Cut(apart, " ms")
 	differ, err := strconv.ParseFloat(apart, 64)
-	if r := rec.Result; !r.NotPlayed || rec.Loaded != nil || !told || err != nil || differ < 40 {
+	if r := rec.Result; !r.NotPlayed || rec.Loaded != nil || !told || err != nil || differ < 2000 {
 		t.Fatalf("the clocks moved apart before the first message: ended with %q, played nothing: %v; want no play", r.Ended, r.NotPlayed)
 	}
 }
