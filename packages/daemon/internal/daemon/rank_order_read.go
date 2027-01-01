@@ -28,7 +28,7 @@ func orderNeedOf(hint intake.IssueHint) orderNeed {
 		return orderRequired
 	}
 	if hint.Kind == "issue.closed" || hint.Lifecycle || hint.Blockers {
-		return orderWanted
+		return orderRequired
 	}
 	return orderUnneeded
 }
