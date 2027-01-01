@@ -1,0 +1,9 @@
+file places.sql 86a67018f16baeca46b8c9aa6d89789713cf015c8fec613ec99779464a727876
+file words-build.sql 6be2969b05cd4e9f3615567f39d52c1709bf7391c434443871a50edc99cafef6
+file words-unfilled.sql 6bd6ad7203109617b8954c2fdb5c53948b020f9f8282178c090bf338a78f7032
+step server full_page_writes=on
+step sql places.sql z_own_ends
+step sql words-build.sql z_own_ends
+step sql words-unfilled.sql z_own_ends
+step sizes z_own_ends z_places.document_words
+step sizes z_own_ends z_places.documents

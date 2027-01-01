@@ -8,8 +8,10 @@ step program copied ef6da52373676533bb15467ab4ec532fc26e5b1f
 step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
 step script server187.py is is=18.7 db=z_own_copied
 step script readers.py readers3 is=3
+step script layout.py planwith db=z_own_copied
 step lane p3with copied 2 slots=8
 step sql parent-clear.sql z_own_copied
+step script layout.py planwithout db=z_own_copied
 step lane p3without copied 2 slots=8
 step parts partsp3 copied slots=8 12,36,37,38,39,40,41,43,49,59,60,61,80,83,84,89,90,91,96,104,143,148,149,155,162,1001,1002
 step program copied e70235bdf8ac99ee7c6c72f58c75e366a8ee0413
