@@ -20,6 +20,7 @@ import {
   startsSent,
 } from "../plan-card/plan-bar-fixture";
 import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
+import { APPROVAL_KEPT } from "../plan-card/result-words";
 import type { RunContext } from "../plan-card/run-api";
 import type { RunLevel } from "../RunControls";
 import { askInPanel, keepAtSide, panelState } from "./panel-store";
@@ -248,6 +249,35 @@ test("a conversation opened at the side from a button puts the focus in the pane
     expect(document.activeElement).toBe(panelBox());
   } finally {
     opener.remove();
+    shell.restore();
+  }
+});
+
+test("an approved plan that waits at the side while changes are off says the approval is kept", async () => {
+  const approved = changePlan([{ ...planRow(0), state: "approved" as const }], {
+    state: "approved",
+  });
+  const shell = openShell({
+    bar: false,
+    canChange: false,
+    saved: [changeRun({ id: "run-1", plan: approved, state: "queued", words: ASKED })],
+  });
+  try {
+    act(() => {
+      keepAtSide({
+        draft: "",
+        earlier: [],
+        id: "run-1",
+        login: ASKER,
+        place: { context: CONTEXT, scope: undefined },
+        typed: ASKED,
+      });
+    });
+    await flush();
+    const view = within(panel()).getByTestId("plan-run");
+    expect(view.querySelector("[data-plan-foot]")?.textContent).toBe(APPROVAL_KEPT);
+    expect(view.textContent).not.toContain("Making the change");
+  } finally {
     shell.restore();
   }
 });

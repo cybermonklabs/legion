@@ -24,6 +24,7 @@ function barModel(plan: ChangePlan, shape: Partial<PageBarModel> = {}): PageBarM
     undo: undefined,
     undone: undefined,
     values: {},
+    waitsForChanges: false,
     ...shape,
   };
 }

@@ -11,6 +11,7 @@ import { forgetOpenAsk, openGoingRun, openRunAsked } from "../open-ask";
 import { keepAtSide, resetPanel } from "../panel/panel-store";
 import { changePlan, changeRun, fieldRow, issueCall, planRow } from "../plan-card/plan-fixture";
 import { choicePlan } from "../plan-card/plan-review";
+import { APPROVAL_KEPT } from "../plan-card/result-words";
 import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
 import { keepChoices, keepRun, keptRuns, resetKeptRun } from "../plan-card/run-store";
 import { GoingOnPage } from "./GoingOnPage";
@@ -46,6 +47,7 @@ afterEach(() => {
 
 function showPage({
   barOpen = false,
+  canChange = true,
   corner,
   draws,
   earlier = [],
@@ -53,6 +55,8 @@ function showPage({
   run,
 }: {
   readonly barOpen?: boolean;
+  // Whether changes are on: the capability's can_change.
+  readonly canChange?: boolean;
   readonly corner?: RefObject<HTMLElement | null>;
   readonly draws?: string;
   readonly earlier?: readonly ChangeRun[];
@@ -63,6 +67,12 @@ function showPage({
   const reads: string[] = [];
   let current = run;
   const spies = [
+    spyOn(api, "getGoingCapability").mockResolvedValue({
+      answer: { configured: false, model: "" },
+      can_answer: false,
+      can_change: canChange,
+      model_configured: false,
+    }),
     spyOn(api, "get").mockImplementation(((pattern: string, params?: { readonly id?: string }) => {
       if (pattern !== RUN_ROUTE) return Promise.reject(new Error(`nothing answers ${pattern}`));
       reads.push(pattern);
@@ -356,6 +366,22 @@ test("the page bar holds Approve with the card's words while an edited call valu
   expect(button).toHaveAttribute("aria-disabled", "true");
   await userEvent.setup().click(button);
   expect(open.sent).toHaveLength(0);
+});
+
+test("an approved plan that waits while changes are off says on the page bar that the approval is kept", async () => {
+  const approved = changePlan([{ ...planRow(0), state: "approved" as const }], {
+    state: "approved",
+  });
+  open = showPage({
+    canChange: false,
+    draws: "DEMO-15",
+    run: changeRun({ plan: approved, state: "queued" }),
+  });
+  const bar = await waitFor(() => screen.getByTestId("going-page-bar"));
+  await waitFor(() => {
+    expect(bar.textContent).toContain(APPROVAL_KEPT);
+  });
+  expect(bar.textContent).not.toContain("Making the changes");
 });
 
 test("Approve on the page bar writes the review the card writes", async () => {

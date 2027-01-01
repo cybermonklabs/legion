@@ -2,6 +2,7 @@ import { onlineManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import { ApiError, isRefusal } from "../../../api/client";
+import { goingCapabilityQuery } from "../../../api/queries";
 import { askSignInAgain } from "../../../api/query-client";
 import type { GoingBlockData } from "../../../api/types";
 import { useWrites } from "../../writes/write-store";
@@ -356,6 +357,9 @@ export interface Run extends Phase {
   readonly undo: UndoAnswer | undefined;
   readonly undoRun: () => void;
   readonly values: ValueEdits;
+  // An approved plan waits in the queue while changes are off. The bar, the page bar and the panel
+  // say that the approval is kept, not that the changes are being made.
+  readonly waitsForChanges: boolean;
 }
 
 function subscribeOnline(listener: () => void): () => void {
@@ -565,6 +569,9 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
   const phase = phaseOf(run);
   const plan = run?.plan;
   const rows = plan?.rows ?? [];
+  const queued = phase.phase === "landing" && run?.state === "queued" && plan?.state === "approved";
+  const capability = useQuery({ ...goingCapabilityQuery(), enabled: queued });
+  const waitsForChanges = queued && capability.data?.can_change === false;
   const stored = useSyncExternalStore(subscribeKeptRuns, () => keptChoices(id));
   const choices = useMemo(() => choicesOn(stored, plan), [stored, plan]);
   useEffect(() => {
@@ -796,5 +803,6 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     undo: undoShown(run, local.undo),
     undoRun,
     values,
+    waitsForChanges,
   };
 }
