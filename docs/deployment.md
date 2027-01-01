@@ -1119,14 +1119,22 @@ default keys and options. `source-file` in that client is not local to the clien
 file's commands on the daemon's server, so the file's options, key bindings and plugins then
 apply to that server and to the daemon's sessions and windows.
 
-A role in `acp_roles` has only the pane of its launcher on that server.
+In a pod, a role that you put into `acp_roles` moves with its first start in a pod whose launcher runs its program, sends the agent's reports to Dispatch itself, and has an image with the command `dispatch task start`.
+A pod keeps the launcher of the image that it was made from, so a start in an older pod runs the agent through the worker shim, and it does not count as a failed launch.
+This holds also for a role that already ran through such an older launcher.
+The daemon logs each such pod once for each of its roles.
+
+A role in `acp_roles` has only the pane of its launcher on the daemon's tmux server.
 When its agent runs plain `tmux`, a server of the agent's own starts below the launcher, and it ends with the agent.
 To see those sessions, list the sockets on that machine with `ls "${TMPDIR:-/tmp}"/legion-launcher-*/tmux-*/default`, and attach with `tmux -S <socket> attach`.
 `tmux -S <socket> list-panes -a -F '#{pane_current_path}'` prints the working directory of each pane, which most often is the issue's workspace.
 With `pane_user`, run these commands as that user.
 
-A role that you put into `acp_roles` goes on in its conversation.
-When you take the role out again, its agent starts a new conversation, and the daemon reports once that the old one is lost, as in a pod.
+A role that you put into `acp_roles` goes on in its conversation, and so does a role that you take out again, in tmux and in a pod.
+A Claude Code role that goes back to the old way resumes its conversation from the transcript that the launcher's run left in the role's Claude Code directory, in the folder of its workspace.
+It starts a new conversation, and the daemon reports once that the old one is lost, only when neither the disk nor the session database holds that transcript.
+A transcript with nothing of the conversation, for example an empty one, counts as missing, because Claude Code ends when it is told to resume it.
+When the session database or a folder cannot be read, the daemon keeps the conversation and tries the start again.
 
 ## The full run of `main`
 

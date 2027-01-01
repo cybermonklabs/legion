@@ -1,4 +1,4 @@
-import type { CheckBlock, CheckResult } from "../../../api/types";
+import type { CheckBlock, CheckResult } from "@legion/contracts";
 import { checkStanding } from "../../../lib/check-state";
 import { checkFacts, resultFacts } from "../check-node-facts";
 import type { TreeNode } from "../issue-tree";

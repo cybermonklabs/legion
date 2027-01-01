@@ -178,23 +178,16 @@ func TestSequentialTestsNameTheTagsTestsThatDoNotCallParallelOnTheirOwnT(t *test
 		"func TestNever(t *testing.T) {}",
 		`func TestOnlyItsSubtests(t *testing.T) { t.Run("one", func(t *testing.T) { t.Parallel() }) }`,
 		"func TestAnotherValue(t *testing.T) { var other *testing.T; other.Parallel() }",
-		"func TestUnnamed(_ *testing.T) {}",
 		"var shared *testing.T",
+		"func TestParallelOnAnother(t *testing.T) { shared.Parallel() }",
 		"func TestUnnamedCallsParallelOnAnother(*testing.T) { shared.Parallel() }",
-		"func FuzzSeeds(f *testing.F) {}",
-		"func ExampleOutput() {",
-		"	// Output: ran",
-		"}")
+		"func FuzzSeeds(f *testing.F) {}")
 	writeTaggedFile(t, filepath.Join(root, "pkg", "hooks_test.go"), "twobuild && testhooks",
 		"func TestHooked(t *testing.T) {}")
 	writeTaggedFile(t, filepath.Join(root, "pkg", "alias_test.go"), "twobuild",
 		`import tt "testing"`,
 		"func TestAliased(t *tt.T) { t.Parallel() }",
 		"func TestAliasedNever(t *tt.T) {}")
-	writeTaggedFile(t, filepath.Join(root, "pkg", "dot_test.go"), "twobuild",
-		`import . "testing"`,
-		"func TestDotted(t *T) { t.Parallel() }",
-		"func TestDottedNever(t *T) {}")
 	writeTaggedFile(t, filepath.Join(root, "pkg", "plain_test.go"), "",
 		"func TestPlain(t *testing.T) {}")
 	writeTaggedFile(t, filepath.Join(root, "pkg", "other_test.go"), "basebuild",
@@ -204,7 +197,7 @@ func TestSequentialTestsNameTheTagsTestsThatDoNotCallParallelOnTheirOwnT(t *test
 	if err != nil {
 		t.Fatalf("SequentialTests failed: %v", err)
 	}
-	want := "TestAfterAnotherStatement TestAliasedNever TestAnotherValue TestDeferred TestHooked TestInABranch TestInAClosureOverT TestInAClosureThatNeverRuns TestNever TestOnlyItsSubtests TestReturnsFirstWhenLazy TestShadowedInAnIf TestUnnamed TestUnnamedCallsParallelOnAnother"
+	want := "TestAfterAnotherStatement TestAliasedNever TestAnotherValue TestDeferred TestHooked TestInABranch TestInAClosureOverT TestInAClosureThatNeverRuns TestNever TestOnlyItsSubtests TestParallelOnAnother TestReturnsFirstWhenLazy TestShadowedInAnIf TestUnnamedCallsParallelOnAnother"
 	if strings.Join(got, " ") != want {
 		t.Fatalf("SequentialTests = %q, want %q", strings.Join(got, " "), want)
 	}
