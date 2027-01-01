@@ -257,16 +257,14 @@ type RouteRow struct {
 	NoCommand  string
 	DataChecks []dataCheck
 
-	BodyLimit           RouteBodyLimit
-	RefusesClosedOwner  bool
-	NoRequestKey        bool
-	RequiresRequestKey  bool
-	NoWriteRecipients   bool
-	NoSession           bool
-	AuthorizeBeforeRun  func(http.ResponseWriter, *http.Request) bool
-	AuthorizeRequestKey func(http.ResponseWriter, *http.Request) bool
-	// AuthorizeStoredSuccess judges a repeat of a kept success and returns the answer that its caller gets, which
-	// ReplayStoredAnswer writes as it writes every repeat, or writes the refusal and returns false.
+	BodyLimit              RouteBodyLimit
+	RefusesClosedOwner     bool
+	NoRequestKey           bool
+	RequiresRequestKey     bool
+	NoWriteRecipients      bool
+	NoSession              bool
+	AuthorizeBeforeRun     func(http.ResponseWriter, *http.Request) bool
+	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
 	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) ([]byte, bool)
 	ProjectScopedCallers   bool
 	OwnProjectOnly         bool

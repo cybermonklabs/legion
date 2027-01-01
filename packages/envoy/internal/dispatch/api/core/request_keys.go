@@ -379,6 +379,9 @@ func (held HeldRequestKey) NoteChargedSession(ctx context.Context) {
 	}
 }
 
+// ReplayStoredAnswer writes a repeat's kept answer, or the refusal of it. Where the route judges a kept success itself
+// (AuthorizeStoredSuccess), its hook returns the answer that this caller gets, the kept one or a cut of it, and writes
+// and returns false for a refusal; that answer goes back as every other repeat does.
 func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey, ended bool) {
 	if held.Kept && !ended {
 		kept := held.Response

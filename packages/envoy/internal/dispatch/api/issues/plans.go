@@ -1007,7 +1007,7 @@ func refusePlanDefectsAndCancellations(
 }
 
 // RedactVisiblePlanVersions takes out of each version, in place, the references to an issue that the
-// request's viewer cannot see.
+// request's viewer cannot see, and each dependency input whose evidence such an issue recorded.
 func RedactVisiblePlanVersions(ctx context.Context, q store.Queryer, versions []workflowstore.MadePlan) error {
 	var tasks []*workflowstore.PlanTask
 	for i := range versions {
