@@ -3,9 +3,8 @@
 package api
 
 import (
-	"net/http"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"net/http"
 )
 
 func (*server) mountConflictHook(core.Deps) {}

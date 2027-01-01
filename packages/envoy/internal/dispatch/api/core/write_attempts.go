@@ -23,7 +23,7 @@ type AnsweredConflictKey struct{}
 type AnsweredConflict struct {
 	Attempt *store.Attempt `json:"-" dispatch:"private"`
 	Err     error          `json:"-" dispatch:"private"`
-	message string
+	Message string         `json:"-" dispatch:"private"`
 }
 
 // AnswersConflict says that the handler of r's attempt answers r with err, and is whether err is a
@@ -49,15 +49,9 @@ func ConflictRefusal(err error, message string) *apicode.Refused {
 	return refusal
 }
 
-func answerConflictWith(ctx context.Context, message string) {
-	if answered, ok := ctx.Value(AnsweredConflictKey{}).(*AnsweredConflict); ok {
-		answered.message = message
-	}
-}
-
 func (answered *AnsweredConflict) refusal() error {
-	if answered.message != "" {
-		answered.Err = ConflictRefusal(answered.Err, answered.message)
+	if answered.Message != "" {
+		answered.Err = ConflictRefusal(answered.Err, answered.Message)
 	}
 	return answered.Err
 }
@@ -127,4 +121,9 @@ func (s *Server) AwaitNextWriteAttempt(ctx, client context.Context, until time.T
 		wait = s.WriteAttemptWait()
 	}
 	return s.Clock().Sleep(ctx, wait) == nil && ctx.Err() == nil && client.Err() == nil
+}
+
+type KeyedAttempts struct {
+	Begin  func()                                                  `json:"-" dispatch:"private"`
+	Refuse func(w http.ResponseWriter, r *http.Request, err error) `json:"-" dispatch:"private"`
 }

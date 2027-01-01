@@ -608,7 +608,7 @@ func testStopPreservesAnAcceptedRetry(t *testing.T, hostSkew time.Duration) {
 			if accept.Code != http.StatusOK {
 				t.Fatalf("accept the retry = %d %s, want 200", accept.Code, accept.Body)
 			}
-			accepted := apitest.DecodeBody[core.AcceptedDeliveryForTest](t, accept)
+			accepted := apitest.DecodeBody[conversations.AcceptedDeliveryForTest](t, accept)
 			if accepted.AcceptedAt == nil || accepted.AcceptedAs == nil || *accepted.AcceptedAs != conversations.AcceptedAsUserTurnForTest {
 				t.Fatalf("accepted retry = %+v, want accepted_at and accepted_as user_turn", accepted)
 			}

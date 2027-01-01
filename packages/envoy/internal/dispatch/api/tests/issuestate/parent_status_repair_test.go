@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -591,7 +592,7 @@ func TestARepairLeavesAnIssueWhoseOpenIssueClosedSinceItsRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the reopen of ACME-921: %v", err)
 	}
-	if core.IssueWriteResultWroteForTest(&written) {
+	if issuekit.IssueWriteResultWroteForTest(&written) {
 		t.Errorf("the reopen of ACME-921 wrote, with no open issue below it any more")
 	}
 	apitest.AssertUnchanged(t, "the reopen of an issue with nothing open below it", before, apitest.DatabaseFingerprint(t, rig.Database))

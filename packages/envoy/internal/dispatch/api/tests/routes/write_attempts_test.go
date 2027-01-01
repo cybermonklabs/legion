@@ -31,6 +31,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
@@ -79,7 +82,7 @@ func TestAConflictingWriteRunsAgainAndOnlyItsLastAnswerIsKept(t *testing.T) {
 		}
 		testserver.AnswerRun(run, w, r)
 	})
-	rig.Handler = api.LinkSuccessorForTest(core.ApiRouteForTest{Successor: core.SuccessorIsForTest(http.MethodGet, "/items/{id}")}, rig.Handler.ServeHTTP)
+	rig.Handler = requestkit.LinkSuccessorForTest(core.ApiRouteForTest{Successor: core.SuccessorIsForTest(http.MethodGet, "/items/{id}")}, rig.Handler.ServeHTTP)
 	for i := range 2 {
 		response := rig.Send(t, "a", nil, "alice", "runs-again")
 		if response.Code != http.StatusCreated || !strings.Contains(response.Body.String(), `"run":2`) || response.Header().Get("Location") != "/item/2" ||
@@ -369,7 +372,7 @@ func TestEachAttemptReadsTheRequestAsItArrived(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	small, large := []byte(`{"body":"as it arrived"}`), bytes.Repeat([]byte("0123456789abcdef"), api.KeyedBodyInMemoryForTest/16+1)
+	small, large := []byte(`{"body":"as it arrived"}`), bytes.Repeat([]byte("0123456789abcdef"), requestkit.KeyedBodyInMemoryForTest/16+1)
 	for _, body := range []struct {
 		name      string
 		sent      []byte
@@ -378,7 +381,7 @@ func TestEachAttemptReadsTheRequestAsItArrived(t *testing.T) {
 		{"read whole", small, int64(len(small))},
 		{"read in part", small, 5},
 		{"past the memory's bound", large, int64(len(large))},
-		{"past the memory's bound, read in part", large, api.KeyedBodyInMemoryForTest + 7},
+		{"past the memory's bound, read in part", large, requestkit.KeyedBodyInMemoryForTest + 7},
 	} {
 		for _, key := range []string{"", "as-it-arrived"} {
 			t.Run(body.name+" key="+key, func(t *testing.T) {
@@ -410,7 +413,7 @@ func TestEachAttemptReadsTheRequestAsItArrived(t *testing.T) {
 		}
 	}
 	t.Run("decoded input that the first attempt changed", func(t *testing.T) {
-		decoder := api.MustV2DecoderForTest(*core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/decoded",
+		decoder := usecases.MustV2DecoderForTest(*core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/decoded",
 			Body: core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: core.CommentInputForTest{}}, BodyLimit: core.JsonBodyLimitForTest}}))
 		runs := 0
 		handler := api.ServerReadV2QueryForTest(rig.Server, decoder, api.ServerReadV2BodyForTest(rig.Server, decoder, api.ServerWriteAttemptsForTest(rig.Server, http.MethodPost, "/decoded", api.SendAgain, decoder,
@@ -445,7 +448,7 @@ func TestAWriteWhoseBodyWasNotKeptLogsWhyItDoesNotRunAgain(t *testing.T) {
 		api.ServerWriteHandlerErrorForTest(rig.Server, w, r, meetConflict(t, r, rig.Database.Pool))
 	})
 	t.Setenv("TMPDIR", filepath.Join(testtmp.Dir(t, "attempt-spools"), "missing"))
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/TEST-1/artifacts", bytes.NewReader(make([]byte, api.KeyedBodyInMemoryForTest+1)))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/TEST-1/artifacts", bytes.NewReader(make([]byte, requestkit.KeyedBodyInMemoryForTest+1)))
 	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
 	rig.Handler.ServeHTTP(response, request)
@@ -461,7 +464,7 @@ func TestAWriteWhoseBodyWasNotKeptLogsWhyItDoesNotRunAgain(t *testing.T) {
 func TestAnUploadThatConflictsIsStoredOnceWithTheBytesThatWereSent(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
-	content := bytes.Repeat([]byte{0, 1, 3, 7}, api.KeyedBodyInMemoryForTest/4+1)
+	content := bytes.Repeat([]byte{0, 1, 3, 7}, requestkit.KeyedBodyInMemoryForTest/4+1)
 	project := 'A'
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		for _, key := range []string{"", "upload"} {
@@ -788,7 +791,7 @@ func TestARefusedCreatesRecordDecidesWhetherItsConflictRunsAgain(t *testing.T) {
 			apitest.ArmConflict(t, handler, http.MethodPost, path, 1, store.BeforeFirstWrite, "")
 			answered := apitest.CreateIssueOnTheSide(t, handler, body)
 			ended := record.await(t, database)
-			end := fake.Now().Add(core.NearCopyRecordTimeoutForTest)
+			end := fake.Now().Add(graphkit.NearCopyRecordTimeoutForTest)
 			fake.AwaitArmedAt(t, "the refusal record's bound", end)
 			fake.Set(end)
 			ended()

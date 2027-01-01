@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -77,7 +78,7 @@ func createProofExcludedCalls(routes []core.ApiRouteForTest) []createProofFixtur
 	}
 	var calls []createProofFixture
 	for _, route := range routes {
-		if !core.KeyedMethodForTest(route) {
+		if !usecases.KeyedMethodForTest(route) {
 			continue
 		}
 		name, toured := route.Method+" "+route.Pattern, createProofTourName(route)

@@ -32,6 +32,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: CreateAgentMessageInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.ShapedMessage{}},
 		Scope: core.ScopeSessionForAPI, SessionPath: "session_id",
-		Refusals: core.MessageWriteRefusals(core.RecoveryUnreadableRefusal),
+		Refusals: MessageWriteRefusals(RecoveryUnreadableRefusal),
 	}
 })

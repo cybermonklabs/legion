@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -121,9 +122,9 @@ func (s *server) holdRoomRecovery(w http.ResponseWriter, r *http.Request) {
 			"want {artifact_id: a document's id, delay_ms: 0 to disarm, at most the keyed handler's limit}")
 		return
 	}
-	hooks, ok := s.Deps.Docs.(core.DocumentTestHooks)
+	hooks, ok := s.Deps.Docs.(documentkit.DocumentTestHooks)
 	if !ok {
-		core.WriteDocumentTestHookError(w, r, docs.ErrTestHooksOff)
+		documentkit.WriteDocumentTestHookError(w, r, docs.ErrTestHooksOff)
 		return
 	}
 	delay := time.Duration(input.DelayMS) * time.Millisecond
@@ -140,7 +141,7 @@ func (s *server) holdRoomRecovery(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := hooks.HoldFailedEviction(artifactID.String(), hold); err != nil {
-		core.WriteDocumentTestHookError(w, r, err)
+		documentkit.WriteDocumentTestHookError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

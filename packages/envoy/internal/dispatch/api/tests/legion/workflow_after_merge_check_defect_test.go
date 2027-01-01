@@ -17,7 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -56,7 +58,7 @@ func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.
 			register := func(t *testing.T) {
 				t.Helper()
 				apitest.WantStatus(t, "register the issue architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
-					map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
+					map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
 			}
 			if row.architect {
 				register(t)
@@ -127,11 +129,11 @@ func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.
 				}
 				return messages
 			}
-			defects := func(t *testing.T, reader testserver.TourCaller) []core.IssueCloseBlockerForTest {
+			defects := func(t *testing.T, reader testserver.TourCaller) []issuekit.IssueCloseBlockerForTest {
 				t.Helper()
 				state := apitest.DecodeBody[issues.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the close state",
 					f.Call(t, http.MethodGet, "/close", reader, nil), http.StatusOK))
-				return slices.DeleteFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
+				return slices.DeleteFunc(state.Blockers, func(blocker issuekit.IssueCloseBlockerForTest) bool {
 					return blocker.Rule != apicode.CloseDefectOpen.Name()
 				})
 			}

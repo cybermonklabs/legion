@@ -36,13 +36,13 @@ var RoutePostV1AgentsSessionIdArtifacts = core.DeclareRoute(core.RouteDecl{
 		"session_id's shape; every read of a conversation's files answers a restricted member 403 " +
 		"RESTRICTED_MEMBER.",
 	Recovery: func(s *core.Server) core.RecoveryRoute {
-		return core.RecoverableWrite[core.UploadRecovery]{Write: (&Server{Server: s}).uploadAgentArtifact, Replay: s.ReplayUpload(s.ReplayedUploadV1), KeepsAnswer: true}.On(s)
+		return core.RecoverableWrite[core.UploadRecovery]{Write: (&Server{Server: s}).uploadAgentArtifact, Replay: Of(s).ReplayUpload(Of(s).ReplayedUploadV1), KeepsAnswer: true}.On(s)
 	},
 	BodyLimit:  core.UploadBodyLimit,
 	Successor:  core.SuccessorIs(http.MethodPost, "/agents/{session_id}/artifacts"),
 	WriteClass: core.ScopeSessionForAPI,
 	Shape: core.RouteShape{
-		Status: http.StatusCreated, Response: core.ArtifactUploadResponse{},
-		Request: core.JsonAgentArtifactUpload{}, Multipart: true,
+		Status: http.StatusCreated, Response: ArtifactUploadResponse{},
+		Request: JsonAgentArtifactUpload{}, Multipart: true,
 	},
 })

@@ -12,6 +12,8 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	apiMoveModel "github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -21,17 +23,19 @@ import (
 
 var CommentPostAttemptsReadForTest = conversations.CommentPostAttempts.Read
 
-type LiveUpgradeResolvedKeyForTest = liveUpgradeResolvedKey
-
 var MessagePostAttemptsReadForTest = conversations.MessagePostAttempts.Read
 
-var ServerCommentListAnswerForTest = (*server).CommentListAnswer
+var ServerCommentListAnswerForTest = func(s *server, ctx context.Context, who model.Actor, owner core.Owner, filter string, name string, trees bool, basis conversationkit.CommentListBasis) (*core.CommentList, error) {
+	return conversationkit.Of(s.Server).CommentListAnswer(ctx, who, owner, filter, name, trees, basis)
+}
 
 var ServerCreateBroadcastForTest = func(apiMoveServer *server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 core.RecoveryHandle[core.BroadcastRecovery]) {
 	(&conversations.Server{Server: apiMoveServer.Server}).CreateBroadcast(arg0, arg1, arg2)
 }
 
-var ServerCreateStoredMessageForTest = (*server).CreateStoredMessage
+var ServerCreateStoredMessageForTest = func(s *server, ctx context.Context, chosenID string, issueKey *string, input core.CreateMessageInput, delivery string, connectedOnly bool, actor model.Actor, recovery *core.RecoveryHandle[core.MessageRecovery]) (model.Message, *displaymodel.WriteAdvice, error) {
+	return conversationkit.Of(s.Server).CreateStoredMessage(ctx, chosenID, issueKey, input, delivery, connectedOnly, actor, recovery)
+}
 
 func ServerEscapeNoticePartiesForTest(v *server) *func(string) string { return &v.EscapeNoticeParties }
 
@@ -43,7 +47,9 @@ var ServerLiveSocketAgeForTest = func(apiMoveServer *server) apiMoveTime.Duratio
 	return (&apiaccess.Server{Server: apiMoveServer.Server}).LiveSocketAge()
 }
 
-var ServerLoadOwnerCommentsForTest = (*server).LoadOwnerComments
+var ServerLoadOwnerCommentsForTest = func(s *server, ctx context.Context, q core.Queryer, who model.Actor, scopeFor model.Actor, owner core.Owner, artifactFilter string) ([]model.Comment, error) {
+	return conversationkit.Of(s.Server).LoadOwnerComments(ctx, q, who, scopeFor, owner, artifactFilter)
+}
 
 var ServerRecordCommentIntentResolutionForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 apiMoveModel.DeliveryIntent, arg2 apiMoveModel.Comment, arg3 conversations.ResolvedMention, arg4 conversations.AttemptClaim, arg5 *string) (apiMoveModel.CommentDelivery, conversations.AttemptClaim, bool, error) {
 	return (&conversations.Server{Server: apiMoveServer.Server}).RecordCommentIntentResolution(arg0, arg1, arg2, arg3, arg4, arg5)

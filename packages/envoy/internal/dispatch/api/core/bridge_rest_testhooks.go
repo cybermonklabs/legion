@@ -8,55 +8,24 @@ import (
 
 	pgx "github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"time"
 )
 
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var BeginSearchTermRefreshForTest = beginSearchTermRefresh
-
-const BroadcastResolveTimeoutForTest = broadcastResolveTimeout
-
-var CallsOfForTest = CallsOf
-
-const CheckWhenAfterMergeForTest = CheckWhenAfterMerge
-
-const CheckWhenDefaultBranchForTest = CheckWhenDefaultBranch
-
-var ChooseGoingRouteForTest = ChooseGoingRoute
-
 type CliBindingForTest = CliBinding
 
 var CommandUUIDForTest = CommandUUID
-
-var CommentThreadPageQueryForTest = commentThreadPageQuery
-
-func CommitUnknownErrorErrForTest(v *CommitUnknownError) error { return v.Err }
-
-type CommitUnknownErrorForTest = CommitUnknownError
 
 type DataCheckForTest = dataCheck
 
 var DecodedV2ForTest = DecodedV2
 
-const DefinitionAgentAnsweredForTest = DefinitionAgentAnswered
-
-const DefinitionAgentUnansweredForTest = definitionAgentUnanswered
-
-const DefinitionDefinedForTest = DefinitionDefined
-
 const DelegationResolveForTest = DelegationResolveForAPI
-
-var DuplicateNamesAnotherIssueForTest = duplicateNamesAnotherIssue
 
 var ChildEventIssueKeyPatternForTest = childEventIssueKeyPattern
 
-var DuplicateTitleKeysForTest = duplicateTitleKeys
-
 var ErrJSONTooLargeForTest = ErrJSONTooLarge
-
-var ErrSearchTimedOutForTest = ErrSearchTimedOut
 
 var ErrTransactionPastBoundForTest = ErrTransactionPastBound
 
@@ -66,19 +35,11 @@ var GitHubCommitRefForTest = gitHubCommitRef
 
 type GoingRouteMutationForTest = GoingRouteMutation
 
-func HeadCIRecordsReadErrForTest(v *HeadCIRecords) error { return v.ReadErr }
-
 var InboxCountRowWaitsOnForTest = InboxCountRow.WaitsOn
-
-var IsUniqueViolationForTest = IsUniqueViolation
 
 type JudgedRouteForTest = judgedRoute
 
 func JudgedRouteJudgeForTest(v *judgedRoute) CapabilityJudge { return v.Judge }
-
-var LensAddressForTest = LensAddress
-
-var LensKindNamedForTest = LensKindNamed
 
 var LimitToTransactionBoundForTest = limitToTransactionBound
 
@@ -98,23 +59,13 @@ func ListAnswerKeyOwnerForTest(v *ListAnswerKey) *string { return &v.owner }
 
 func ListAnswerKeyRouteForTest(v *ListAnswerKey) string { return v.route }
 
-var LockExternalIssueCreationForTest = lockExternalIssueCreation
-
 var LockProvenSessionsSharedForTest = lockProvenSessionsShared
 
 var LockSpecTermsForTest = lockSpecTerms
 
 const MarksBesideTheInboxForTest = MarksBesideTheInbox
 
-var MessageReplyChainsQueryForTest = messageReplyChainsQuery
-
 var MissingRowV1ForTest = MissingRowV1
-
-const NearCopyNotMadeFailedForTest = NearCopyNotMadeFailed
-
-var NearCopyNotMadeReasonForTest = nearCopyNotMadeReason
-
-var NearCopyScoreTermsForTest = nearCopyScoreTerms
 
 func NewListAnswerKeyForTest(f ListAnswerKeyFieldsForTest) *ListAnswerKey {
 	return &ListAnswerKey{Etag: f.Etag, owner: f.Owner, route: f.Route}
@@ -123,10 +74,6 @@ func NewListAnswerKeyForTest(f ListAnswerKeyFieldsForTest) *ListAnswerKey {
 func NewOpenApprovalRequestForTest(f OpenApprovalRequestFieldsForTest) *OpenApprovalRequest {
 	return &OpenApprovalRequest{author: f.Author, id: f.Id, waitingOn: f.WaitingOn}
 }
-
-const NoRequirementsGapForTest = NoRequirementsGap
-
-var OneFileOfEachKindForTest = oneFileOfEachKind
 
 var OpenApprovalAsksAtCutStatementForTest = openApprovalAsksAtCutStatement
 
@@ -156,29 +103,15 @@ var ParseEventListOptionsForTest = ParseEventListOptions
 
 type PersonMarksLockForTest = personMarksLock
 
-const ProjectDocumentReferencesSQLForTest = projectDocumentReferencesSQL
-
 type ProjectResolverForTest = ProjectResolver
 
 var ProofStoreFaultForTest = proofStoreFault
 
-var QueueOwnAgentReplyRootLockForTest = queueOwnAgentReplyRootLock
-
-var ReadHeadCIRecordsForTest = ReadHeadCIRecords
-
 var ReadJSONBodyForTest = ReadJSONBody
-
-type ReasoningEndForTest = ReasoningEnd
 
 var RefPrefixAmbiguousRefusalForTest = RefPrefixAmbiguousRefusal
 
-var RelatedRecordRetryableForTest = relatedRecordRetryable
-
-const ReplyChainQueryForTest = ReplyChainQuery
-
 var RequestSessionForTest = RequestSession
-
-var ReviewerActorForTest = ReviewerActor
 
 var RouteRowPolicyForTest = RouteRow.policy
 
@@ -193,10 +126,6 @@ func RuleStepPathForTest(v *RuleStep) PathValues { return v.Path }
 var ScanOpenApprovalRequestsForTest = scanOpenApprovalRequests
 
 const ScopeProjectInBodyForTest = ScopeProjectInBodyForAPI
-
-var SearchFailedForTest = SearchFailed
-
-const SearchTermRefreshStatementTimeoutForTest = searchTermRefreshStatementTimeout
 
 const ServerTransactionBoundForTest = ServerTransactionBound
 
@@ -234,39 +163,19 @@ func V2RequestBodyReadForTest(v *V2Request) bool { return v.BodyRead }
 
 func V2RequestMembersForTest(v *V2Request) map[string]json.RawMessage { return v.Members }
 
-var V2UploadForTest = v2Upload
-
 type WriteConflictHookForTest = WriteConflictHook
-
-var ArtifactKindForTest = artifactKind
 
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
-
-const DefinitionClaimWaitForTest = definitionClaimWait
 
 var ErrSweepCutoffForTest = ErrSweepCutoff
 
 var OwnTimeErrorForTest = func(err error) error { return ownTimeError{err} }
 
-const SettleSentSideQuestionSQLForTest = settleSentSideQuestionSQL
-
-const SettleUnsentSideQuestionSetForTest = SettleUnsentSideQuestionSet
-
 type SettlementTxFieldsForTest struct {
 	Tx     pgx.Tx
 	Cutoff SweepCutoff
 }
-
-func SideQuestionClaimAtForTest(v *SideQuestionClaim) *time.Time { return &v.at }
-
-type SideQuestionClaimForTest = SideQuestionClaim
-
-func SideQuestionClaimIdForTest(v *SideQuestionClaim) string { return v.id }
-
-func SideQuestionClaimQuestionForTest(v *SideQuestionClaim) string { return v.question }
-
-func SideQuestionClaimWriterForTest(v *SideQuestionClaim) string { return v.writer }
 
 const SweepCutOffLineForTest = sweepCutOffLine
 

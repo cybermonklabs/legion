@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 )
 
 func createProofCensus(t *testing.T, routes []core.ApiRouteForTest, fixtures, calls []createProofFixture) {
@@ -60,7 +61,7 @@ func createProofCensus(t *testing.T, routes []core.ApiRouteForTest, fixtures, ca
 	keyed, creates := 0, 0
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
-		if !core.KeyedMethodForTest(route) {
+		if !usecases.KeyedMethodForTest(route) {
 			continue
 		}
 		mounted[name] = true

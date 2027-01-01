@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -178,7 +179,7 @@ func planEffectCreateProofFixtures() []createProofFixture {
 				testserver.SeedHeldQualifiedNeed(t, database, waiter, producer)
 				apitest.EditToVersion(t, handler, producer.Issue.Document, 2, map[string]any{"op": "insert", "after": "end", "markdown": ":::plan_task{#remaining}\nCarry out the rest.\n:::\n"})
 				testserver.AwaitSettled(t, database, producer.Issue.Document)
-				waiting.issue, waiting.role, waiting.need = waiter.Issue.Key, core.LegionRoleTokenOfForTest(waiter.Issue.Key, "architect"), producer.Need("work")
+				waiting.issue, waiting.role, waiting.need = waiter.Issue.Key, legionkit.LegionRoleTokenOfForTest(waiter.Issue.Key, "architect"), producer.Need("work")
 				waiting.selected = producer.Issue.Key + "/spec#remaining@2"
 				listener.Claim(waiting.role, apitest.TourRecipient, true)
 				return plan(producer.TaskWorkflowRig, map[string]any{"source": "owner", "artifact_id": producer.Issue.Document, "version": 2, "generation": 2,

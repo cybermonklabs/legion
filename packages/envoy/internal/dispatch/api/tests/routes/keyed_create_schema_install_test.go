@@ -28,7 +28,7 @@ var createProofOneIssue = map[string]int{
 
 // A create judges near copies under one block schema and seeds its spec under the same one. When an
 // install moves the schema in between, the create rolls back and runs again, inside one request and
-// under one key (core.CreateIssueFrom). So the key must be marked by the run that stores, the
+// under one key (issuekit.CreateIssueFrom). So the key must be marked by the run that stores, the
 // near-copy row must be written once, and the key must keep one answer.
 //
 //nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).

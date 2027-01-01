@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -260,7 +261,7 @@ func testFirstCommitRefused(t *testing.T, table []core.ApiRouteForTest) {
 		steps[step.Route()]++
 		t.Run(step.NameMethod(), func(t *testing.T) {
 			tour, request := step.SetupMethod(t, tour)
-			if requireFirstCommitRefused(t, tour, firstCommitWrite{name: step.NameMethod(), as: request.As, status: step.Status, unkeyed: !core.KeyedMethodForTest(route),
+			if requireFirstCommitRefused(t, tour, firstCommitWrite{name: step.NameMethod(), as: request.As, status: step.Status, unkeyed: !usecases.KeyedMethodForTest(route),
 				request: func(t *testing.T, key string) *http.Request { return tour.Request(t, route, request, key) }}) {
 				refused[step.Route()]++
 			} else {
@@ -281,7 +282,7 @@ func testFirstCommitRefused(t *testing.T, table []core.ApiRouteForTest) {
 			if !known {
 				t.Fatalf("%s is no step of the tour and nothing here sends it: give it a step, or a request in callerWriteSends", name)
 			}
-			write.name, write.unkeyed = name, !core.KeyedMethodForTest(route)
+			write.name, write.unkeyed = name, !usecases.KeyedMethodForTest(route)
 			if requireFirstCommitRefused(t, tour, write) {
 				refused[name]++
 			} else {
@@ -460,7 +461,7 @@ func requireFirstV1CommitsRefused(t *testing.T, part int) {
 			if !known {
 				t.Fatalf("no request is known for %s: give it one in callerWriteSends", name)
 			}
-			write.name, write.unkeyed = name, !core.KeyedMethodForTest(route)
+			write.name, write.unkeyed = name, !usecases.KeyedMethodForTest(route)
 			refused := requireFirstCommitRefused(t, tour, write)
 			if _, listed := routesWithNoCommitToRefuse[name]; refused == listed {
 				t.Errorf("a commit of %s was refused = %t, and routesWithNoCommitToRefuse names it = %t: give it a request that writes, or its reason there", name, refused, listed)

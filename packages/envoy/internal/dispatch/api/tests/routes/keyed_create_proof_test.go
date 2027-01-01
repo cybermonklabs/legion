@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -149,7 +150,7 @@ func createProofRoute(t *testing.T, tour *testserver.RouteTour, name string) cor
 	}
 	for _, route := range api.ServerRoutesForTest(served) {
 		if route.Method+" "+route.Pattern == name {
-			if !core.KeyedMethodForTest(route) {
+			if !usecases.KeyedMethodForTest(route) {
 				t.Fatalf("fixture %s is not keyed", name)
 			}
 			return route

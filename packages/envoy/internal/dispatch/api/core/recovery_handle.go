@@ -223,7 +223,7 @@ func (StatusChangePoint) Finish(ctx context.Context, tx pgx.Tx, issue model.Issu
 	return nil
 }
 
-func (StatusChangePoint) queueStep(
+func (StatusChangePoint) QueueStep(
 	b *store.WriteBatch, step *IssueWriteCallStep, entries []StatusChangeEntry, moved *StatusChangeMove, namedLastSeq int,
 	holdsNamed bool, withdrawn []string, events *[]int64,
 ) error {
@@ -266,3 +266,7 @@ func (StatusChangePoint) queueStep(
 	})
 	return nil
 }
+
+const (
+	RecoveryPointAbsent = `recovery is null`
+)

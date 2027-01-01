@@ -35,7 +35,7 @@ import (
 const (
 	KeyedAnswerKept = 1 << 20
 
-	keyedBodyMax     = maxArtifactBlobSize + 1<<20
+	KeyedBodyMax     = MaxArtifactBlobSize + 1<<20
 	KeyedBookkeeping = 10 * time.Second
 )
 
@@ -119,19 +119,6 @@ func (s *Server) WriteRefreshed(w http.ResponseWriter, r *http.Request, status i
 		}
 	}
 	WriteJSON(w, status, current)
-}
-
-func KeyedMethod(route ApiRoute) bool {
-	if route.NoRequestKey {
-		return false
-	}
-	switch route.Method {
-	case http.MethodPost, http.MethodPatch:
-		return true
-	case http.MethodPut, http.MethodDelete:
-		return route.v2Bound()
-	}
-	return false
 }
 
 type RequestKeyClaim struct {
@@ -672,4 +659,12 @@ func RequestKeyLogin(actor model.Actor, human bool) string {
 	default:
 		return requestKeyAgentToken
 	}
+}
+
+const StoredOwnRefusal = StoredSuccessorValue + "own refusal"
+
+const StoredWriter = StoredSuccessorValue + "writer"
+
+type KeySettlement struct {
+	KeepsAnswer, AnsweredBeforeReadCheck, OutsideMayStand bool
 }

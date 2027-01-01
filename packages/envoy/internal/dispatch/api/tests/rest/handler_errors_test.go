@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -123,7 +125,7 @@ func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 				logged := apitest.CaptureDebugLog(t)
 				ctx, closeRequest := context.WithCancel(context.Background())
 				defer closeRequest()
-				handler := accesslog.HandlerFunc("/api/v1/projects", api.CompressAnswersForTest(func(w http.ResponseWriter, r *http.Request) {
+				handler := accesslog.HandlerFunc("/api/v1/projects", requestkit.CompressAnswersForTest(func(w http.ResponseWriter, r *http.Request) {
 					if test.closed {
 						closeRequest()
 					}
@@ -373,7 +375,7 @@ func TestAFootnoteReadLogsAParserRefusalWithoutDocumentText(t *testing.T) {
 	if !errors.Is(refusal, pmdoc.ErrUnknownElement) || !strings.Contains(refusal.Error(), address) {
 		t.Fatalf("parse = %v, want a refusal quoting the stored value", refusal)
 	}
-	if parsed := core.FootnoteParseOfForTest(markdown, "privacy-footnotes", true); parsed.Read || len(parsed.Called) != 0 || len(parsed.Nested) != 0 {
+	if parsed := graphkit.FootnoteParseOfForTest(markdown, "privacy-footnotes", true); parsed.Read || len(parsed.Called) != 0 || len(parsed.Nested) != 0 {
 		t.Fatalf("the refused footnote read returned %+v, want no parsed document", parsed)
 	}
 	if logged := logs.String(); strings.Contains(logged, address) {

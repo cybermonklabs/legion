@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,14 +28,14 @@ func (s *Server) beginMessageCorrection(
 	var message model.Message
 	var now time.Time
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		if message, err = s.LoadMessage(ctx, tx, "", r.PathValue("id")); err != nil || message.IssueKey == nil {
+		if message, err = conversationkit.Of(s.Server).LoadMessage(ctx, tx, "", r.PathValue("id")); err != nil || message.IssueKey == nil {
 			return err
 		}
 		if _, err = s.LockIssue(ctx, tx, *message.IssueKey); err != nil {
 			return err
 		}
-		message, err = core.ScanMessage(tx.QueryRow(ctx, `
-			select `+core.MessageColumns+`, now() from messages where id = $1
+		message, err = conversationkit.ScanMessage(tx.QueryRow(ctx, `
+			select `+conversationkit.MessageColumns+`, now() from messages where id = $1
 		`, message.ID), &now)
 		return err
 	})
@@ -59,7 +60,7 @@ func MessageCorrectionRefusal(message model.Message, actor model.Actor, verb, pa
 	if message.IssueKey == nil {
 		return core.Errorf(apicode.NotAnIssueMessage, "only a message on an issue is %s: this one belongs to a conversation", past)
 	}
-	return core.WithdrawnMessageRefusal(message.DeletedAt != nil)
+	return conversationkit.WithdrawnMessageRefusal(message.DeletedAt != nil)
 }
 
 func (s *Server) editMessage(w http.ResponseWriter, r *http.Request) {
@@ -71,7 +72,7 @@ func (s *Server) editMessage(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	actor, ok := s.CorrectionActor(w, r, input.Actor)
+	actor, ok := conversationkit.Of(s.Server).CorrectionActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -85,7 +86,7 @@ func (s *Server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 		})
 		return
 	}
-	body, err := core.MessageBody(input.Body, apicode.InvalidMessage)
+	body, err := conversationkit.MessageBody(input.Body, apicode.InvalidMessage)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -169,7 +170,7 @@ func (s *Server) deleteMessage(w http.ResponseWriter, r *http.Request) {
 	if !s.DecodeOptionalJSON(w, r, &input) {
 		return
 	}
-	actor, ok := s.CorrectionActor(w, r, input.Actor)
+	actor, ok := conversationkit.Of(s.Server).CorrectionActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -271,16 +272,16 @@ func (s *Server) messageCorrectionEvent(
 	if err != nil {
 		return model.Event{}, nil, err
 	}
-	root, err := core.MessageThreadRoot(ctx, tx, message.ID, message.InReplyTo)
+	root, err := conversationkit.MessageThreadRoot(ctx, tx, message.ID, message.InReplyTo)
 	if err != nil {
 		return model.Event{}, nil, err
 	}
 	payload := thread.Payload(*message, changes)
 	if message.DeletedAt != nil {
 		payload.ReplyBody = ""
-		payload.ReplyBlock = core.DeleteEventReplyBlock(payload.ReplyBlock)
+		payload.ReplyBlock = conversationkit.DeleteEventReplyBlock(payload.ReplyBlock)
 	}
-	return core.MessageEvent(*message, kind, actor, payload), events.ThreadLoginsOf(root), nil
+	return conversationkit.MessageEvent(*message, kind, actor, payload), events.ThreadLoginsOf(root), nil
 }
 
 func planMessageChangedForRun(ctx context.Context, tx pgx.Tx, message model.Message, at time.Time, by model.Actor) (graphstore.Uncaused, error) {

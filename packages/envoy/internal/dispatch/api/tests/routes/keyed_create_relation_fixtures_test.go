@@ -15,7 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -373,7 +374,7 @@ func pointerCreateProofFixtures() []createProofFixture {
 			Setup: func(t *testing.T, tour *testserver.RouteTour) (*testserver.RouteTour, testserver.TourRequest) {
 				issue, lens := createProofLens(t, tour)
 				return tour, testserver.TourRequest{Path: map[string]string{"key": issue.Key, "id": lens}, As: testserver.TourPerson("alice"),
-					Body: map[string]any{"kind": graphstore.TupleHasKind, "action": core.PointerRetargetForTest, "to": "inversion", "from": "botec"}}
+					Body: map[string]any{"kind": graphstore.TupleHasKind, "action": issuekit.PointerRetargetForTest, "to": "inversion", "from": "botec"}}
 			},
 			Names: func(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) map[string]string {
 				kind, id, _ := strings.Cut(request.Path["id"], "/")
@@ -386,7 +387,7 @@ func pointerCreateProofFixtures() []createProofFixture {
 			Setup: func(t *testing.T, tour *testserver.RouteTour) (*testserver.RouteTour, testserver.TourRequest) {
 				issue, requirement, constraint := createProofRequirementAndConstraint(t, tour)
 				return tour, testserver.TourRequest{Path: map[string]string{"key": issue.Key, "id": requirement}, As: testserver.TourPerson("alice"),
-					Body: map[string]any{"kind": graphstore.TupleConstrainedBy, "action": core.PointerAppendForTest, "to": constraint}}
+					Body: map[string]any{"kind": graphstore.TupleConstrainedBy, "action": issuekit.PointerAppendForTest, "to": constraint}}
 			},
 			Names: func(t *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) map[string]string {
 				_, id, _ := strings.Cut(createProofObject(t, request.Body)["to"].(string), "constraint/")
@@ -412,7 +413,7 @@ func createProofPointerNames(t *testing.T, _ *testserver.RouteTour, request test
 func createProofRetractedPointer(t *testing.T, request testserver.TourRequest) testserver.TourRequest {
 	t.Helper()
 	body := maps.Clone(request.Body.(map[string]any))
-	body["action"] = core.PointerRetract
+	body["action"] = issuekit.PointerRetract
 	request.Body = body
 	return request
 }

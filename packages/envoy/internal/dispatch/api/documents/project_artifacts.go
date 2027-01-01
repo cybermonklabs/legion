@@ -9,7 +9,7 @@ import (
 )
 
 func (s *Server) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
-	includeDeleted, ok := core.IncludeDeletedQuery(w, r)
+	includeDeleted, ok := IncludeDeletedQuery(w, r)
 	if !ok {
 		return
 	}

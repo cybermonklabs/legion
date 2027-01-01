@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiconversations "github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -172,7 +173,7 @@ func createProofCommentReplay(t *testing.T, database *store.Store, first, replay
 	defer rows.Close()
 	stored := []model.CommentDelivery{}
 	for rows.Next() {
-		delivery, err := core.ScanCommentDeliveryForTest(rows)
+		delivery, err := conversationkit.ScanCommentDeliveryForTest(rows)
 		if err != nil {
 			t.Fatal(err)
 		}

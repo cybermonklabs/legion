@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -103,7 +104,7 @@ func TestAKeyedRequestsEndWaitsForItsLeaseRenewal(t *testing.T) {
 
 	stop := api.ServerRenewRequestKeyLeaseForTest(served, ctx, *core.NewRequestKeyClaimForTest(claim))
 	fake.AwaitArmed(t, "the renewal's ticker", 1)
-	fake.Advance(api.KeyedLeaseRenewalForTest)
+	fake.Advance(requestkit.KeyedLeaseRenewalForTest)
 	storetest.WaitForLockWaiters(t, holder, 1)
 	stopping, stopped := make(chan uint64, 1), make(chan struct{})
 	go func() {
@@ -299,7 +300,7 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 				answer.Header().Set("Content-Type", "text/plain")
 				answer.WriteHeader(http.StatusCreated)
 				_, _ = answer.Write([]byte("kept answer"))
-				api.ServerSettleRequestKeyForTest(served, request.Context(), request, seeded, answer, api.KeySettlementForTest{KeepsAnswer: true})
+				api.ServerSettleRequestKeyForTest(served, request.Context(), request, seeded, answer, core.KeySettlementForTest{KeepsAnswer: true})
 				return keyedBookkeepingEnd{}
 			},
 			freed: func(t *testing.T, database *store.Store, _ keyedBookkeepingEnd, _ *httptest.ResponseRecorder) {

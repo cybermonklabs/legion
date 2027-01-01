@@ -2,7 +2,9 @@
 
 package core
 
-import "github.com/sjawhar/envoy/internal/dispatch/store"
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
 
 type WriteAttemptTraces struct{}
 

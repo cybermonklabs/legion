@@ -13,6 +13,8 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -27,15 +29,8 @@ func registerWriteAttempts(s *server, deps core.Deps) {
 	s.mountConflictHook(deps)
 }
 
-type keyedAttempts struct {
-	begin  func()
-	refuse func(w http.ResponseWriter, r *http.Request, err error)
-}
-
-type requestClientKey struct{}
-
 func requestClientOf(ctx context.Context) context.Context {
-	if client, kept := ctx.Value(requestClientKey{}).(context.Context); kept {
+	if client, kept := ctx.Value(usecases.RequestClientKey{}).(context.Context); kept {
 		return client
 	}
 	return ctx
@@ -48,7 +43,7 @@ func (s *server) wrapWriteMount(method, pattern, remedy string, handler http.Han
 	return s.writeAttempts(method, pattern, remedy, nil, handler)
 }
 
-func (s *server) writeAttempts(method, pattern, remedy string, decoder *v2Decoder, handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) writeAttempts(method, pattern, remedy string, decoder *usecases.V2Decoder, handler http.HandlerFunc) http.HandlerFunc {
 	route := [2]string{"route", method + " " + pattern}
 	s.WriteAttemptsRetried.Declare(route)
 	s.WriteConflicts.Declare(route)
@@ -56,10 +51,10 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *v2Decode
 		ctx := r.Context()
 		client := requestClientOf(ctx)
 		until := s.Clock().Now().Add((&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
-		var keyed *keyedAttempts
-		prepared := preparedKeyedRequestOf(r)
+		var keyed *core.KeyedAttempts
+		prepared := requestkit.PreparedKeyedRequestOf(r)
 		if prepared != nil {
-			keyed = prepared.attempts
+			keyed = prepared.Attempts
 		}
 		answer, held := w.(*core.KeyedAnswer)
 		if !held {
@@ -78,7 +73,7 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *v2Decode
 				links.Values = nil
 			}
 			if keyed != nil {
-				keyed.begin()
+				keyed.Begin()
 			}
 			attemptCtx, attempt := store.WithAttempt(ctx)
 			answered := &core.AnsweredConflict{Attempt: attempt}
@@ -123,7 +118,7 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *v2Decode
 			answer.Header().Set("Cache-Control", "no-store")
 			refusal := core.WriteConflictRefusal("another write met this one in the database, and this one stored nothing: " + remedy)
 			if keyed != nil {
-				keyed.refuse(answer, r, refusal)
+				keyed.Refuse(answer, r, refusal)
 			} else {
 				s.WriteHandlerError(answer, r, refusal)
 			}
@@ -140,15 +135,15 @@ func (s *server) logEndedInConflict(route [2]string, number int, err error) {
 		"cause", core.ConflictCause(err), "attempt", number, "error", docs.LoggedFault(err))
 }
 
-func (s *server) runWriteAttempt(w http.ResponseWriter, r *http.Request, number int, body *attemptBody, decoder *v2Decoder, handler http.HandlerFunc) {
+func (s *server) runWriteAttempt(w http.ResponseWriter, r *http.Request, number int, body *attemptBody, decoder *usecases.V2Decoder, handler http.HandlerFunc) {
 	if err := body.restore(r); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if number > 1 && decoder != nil {
-		decoded, err := decoder.decodeAgain(r)
+		decoded, err := decoder.DecodeAgain(r)
 		if err != nil {
-			s.writeV2DecodeError(w, r, err)
+			requestkit.Of(s.Server).WriteV2DecodeError(w, r, err)
 			return
 		}
 		r = decoded
@@ -157,13 +152,13 @@ func (s *server) runWriteAttempt(w http.ResponseWriter, r *http.Request, number 
 }
 
 type attemptBody struct {
-	prepared *preparedKeyedRequest
+	prepared *requestkit.PreparedKeyedRequest
 	decoded  []byte
 	arriving *arrivingBody
 }
 
-func newAttemptBody(r *http.Request, prepared *preparedKeyedRequest) *attemptBody {
-	if prepared != nil && prepared.body != nil {
+func newAttemptBody(r *http.Request, prepared *requestkit.PreparedKeyedRequest) *attemptBody {
+	if prepared != nil && prepared.Body != nil {
 		return &attemptBody{prepared: prepared}
 	}
 	if decoded, ok := core.DecodedV2(r); ok && decoded.BodyRead && decoded.Raw != nil {
@@ -178,7 +173,7 @@ func newAttemptBody(r *http.Request, prepared *preparedKeyedRequest) *attemptBod
 func (b *attemptBody) restore(r *http.Request) error {
 	switch {
 	case b.prepared != nil:
-		return b.prepared.restoreBody(r)
+		return b.prepared.RestoreBody(r)
 	case b.decoded != nil:
 		r.Body = io.NopCloser(bytes.NewReader(b.decoded))
 	case b.arriving != nil:
@@ -224,7 +219,7 @@ func (b *arrivingBody) Read(p []byte) (int, error) {
 }
 
 func (b *arrivingBody) keep(p []byte) error {
-	inMemory := min(len(p), keyedBodyInMemory-len(b.kept.Head))
+	inMemory := min(len(p), requestkit.KeyedBodyInMemory-len(b.kept.Head))
 	b.kept.Head = append(b.kept.Head, p[:inMemory]...)
 	if p = p[inMemory:]; len(p) == 0 {
 		return nil

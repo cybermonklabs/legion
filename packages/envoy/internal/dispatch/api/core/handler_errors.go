@@ -45,7 +45,7 @@ type EditPreconditionError struct {
 	UnguardedBlocks []model.EditBlockPrecondition    `json:"unguarded_blocks,omitempty"`
 }
 
-func editPreconditionBody(failed *docs.ErrPreconditionFailed) EditPreconditionError {
+func EditPreconditionBody(failed *docs.ErrPreconditionFailed) EditPreconditionError {
 	body := preconditionBody(failed.CurrentDocument, failed.Mismatches, failed.Error())
 	body.UnguardedBlocks = failed.Unguarded
 	return body
@@ -67,7 +67,7 @@ func preconditionBody(currentDocument string, mismatches []model.EditPreconditio
 	}
 }
 
-func writeEditPrecondition(w http.ResponseWriter, r *http.Request, body EditPreconditionError) {
+func WriteEditPrecondition(w http.ResponseWriter, r *http.Request, body EditPreconditionError) {
 	WriteBody(w, r, apicode.PreconditionFailed, 0, func(name string) any {
 		body.Code = name
 		return body
@@ -294,17 +294,17 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		})
 		return
 	}
-	var claimed *claimConflict
+	var claimed *ClaimConflict
 	if errors.As(err, &claimed) {
-		hidden := !s.callerSeesHolder(r, claimed.claim.Actor)
+		hidden := !s.callerSeesHolder(r, claimed.Claim.Actor)
 		WriteBody(w, r, apicode.IssueClaimed, 0, func(name string) any {
-			return IssueClaimedError{Claim: &claimed.claim, Code: name, Error: claimed.said(hidden)}
+			return IssueClaimedError{Claim: &claimed.Claim, Code: name, Error: claimed.said(hidden)}
 		})
 		return
 	}
-	var fileBase *fileBaseMismatch
+	var fileBase *FileBaseMismatch
 	if errors.As(err, &fileBase) {
-		writeEditPrecondition(w, r, fileUploadPreconditionBody(fileBase.kind, fileBase.name, fileBase.named, fileBase.standing))
+		WriteEditPrecondition(w, r, fileUploadPreconditionBody(fileBase.Kind, fileBase.Name, fileBase.Named, fileBase.Standing))
 		return
 	}
 	var nodeRefusal *conversationnodes.Refusal
@@ -327,8 +327,8 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		})
 		return
 	}
-	// (refuseOpenForeignChildren in issue_parent.go).
-	var open openForeignChildrenError
+	// (RefuseOpenForeignChildren in issue_parent.go).
+	var open OpenForeignChildrenError
 	if errors.As(err, &open) {
 		WriteBody(w, r, apicode.ForeignChildOpen, 0, func(name string) any {
 			return open.body(name)
@@ -356,10 +356,10 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 				return
 			}
 		}
-		WriteError(w, r, documentCode, unreadableDocumentWords(err))
+		WriteError(w, r, documentCode, UnreadableDocumentWords(err))
 		return
 	case documentError && documentCode == apicode.DocumentUnloadable:
-		WriteError(w, r, documentCode, unreadableDocumentWords(err))
+		WriteError(w, r, documentCode, UnreadableDocumentWords(err))
 		s.LogHandlerError(r, slog.LevelWarn, "dispatch: API document history cannot load", err)
 		return
 	case documentError && documentCode == apicode.DocNewerContent:
@@ -368,7 +368,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		if errors.As(err, &newer) {
 			elements = newer.Elements
 		}
-		WriteError(w, r, documentCode, unreadableDocumentWords(err))
+		WriteError(w, r, documentCode, UnreadableDocumentWords(err))
 		s.Log().Warn("dispatch: API document holds an element this build cannot read", "elements", elements)
 		return
 	}
@@ -385,7 +385,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 
 	var preconditionFailed *docs.ErrPreconditionFailed
 	if errors.As(err, &preconditionFailed) {
-		writeEditPrecondition(w, r, editPreconditionBody(preconditionFailed))
+		WriteEditPrecondition(w, r, EditPreconditionBody(preconditionFailed))
 		return
 	}
 	var lostEdit *docs.ErrEditLost
@@ -557,7 +557,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	var retired *docs.RetiredDocumentError
 	if errors.As(err, &retired) {
 		artifact := model.Artifact{ID: retired.ID, IssueKey: retired.IssueKey, Name: retired.Name, Slug: retired.Slug}
-		s.WriteHandlerError(w, r, retiredDocumentRefusal(artifact, retired.Name, func() (int, error) { return retired.LatestVersion, nil }))
+		s.WriteHandlerError(w, r, RetiredDocumentRefusal(artifact, retired.Name, func() (int, error) { return retired.LatestVersion, nil }))
 		return
 	}
 	if refusal := transactionTimeoutError(r, err); refusal != nil {
@@ -599,24 +599,13 @@ func init() {
 		WriteSignInRefusal,
 		(*Server).WriteEnvoyError,
 		(*Server).WriteMissingMessage,
-		(*Server).WriteUploadDocumentError,
-		(*Server).WriteTextRefusal,
-		(*Server).WriteUploadNoTokenError,
-		(*Server).WriteRoundTrip,
 		(*Server).RefuseKeyed,
 		RecoverableWrite[StatusChangeRecovery].refuseKeyed,
-		AskKit.Refuse,
-		AskKit.LogUnread,
 		RefusalConversionFields,
-		(*Server).WriteBrokerUnanswered,
 		refuseFullQueue,
 		WriteError,
 		writeErrorAt,
 		WriteBody,
-		(*Server).GoingAgentFailed,
-		(*Server).GoingWorkerError,
-		(*Server).goingRowCheckRefusal,
-		GoingAgentRefusal,
 		writeNodeRefusal,
 	)
 }
@@ -692,7 +681,7 @@ type ambiguousIDError struct {
 	Error      string           `json:"error"`
 }
 
-func unreadableDocumentWords(err error) string {
+func UnreadableDocumentWords(err error) string {
 	var newer *docs.NewerContentError
 	var outside *docs.OutsideSchemaError
 	switch code, _ := docs.RefusalCode(err); {

@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
 
@@ -26,7 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.GoingPlanReviewMalformed, Code: apicode.GoingPlanReviewInput},
 			{Condition: apicode.GoingPlanReviewChanged, Code: apicode.GoingPlanChanged},
 			{Condition: apicode.GoingPlanSignInRequired, Code: apicode.OAuthScopeRequired},
-			{Condition: apicode.GoingReversalMetAnotherWrite, Code: apicode.WriteConflict}, core.GraphMovedRefusal,
+			{Condition: apicode.GoingReversalMetAnotherWrite, Code: apicode.WriteConflict}, issues.GraphMovedRefusal,
 			core.DocumentServiceDownRefusal},
 	}
 })

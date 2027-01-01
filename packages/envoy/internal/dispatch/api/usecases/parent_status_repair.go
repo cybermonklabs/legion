@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -101,10 +102,10 @@ func (s *Server) repairParentStatuses(ctx context.Context) error {
 	return nil
 }
 
-func (s *Server) repairParentStatus(ctx context.Context, repair parentStatusRepair) (core.IssueWriteResult, error) {
+func (s *Server) repairParentStatus(ctx context.Context, repair parentStatusRepair) (issuekit.IssueWriteResult, error) {
 	for number := 1; ; number++ {
 		attemptCtx, attempt := store.WithAttempt(ctx)
-		written, err := s.WriteIssue(attemptCtx, repair.call(attemptCtx))
+		written, err := issuekit.Of(s.Server).WriteIssue(attemptCtx, repair.call(attemptCtx))
 		if number == parentStatusRepairAttempts || !lostToAnotherWrite(attempt, err) {
 			return written, err
 		}
@@ -138,17 +139,17 @@ func (repair parentStatusRepair) call(ctx context.Context) core.IssueWriteCall {
 		AdviceRoute: parentStatusRepairRoute,
 		Comment: &core.IssueComment{Author: core.ParentStatusRuleActor, Words: func(before model.Issue) string {
 			return fmt.Sprintf("Dispatch moved this issue from `%s` to `in_progress` when it started, because %s below it is open. %s",
-				before.Status, core.IssueBelowForComment(before.Project, open), core.StatusChangeRuleSentence)
+				before.Status, core.IssueBelowForComment(before.Project, open), issuekit.StatusChangeRuleSentence)
 		}},
 		Step: &core.IssueWriteCallStep{Leaves: func(ctx context.Context, q core.Queryer, before model.Issue) (bool, error) {
 			if before.ClosedAt == nil {
 				return true, nil
 			}
-			below, err := core.ReadRuleSubtrees(ctx, q, []string{before.Key})
+			below, err := issuekit.ReadRuleSubtrees(ctx, q, []string{before.Key})
 			if err != nil {
 				return false, err
 			}
-			return len(core.OpenBelow(before.Key, core.ChildrenOf(below))) == 0, nil
+			return len(issuekit.OpenBelow(before.Key, issuekit.ChildrenOf(below))) == 0, nil
 		}},
 	}
 	call.Fields.Status = &inProgress
