@@ -1099,9 +1099,9 @@ BROWSER_SPLIT_SPECS = {
         "seconds": 45,
         "size": "small",
         "shards": [
-            2214,
-            2215,
-            2216,
+            2231,
+            2232,
+            2233,
         ],
     },
     "e2e/table-controls-interactions.e2e.ts": {
