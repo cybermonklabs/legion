@@ -26,6 +26,7 @@ go_test(
     srcs = [
         "entry_test.go",
         "judge_test.go",
+        "source_projects_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":copies"],

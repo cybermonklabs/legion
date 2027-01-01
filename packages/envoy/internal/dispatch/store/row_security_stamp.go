@@ -225,7 +225,9 @@ func (l RowSecurityList) oneStampSQL(name string, form stampForm) (string, error
 	case "definitions":
 		body.WriteString(l.awaitedTextAuthorStep(name, "answer_awaited"))
 	case "going_request_sources":
-		body.WriteString(unnamedHolderStep)
+		if !table.ClosedUnplaced {
+			body.WriteString(unnamedHolderStep)
+		}
 	}
 	body.WriteString(form.fixed + "return new;\n")
 	reads, err := cache.readSQL(guardParent)
@@ -383,6 +385,9 @@ func (l RowSecurityList) markerSteps(name string) string {
 	}
 	if slices.ContainsFunc(table.edges(), func(parent RowSecurityParent) bool { return parent.Copy }) {
 		fmt.Fprintf(&sql, "if tg_op = 'UPDATE' and not was_unfilled then was_unfilled := %s; end if;\n", strings.Join(outdated, " or "))
+	}
+	if table.NobodyWhen == unnamedHolder {
+		sql.WriteString(judgedAsStored)
 	}
 	return sql.String()
 }

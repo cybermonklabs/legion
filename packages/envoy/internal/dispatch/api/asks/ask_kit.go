@@ -122,6 +122,10 @@ func (k AskKit) MayBeAsked(ctx context.Context, login string, project func() (st
 	return issuekit.AllowedProjectLogin(ctx, k.Database(), login, project)
 }
 
+func (k AskKit) MayNotBeAsked(ctx context.Context, named *string, person string) error {
+	return issuekit.MayNotBeAsked(ctx, named, person)
+}
+
 func (k AskKit) SignedIn(ctx context.Context, login string) (string, error) {
 	return core.AllowedLogin(ctx, k.Database(), login)
 }

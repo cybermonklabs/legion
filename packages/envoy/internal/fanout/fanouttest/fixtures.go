@@ -69,6 +69,6 @@ func (FixtureLists) DecodeList(subject string, header map[string][]string, body 
 type FixtureVisibility struct{}
 
 // Judge answers Whole with the stored body.
-func (FixtureVisibility) Judge(j route.Judgement) (route.Answer, []byte, error) {
-	return route.Whole, j.Message.Data, nil
+func (FixtureVisibility) Judge(j route.Judgement) (route.Answer, route.Shown, error) {
+	return route.Whole, route.Shown{Text: j.Message.Data}, nil
 }

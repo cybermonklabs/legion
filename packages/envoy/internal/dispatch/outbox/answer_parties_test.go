@@ -218,13 +218,13 @@ func TestTheRolesAnAnswerNamesAreRolesItsEventAddresses(t *testing.T) {
 	}
 	write := deliveredGraph(answered, reads, time.Now())
 	for _, node := range []graphstore.Node{
-		{Kind: graphstore.KindRole, ID: "answer-reviewer"},
-		{Kind: graphstore.KindPage, ID: graphstore.RolePageID("answer-reviewer")},
+		{Type: graphstore.TypeRole, ID: "answer-reviewer"},
+		{Type: graphstore.TypePage, ID: graphstore.RolePageID("answer-reviewer")},
 	} {
 		if !slices.ContainsFunc(write.nodes, func(written graphstore.Node) bool {
-			return written.Kind == node.Kind && written.ID == node.ID && written.SourceEvent == event.ID
+			return written.Type.Kind() == node.Type.Kind() && written.ID == node.ID && written.SourceEvent == event.ID
 		}) {
-			t.Fatalf("the record of the answer writes the nodes %+v, want %s %s caused by event %d", write.nodes, node.Kind, node.ID, event.ID)
+			t.Fatalf("the record of the answer writes the nodes %+v, want %s %s caused by event %d", write.nodes, node.Type.Kind(), node.ID, event.ID)
 		}
 	}
 }

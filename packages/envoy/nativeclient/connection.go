@@ -78,6 +78,10 @@ type Rights struct {
 // again. The session then opens no connection any more and tells WordOldPath.
 var ErrOldPath = errors.New("nativeclient: the session is on the old path")
 
+// ErrPathUnknown is what a host's own Dial returns where the answer to its token's request names no path and says why.
+// The session then dials again after 5, 10, 20 and from then on 30 seconds, each up to a quarter longer.
+var ErrPathUnknown = errors.New("nativeclient: the path of the session is not known")
+
 // NewRights are the rights that a sign-in's answer states for session, whose connection signs in with
 // options.
 func NewRights(session string, answer native.TokenAnswer, options ...nats.Option) (Rights, error) {

@@ -115,6 +115,7 @@ go_test(
         "ENVOY_LIST_RULE_MODEL",
         "ENVOY_LIST_RULE_STATES",
     ],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/listenerwire/native",

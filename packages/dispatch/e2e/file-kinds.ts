@@ -104,7 +104,7 @@ export function filePage(issue: string, slug: string): string {
 }
 
 export function versionPath(file: UploadedFile, version = 1): string {
-  return `/api/v1/artifacts/${encodeURIComponent(file.id)}/versions/${version}`;
+  return `/api/v2/artifacts/${encodeURIComponent(file.id)}/versions/${version}`;
 }
 
 export async function measureDraw(page: Page, versionPath: string): Promise<number> {

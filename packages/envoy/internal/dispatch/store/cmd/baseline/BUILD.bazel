@@ -98,6 +98,7 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":baseline_lib"],
     services = ["postgres"],  # keep
+    shards = 1,  # keep
     tags = [
         "cpu:24",
         "resources:memory:768",

@@ -317,7 +317,7 @@ Three more calls answer `envoy-admin session`, on `envoy.catchup.v1.<call>.opera
 | `set_place` | Sets a place that lies above each copy of its mailbox back below the first one that is stored, and notes a loss |
 
 - An answer goes only to an address below `natsgrant.CatchupOperatorInbox`. A call that names another one is dropped, counted as `no_reply_address` and logged.
-- An answer comes within 10 seconds. On a build that is not known to be right, a `report` comes all the same and has the reason `build_refused`; the two others are `unavailable`.
+- An answer comes within 10 seconds, also to a call that waits for its place. At most 1,024 calls and 2 MiB of them are held, and one more is `unavailable` at once. On a build that is not known to be right, a `report` comes all the same and has the reason `build_refused`; the two others are `unavailable`.
 - Each list in a report that can grow long has at most 256 entries, with the number of the others beside it. So the longest report has less than three quarters of the 1 MiB that the server takes as one message.
 
 ## The end by a move
@@ -334,7 +334,7 @@ The tool that moves a session back to the old path ends its list by `envoy.catch
 
 - `ended` and `counted` say how many messages wait unread and do not go back with the session, and whose they are. `known` is `false` as long as fan-out has not passed the end, or where something cannot be read now. The same request again brings the count and writes nothing.
 - An answer goes only to an address below `natsgrant.CatchupSessionMoveInbox`. For a request that names another one, or none, the service reads and stores nothing; it counts it as `no_reply_address` and logs it.
-- An answer comes within 10 seconds, so the tool waits for 15. No answer counts as `unavailable`.
+- An answer comes within 10 seconds, also to a call that waits for its place, so the tool waits for 15. At most 1,024 calls and 2 MiB of them are held, and one more is `unavailable` at once. No answer counts as `unavailable`.
 - Update the auth service (`envoy-broker`) before this program and the tool: until then the hub refuses the service its subscription and the tool its request.
 
 ## What one replica does for all sessions
