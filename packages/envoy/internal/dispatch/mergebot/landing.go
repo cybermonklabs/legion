@@ -87,6 +87,9 @@ func (l *landing) advance(ctx context.Context) error {
 		l.failure = failure
 		return l.rollback(ctx, found, failure)
 	}
+	if err := l.leaveRefused(ctx, found.refused); err != nil {
+		return err
+	}
 	if found.doubt {
 		return l.fail(ctx, "GitHub may still run a stack merge whose request the merge bot did not record; the landing ends in doubt, and the bot posts nothing on that unit's heads")
 	}
@@ -964,7 +967,46 @@ func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64,
 	case found.waiting:
 		return false, "", found.wait()
 	}
+	if err := l.leaveRefused(ctx, slices.DeleteFunc(found.refused, func(a MergeAction) bool { return a.ID != id })); err != nil {
+		return false, "", err
+	}
 	return false, "", &landWait{reason: stackMergeRuns(top.Number), atGitHub: true}
+}
+
+func (l *landing) leaveRefused(ctx context.Context, refused []MergeAction) error {
+	if len(refused) == 0 {
+		return nil
+	}
+	if _, err := l.landingMembers(ctx); err != nil {
+		return err
+	}
+	left := false
+	for _, a := range refused {
+		i := refusedLayer(a.Layers)
+		if a.Staging != l.s.ID || i < 0 {
+			continue
+		}
+		m, ok := memberNumber(l.s.Members, a.Layers[i].Number)
+		if !ok || m.Head != a.Layers[i].Head || l.left(m) {
+			continue
+		}
+		if err := l.leave(ctx, m, m.Head, LeftRefused, a.Refused, nil); err != nil {
+			return err
+		}
+		left = true
+	}
+	if !left {
+		return nil
+	}
+	return errMembersLeft
+}
+
+func refusedLayer(layers []MergeLayer) int {
+	merged := func(layer MergeLayer) bool { return layer.ObservedMerged || layer.Commit != "" }
+	if !slices.ContainsFunc(layers, merged) {
+		return len(layers) - 1
+	}
+	return slices.IndexFunc(layers, func(layer MergeLayer) bool { return !merged(layer) })
 }
 
 // ErrMergeAuthorization means GitHub refused access to the merge API.
@@ -1071,6 +1113,7 @@ type settlement struct {
 	pending int
 	doubt   bool
 	merged  map[string]bool
+	refused []MergeAction
 }
 
 func (s settlement) wait() *landWait {
@@ -1105,6 +1148,9 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 	var trailerErr error
 	for _, a := range merges {
 		if a.settled() {
+			if a.Action == MergeFailurePosted && a.RefusedKind == RefusedStackMergeFailed {
+				found.refused = append(found.refused, a)
+			}
 			continue
 		}
 		if a.FailurePlan.Reason != "" {
@@ -1113,6 +1159,9 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 				return settlement{}, err
 			}
 			found.waiting = found.waiting || !done
+			if done && a.RefusedKind == RefusedStackMergeFailed {
+				found.refused = append(found.refused, a)
+			}
 			continue
 		}
 		failed := ""
@@ -1230,6 +1279,7 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			if err := store.RefuseMerge(ctx, a.ID, RefusedStackMergeFailed, failed); err != nil {
 				return settlement{}, err
 			}
+			a.RefusedKind, a.Refused = RefusedStackMergeFailed, failed
 			reason = failed
 		case a.refusedByGitHub():
 			reason = a.refusal()
@@ -1239,6 +1289,10 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			return settlement{}, err
 		}
 		found.waiting = found.waiting || !done
+		if a.RefusedKind == RefusedStackMergeFailed {
+			a.Layers = layers
+			found.refused = append(found.refused, a)
+		}
 	}
 	return found, trailerErr
 }

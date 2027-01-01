@@ -436,6 +436,8 @@ func mergeBotTellCausedBody(left mergebot.StagingLeft, mode string, cause *merge
 		reason = "the layer it stands on left this staging, and a layer cannot stay in a group without it"
 	case mergebot.LeftCheckNotProven:
 		reason = "the staging run did not prove a check that this pull request's issue lists: the check did not run, or it did not pass"
+	case mergebot.LeftRefused:
+		reason = "GitHub failed the merge of its stack"
 	default:
 		return "", fmt.Errorf("unknown staging departure reason %q", left.Reason)
 	}
@@ -477,6 +479,11 @@ func mergeBotTellCausedBody(left mergebot.StagingLeft, mode string, cause *merge
 			body += mergeBotTellRunLine(left)
 		}
 		body += "The merge bot holds this head until it changes.\nCheck:\n"
+	case mergebot.LeftRefused:
+		if ran {
+			body += mergeBotTellRunLine(left)
+		}
+		body += "GitHub's reason:\n"
 	case mergebot.LeftOwnFailure:
 		if ran {
 			body += mergeBotTellRunLine(left)
@@ -500,15 +507,22 @@ func mergeBotTellCausedBody(left mergebot.StagingLeft, mode string, cause *merge
 		room -= text.Units16(logLine)
 	}
 	if heading := mergeBotTellCauseHeading(cause); left.Reason == mergebot.LeftLayerBelow && heading != "" {
-		logLine = "\n" + heading + mergeBotTellEvidence(strings.Split(cause.Test, ", "), room/2)
+		logLine = "\n" + heading + mergeBotTellEvidence(mergeBotTellItems(cause.Reason, cause.Test), room/2)
 		room -= text.Units16(logLine)
 	}
-	return body + mergeBotTellEvidence(strings.Split(evidence, ", "), room) + logLine + suffix, nil
+	return body + mergeBotTellEvidence(mergeBotTellItems(left.Reason, evidence), room) + logLine + suffix, nil
+}
+
+func mergeBotTellItems(reason, evidence string) []string {
+	if reason == mergebot.LeftRefused {
+		return []string{evidence}
+	}
+	return strings.Split(evidence, ", ")
 }
 
 // mergeBotTellCauseHeading heads the evidence of cause, the departure below a stack layer that made
-// the lowest layer leave: its failed test, its unproven check or its failed tests, and "" where cause
-// names none.
+// the lowest layer leave: its failed test, its unproven check, its failed tests or GitHub's reason,
+// and "" where cause names none.
 func mergeBotTellCauseHeading(cause *mergebot.StagingLeft) string {
 	if cause == nil || cause.Test == "" {
 		return ""
@@ -520,6 +534,8 @@ func mergeBotTellCauseHeading(cause *mergebot.StagingLeft) string {
 		return fmt.Sprintf("Failed test of #%d:\n", cause.Number)
 	case cause.Reason == mergebot.LeftFailedAlone:
 		return fmt.Sprintf("Failed tests of #%d:\n", cause.Number)
+	case cause.Reason == mergebot.LeftRefused:
+		return fmt.Sprintf("GitHub's reason for #%d:\n", cause.Number)
 	}
 	return ""
 }

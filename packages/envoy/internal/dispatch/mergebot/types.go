@@ -346,6 +346,10 @@ const (
 	// check ID. The member leaves the landing alone while the others merge from the same staging
 	// commit, and later groups leave its head out until the head changes.
 	LeftCheckNotProven = "check_not_proven"
+	// LeftRefused is a member of a landing whose stack merge GitHub failed: the lowest layer of the
+	// stack that did not merge leaves with the layers above it, and the others land. The
+	// departure's Test holds GitHub's reason. It holds no head out of a later group.
+	LeftRefused = "refused"
 	// LeftFromFork is a pull request from a fork that a stage- or land-mode group left out
 	// (LeftOutFromFork). No staging held it, so its departure names the group that left it out in
 	// StagingLeft.Staging, and it is recorded once for each head.

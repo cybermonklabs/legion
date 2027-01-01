@@ -136,12 +136,13 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 		{"layer below left", mergebot.ModeLand, mergebot.LeftLayerBelow, "#2", "Reason: the layer it stands on left this staging, and a layer cannot stay in a group without it.", "Run: https://github.com/acme/widgets/actions/runs/405\nLayer below:\n```\n#2\n```", 405},
 		{"check not proven", mergebot.ModeLand, "check_not_proven", "c-exact", "Reason: the staging run did not prove a check that this pull request's issue lists: the check did not run, or it did not pass.", "Run: https://github.com/acme/widgets/actions/runs/406\nThe merge bot holds this head until it changes.\nCheck:\n```\nc-exact\n```", 406},
 		{"check_not_proven_build", mergebot.ModeLand, "check_not_proven", "c-exact", "Reason: the staging run did not prove a check that this pull request's issue lists: the check did not run, or it did not pass.", "Run: build:<staging>/2\nThe merge bot holds this head until it changes.\nCheck:\n```\nc-exact\n```", 0},
+		{"refused", mergebot.ModeLand, mergebot.LeftRefused, "GitHub failed the stack merge of #3: Merge conflict, base and head differ", "Reason: GitHub failed the merge of its stack.", "Run: build:<staging>/2\nGitHub's reason:\n```\nGitHub failed the stack merge of #3: Merge conflict, base and head differ\n```", 0},
 		{"stale stack", mergebot.ModeStage, mergebot.LeftStaleStack, "", "Reason: this stacked pull request does not include its current lower layer.", "Run: none (the worker refused the stack before a staging run started)\nThe merge bot holds this head until it changes.\n", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var buildPushes, createdOnPush int
 			switch tc.name {
-			case "build_service_failure", "check_not_proven_build":
+			case "build_service_failure", "check_not_proven_build", "refused":
 				buildPushes, createdOnPush = 2, 2
 			case "not_ready_after_build_ref":
 				buildPushes = 1
