@@ -1,5 +1,6 @@
 import type { IssuePriority } from "@legion/contracts";
 import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools-constants";
+import { Icon } from "@legion/design/ui";
 import { DeferredTooltip } from "@legion/design/ui/deferred-tooltip";
 import { type HTMLAttributes, type ReactNode, useContext, useId } from "react";
 import { createPortal } from "react-dom";
@@ -23,7 +24,6 @@ import {
   pageQuietText,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
-import { ChevronDownIcon } from "../design-controls";
 import { type ListMarks, type MenuControl, MultiSelect, useMenuOpen } from "../MultiSelect";
 import { QueryError } from "../QueryError";
 import { RefusalHost } from "../refusal-host";
@@ -141,7 +141,7 @@ export function PriorityEditor({
     <>
       <span
         aria-busy={waitsForAnswer || undefined}
-        className={`${variant === "design" ? "inline-flex min-w-0 shrink-0 items-center" : variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${(variant === "design" && disabled) || (waitsForAnswer && !disabled) ? "opacity-50" : ""}`}
+        className={`${variant === "design" ? "inline-flex min-w-0 shrink-0 items-center" : variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${waitsForAnswer && !disabled ? "opacity-60" : ""}`}
         data-list-part="priority"
         data-list-form={variant === "badge" ? "control" : variant}
         data-priority-control={variant === "design" ? (priority ?? "none") : undefined}
@@ -248,7 +248,9 @@ function DesignPriorityFace({
         <span {...page?.authorText}>{label}</span>
       )}
       {chevron ? (
-        <ChevronDownIcon className={compact ? "-mr-1 max-md:hidden ask-tight:hidden" : undefined} />
+        <span className={compact ? "-mr-1 max-md:hidden ask-tight:hidden" : undefined}>
+          <Icon name="chevron-down" />
+        </span>
       ) : null}
     </span>
   );

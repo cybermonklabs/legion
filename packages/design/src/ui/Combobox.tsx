@@ -31,7 +31,6 @@ import {
   SCROLL_LIST,
 } from "./list-row";
 import { usePaletteMark } from "./PaletteScope";
-import { PickerFace, usePickerLook } from "./PickerFace";
 
 export type ComboboxActions = BaseCombobox.Root.Actions;
 
@@ -160,30 +159,12 @@ export function ComboboxTextarea({ ref, className, onKeyDown, ...props }: Combob
   );
 }
 
-export type ComboboxTriggerProps = Omit<BaseCombobox.Trigger.Props, "className"> & {
+export type ComboboxTriggerProps = Omit<BaseCombobox.Trigger.Props, "className" | "render"> & {
   className?: string;
-  wordsTitle?: string | undefined;
+  render: NonNullable<BaseCombobox.Trigger.Props["render"]>;
 };
-export function ComboboxTrigger({
-  children,
-  className,
-  render,
-  wordsTitle,
-  ...props
-}: ComboboxTriggerProps) {
-  const palette = usePaletteMark();
-  const look = usePickerLook();
-  return (
-    <BaseCombobox.Trigger
-      {...props}
-      {...(render ? undefined : palette)}
-      data-design-focus=""
-      render={render}
-      className={render ? className : `${look} max-w-full ${className ?? ""}`}
-    >
-      {render ? children : <PickerFace wordsTitle={wordsTitle}>{children}</PickerFace>}
-    </BaseCombobox.Trigger>
-  );
+export function ComboboxTrigger(props: ComboboxTriggerProps) {
+  return <BaseCombobox.Trigger {...props} data-design-focus="" />;
 }
 
 export type ComboboxPopupProps = Omit<

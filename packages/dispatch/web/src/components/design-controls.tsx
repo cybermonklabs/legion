@@ -1,3 +1,4 @@
+import { CARD_HEAD_LOOK } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import { dsGhostHoverOnHead, dsGhostRefused, tableFilterActive } from "../theme/classes";
@@ -6,7 +7,7 @@ import { focusVisibleRing } from "../theme/shell-classes";
 export const dsHeight = "h-7 pointer-coarse:h-9";
 export const dsMinHeight = "min-h-7 pointer-coarse:min-h-9";
 
-const ghostControlFace = `ds-control inline-flex ${dsHeight} shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 ${focusVisibleRing}`;
+const ghostControlFace = `ds-control ${CARD_HEAD_LOOK} outline-none focus-visible:ring-2 ${focusVisibleRing}`;
 const ghostControlBox = `${ghostControlFace} ${dsGhostHoverOnHead}`;
 
 export const dsGhostControl = `${ghostControlBox} ${dsGhostRefused}`;
@@ -39,14 +40,6 @@ export function ClockIcon({ className, paused = false }: { className?: string; p
     <StrokeIcon className={className}>
       <circle cx={8} cy={8} r={6} />
       {paused ? <path d="M6.75 5.75v4.5M9.25 5.75v4.5" /> : <path d="M8 4.75V8l2.25 1.5" />}
-    </StrokeIcon>
-  );
-}
-
-export function ChevronDownIcon({ className }: { className?: string }) {
-  return (
-    <StrokeIcon className={className}>
-      <path d="M4.5 6.25 8 9.75l3.5-3.5" />
     </StrokeIcon>
   );
 }

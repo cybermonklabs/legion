@@ -1687,6 +1687,7 @@ test("inside NoTooltips the trigger of a disabled priority line is disabled and 
     try {
       const trigger = triggerOf(view, surface);
       expect(trigger).toBeDisabled();
+      expect(trigger).toHaveAttribute("aria-disabled", "true");
       await user.click(trigger);
       await settleReads();
       expect(pickerShown(view)).toBe(false);

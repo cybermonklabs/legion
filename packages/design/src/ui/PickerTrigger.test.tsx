@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { Combobox, ComboboxTrigger } from "./Combobox";
+import { PickerFace } from "./PickerFace";
 import { PickerTrigger } from "./PickerTrigger";
 import { Select, SelectTrigger } from "./Select";
 import { TooltipsOff } from "./TooltipsOff";
@@ -26,44 +26,49 @@ test("a trigger cuts a long value and keeps the whole of it in a tooltip, and wh
   expect(whole.classList.contains("truncate")).toBe(false);
 });
 
-test.each([
-  [
-    "Select",
-    <Select key="select">
-      <SelectTrigger aria-label="List" sizing="content" wordsTitle="openai/model-a">
-        openai/model-a
-      </SelectTrigger>
-    </Select>,
-  ],
-  [
-    "Combobox",
-    <Combobox items={["openai/model-a"]} key="combobox">
-      <ComboboxTrigger aria-label="List" wordsTitle="openai/model-a">
-        openai/model-a
-      </ComboboxTrigger>
-    </Combobox>,
-  ],
-])("the trigger of a %s has the box, the cut words and the arrow of a PickerTrigger", (_, list) => {
-  render(
-    <>
-      <PickerTrigger aria-label="Own" sizing="content" wordsTitle="openai/model-a">
-        openai/model-a
-      </PickerTrigger>
-      {list}
-    </>
+test.each(["fill", "content"] as const)(
+  "the trigger of a Select with sizing %s has the box, the cut words and the arrow of a PickerTrigger",
+  (sizing) => {
+    render(
+      <>
+        <PickerTrigger aria-label="Own" sizing={sizing} wordsTitle="openai/model-a">
+          openai/model-a
+        </PickerTrigger>
+        <Select>
+          <SelectTrigger aria-label="List" sizing={sizing} wordsTitle="openai/model-a">
+            openai/model-a
+          </SelectTrigger>
+        </Select>
+      </>
+    );
+    const own = screen.getByRole("button", { name: "Own" });
+    const trigger = screen.getByRole("combobox", { name: "List" });
+    expect(trigger.innerHTML).toBe(own.innerHTML);
+    expect([...trigger.classList]).toEqual([...own.classList]);
+  }
+);
+
+test("a face on a ground of its own draws the ground under the cut words and leaves the arrow beside it", () => {
+  const view = render(
+    <PickerTrigger look="bare">
+      <PickerFace wordsLook="bg-surface-hover" wordsTitle="sjawhar/legion, inherited">
+        sjawhar/legion
+      </PickerFace>
+    </PickerTrigger>
   );
-  const own = screen.getByRole("button", { name: "Own" });
-  const trigger = document.querySelector<HTMLElement>('[aria-label="List"]');
-  expect(trigger?.innerHTML).toBe(own.innerHTML);
-  const box = [...own.classList].filter((name) => name !== "max-w-full");
-  expect([...(trigger?.classList ?? [])]).toEqual(expect.arrayContaining(box));
+  const words = screen.getByTitle("sjawhar/legion, inherited");
+  expect(words.textContent).toBe("sjawhar/legion");
+  expect(words.classList.contains("truncate")).toBe(true);
+  expect(words.classList.contains("bg-surface-hover")).toBe(true);
+  expect(view.container.querySelectorAll("svg").length).toBe(1);
+  expect(words.querySelector("svg")).toBeNull();
 });
 
-test.each(["plain", "bare", "head", "head-tight"] as const)(
+test.each(["plain", "bare", "head"] as const)(
   "a %s trigger shows what it is given, with no arrow, cut or tooltip of its own",
   (look) => {
     render(
-      <PickerTrigger look={look} wordsId="shown" wordsTitle="P1, from the epic">
+      <PickerTrigger look={look} wordsId="shown">
         <b>P1</b>
       </PickerTrigger>
     );
@@ -76,7 +81,7 @@ test.each(["plain", "bare", "head", "head-tight"] as const)(
   }
 );
 
-test.each(["field", "compact", "plain", "bare", "head", "head-tight"] as const)(
+test.each(["field", "compact", "plain", "bare", "head"] as const)(
   "a %s trigger that is disabled says so, takes no press and no focus",
   (look) => {
     let presses = 0;

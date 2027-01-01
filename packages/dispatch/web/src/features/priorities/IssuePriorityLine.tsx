@@ -6,7 +6,7 @@ import { Link } from "react-router-dom";
 import { apiErrorMessage, issuePatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import type { Issue, PriorityRow } from "../../api/types";
-import { CappedGroup } from "../../components/CappedGroup";
+import { CappedGroup, LAYOUT_GROUP_MAX } from "../../components/CappedGroup";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
 import { pageFailedText } from "../../theme/classes";
@@ -44,11 +44,6 @@ export function savingPriorityTriggerName(
 ): string {
   return `${withoutEllipsis(words.ANSWER_LINES.saving_priorities)} ${words.CONTROL_LABELS.control_name_of} ${issueKey}`;
 }
-
-const AFTER_CHIP =
-  "max-md:not-any-pointer-coarse:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3";
-const SIGN_AFTER_CHIP =
-  "max-md:not-any-pointer-coarse:[[data-layout-group=advances]:has(>a:last-child)+*_&]:w-5";
 
 interface Draft {
   readonly ids: string[];
@@ -149,6 +144,7 @@ export function IssuePriorityLine({
   const addWords =
     page !== null && inRow && advances.length === 0 ? page.CONTROL_LABELS.add_priority : null;
   const savingWords = page !== null && saving ? page : null;
+  const followsChip = page === null && advances.length > 0 && advances.length <= LAYOUT_GROUP_MAX;
   const triggerName =
     savingWords === null
       ? priorityTriggerName(issue.key, addWords !== null)
@@ -156,7 +152,7 @@ export function IssuePriorityLine({
 
   const picker = (
     <span
-      className={`inline-flex shrink-0 ${page === null ? AFTER_CHIP : addWords === null ? "" : "-ml-2"}`}
+      className={`inline-flex shrink-0 ${followsChip ? "max-md:not-any-pointer-coarse:-ml-3" : addWords === null ? "" : "-ml-2"}`}
     >
       <MultiSelect
         ariaDisabled={saving}
@@ -179,7 +175,11 @@ export function IssuePriorityLine({
         triggerLook="plain"
       >
         {page === null ? (
-          <span className={SIGN_AFTER_CHIP}>+</span>
+          <span
+            className={followsChip ? "text-start max-md:not-any-pointer-coarse:w-5" : undefined}
+          >
+            +
+          </span>
         ) : (
           <span className={pageMutedText} {...page.pageChrome}>
             {savingWords === null ? (addWords ?? "+") : savingWords.ANSWER_LINES.saving_priorities}

@@ -606,9 +606,12 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         <PickerTrigger
           {...pressed}
           disabled={disabled}
-          {...(triggerLook === undefined ? { sizing: triggerSizing } : { look: triggerLook })}
+          {...(triggerLook === undefined
+            ? { sizing: triggerSizing, wordsTitle: pickedLabel }
+            : triggerLook === "compact"
+              ? { look: triggerLook, wordsTitle: pickedLabel }
+              : { look: triggerLook })}
           wordsId={single ? shownId : undefined}
-          wordsTitle={pickedLabel}
         >
           {triggerText}
         </PickerTrigger>

@@ -636,6 +636,23 @@ for (const [pointer, hasTouch] of [
         }));
         expect(cut.cut, "the value fits, so nothing is measured").toBe(true);
         expect(cut.end).toBeLessThanOrEqual(cut.arrow);
+
+        const head = button(page, "Snooze");
+        await head.scrollIntoViewIfNeeded();
+        const press = await head.evaluate((box) => {
+          const { height, left, top, width } = box.getBoundingClientRect();
+          const middle = { x: left + width / 2, y: top + height / 2 };
+          return {
+            height,
+            takes: [-21, 21].map((by) =>
+              box.contains(document.elementFromPoint(middle.x, middle.y + by))
+            ),
+          };
+        });
+        expect(press, "the trigger in a card's head, and a press 21 px from its middle").toEqual({
+          height: hasTouch ? 36 : 28,
+          takes: [hasTouch, hasTouch],
+        });
       });
     }
   });

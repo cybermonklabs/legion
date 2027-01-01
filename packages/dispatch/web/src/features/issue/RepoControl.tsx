@@ -2,7 +2,7 @@ import {
   GITHUB_REPOSITORY_NAME_PATTERN,
   parseGitHubRepository,
 } from "@legion/contracts/github-repository-names";
-import { CONTROL_GAP, Icon, IconButton, PaletteScope } from "@legion/design/ui";
+import { CONTROL_GAP, IconButton, PaletteScope, PickerFace } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
@@ -19,11 +19,7 @@ import { PageField } from "../issue-page/PageField";
 import type { EVENT_FRESH } from "../refs/reference-queries";
 import { NOT_OWNER_NAME } from "../settings/classes";
 import { focusOnDocument } from "../shell/roving";
-import {
-  badgeReachHandlers,
-  badgeSelectPageWrapper,
-  badgeSelectTruncatedBadge,
-} from "./badge-select";
+import { badgeReachHandlers, badgeSelectCutBadge, badgeSelectPageWrapper } from "./badge-select";
 import { useDetailsRefusal } from "./HeaderDetails";
 import { pickLook } from "./issue-field-looks";
 import { useIssueRepo } from "./useIssueRepo";
@@ -189,13 +185,12 @@ function RepositoryList({
           value={value}
         >
           <span className="flex min-w-0 items-center gap-1">
-            <span
-              className={`${badgeSelectTruncatedBadge} font-mono ${tone.bg} ${tone.text}`}
-              title={resolvedRepo === null ? undefined : description}
+            <PickerFace
+              wordsLook={`${badgeSelectCutBadge} font-mono ${tone.bg} ${tone.text}`}
+              wordsTitle={resolvedRepo === null ? undefined : description}
             >
               {shown}
-            </span>
-            <Icon name="chevron-down" />
+            </PickerFace>
           </span>
         </MultiSelect>
         <span className="sr-only" id={descriptionId}>

@@ -6,7 +6,7 @@ export {
   COMPACT_SECONDARY,
   type InlineButtonProps,
 } from "./Button";
-export { LINK_ROW_LOOK } from "./button-look";
+export { CARD_HEAD_LOOK, LINK_ROW_LOOK } from "./button-look";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
 export type { StatedTone } from "./Chip";
 export {
@@ -162,6 +162,7 @@ export {
 } from "./Menu";
 export { holdModal, innermostModal, moveAcrossModal, watchModals } from "./modals";
 export { PaletteScope, type PaletteScopeProps, usePaletteMark } from "./PaletteScope";
+export { PickerFace } from "./PickerFace";
 export { PickerTrigger, type PickerTriggerLook, type PickerTriggerProps } from "./PickerTrigger";
 export {
   Popover,

@@ -1,6 +1,7 @@
 import {
   Icon,
   PaletteScope,
+  PickerTrigger,
   Select,
   SelectItem,
   SelectPopup,
@@ -9,7 +10,6 @@ import {
 import { type ReactNode, useState } from "react";
 
 import { openIssueStatuses, statusLabel, statusText } from "../../features/project/board-model";
-import { dsPageGhostControl } from "../design-controls";
 import { StatusMark } from "./status";
 
 export const STATUS_TRIGGER_SELECTOR = '[role="combobox"][data-list-part="status"]';
@@ -42,18 +42,13 @@ export function StatusSelect({
         <SelectTrigger
           aria-disabled={isClosed || undefined}
           aria-label={`${label} ${statusText(status)}`}
-          render={
-            <button
-              className={`${dsPageGhostControl} min-w-0`}
-              data-list-form="ghost"
-              data-list-part="status"
-              type="button"
-            />
-          }
+          render={<PickerTrigger data-list-form="ghost" data-list-part="status" look="head" />}
           tabIndex={isClosed ? -1 : undefined}
         >
-          <StatusMark status={status} />
-          {isClosed ? null : <Icon name="chevron-down" />}
+          <span className="inline-flex items-center gap-1">
+            <StatusMark status={status} />
+            {isClosed ? null : <Icon name="chevron-down" />}
+          </span>
         </SelectTrigger>
         <SelectPopup align="start" aria-label={label}>
           {openIssueStatuses.map((choice) => (

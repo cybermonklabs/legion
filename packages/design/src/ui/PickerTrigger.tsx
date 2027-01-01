@@ -1,15 +1,28 @@
 import type { ComponentPropsWithRef } from "react";
-import { buttonLook, COMPACT_SECONDARY } from "./button-look";
+import { buttonLook, CARD_HEAD_LOOK, COMPACT_SECONDARY } from "./button-look";
 import { APP_HEIGHT_FLOOR_OFF, CONTROL_TARGET } from "./control-size";
 import { usePaletteMark } from "./PaletteScope";
-import { PickerFace, usePickerLook } from "./PickerFace";
+import { PickerFace, type PickerSizing, usePickerLook } from "./PickerFace";
 import { pressOnce } from "./press-once";
 
-export type PickerTriggerLook = "field" | "compact" | "plain" | "bare" | "head" | "head-tight";
+export type PickerTriggerLook = "field" | "compact" | "plain" | "bare" | "head";
 
 type PickerTriggerShape =
-  | { readonly look?: "field" | undefined; readonly sizing?: "fill" | "content" | undefined }
-  | { readonly look: Exclude<PickerTriggerLook, "field">; readonly sizing?: undefined };
+  | {
+      readonly look?: "field" | undefined;
+      readonly sizing?: PickerSizing | undefined;
+      readonly wordsTitle?: string | undefined;
+    }
+  | {
+      readonly look: "compact";
+      readonly sizing?: undefined;
+      readonly wordsTitle?: string | undefined;
+    }
+  | {
+      readonly look: Exclude<PickerTriggerLook, "field" | "compact">;
+      readonly sizing?: undefined;
+      readonly wordsTitle?: undefined;
+    };
 
 export type PickerTriggerProps = Omit<
   ComponentPropsWithRef<"button">,
@@ -17,17 +30,12 @@ export type PickerTriggerProps = Omit<
 > &
   PickerTriggerShape & {
     readonly wordsId?: string | undefined;
-    readonly wordsTitle?: string | undefined;
   };
-
-const HEAD =
-  "ds-control inline-flex h-7 min-w-0 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium not-aria-disabled:hover:bg-page-hair aria-disabled:cursor-not-allowed aria-disabled:text-text-disabled pointer-coarse:h-9";
 
 const OWN_WORDS: Readonly<Partial<Record<PickerTriggerLook, string>>> = {
   plain: `${buttonLook("plain", false)} ${APP_HEIGHT_FLOOR_OFF} min-w-9! justify-center md:min-w-7!`,
   bare: `${CONTROL_TARGET} ${APP_HEIGHT_FLOOR_OFF} inline-flex min-w-0 max-w-full cursor-pointer items-center self-stretch rounded-[inherit] any-pointer-coarse:min-w-11 aria-disabled:cursor-default aria-disabled:opacity-60`,
-  head: HEAD,
-  "head-tight": `${HEAD} @max-card-head-tight/askhead:min-w-7 @max-card-head-tight/askhead:justify-center @max-card-head-tight/askhead:px-1`,
+  head: `${CONTROL_TARGET} ${CARD_HEAD_LOOK} min-w-0 not-aria-disabled:hover:bg-page-hair aria-disabled:cursor-default aria-disabled:opacity-60`,
 };
 
 export function PickerTrigger({
@@ -41,19 +49,16 @@ export function PickerTrigger({
   wordsTitle,
   ...props
 }: PickerTriggerProps) {
-  const field = usePickerLook();
+  const field = usePickerLook(sizing);
   const own = OWN_WORDS[look];
-  const face =
-    own ??
-    (look === "compact"
-      ? `${COMPACT_SECONDARY} gap-1`
-      : `${field} ${sizing === "fill" ? "w-full" : "max-w-full"}`);
+  const face = own ?? (look === "compact" ? `${COMPACT_SECONDARY} gap-1` : field);
   return (
     <button
       {...props}
       {...usePaletteMark()}
       aria-disabled={disabled || held || undefined}
       className={face}
+      data-design-dense={look === "head" ? "" : undefined}
       data-design-focus=""
       disabled={disabled}
       onKeyDown={pressOnce(onKeyDown)}

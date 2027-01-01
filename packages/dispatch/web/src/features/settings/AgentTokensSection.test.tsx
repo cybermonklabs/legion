@@ -3124,6 +3124,35 @@ test("the list of projects for a new token stays shut while the token is made", 
   }
 });
 
+test("Create token pressed while the list of projects is open shuts the list, sends once and holds the focus until the value takes it", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<CreatedAgentToken>();
+  const createAgentToken = spyOn(api, "createAgentToken").mockReturnValue(answer.promise);
+  const restore = renderSection();
+  try {
+    await screen.findByText("No agent tokens yet.");
+    const dialog = await openNewToken(user);
+    await writeLabel(user, "reviewer");
+    await user.click(within(dialog).getByRole("button", { name: "Projects for private access" }));
+    expect(await screen.findByRole("combobox", { name: "Search projects" })).toHaveFocus();
+
+    await user.click(screen.getByRole("button", { name: "Create token" }));
+    const sending = await screen.findByRole("button", { name: "Creating token…" });
+    expect(screen.queryByRole("combobox", { name: "Search projects" })).toBeNull();
+    expect(createAgentToken).toHaveBeenCalledTimes(1);
+    expect(sending).toHaveFocus();
+
+    await act(async () => answer.resolve({ ...token, name: "reviewer", token: MINTED }));
+    const panel = await shownPanel(MINTED);
+    expect(
+      within(panel).getByText("Copy this token now. It will not be shown again.")
+    ).toHaveFocus();
+  } finally {
+    restore();
+    createAgentToken.mockRestore();
+  }
+});
+
 test("an expiry choice of a new token keeps the focus while the token is made", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<CreatedAgentToken>();

@@ -257,6 +257,9 @@ export function Page() {
           </PopoverPopup>
         </Popover>
       </div>
+      <div>
+        <PickerTrigger look="head">Snooze</PickerTrigger>
+      </div>
     </div>
   );
 }
