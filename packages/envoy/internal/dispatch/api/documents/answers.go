@@ -95,6 +95,7 @@ type answersV2Query struct {
 	Limit    int     `query:"limit"`
 	Ask      *string `query:"ask"`
 	Artifact *string `query:"artifact"`
+	Issue    *string `query:"issue"`
 }
 
 type answersOfV2Query struct {
@@ -139,6 +140,32 @@ func (s *Server) listAskAnswersV2(w http.ResponseWriter, r *http.Request) {
 		}
 		acts, err := read.withReviews(newest(groupActs(nil, decided), limit))
 		return acts, len(decided), err
+	})
+}
+
+func (s *Server) listIssueAnswersV2(w http.ResponseWriter, r *http.Request) {
+	limit, key := core.V2Query[answersOfV2Query](r).Limit, r.PathValue("key")
+	s.writeAnswers(w, r, func(read answerRead) ([]answerAct, int, error) {
+		if err := core.RefuseMissingIssue(read.ctx, read.tx, key); err != nil {
+			return nil, 0, core.IssueNotFoundOf(err, key)
+		}
+		asked, err := read.asks.OfIssueUnchecked(read.ctx, key)
+		if err != nil {
+			return nil, 0, err
+		}
+		decided, err := read.asks.DecidedUnchecked(read.ctx, asked)
+		if err != nil {
+			return nil, 0, err
+		}
+		recorded, err := read.reviews(`where artifact_id in (select placed.id from artifacts placed where placed.issue_key = $1)
+			order by `+recordedOrder, key)
+		if err != nil {
+			return nil, 0, err
+		}
+		acts := slices.DeleteFunc(groupActs(recorded, decided), func(act answerAct) bool {
+			return act.decided == nil && !slices.ContainsFunc(act.reviews, func(review placedReview) bool { return !review.deleted })
+		})
+		return newest(acts, limit), len(acts), nil
 	})
 }
 

@@ -67,6 +67,26 @@ func givenWords(t *testing.T, answer listedObject) string {
 		ask.Current, ask.State, len(artifactsOf(t, answer)))
 }
 
+func requireNewestFirst(t *testing.T, what string, answers []listedObject) {
+	t.Helper()
+	if !slices.IsSortedFunc(answers, func(one, other listedObject) int {
+		if order := timeOf(t, other).Compare(timeOf(t, one)); order != 0 {
+			return order
+		}
+		return strings.Compare(textOf(t, other, "id"), textOf(t, one, "id"))
+	}) {
+		t.Errorf("%s: %v are not in the descending order of their time and then of their id", what, idsOf(t, answers))
+	}
+}
+
+func requireOneOfEach(t *testing.T, what string, got, want []string) {
+	t.Helper()
+	got, want = slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want))
+	if !slices.Equal(got, want) {
+		t.Errorf("%s: the answers are %v, want each of %v once", what, got, want)
+	}
+}
+
 func TestTheAnswersOfAQuestionAreEachOneThatItWasGiven(t *testing.T) {
 	t.Parallel()
 	t.Run("an answer that another replaced", func(t *testing.T) {
@@ -165,6 +185,7 @@ func TestTheAnswersOfAHiddenQuestionOrIssueAreThoseOfOneThatIsMissing(t *testing
 		code                    apicode.Code
 	}{
 		{"ask", ask, uuid.NewString(), apicode.AskNotFound},
+		{"issue", rig.Private.Issue, rig.Private.Project + "-9999", apicode.IssueNotFound},
 	} {
 		read := func(id, login string) (int, string) {
 			t.Helper()
@@ -178,6 +199,108 @@ func TestTheAnswersOfAHiddenQuestionOrIssueAreThoseOfOneThatIsMissing(t *testing
 		}
 		if seen := readListedPage(t, rig.Handler, "/api/v2/answers?"+one.filter+"="+one.hidden, apitest.ListedPerson); len(seen.Items) != 1 || seen.Total != 1 {
 			t.Errorf("%s: a member of the project reads %s, want the one answer", one.filter, encoded(t, seen.Items))
+		}
+	}
+}
+
+func TestTheAnswersOfAnIssueAreThoseOfItsQuestionsAndArtifactsOnceEach(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Decided in many places", "Context\n\n"+regionAsk)
+	block := apitest.IndexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"region": "Which region goes first?"})["region"]
+	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n").Artifact.ID
+	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "# Notes\n\nOne.\n").Artifact.ID
+	elsewhere := apitest.CreateAnswerListIssue(t, handler, "Another issue")
+
+	apitest.ReviewDocument(t, handler, notes, "alice", "approved", "")
+	request := apitest.RequestApprovalWithVerification(t, handler, issue.PrimaryArtifactID)
+	apitest.ReviewDocument(t, handler, issue.PrimaryArtifactID, "alice", "changes_requested", "Name the rollback path.")
+	apitest.AnswerDecisionBlock(t, handler, block, "alice", []string{"East"}, "", nil)
+	twice, declined := apitest.CreateIssueAsk(t, handler, issue.Key, "Is it tested?"), apitest.CreateIssueAsk(t, handler, issue.Key, "Is it needed?")
+	first := apitest.AnswerAskV2(t, handler, twice, "alice", map[string]any{"selected": []string{"Yes"}})
+	apitest.AnswerAskV2(t, handler, twice, "alice", map[string]any{"selected": []string{"No"}, "expected_answer_at": first.Answer.At})
+	apitest.DeclineAskV2(t, handler, declined, "alice")
+	apitest.ReviewDocument(t, handler, elsewhere.PrimaryArtifactID, "alice", "approved", "")
+	apitest.AnswerAskV2(t, handler, apitest.CreateIssueAsk(t, handler, elsewhere.Key, "Is it elsewhere?"), "alice", map[string]any{"selected": []string{"Yes"}})
+	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
+
+	found := func() []string {
+		t.Helper()
+		var ids []string
+		for _, filter := range []string{"ask=" + request.ID, "ask=" + block, "ask=" + twice, "ask=" + declined,
+			"artifact=" + issue.PrimaryArtifactID, "artifact=" + verification, "artifact=" + notes} {
+			for _, id := range idsOf(t, answersAbout(t, handler, filter)) {
+				if !slices.Contains(ids, id) {
+					ids = append(ids, id)
+				}
+			}
+		}
+		return ids
+	}
+	listed := readListedPage(t, handler, "/api/v2/answers?limit=200&issue="+issue.Key, "alice")
+	if want := found(); len(want) != 6 || listed.Total != len(want) {
+		t.Fatalf("the questions and the artifacts hold the answers %v, and the issue %d, want the 6", want, listed.Total)
+	}
+	requireOneOfEach(t, "the issue", idsOf(t, listed.Items), found())
+	requireNewestFirst(t, "the issue", listed.Items)
+	for _, answer := range listed.Items {
+		if string(answer["ask_id"]) != strconv.Quote(request.ID) {
+			continue
+		}
+		for _, artifact := range []string{issue.PrimaryArtifactID, verification} {
+			if got := textOf(t, artifactNamed(t, answer, artifact), "reason"); got != "Name the rollback path." {
+				t.Errorf("the request for changes has the reason %q for %s", got, artifact)
+			}
+		}
+	}
+	if cut := readListedPage(t, handler, "/api/v2/answers?limit=2&issue="+issue.Key, "alice"); cut.Total != 6 || !slices.Equal(idsOf(t, cut.Items), idsOf(t, listed.Items[:2])) {
+		t.Errorf("limit=2 answers %v of %d, want the first two of 6", idsOf(t, cut.Items), cut.Total)
+	}
+
+	gone := idsOf(t, answersAbout(t, handler, "artifact="+notes))
+	apitest.MarkDeleted(t, database, notes, 1)
+	left := readListedPage(t, handler, "/api/v2/answers?limit=200&issue="+issue.Key, "alice")
+	if left.Total != 5 || len(left.Items) != 5 || slices.Contains(idsOf(t, left.Items), gone[0]) {
+		t.Errorf("once the notes are deleted the issue holds %v of %d, want 5 without the approval of the notes %s", idsOf(t, left.Items), left.Total, gone[0])
+	}
+}
+
+func TestAnswersOfOneTimeComeInTheOrderOfTheirIds(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Three of one time", "Context\n")
+	apitest.ReviewDocument(t, handler, issue.PrimaryArtifactID, "alice", "approved", "")
+	apitest.ReviseDocument(t, handler, issue.PrimaryArtifactID, "Context", "Context, revised", 2)
+	apitest.ReviseDocument(t, handler, issue.PrimaryArtifactID, "Context, revised", "Context", 3)
+	answered, declined := apitest.CreateIssueAsk(t, handler, issue.Key, "Is it tested?"), apitest.CreateIssueAsk(t, handler, issue.Key, "Is it needed?")
+	apitest.AnswerAskV2(t, handler, answered, "alice", map[string]any{"selected": []string{"Yes"}})
+	apitest.DeclineAskV2(t, handler, declined, "alice")
+	at := time.Date(2026, 3, 4, 5, 6, 7, 8000, time.UTC)
+	for _, statement := range []string{
+		`update events set created_at = $1 where type in ('ask.answered', 'ask.resolved')`,
+		`update artifact_reviews set created_at = $1 where carries_version is not null`,
+	} {
+		if _, err := database.Pool.Exec(t.Context(), statement, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, filter := range []string{"issue=" + issue.Key} {
+		answers := answersAbout(t, handler, filter)
+		var together []listedObject
+		for _, answer := range answers {
+			if timeOf(t, answer).Equal(at) {
+				together = append(together, answer)
+			}
+		}
+		if len(answers) != 4 || len(together) != 3 {
+			t.Fatalf("%q answers %s, want four and three of them of one time", filter, encoded(t, answers))
+		}
+		requireNewestFirst(t, filter, answers)
+		for limit := range 5 {
+			page := readListedPage(t, handler, "/api/v2/answers?limit="+strconv.Itoa(limit)+"&"+filter, "alice")
+			if page.Total != 4 || !slices.Equal(idsOf(t, page.Items), idsOf(t, answers[:limit])) {
+				t.Errorf("%q with the limit %d answers %v of %d, want the first %d of %v", filter, limit, idsOf(t, page.Items), page.Total, limit, idsOf(t, answers))
+			}
 		}
 	}
 }

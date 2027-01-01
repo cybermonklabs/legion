@@ -20,24 +20,25 @@ const answerRowText = "Each item is one act of one giver: {id, kind, outcome, ac
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/answers", Versions: core.OnlyV2ForAPI,
-		Description: "List what was decided, by one of ask=<id> and artifact=<id>. " +
+		Description: "List what was decided, by one of ask=<id>, artifact=<id> and issue=<key>. " +
 			"ask lists the answer of the question, those that it replaced, and its decline. artifact lists each review of that " +
 			"artifact, newest first in the order their events committed, and the item names any other artifact of the same act " +
-			"that the caller may read and that is not deleted. " +
-			"The answers of a question go by created_at, newest first, then by id as text, in descending order. " + answerRowText +
+			"that the caller may read and that is not deleted. issue lists what its questions and its artifacts list, each act once. " +
+			"These lists go by created_at, newest first, then by id as text, in descending order. " + answerRowText +
 			"{items, total}: the first limit items, 0 to 200 (default 50), and the count of all. " +
-			"404 ASK_NOT_FOUND or ARTIFACT_NOT_FOUND.",
+			"404 ASK_NOT_FOUND, ARTIFACT_NOT_FOUND or ISSUE_NOT_FOUND.",
 		Resource: "answers", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Query: answersV2Query{},
 		List:  answerList,
 		Shape: core.RouteShape{Status: http.StatusOK, Response: GivenAnswers{}},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.LimitRefusal,
-			core.AskMissingRefusal, core.DocumentMissingRefusal},
+			core.AskMissingRefusal, core.DocumentMissingRefusal, documentkit.IssueMissingRefusal},
 		RefusalForm: core.RefusalProblem,
-		By:          core.CaseBySent("ask", "artifact"),
+		By:          core.CaseBySent("ask", "artifact", "issue"),
 		Cases: core.Cases{
 			"ask":      {Entry: answersOfEntry("/asks/{id}/answers", (&Server{Server: s}).listAskAnswersV2, askIDs(), core.AskMissingRefusal), Path: map[string]string{"id": "ask"}},
 			"artifact": {Entry: answersOfEntry("/artifacts/{id}/answers", (&Server{Server: s}).listArtifactAnswersV2, documentkit.V2DocumentIDs(), core.DocumentMissingRefusal), Path: map[string]string{"id": "artifact"}},
+			"issue":    {Entry: answersOfEntry("/issues/{key}/answers", (&Server{Server: s}).listIssueAnswersV2, nil, documentkit.IssueMissingRefusal), Path: map[string]string{"key": "issue"}},
 		},
 	}
 })

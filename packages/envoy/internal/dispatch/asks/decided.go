@@ -75,6 +75,15 @@ func (r *Reads) DecidedUnchecked(ctx context.Context, askIDs []string) ([]Decide
 	})
 }
 
+// OfIssueUnchecked reads the ids of the asks that stand on an issue.
+func (r *Reads) OfIssueUnchecked(ctx context.Context, key string) ([]string, error) {
+	found, err := r.db.Query(ctx, `select a.id::text from `+rows.Unchecked(rows.ID, rows.IssueKey)+` a where a.issue_key = $1`, key)
+	if err != nil {
+		return nil, fmt.Errorf("read the asks of an issue: %w", err)
+	}
+	return pgx.CollectRows(found, pgx.RowTo[string])
+}
+
 // Asked is an ask as a list of what was decided shows it.
 type Asked struct {
 	ID, Ref, Question, Kind, State string
