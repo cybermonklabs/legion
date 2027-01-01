@@ -28,10 +28,11 @@ func (state *startupState) startDelivery() {
 	cancel := state.cancel
 	hasIntakes := state.startsIntakes()
 	intakeGitHub := state.deliveryGitHubReader()
+	intakes := &intakeJoin{}
 	returned := false
 	defer func() {
 		if !returned && hasIntakes {
-			stopIntakesOnExit(cancel, func() { waitAll(state.intakeStops) })
+			stopIntakesOnExit(cancel, intakes)
 		}
 	}()
 	outcomes := delivery.NewEventOutcomes(state.met)
@@ -64,7 +65,7 @@ func (state *startupState) startDelivery() {
 	if hasIntakes {
 		projections := delivery.NewProjectionTimer(state.met)
 		connectIntake := state.connectIntake(bus.WithWriteDeadline(delivery.IntakeWriteDeadline))
-		intakes, stopIntakes := jobs[jobDeliveryIntakes].name, func() {}
+		var started []stopStep
 		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
 		if runner.allows(jobDeliveryIntakes) {
 			stop, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
@@ -92,51 +93,46 @@ func (state *startupState) startDelivery() {
 				state.stopGitHubRate()
 				state.exitBoot()
 			}
-			stopIntakes = stop
+			name := jobs[jobDeliveryIntakes].name
 			if intakeGitHub != nil {
 				runner.recordJob(jobDeliveryIntakes)
 			} else {
-				intakes = "CI record watch"
+				name = "CI record watch"
 			}
+			started = append(started, stopStep{name, stop})
 		}
-		stopLegionIntake := func() {}
 		if runner.allows(jobLegionIntake) {
 			readers := legion.StateReaders{TokenDir: boot.LegionStateTokenDir, URLs: boot.LegionStateTokenURLs}
 			stop, err := legion.StartIntake(ctx, connectIntake, database.Pool, leases.legionIntake, legionSettingsWake, readers, takeDeadline)
 			if err != nil {
 				slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
 				cancel()
-				stopIntakes()
+				waitAll(started)
 				state.stopGitHubRate()
 				state.exitBoot()
 			}
-			stopLegionIntake = stop
+			started = append(started, stopStep{jobs[jobLegionIntake].name, stop})
 			runner.recordJob(jobLegionIntake)
 		}
-		stopCIIntake := func() {}
 		if runner.allows(jobCIIntake) {
 			window := delivery.CIWindow{Repos: state.mergeWindow, VerdictAppID: boot.VerdictAppID, Projections: projections}
 			stop, err := delivery.StartDedicatedCIIntake(ctx, state.connectIntake(), database.Pool, leases.ciIntake, state.met, window)
 			if err != nil {
 				slog.Error("dispatch: connect the CI intake to NATS", "error", err)
 				cancel()
-				stopIntakes()
-				stopLegionIntake()
+				waitAll(started)
 				state.stopGitHubRate()
 				state.exitBoot()
 			}
-			stopCIIntake = stop
+			started = append(started, stopStep{jobs[jobCIIntake].name, stop})
 			runner.recordJob(jobCIIntake)
 		}
-		state.intakeStops = []stopStep{
-			{intakes, stopIntakes},
-			{jobs[jobLegionIntake].name, stopLegionIntake},
-			{jobs[jobCIIntake].name, stopCIIntake},
-		}
+		intakes.steps = started
 	} else if runner.allows(jobDeliveryIntakes) || runner.allows(jobLegionIntake) || runner.allows(jobCIIntake) {
 		slog.Info("dispatch: no NATS client — the delivery intake, the Legion state intake and the CI intake are idle; the delivery reconcile alone still runs")
 	}
 	state.reconcile = reconcile
+	state.intakes = intakes
 	returned = true
 }
 
@@ -168,9 +164,26 @@ func (boot *bootConfig) pullRequestCloser(pool *store.Pool, github *githubapp.Cl
 	return prclose.New(pool, github, broker, attributor, directory)
 }
 
-func stopIntakesOnExit(cancel context.CancelFunc, waitIntakes func()) {
+type intakeJoin struct {
+	steps []stopStep
+}
+
+func (j *intakeJoin) wait() {
+	waitAll(j.steps)
+}
+
+func (j *intakeJoin) handToShutdown() []stopStep {
+	if j == nil {
+		return nil
+	}
+	steps := j.steps
+	j.steps = nil
+	return steps
+}
+
+func stopIntakesOnExit(cancel context.CancelFunc, intakes *intakeJoin) {
 	cancel()
-	waitIntakes()
+	intakes.wait()
 }
 
 const ciRepairUserAgent = "envoy-dispatch-ci-repair"

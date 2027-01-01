@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -163,10 +165,10 @@ func (s *Server) appendMainFailureRows(ctx context.Context, artifact model.Artif
 		if err := s.RequireOpenOwner(ctx, tx, owner); err != nil {
 			return err
 		}
-		if err := core.RefuseRetiredUnderOwnerLock(ctx, tx, artifact, artifact.Name); err != nil {
+		if err := documentkit.RefuseRetiredUnderOwnerLock(ctx, tx, artifact, artifact.Name); err != nil {
 			return err
 		}
-		return core.RefuseDeletedUnderOwnerLock(ctx, tx, artifact.ID)
+		return documents.RefuseDeletedUnderOwnerLock(ctx, tx, artifact.ID)
 	})
 	if err != nil {
 		return err

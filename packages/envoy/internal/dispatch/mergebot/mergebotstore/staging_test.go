@@ -571,8 +571,8 @@ func TestAPassingVerdictWakesTheReadinessRepair(t *testing.T) {
 	if _, err := p.Exec(t.Context(), `select pg_notify($1, 'marker')`, delivery.MergeWindowRefreshChannel); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := conn.Conn().WaitForNotification(testwait.Context(t)); err != nil || got.Payload != g.Repo {
-		t.Fatalf("the verdict notified %+v, %v; want a wake of the readiness repair for %s", got, err, g.Repo)
+	if got, err := conn.Conn().WaitForNotification(testwait.Context(t)); err != nil || got.Payload != "" {
+		t.Fatalf("the verdict notified %+v, %v; want a wake of the readiness repair that names no repository", got, err)
 	}
 }
 

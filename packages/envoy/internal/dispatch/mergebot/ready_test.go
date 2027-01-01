@@ -1,6 +1,7 @@
 package mergebot_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/checknames"
@@ -359,4 +360,21 @@ func TestMergeBotReadyReadsAMissingCIRecordAsNotRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+func observeAfterPush(p *mergewindow.PullRequest) {
+	p.Head = botHead(70)
+	p.GitHubReadiness.Head = p.Head
+	p.GitHubReadiness.HeadChecks.Commit = p.Head
+}
+
+func setRequiredGitHubCheck(p *mergewindow.PullRequest, name, conclusion string) {
+	o := p.GitHubReadiness
+	if !slices.Contains(o.Rules.Required, name) {
+		o.Rules.Required = append(o.Rules.Required, name)
+	}
+	o.Rules.Checks.CheckApps[name] = []int64{15368}
+	o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
+		Name: name, Run: 10, App: 15368, State: "COMPLETED", Conclusion: conclusion,
+	})
 }

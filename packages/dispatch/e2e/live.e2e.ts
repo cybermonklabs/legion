@@ -254,7 +254,7 @@ test("live: resolving an ask updates its pinned issue's open-ask count", async (
   try {
     await page.clock.install();
     await page.goto("/");
-    await expect(page.getByRole("heading", { name: "Pinned" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Pinned", exact: true })).toBeVisible();
     const pinned = page
       .getByRole("navigation", { name: "Navigation" })
       .getByRole("link", { name: new RegExp(`${issue.key}.*Pinned ask`) });

@@ -75,17 +75,6 @@ func TestBotChecksDoNotChangeTheApprovalSource(t *testing.T) {
 	}
 }
 
-func setRequiredGitHubCheck(p *mergewindow.PullRequest, name, conclusion string) {
-	o := p.GitHubReadiness
-	if !slices.Contains(o.Rules.Required, name) {
-		o.Rules.Required = append(o.Rules.Required, name)
-	}
-	o.Rules.Checks.CheckApps[name] = []int64{15368}
-	o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
-		Name: name, Run: 10, App: 15368, State: "COMPLETED", Conclusion: conclusion,
-	})
-}
-
 func requireLowerFree(t *testing.T, s mergewindow.Snapshot) {
 	t.Helper()
 	answers := make(mergewindow.Answers)

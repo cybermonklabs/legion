@@ -48,7 +48,7 @@ func writeRulesetWake(ctx context.Context, tx pgx.Tx, source windowSource) error
 			set github_readiness = jsonb_set(jsonb_set(f.github_readiness - 'non_candidate', '{rules}', 'null'::jsonb), '{review}', 'null'::jsonb),
 				github_readiness_invalidated_at = clock_timestamp()
 			from owed where f.repo = owed.repo and f.number = owed.number)
-		select pg_notify($1, repo), pg_notify($2, repo) from unnest($3::text[]) repo`
+		select pg_notify($1, ''), pg_notify($2, '') where cardinality($3::text[]) > 0`
 	if _, err := tx.Exec(ctx, drop, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel, source.wakes); err != nil {
 		return err
 	}

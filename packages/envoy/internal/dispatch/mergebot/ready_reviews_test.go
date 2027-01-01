@@ -52,12 +52,6 @@ func observedReview(rules mergewindow.ReviewRules, decision string) func(*mergew
 	}
 }
 
-func observeAfterPush(p *mergewindow.PullRequest) {
-	p.Head = botHead(70)
-	p.GitHubReadiness.Head = p.Head
-	p.GitHubReadiness.HeadChecks.Commit = p.Head
-}
-
 // GitHub's decision controls a pull request subject to a code-owner review rule.
 func TestMergeBotReadyRequiresTheCodeOwnersApproval(t *testing.T) {
 	t.Parallel()

@@ -132,11 +132,17 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 	return bot
 }
 
-func startMergeBotLoop(bot *mergebot.Bot, repos []string, start func()) {
+func startMergeBotLoop(ctx context.Context, runner *jobRunner, bot *mergebot.Bot, repos []string) <-chan struct{} {
 	for _, repo := range repos {
 		if bot.WantsJudgement(repo) {
-			start()
-			return
+			return runner.startTrackedJob(jobMergeBot, func() {
+				if bot.BuildTester != nil {
+					go bot.BuildTester.Watch(ctx, bot.Wake)
+				}
+				go bot.RunMainFailureRecords(ctx)
+				bot.Run(ctx)
+			})
 		}
 	}
+	return nil
 }
