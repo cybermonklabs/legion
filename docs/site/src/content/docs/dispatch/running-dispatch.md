@@ -1079,10 +1079,11 @@ labelled `api` (`v1` or `v2`), `form` (`summary` or `full`, the read that the ha
 `code`. A read that fails counts under the form that it tried, and one refused before a form was
 chosen is not counted.
 
-`envoy_dispatch_overload_refusals_total` counts each `EDIT_QUEUE_FULL` that the web server answers, labelled `method`, `route` and `code` as the histogram above, and `error`, the refusal's code.
+`envoy_dispatch_overload_refusals_total` counts each `EDIT_QUEUE_FULL` and each `REQUEST_BODIES_BUSY` that the web server answers, labelled `method`, `route` and `code` as the histogram above, and `error`, the refusal's code.
 An answer counts once, however many of its parts were refused.
 `EDIT_QUEUE_FULL` is a write that found too many others waiting for its issue, document or project, and the server sets no limit on them.
 A write of an approved Going row that waited 10 seconds for other writes of its issue, document or project gets the same code from the listener of its agent, which counts nothing here: `envoy_dispatch_owner_turn_wait_seconds` has it as `expired`, and the row then tries again.
+`REQUEST_BODIES_BUSY` is a write whose large body found no room beside the others, or whose body stopped arriving.
 A series appears at the first refusal.
 
 Four series show how writes wait for their turn on an issue, a document or a project, labelled `writer`: `request` for a request that has committed nothing yet, `committed` for one that has, and `server` for the server's own writes.
@@ -1158,6 +1159,7 @@ its first reading, and after GitHub no longer has the repository it read before.
   for a topic record its reads of an installation's repositories), `webhook_intake` (the delivery
   intake), `results` (results reads, including check-run listings only in legacy serving),
   `proxy` (the GitHub proxy), `api` (every other route of the API) and `rate_reading` (the reading itself).
+  `ci_compare` (the [comparison](/legion/dispatch/server/ci-backfill/#comparing-the-record-with-github) an operator runs) is 0 on a server.
   A call without an explicit caller is grouped under `source:<function>` when Dispatch can identify the initiating function, or `UNKNOWN` otherwise.
   `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token; today
   it calls with the App's own credential alone. The merge-group cancel calls with the cancel
@@ -1628,7 +1630,7 @@ On `envoy-infra`'s `gcp:Dispatch`, the input `roles` renders one Deployment for 
 
 Every role serves `GET /healthz`, `GET /livez` and `GET /metrics`.
 Send document socket requests to processes that include `rooms`, and every other application request to processes that include `api`.
-Both search fills, the keyword fill and the BM25 counts fill, run only in processes whose roles include `worker`: `DISPATCH_SEARCH_FILL` and `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` act only there, and only their logs hold the lines of a pause.
+Both search fills, the keyword fill and the BM25 counts fill, run only in processes whose roles include `worker`: `DISPATCH_SEARCH_FILL`, `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` and `DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND` act only there, and only their logs hold the lines of a pause.
 [Moving the search fills to `worker`](#moving-the-search-fills-to-worker) says what to do for a deploy or a rollback that crosses the release which moved them there.
 The `search counts` job runs the search word counts' walk and the BM25 counts fill, on one lease caller, each under a lease of its own: `search-word-counts-fill` and `search-items-fill`.
 The keyword fill and the BM25 counts fill pause while at least `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` other clients of the whole database are in a transaction, or while that number cannot be read.
@@ -2618,7 +2620,7 @@ Take these steps for each deploy and each rollback that crosses `legion-envoy-v6
   At the default pool sizes that is at most 81 for a process with `api` and without `worker`, at most 142 for one with `worker` and without `api`, and at most 145 for one with both.
   Those are the numbers of `legion-envoy-v66.0.0` and the release before it; a later release can need fewer.
 
-- Where you set each process's environment by hand, set `DISPATCH_SEARCH_FILL` and `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` on the processes with `worker`.
+- Where you set each process's environment by hand, set `DISPATCH_SEARCH_FILL`, `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` and `DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND` on the processes with `worker`.
   Keep them on those with `api` until you no longer plan a rollback, since an earlier release reads them there.
 
 - Where you deploy each process by hand, start a new `worker` and wait until it answers `200` on `/readyz` before you stop the last old `api`.

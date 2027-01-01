@@ -1,0 +1,14 @@
+# nats-mailrules-withheld-is-written-without-a-change: a page whose hidden copies stand in the record already writes it once more.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAPageAddsTheCopiesThatItHidAsRanges/the_same_again
+--- a/packages/envoy/internal/catchup/mailrules/unseen.go
++++ b/packages/envoy/internal/catchup/mailrules/unseen.go
+@@ -31,7 +31,7 @@
+ 		ranges, group = append(ranges, NumberRange{number, number}), below
+ 	}
+ 	ranges = joinLowestRanges(joinTouchingRanges(append(ranges, record.Withheld...)), withheldRangesMax)
+-	if slices.Equal(ranges, record.Withheld) {
++	if slices.Equal(ranges, record.Withheld) && len(ranges) == 0 {
+ 		return record, false
+ 	}
+ 	record.Withheld = ranges

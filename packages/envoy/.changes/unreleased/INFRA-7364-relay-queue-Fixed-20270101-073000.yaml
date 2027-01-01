@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An open document no longer keeps its last large edits in memory after it sent them to the other server processes.
+time: 2027-01-01T07:30:00Z
+custom:
+  Issue: INFRA-7364

@@ -20,6 +20,7 @@ const (
 	pollInterval      = time.Second
 	maxReleaseTimeout = 2 * time.Second
 	rollbackTimeout   = 2 * time.Second
+	gateTimeout       = 5 * time.Second
 )
 
 func rollback(ctx context.Context, tx pgx.Tx) {

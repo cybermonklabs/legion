@@ -120,6 +120,9 @@ func fromMicroseconds(us int64) time.Time {
 	return time.UnixMicro(us).UTC()
 }
 
+// The times are of events on an issue or a file alone (readableEvent). Whether an unsent event is a
+// person's of the five types is a column of unsent and not a test of its read: as a test it implies
+// the predicate of events_person_words_with_declines, and the planner can then read that index whole.
 var positionQuery = `
 	select coalesce(p.id, 0), p.created_at, least(u.unpublished, c.uncaught, n.uncursored)
 	from (select 1) one
@@ -131,17 +134,16 @@ var positionQuery = `
 	) f
 	left join lateral (
 		with unsent as materialized (
-			select e.created_at, e.issue_key, e.artifact_id, e.project_key
+			select e.created_at, e.issue_key, e.artifact_id, e.project_key, (` + personWords + `) as person_words
 			from event_delivery_outstanding q
 			cross join lateral (
 				select e.* from event_delivery e where e.id = q.id offset 0
 			) e
 			where q.id <= $1 and e.published_at is null and (e.payload ->> 'pending') is distinct from 'true'
-			  and ` + personWords + `
 			  and e.id <= $1
 		)
 		select e.created_at as unpublished
-		from (select * from unsent order by created_at offset 0) e
+		from (select * from unsent where person_words order by created_at offset 0) e
 		where ` + readableEvent("$3") + `
 		order by e.created_at limit 1
 	) u on true
@@ -170,17 +172,19 @@ var positionQuery = `
 		order by d.created_at limit 1
 	) n on true`
 
-// readableEvent is the SQL predicate, on the event e, that the viewer viewer may read what e
-// carries, as the list reads its posts (readablePost, readableMessage): an event of no owner, as a
-// direct message's is, or one whose owner's project the viewer sees, or a session's file that
-// belongs to no project, unless that session is out of the viewer's sight (OutOfSight).
+// readableEvent is the SQL predicate, on the event e, that e has an owner whose posts the viewer
+// viewer may read, as the list judges a post (readablePost): the viewer sees the project of e's
+// owner, or e's owner is a session's file that belongs to no project, unless that session is out of
+// the viewer's sight (OutOfSight). It is false of an event with no owner, as a direct message's is,
+// whoever may read the message (readableMessage): the outbox sends such an event to nobody, so no
+// row of it is written after its commit and a cursor that waited for it would wait for nothing.
 func readableEvent(viewer string) string {
 	project, session := "coalesce(e.project_key, ei.project_key, ea.project_key)", "ea.session_id"
-	return `(e.issue_key is null and e.artifact_id is null and e.project_key is null or exists (
+	return `exists (
 			select from (select 1) one
 			left join issues ei on ei.key = e.issue_key
 			left join artifacts ea on ea.id = e.artifact_id` + outOfSightJoin(project, session, viewer) + `
-			where ` + access.ConversationFilePostClause(project, session, viewer) + ` and out_of_sight.hides is null))`
+			where ` + access.ConversationFilePostClause(project, session, viewer) + ` and out_of_sight.hides is null)`
 }
 
 // PositionAt is the position at horizon, an event id at or below which every event is final (api's
