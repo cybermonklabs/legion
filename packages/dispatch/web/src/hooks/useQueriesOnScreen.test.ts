@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { installIntersectionObserver } from "../__tests__/intersection-observer";
 import { queryScreenState, useQueriesOnScreen } from "./useQueriesOnScreen";
 
 test("a query two components report is on while either is on, off while both are off, and unreported once neither is mounted", () => {

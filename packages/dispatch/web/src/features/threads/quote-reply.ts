@@ -9,7 +9,7 @@ import {
   useState,
 } from "react";
 
-import { markHostEdit, replaceInTextareaByOwner } from "../conversation/textarea-edit";
+import { markHostEdit, replaceInTextareaByOwner } from "../../lib/textarea-edit";
 import { placeInView } from "../doc/readers-place";
 import { type KeyBinding, type KeymapScope, takesText, useKeymap } from "../shell/keymap";
 import { selectionMarkdown } from "./selection-markdown";

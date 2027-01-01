@@ -3,7 +3,7 @@
 import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
-import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
+import { userPreferenceStorageKey } from "../web/src/hooks/userPreference";
 import { agentRow, listedSession, setInterests, setLiveSessions } from "./agents";
 import {
   createArtifactAsk,

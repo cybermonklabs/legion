@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useRef, useSyncExternalStore } from "react";
 
-import { whoAmIQuery } from "../../api/queries";
+import { whoAmIQuery } from "../api/queries";
 
 export type UserPreference =
   | "agents.activity-pane"

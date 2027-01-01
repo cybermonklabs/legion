@@ -1,3 +1,4 @@
+import { compareTimestamps } from "../lib/timestamps";
 import type {
   DeliveryLiveBody,
   DeliveryLiveDelta,
@@ -6,8 +7,7 @@ import type {
   DeliveryPR,
   DeliveryRun,
   DeliverySessionGroup,
-} from "../../../api/types";
-import { compareTimestamps } from "../../../lib/timestamps";
+} from "./types";
 
 type Item = { readonly id: string | number };
 

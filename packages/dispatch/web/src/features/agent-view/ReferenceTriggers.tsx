@@ -20,14 +20,14 @@ import {
 
 import { roomOver } from "../../components/focus-place";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
-import { card } from "../../theme/shell-classes";
 import {
   refusesTyping,
   replaceInTextarea,
   replaceInTextareaOrNote,
   type TextareaEditor,
-} from "../conversation/textarea-edit";
+} from "../../lib/textarea-edit";
+import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
+import { card } from "../../theme/shell-classes";
 import { dateInsertion } from "../refs/date-mention";
 import { RefKindIcon } from "../refs/kind-icons";
 import { LazyDateMentionPicker, type OpenDateMention } from "../refs/LazyDateMentionPicker";
