@@ -465,12 +465,16 @@ func keyedBucketCalls(bucket string, keys ...string) []string {
 		jsAPI + "STREAM.UPDATE." + stream,
 	}
 	for _, key := range keys {
-		calls = append(calls, jsAPI+"DIRECT.GET."+stream+"."+kvSubjects+bucket+"."+key)
+		calls = append(calls, keyRead(bucket, key))
 	}
 	for _, key := range keys {
 		calls = append(calls, kvSubjects+bucket+"."+key)
 	}
 	return calls
+}
+
+func keyRead(bucket, key string) string {
+	return jsAPI + "DIRECT.GET." + kvStream + bucket + "." + kvSubjects + bucket + "." + key
 }
 
 func LastSeen() []string {
@@ -703,7 +707,8 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // of its own kind (KindDispatchListener): of the grant that every listener starts from (listenerGrant),
 // what this listener uses. It receives no webhook, takes no broker token and holds no session's
 // consumer, so of the CI state, merge state and spent-proof buckets it holds only what raises their
-// copies and makes the last of them, and nothing of the refusal history or the last-seen records. It
+// copies and makes the last of them, and nothing of the refusal history. Of the last-seen bucket it
+// holds the reads and what raises its copies: it answers Dispatch from those records and writes none. It
 // keeps listenerGrant's denies but that of Dispatch's whole lane, and denies the resume lane too, since
 // a listener writes that lane only where it deletes a session's consumer.
 //
@@ -730,8 +735,8 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 func DispatchListener(machineID string, storeWords []string) Permissions {
 	grant := publishing(listenerGrant(machineID), dispatchLane)
 	unused := slices.Concat(Refusals(machineID), LastSeen())
-	copied := []string{jsAPI + "STREAM.CREATE." + kvStream + bus.DPoPProofBucket}
-	for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.DPoPProofBucket} {
+	copied := []string{jsAPI + "STREAM.CREATE." + kvStream + bus.DPoPProofBucket, keyRead(bus.LastSeenBucket, bus.LastSeenPrefix+"*")}
+	for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.DPoPProofBucket, bus.LastSeenBucket} {
 		unused = append(unused, KVWrite(bucket)...)
 		copied = append(copied, jsAPI+"STREAM.INFO."+kvStream+bucket, jsAPI+"STREAM.UPDATE."+kvStream+bucket)
 	}

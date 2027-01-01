@@ -14,8 +14,8 @@
 -	grant := publishing(listenerGrant(machineID), dispatchLane)
 +	grant := publishing(listenerGrant(machineID), dispatchLane, githubLane, ciLane)
  	unused := slices.Concat(Refusals(machineID), LastSeen())
- 	copied := []string{jsAPI + "STREAM.CREATE." + kvStream + bus.DPoPProofBucket}
- 	for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.DPoPProofBucket} {
+ 	copied := []string{jsAPI + "STREAM.CREATE." + kvStream + bus.DPoPProofBucket, keyRead(bus.LastSeenBucket, bus.LastSeenPrefix+"*")}
+ 	for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.DPoPProofBucket, bus.LastSeenBucket} {
 @@ -777,7 +777,7 @@
  	served := dispatchEndpointsServed(machineID)
  	grant.Publish = append(grant.Publish, served.Publish...)
