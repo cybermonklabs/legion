@@ -32,6 +32,7 @@ go_test(
         "//packages/envoy/ciphertest",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/ciphertoken/ciphertokentest",
+        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/issues",

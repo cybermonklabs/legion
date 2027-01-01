@@ -117,7 +117,7 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 		before := runs.Load()
 		response := apitest.TokenRequest(t, handler, refused.method, refused.target, refused.body, refused.token, "")
 		testserver.AssertScopeRefused(t, refused.what, response, refused.scope)
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response); refusal.Code != "OAUTH_SCOPE_REQUIRED" || !strings.Contains(refusal.Error, refused.scope) {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); refusal.Code != "OAUTH_SCOPE_REQUIRED" || !strings.Contains(refusal.Error, refused.scope) {
 			t.Errorf("%s: refused %+v, want OAUTH_SCOPE_REQUIRED naming %s", refused.what, refusal, refused.scope)
 		}
 		if runs.Load() != before {
@@ -152,7 +152,7 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 	accept := map[string]any{"state": "accepted"}
 	keyed := apitest.TokenRequest(t, handler, http.MethodPut, "/api/v2/widgets/w2/state", accept, scopeless, "gate-key-1")
 	testserver.AssertScopeRefused(t, "an accept under a key", keyed, model.ScopePerson)
-	if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, keyed); refusal.Code != "OAUTH_SCOPE_REQUIRED" || !strings.Contains(refusal.Error, model.ScopePerson) {
+	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, keyed); refusal.Code != "OAUTH_SCOPE_REQUIRED" || !strings.Contains(refusal.Error, model.ScopePerson) {
 		t.Errorf("an accept under a key: refused %+v, want OAUTH_SCOPE_REQUIRED naming %s", refusal, model.ScopePerson)
 	}
 	if run := apitest.KeyedRequest(t, handler, http.MethodPut, "/api/v2/widgets/w2/state", accept, "alice", "gate-key-1"); run.Code != http.StatusOK || apitest.Replayed(run) {
@@ -248,7 +248,7 @@ func TestTheV2AuthorityGateHoldsANamedSessionToTheCallersOwn(t *testing.T) {
 
 	if refused := send("/api/v2/widget-marks/agent/session-someone-else"); refused.Code != http.StatusForbidden {
 		t.Errorf("an agent mark of another session: answered %d %s, want 403 ACTOR_SESSION_MISMATCH", refused.Code, refused.Body.String())
-	} else if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, refused); refusal.Code != "ACTOR_SESSION_MISMATCH" {
+	} else if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); refusal.Code != "ACTOR_SESSION_MISMATCH" {
 		t.Errorf("an agent mark of another session: refused %s, want ACTOR_SESSION_MISMATCH", refusal.Code)
 	}
 	if own := send("/api/v2/widget-marks/agent/" + apitest.BrokerTestSession); own.Code != http.StatusOK {
