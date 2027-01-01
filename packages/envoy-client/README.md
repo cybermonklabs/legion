@@ -95,11 +95,14 @@ It gives each message to the host in the order in which the messages were stored
 `@legion/envoy-client/session-mail` exports it, with `brokerSignIn` and each type of the host.
 
 This program opens the mail of a session with a record of its own.
-`Store` is that record, and each of its writes is on disk once its promise resolves:
+`Store` is that record, and each of its writes is on disk once its promise resolves.
+It keeps the id of everything that the host was given, a gap and a message that cannot be read included, before the program answers `handled`:
 
 ```ts
 import {
   openSessionMail,
+  type RoleGiven,
+  type SessionGiven,
   type SessionMail,
   type SessionMailOpening,
   type SessionMailOptions,
@@ -125,17 +128,12 @@ export function openMail(
     start: store.start(),
     host: {
       give: async (item) => {
-        if (item.kind !== "message" && item.kind !== "copy") {
-          await show(`mail: ${item.kind}`);
-          item.answer("handled");
-          return;
-        }
-        const id = item.kind === "copy" ? item.mail.copy : item.mail.message_id;
+        const { id, text } = read(item);
         if (store.isHandled(id)) {
           item.answer("handled-before");
           return;
         }
-        await show(item.envelope.payload_summary);
+        await show(text);
         await store.handled(id, mail.status().listConfirmedAt);
         item.answer("handled");
       },
@@ -146,6 +144,27 @@ export function openMail(
     },
   });
   return mail;
+}
+
+function read(item: RoleGiven | SessionGiven): { readonly id: string; readonly text: string } {
+  switch (item.kind) {
+    case "message":
+      return { id: item.mail.message_id, text: item.envelope.payload_summary };
+    case "copy":
+      return { id: item.mail.copy, text: item.envelope.payload_summary };
+    case "gap": {
+      const [id, since] =
+        "gap" in item
+          ? [item.gap.gap_id, item.gap.since]
+          : [`gap ${item.role.role} ${item.at}`, item.at];
+      return { id, text: `mail since ${new Date(since).toISOString()} can be missing` };
+    }
+    case "unreadable":
+      return {
+        id: "messageId" in item ? item.messageId : item.copy,
+        text: "a message cannot be read",
+      };
+  }
 }
 ```
 
@@ -172,7 +191,7 @@ Run `dispatch issue-update --issue EXAMPLE-123 --status done --reason "Work comp
 Add `--include-children` to close its open descendants when the credential can close those issues too.
 The command sends your session actor with the status write and with the cascade preview.
 
-If a direct `POST /api/v1/issues/{key}/status-change` with a personal bearer returns `400 ACTOR_KIND`, supply an `actor` with `kind: "session"` and your nonblank session `id`.
+If a direct `PATCH /api/v2/issues/{key}` that sends `include_children` or `unlink_children` with a personal bearer returns `400 ACTOR_KIND`, supply an `actor` with `kind: "session"` and your nonblank session `id`.
 Dispatch records that session as unproved and takes its owner from the token.
 If your credential proves a session, omit `actor` or name the session from `GET /api/v1/whoami`.
 For a status move that requires a person's authority, use a signed-in browser or an authorized personal credential.
