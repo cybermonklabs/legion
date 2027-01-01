@@ -279,7 +279,7 @@ func (s *Server) markInboxReadUnder(
 // owner second waits there holding neither the row nor the project. A shared lock there would
 // cross, two share locks conflicting with nothing: this press would hold the row while it waited
 // for the project and that route would hold the project while it waited for the row, a cycle
-// Postgres breaks with a 40P01 that the caller reads as a 500.
+// Postgres breaks with a 40P01 that costs one of the two another run.
 //
 // Rows before project here rather than project before rows, because the projects this
 // transaction locks are the projects of the rows its update moved, which it learns from that

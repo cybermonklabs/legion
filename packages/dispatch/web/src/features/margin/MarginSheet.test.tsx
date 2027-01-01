@@ -16,6 +16,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { useSelectionBarKeys } from "../threads/quote-reply";
+import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import { MarginKeptDrafts } from "./CommentsTab";
 import { MarginSheet } from "./MarginSheet";
 import { marginReplySendKey } from "./margin-context";
@@ -746,6 +747,7 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
               }}
             />
           </IssuePageKeys>
+          <SelectedWordsBar />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
