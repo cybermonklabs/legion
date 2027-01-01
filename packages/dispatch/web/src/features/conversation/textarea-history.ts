@@ -174,9 +174,8 @@ class BoxHistory {
     }
   }
 
-  look(drop?: Drop): void {
+  look(drop?: Drop, text = this.node.value): void {
     const { history } = this.model;
-    const text = this.node.value;
     if (this.writing || this.holds(text)) return;
     const taken = takeHostEdits(
       Array.from(this.model.boxes, (box) => box.node),
@@ -474,7 +473,9 @@ export function useTextareaHistory({
   write,
 }: TextareaHistoryOptions): (node: HTMLTextAreaElement | null) => void {
   const host = useRef({ draft, hostRef, normalize, write });
-  host.current = { draft, hostRef, normalize, write };
+  useLayoutEffect(() => {
+    host.current = { draft, hostRef, normalize, write };
+  });
   const bound = useRef<BoxHistory | null>(null);
   const attach = useCallback((node: HTMLTextAreaElement | null) => {
     bound.current?.unbind();
@@ -491,9 +492,8 @@ export function useTextareaHistory({
     const box = bound.current;
     if (box !== null && box.draft !== draft) attach(box.node);
   }, [attach, draft]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `value` is the trigger: each commit that draws another text is a moment to look at the box, which the binding reads itself, as the host's commit left it
   useLayoutEffect(() => {
-    bound.current?.look();
+    bound.current?.look(undefined, value);
   }, [value]);
   return attach;
 }
