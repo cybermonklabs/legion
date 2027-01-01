@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
 // waitingAgentRig is an agent that waits in the task it read, and then gets the launch of another task.
