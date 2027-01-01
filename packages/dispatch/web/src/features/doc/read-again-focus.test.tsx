@@ -3,6 +3,7 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useRef } from "react";
 
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { useReadAgainFocus } from "./read-again-focus";
 
 type Kind = "rows" | "part";
@@ -110,6 +111,9 @@ const ACTS = {
   wheel: async () => {
     act(() => void document.body.dispatchEvent(new WheelEvent("wheel", { bubbles: true })));
   },
+  "touch that goes on": async () => {
+    act(() => void document.body.dispatchEvent(new Event("touchmove", { bubbles: true })));
+  },
   "leave and come back to the holder": async () => {
     act(() => button("Elsewhere").focus());
     act(() => holder().focus());
@@ -131,6 +135,7 @@ const CASES: readonly (readonly [keyof typeof BEFORE, keyof typeof ACTS, string,
   ["in a row", "moving key", "Rows", "Rows"],
   ["in a row", "Space key", "Rows", "Rows"],
   ["in a row", "wheel", "Rows", "Rows"],
+  ["in a row", "touch that goes on", "Rows", "Rows"],
   ["in a row", "leave and come back to the holder", "Rows", "Rows"],
   ["in a row", "blur to body and come back to the holder", "Rows", "Rows"],
   ["on body", "nothing", "body", "body"],
@@ -316,12 +321,16 @@ test("a row read again with no control takes the focus itself", async () => {
   }
 });
 
-test("a list read again without the row that held the focus leaves the page where it was", async () => {
+test.each([
+  ["in the page leaves the page where it was", "static", [[{ top: 900 }]]],
+  ["in a panel over the page that does not scroll moves nothing beside it", "fixed", []],
+])("a list read again without the row that held the focus, %s", async (_, position, scrolls) => {
   const own = Object.getOwnPropertyDescriptor(window, "scrollY");
   const scrolledTo = (value: number) =>
     Object.defineProperty(window, "scrollY", { configurable: true, value, writable: true });
   const scrollTo = spyOn(window, "scrollTo").mockImplementation(() => undefined);
   const view = render(<Part again={false} drawn={0} kind="rows" />);
+  view.container.style.position = position;
   try {
     act(() => button("Open b").focus());
     scrolledTo(900);
@@ -332,13 +341,72 @@ test("a list read again without the row that held the focus leaves the page wher
     view.rerender(<Part again={false} drawn={0} gone kind="rows" />);
     await settle();
     expect(focused()).toBe("Rows");
-    expect(scrollTo).toHaveBeenCalledWith({ top: 900 });
+    expect(scrollTo.mock.calls as unknown[]).toEqual(scrolls);
   } finally {
     view.unmount();
     scrollTo.mockRestore();
     if (own === undefined) Reflect.deleteProperty(window, "scrollY");
     else Object.defineProperty(window, "scrollY", own);
   }
+});
+
+test("a row read again stands where it last stood on the screen, while lines above it still change, until the reader acts", async () => {
+  const sizes = installResizeObserver();
+  const view = render(<Part again={false} drawn={0} kind="rows" />);
+  const panel = view.container;
+  panel.style.overflowY = "auto";
+  let above = 300;
+  let scrolled = 200;
+  Object.defineProperties(panel, {
+    clientHeight: { configurable: true, value: 600 },
+    scrollHeight: { configurable: true, value: 4000 },
+    scrollTop: {
+      configurable: true,
+      get: () => scrolled,
+      set: (value: number) => {
+        scrolled = value;
+      },
+    },
+  });
+  const rects = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement
+  ) {
+    return new DOMRect(0, this.dataset.row === "b" ? above - scrolled : 0, 300, 40);
+  });
+  const top = () =>
+    view.container.querySelector<HTMLElement>('[data-row="b"]')?.getBoundingClientRect().top;
+  const readAgain = async (taller: number) => {
+    view.rerender(<Part again drawn={0} kind="rows" />);
+    await settle();
+    above += taller;
+    view.rerender(<Part again={false} drawn={0} kind="rows" />);
+    await settle();
+    expect(focused()).toBe("Open b");
+  };
+  try {
+    act(() => button("Open b").focus());
+    above += 40;
+    sizes.resize();
+    expect(top(), "a line that came in above the row").toBe(140);
+
+    await readAgain(25);
+    expect(top(), "the first read").toBe(140);
+    await readAgain(-10);
+    expect(top(), "a second read at once").toBe(140);
+    above += 30;
+    sizes.resize();
+    expect(top(), "a line above it that got taller after the read").toBe(140);
+
+    act(() => void document.body.dispatchEvent(new WheelEvent("wheel", { bubbles: true })));
+    above += 50;
+    sizes.resize();
+    expect(top(), "the same once the reader acted").toBe(190);
+  } finally {
+    view.unmount();
+    rects.mockRestore();
+    sizes.restore();
+  }
+  expect(sizes.live(), "the page still watches the list after it went").toBe(0);
 });
 
 test("the caller's landing gives the focus back to the row read again", async () => {

@@ -6,7 +6,6 @@ import { type ReactNode, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { armHeldClick, useReadPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import { useReadAgainFocus } from "../../components/read-again-focus";
 import { ListMoreControl, type ListMoreValue, ShowMore } from "../../components/ShowMore";
 import { pageRowAct } from "../../theme/classes";
 import {
@@ -20,6 +19,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { useReadAgainFocus } from "../doc/read-again-focus";
 import { blockFragment } from "./block-reference";
 import { edgeCase } from "./edge-names";
 import { MarkdownBody } from "./MarkdownBody";

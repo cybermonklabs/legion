@@ -166,6 +166,7 @@
           "^packages/dispatch/web/src/features/doc/highlight\\.ts$",
           "^packages/dispatch/web/src/features/doc/live-text\\.ts$",
           "^packages/dispatch/web/src/features/doc/lost-document-line\\.ts$",
+          "^packages/dispatch/web/src/features/doc/read-again-focus\\.ts$",
           "^packages/dispatch/web/src/features/doc/readers-place\\.ts$",
           "^packages/dispatch/web/src/features/doc/readers-scroll\\.ts$",
           "^packages/dispatch/web/src/features/doc/refocus-when-settled\\.ts$",

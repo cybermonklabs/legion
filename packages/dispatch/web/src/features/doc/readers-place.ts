@@ -1,5 +1,6 @@
 import { foldAnchor, OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 
+import { AnchoringHold } from "../shell/native-anchoring";
 import {
   knowThePagesOwnScroll,
   theReaderIsScrolling,
@@ -205,6 +206,49 @@ export function putTheBoxAt(scroller: HTMLElement | null, top: number): void {
     scroller.scrollTo({ top });
   }
   thePageLeftIt(scroller);
+}
+
+export function watchSizesAround(
+  element: HTMLElement,
+  box: HTMLElement | null,
+  resized: () => void
+): () => void {
+  if (typeof ResizeObserver === "undefined") return () => undefined;
+  const sizes = new ResizeObserver(resized);
+  for (let part = element.parentElement; part !== null && part !== box; part = part.parentElement) {
+    sizes.observe(part);
+  }
+  return () => sizes.disconnect();
+}
+
+interface HeldTop {
+  readonly box?: HTMLElement | null;
+  readonly stays: () => boolean;
+  readonly top?: number;
+}
+
+export function holdWhereItStands(
+  element: HTMLElement,
+  hold: AbortController,
+  { box, stays, top = element.getBoundingClientRect().top }: HeldTop
+): () => void {
+  let stood = top;
+  const scroller = () => (box === undefined ? whatScrolls(element) : box);
+  const put = () => moveTheBox(scroller(), element.getBoundingClientRect().top - stood);
+  const anchoring = new AnchoringHold();
+  anchoring.hold(scroller() ?? document.documentElement);
+  put();
+  const unwatch = watchSizesAround(element, scroller(), () => {
+    if (stays()) put();
+    else hold.abort();
+  });
+  hold.signal.addEventListener("abort", () => {
+    unwatch();
+    anchoring.release();
+  });
+  return () => {
+    if (!hold.signal.aborted && stays()) stood = element.getBoundingClientRect().top;
+  };
 }
 
 function placingPort(scroller: HTMLElement | null): Pick<DOMRect, "bottom" | "top"> {
