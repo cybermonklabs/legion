@@ -32,7 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-func TestARunOutWorkerTellsItsArchitectOnceAndAFailingRootArchitectTellsTheControllerNothing(t *testing.T) {
+func TestARunOutWorkerTellsItsArchitectAndAFailingRootArchitectTellsTheControllerOnce(t *testing.T) {
 	t.Parallel()
 	listener := newNoticeListener()
 	server := httptest.NewServer(listener)
@@ -207,11 +207,11 @@ func TestARunOutWorkerTellsItsArchitectOnceAndAFailingRootArchitectTellsTheContr
 		t.Fatalf("the architect's claim row = state %q, exhausted_at set %v; want it still launching: an architect has no launch budget", architectState, architectExhausted)
 	}
 	died := "worker-died on " + failing
-	if told, tried := named(listener.acceptedOn(controllerTopic), died), named(listener.refusedOn(controllerTopic), died); len(told) != 0 || len(tried) != 0 {
-		t.Fatalf("the controller's role topic took %+v and refused %+v, want nothing: a root architect's failure stays on its issue", told, tried)
-	}
-	if rows := noticeRowsOf(failing); rows != 1 {
-		t.Fatalf("%s has %d notice rows, want its one notice waiting for its architect and no controller copy", failing, rows)
+	testwait.Eventually(t, "the controller told of the root architect, whose own notice waits for it", func() bool {
+		return len(named(listener.acceptedOn(controllerTopic), died)) >= 1 && noticeRowsOf(failing) == 1
+	})
+	if told := named(listener.acceptedOn(controllerTopic), died); len(told) != 1 {
+		t.Fatalf("the controller's role topic took %+v, want the root architect's failure once: no architect above it can hear of it", told)
 	}
 }
 

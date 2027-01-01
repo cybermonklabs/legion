@@ -78,6 +78,9 @@ It counts for the agent, as before.
 
 A failure of one agent in a pod that runs and answers never counts here.
 The architect hears of that one, as before.
+When that agent is the architect of a root issue, no other architect can hear of it, so the daemon tells the controller after `launch_failure_limit` failed starts in a row.
+It tells the controller once, also when the pod could not start before, until that architect was ready again.
+It goes on trying to start the architect.
 
 The controller may delete the pod and retire the node.
 The daemon does not give it that right: its Kubernetes account must allow it.

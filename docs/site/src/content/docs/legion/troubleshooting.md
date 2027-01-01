@@ -973,8 +973,8 @@ architect, root or child, has no such budget: it keeps launching, spaced by the 
 hour hold below, until it starts or a stop ends it. Each time its failed launches in a row reach a
 multiple of `launch_failure_limit`, its issue gets one `worker-died` notice that names the
 failure. A child architect's notice goes to its current parent and is dropped if the child starts
-first. A root architect's notice waits on its own issue for the architect that starts next. No copy
-goes to the controller. A phase worker's failed or exhausted claim holds nothing: the workflow owes the step's
+first. A root architect's notice waits on its own issue for the architect that starts next. The
+project's controller hears of a root architect once, until that architect was ready again. A phase worker's failed or exhausted claim holds nothing: the workflow owes the step's
 entry again, so the claim is started again with that entry, and its architect is told one
 `worker-died` for each attempt that failed. A worker that has finished its step, or works another
 one than the issue stands in, is not started again and its architect is not told: the daemon's log
