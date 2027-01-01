@@ -132,6 +132,20 @@ type LauncherOverdueCall struct {
 	LimitSeconds int       `json:"limitSeconds"`
 }
 
+// LauncherUnsaved is the `unsaved` member of a LauncherAgent.
+//
+// For an agent whose program the launcher runs itself (a role in `acp_roles`), the issue's architect
+// hears when its conversation stays unsaved. When each pass of one minute left new lines of the
+// conversation unsaved, the launcher puts `unsaved` into the agent's state, with the time of the first
+// failure and the error of the last one. The daemon then queues one `message-refused` notice for the
+// architect. The same failure is told once, also after a restart of the daemon, and an agent causes at
+// most one such notice an hour. A conversation whose row another writer moved counts as unsaved until
+// the generation ends, and one that a newer generation keeps does not. Where the database cannot be
+// reached but the agent wrote nothing new since a save, nothing is unsaved and nobody is told. Before
+// the first save of a start, a conversation that the start did not restore from its saved row counts
+// as unsaved even when the agent wrote nothing. For one that it restored, a readable transcript with
+// the saved row's length and the time of change that the restore read does not by itself count as
+// unsaved.
 type LauncherUnsaved struct {
 	Since time.Time `json:"since"`
 	Error string    `json:"error"`
