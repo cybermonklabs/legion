@@ -60,6 +60,14 @@ linters:
             - "slices$"
             - "strings$"
             - "github.com/sjawhar/envoy/listenerwire/native$"
+        privatelist:
+          list-mode: lax
+          files:
+            - "**/internal/privatelist/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/catchup$", desc: "privatelist serves each service that judges by the list, so it imports nothing of the read service"}
+            - {pkg: "github.com/sjawhar/envoy/internal/catchup/", desc: "privatelist serves each service that judges by the list, so it imports nothing of the read service"}
         platform:
           list-mode: lax
           files:
@@ -2917,8 +2925,6 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/sessionanswers/answers_by_destination_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
       - {linters: [depguard], path: "internal/dispatch/sessionanswers/changes_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
       - {linters: [depguard], path: "internal/dispatch/sessionanswers/statement_timing_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
-      - {linters: [depguard], path: "internal/dispatch/startup/delivery_rank_cutover_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/core' is"}
-      - {linters: [depguard], path: "internal/dispatch/startup/delivery_rank_cutover_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/issues' is"}
       - {linters: [depguard], path: "internal/dispatch/startup/started_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
       - {linters: [depguard], path: "internal/dispatch/store/embeddings_pending_since_migration_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/embed' is"}
       - {linters: [depguard], path: "internal/dispatch/store/file_storage_writer_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files' is"}

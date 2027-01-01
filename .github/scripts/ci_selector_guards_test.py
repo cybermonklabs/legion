@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from unittest import mock
 
 
@@ -727,6 +728,8 @@ class RequiredTest(RequiredFixture):
 class ApiDocumentTest(RequiredFixture):
     contracts = 'packages/contracts'
     route = contracts + '/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues.json'
+    v1_route = contracts + '/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues.json'
+    documents, generated = '//packages/contracts:api_documents', '//packages/contracts:api_generated'
     readers = [
         '//packages/envoy/cmd/dispatch:openapi_check',
         '//packages/envoy/cmd/dispatch:openapi_hooks_check',
@@ -746,12 +749,13 @@ class ApiDocumentTest(RequiredFixture):
         self.packages = sorted({label[2:].partition(':')[0] for label in self.tests})
         for package in (self.contracts, *self.packages):
             self.write(package + '/BUILD.bazel')
-        self.write('packages/envoy-client/BUILD.bazel', 'sh_test(data = ["//packages/contracts:api_generated"])')
+        self.write('packages/envoy-client/BUILD.bazel', f'sh_test(data = ["{self.documents}", "{self.generated}"])')
         self.write(self.route, '{"get": {"summary": "old"}, "post": {}}')
+        self.write(self.v1_route, '{"get": {}}')
         self.write('rule-bazel', RULE_BAZEL)
         (self.root / 'rule-bazel').chmod(0o755)
         client = '//packages/envoy-client:'
-        documents, generated = '//packages/contracts:api_documents', '//packages/contracts:api_generated'
+        documents, generated = self.documents, self.generated
         self.write('rules.json', json.dumps({client + name: {'kind': 'sh_test', 'size': 'small', **rule} for name, rule in {
             'data_test': {'data': ['//:other', documents], 'tags': ['cpu:2']},
             'generated_test': {'generated': [generated]},
@@ -810,12 +814,48 @@ class ApiDocumentTest(RequiredFixture):
             with self.subTest(change=change):
                 self.assertEqual(tests, self.selected(self.route, text, self.packages))
 
+    def test_a_path_file_that_leaves_the_v1_document_or_gets_a_new_name_is_a_removed_route(self):
+        routes_removed = runpy.run_path(str(SCRIPT))['routes_removed']
+        left = self.change(self.v1_route, None)
+        self.git('checkout', '-q', '--detach', self.base)
+        self.git('mv', self.route, self.route.replace('issues', 'tasks'))
+        for change, head in (('left the /api/v1 document', left), ('got a new name', self.commit())):
+            with self.subTest(change=change), contextlib.chdir(self.root):
+                self.assertTrue(routes_removed(self.base, head))
+
+    def test_the_packages_that_name_the_documents_are_those_of_the_head(self):
+        before, after = '//packages/envoy-client:before_test', '//packages/pi-legion:after_test'
+        self.write('rules.json', json.dumps({
+            label: {'kind': 'sh_test', 'size': 'small', 'data': [self.generated]} for label in (before, after)}))
+        self.write('packages/envoy-client/BUILD.bazel')
+        self.write('packages/pi-legion/BUILD.bazel', f'sh_test(data = ["{self.documents}", "{self.generated}"])')
+        self.assertEqual(sorted(['//:gazelle_test', *self.tests, after]),
+                         self.selected(self.route, None, [*self.packages, 'packages/envoy-client']))
+
     def test_a_removed_route_that_no_test_would_notice_fails_selection(self):
         self.write('rules.json', '{}')
         rows = self.rows([self.contracts, *self.packages])
         self.results(rows, path=self.workspace / 'results')
         self.assertIn('No small test holds the API documents',
                       self.select(self.change(self.route, None), rows, fails=True).stderr)
+
+    def test_a_removed_route_is_refused_where_no_file_names_a_target_of_the_documents(self):
+        route_tests = runpy.run_path(str(SCRIPT))['route_tests']
+        for named, unnamed in (((), f'{self.documents} or {self.generated}'),
+                               ((self.generated,), self.documents), ((self.documents,), self.generated),
+                               ((self.documents + '-v2', self.generated), self.documents)):
+            head = self.change('packages/envoy-client/BUILD.bazel', f'sh_test(data = {json.dumps(named)})')
+            with self.subTest(unnamed=unnamed), contextlib.chdir(self.root), \
+                    self.assertRaisesRegex(SystemExit, f'^No BUILD or .bzl file names {unnamed}, so'):
+                route_tests(head, {'packages/envoy-client': '100644'})
+
+    def test_a_search_of_the_build_files_that_a_signal_ends_gives_no_list(self):
+        build_files_naming = runpy.run_path(str(SCRIPT))['build_files_naming']
+        self.write('bin/git', "#!/bin/sh\nprintf 'HEAD:packages/envoy-client/BUILD.bazel\\0'\nkill -9 $$\n")
+        (self.root / 'bin/git').chmod(0o755)
+        with unittest.mock.patch.dict(os.environ, PATH=f'{self.root / "bin"}:{os.environ["PATH"]}'), \
+                self.assertRaises(subprocess.CalledProcessError):
+            build_files_naming(self.documents, 'HEAD')
 
     def test_a_package_that_names_the_documents_through_a_bzl_file_is_found(self):
         self.write('macros/BUILD.bazel')

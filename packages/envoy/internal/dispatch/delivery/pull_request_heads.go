@@ -2438,13 +2438,13 @@ func pushMergedNumber(subject string) int64 {
 // The repository is matched as every row is keyed, without case. A closed or merged row is left as
 // it is. A row already unread is marked and counted too: a read that began before the push must not
 // end it (UpsertPullRequestHead).
-func (a *Attributor) LeaveClosedHeadsUnread(ctx context.Context, pool *store.Pool, repository, branch, after, subject string) (int64, error) {
+func (a *Attributor) LeaveClosedHeadsUnread(ctx context.Context, db dbWriter, repository, branch, after, subject string) (int64, error) {
 	merged := pushMergedNumber(subject)
 	deleted := commitid.Zero(after)
 	if merged == 0 && !deleted {
 		return 0, nil
 	}
-	tag, err := pool.Exec(ctx, `
+	tag, err := db.Exec(ctx, `
 		update pull_request_heads set checked_at = null, unread_marks = nextval('pull_request_unread_marks')
 		where lower(repo) = lower($1) and state = 'open'
 		  and ((number = $2 and base_ref = $3) or ($4 and head_ref = $3))
@@ -2477,11 +2477,21 @@ type headAttributionResult struct {
 	creditableByID       bool
 }
 
+// readIssueUnidentified reads whether the issue $1 the head row of $5#$8 is credited to is kept
+// (storedIssueUnidentified), read with $2, the read's held repository id, $3 and $4, the stored and
+// the read pull request ids, and the read's narrow keys $6 and citations $7. $5 is the head row's
+// repository, whose merge window check shows the pull request, and the row's stored held id is the
+// one the stored credit was judged with.
 var readIssueUnidentified = `with recursive subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `
 	select exists (select from issues i ` + refs.IssueRepoJoin + ` where i.key = $1 and not ` + anotherPullRequest("$3::bigint", "$4::bigint") + `
-		and ` + issueUnidentified("$2::bigint") + `)`
+		and ` + storedIssueUnidentified("$5::text", "$2::bigint", storedHeadHeldID, "$6::text[]", "$7::text[]") + `)`
 
-func unidentifiedCredit(ctx context.Context, db store.Queryer, facts attributionFacts) (*creditBefore, error) {
+const storedHeadHeldID = `coalesce((select max(coalesce(h.held_repository_id, h.pull_repository_id)) from pull_request_heads h
+	where lower(h.repo) = lower($5::text) and h.number = $8::integer), 0)`
+
+// unidentifiedCredit is the issue the pull request of facts is credited to where the pull request
+// keeps it for a GitHub id still unknown (storedIssueUnidentified), judged with inputs, the read's.
+func unidentifiedCredit(ctx context.Context, db store.Queryer, facts attributionFacts, inputs AttributionInputs) (*creditBefore, error) {
 	before, err := attributionBefore(ctx, db, facts.row.Repo, facts.row.Number)
 	if err != nil {
 		return nil, err
@@ -2490,7 +2500,9 @@ func unidentifiedCredit(ctx context.Context, db store.Queryer, facts attribution
 		return nil, nil
 	}
 	var unidentified bool
-	if err := db.QueryRow(ctx, readIssueUnidentified, before.issue, facts.ids.heldID(), before.pullID, facts.ids.pullID).Scan(&unidentified); err != nil {
+	narrow := slices.Concat(inputs.TitleKeys, inputs.BodyTrailerKeys, inputs.CommitTrailerKeys, inputs.CommitKeys)
+	if err := db.QueryRow(ctx, readIssueUnidentified, before.issue, facts.ids.heldID(), before.pullID, facts.ids.pullID,
+		facts.checkRepo(), narrow, inputs.CitedIssues, facts.row.Number).Scan(&unidentified); err != nil {
 		return nil, fmt.Errorf("read whether the stored issue of %s#%d has its GitHub repository ids: %w", facts.row.Repo, facts.row.Number, err)
 	}
 	if !unidentified {
@@ -2538,11 +2550,11 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 	var kept *creditBefore
 	if attributed.ownHead {
 		var err error
-		if kept, err = unidentifiedCredit(ctx, db, facts); err != nil {
+		if kept, err = unidentifiedCredit(ctx, db, facts, inputs); err != nil {
 			return attributed, err
 		}
 	}
-	candidates, err := a.resolveAttributionCandidates(ctx, db, facts.Repo, facts.URL, inputs)
+	candidates, err := a.resolveAttributionCandidates(ctx, db, facts.Repo, facts.checkRepo(), facts.URL, inputs)
 	var picked, passed *attributionCandidate
 	held := -1
 	if len(candidates) > 0 {
@@ -2556,7 +2568,7 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 	attributed.reason = attributionReasonOf(facts.Repo, headRepo, picked, passed, func(candidate attributionCandidate) string {
 		return candidate.decidingInput(facts.URL, facts.HeadRef, inputs.CitedIssues, &facts)
 	})
-	if err == nil {
+	if err == nil && !declaresIssue(picked) {
 		attributed.keepUnidentified(kept)
 	}
 	if err == nil && attributed.ownHead && attributed.issueKey == nil {

@@ -101,6 +101,24 @@ func agentSent(id, text string) listenerwire.Envelope {
 	}
 }
 
+func TestAMessageKeepsTheKeyOfItsSender(t *testing.T) {
+	t.Parallel()
+	i := startMail(t)
+	sent, without := agentSent("m1", "x"), agentSent("m3", "y")
+	without.DedupeKey = ""
+	i.Receive(frame(t, 1, sent))
+	i.waitPut("m1")
+	i.Receive(frame(t, 2, fromPerson(t, "c1", "ana@example.com", "hello")))
+	i.waitPut("m1", "c1")
+	i.Receive(frame(t, 3, without))
+	i.waitPut("m1", "c1", "m3")
+	i.read(func() {
+		require.Equal(t, sent.DedupeKey, i.put[0].Key)
+		require.Equal(t, "agent."+ownSession+".c1:steer", i.put[1].Key)
+		require.Empty(t, i.put[2].Key)
+	})
+}
+
 func TestARetriedSendIsTheSameMessage(t *testing.T) {
 	t.Parallel()
 	i := startMail(t)

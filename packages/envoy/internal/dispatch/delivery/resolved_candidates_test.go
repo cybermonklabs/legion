@@ -20,7 +20,8 @@ func resolvedCandidatesQuery() string {
 		), ` + attributionRowTerms(attributionSubjects) + `
 		select c.pr_repo, c.pr_number, c.key, i.project_key, coalesce(repo.owned, ''),
 			coalesce(lower(repo.owned) = lower(c.pr_repo), false),
-			` + refs.IssueRepoTooDeep + `
+			` + refs.IssueRepoTooDeep + `,
+			coalesce(c.rank in (` + declaredRanks + `), false) and ` + attributionProjectHeld("c.pr_repo", "c.pr_repo_id") + `
 		from candidates c
 			left join issues i on i.key = c.key
 			` + refs.IssueRepoJoin + `
@@ -32,11 +33,14 @@ func resolvedCandidatesQuery() string {
 // repository the issue's own chain names (repo.owned of refs.IssueRepoTerms: itself or the
 // nearest ancestor of its project that names one), as it is stored, "" where none does,
 // so the issue resolves to its project's default repository; whether that repository is the pull
-// request's, as attributionHeld compares them; and whether the chain's walk ran out of depth,
-// which every reader of a resolved repository refuses.
+// request's, as attributionHeld compares them; whether the chain's walk ran out of depth,
+// which every reader of a resolved repository refuses; and whether the candidate is an external
+// link's, the head branch's or the title's single key that its project holds for the pull request
+// whatever repository the issue resolves to (attributionProjectHeld), which holds it as OwnedHere
+// does.
 type ResolvedCandidate struct {
-	Key, Project, Owned string
-	OwnedHere, TooDeep  bool
+	Key, Project, Owned             string
+	OwnedHere, TooDeep, ProjectHeld bool
 }
 
 // ResolvedCandidates reads through q, from the database alone, the ranked candidates of each of
@@ -48,7 +52,8 @@ type ResolvedCandidate struct {
 // ResolvedCandidates returns the information a caller needs to make the pick against a different
 // set of project defaults, without rewriting stored attribution. A citation and a branch's or a
 // mention's key are held before the first source is chosen, by the current defaults
-// (attributionCitedHeld, attributionKeysHeld), so that pick is the caller's for the links and the
+// (attributionCitedHeld, attributionKeysHeld; a branch's and the title's single key by any repository
+// id its project recorded too), so that pick is the caller's for the links and the
 // trailers' keys alone. One statement, whatever the number of pull requests: one walk resolves
 // every candidate's issue together, as the batch's does.
 func (a *Attributor) ResolvedCandidates(ctx context.Context, q store.Queryer, pulls []PullRequestKey) (map[PullRequestKey][]ResolvedCandidate, error) {
@@ -73,7 +78,7 @@ func (a *Attributor) ResolvedCandidates(ctx context.Context, q store.Queryer, pu
 		var pull PullRequestKey
 		var key, project *string
 		var candidate ResolvedCandidate
-		if err := rows.Scan(&pull.Repo, &pull.Number, &key, &project, &candidate.Owned, &candidate.OwnedHere, &candidate.TooDeep); err != nil {
+		if err := rows.Scan(&pull.Repo, &pull.Number, &key, &project, &candidate.Owned, &candidate.OwnedHere, &candidate.TooDeep, &candidate.ProjectHeld); err != nil {
 			return nil, fmt.Errorf("read the candidates of %d stored pull requests: %w", len(repos), err)
 		}
 		if key == nil {
