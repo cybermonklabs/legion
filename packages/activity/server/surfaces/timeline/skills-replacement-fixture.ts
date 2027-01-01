@@ -596,9 +596,22 @@ const sources: Sources = {
 export type Selector = Record<string, string>;
 export type Route = "skills" | "skill-subagents" | "workflow-skill-sessions";
 export type ReadSql = (sql: string, params: BoundParameters) => string | Promise<string>;
+export type RouteFixture = {
+  generation: string;
+  /** Answer the store's later reads from `next`. */
+  use(next: ReadSql): void;
+  get(
+    route: Route,
+    selector?: Selector
+  ): Promise<{ path: string; status: number; text: string; body: unknown }>;
+  close(): Promise<void>;
+};
 
 /** Keep one published Timeline generation while changing only its local store snapshot. */
-export async function routeFixture(initialRead: ReadSql, coverage = sources.coverage) {
+export async function routeFixture(
+  initialRead: ReadSql,
+  coverage = sources.coverage
+): Promise<RouteFixture> {
   const model = openModel(":memory:", migrations);
   let read = initialRead;
   let failure: unknown;

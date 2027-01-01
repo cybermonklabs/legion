@@ -31,6 +31,7 @@ import {
   otherHost,
   pagedChildren,
   type Route,
+  type RouteFixture,
   resetHost,
   resetVisitIssue,
   routeFixture,
@@ -1573,50 +1574,113 @@ if (binary) {
       renameSync(temporary, recordingFile);
     });
 } else {
+  // The replay rows share one parse of the recording and one Timeline fixture. Each scenario row
+  // runs one scenario in one phase against its group's snapshot of that phase, and the last row of
+  // each group and phase checks that together its rows use every recorded answer. A row first runs
+  // any scenario it needs that no row has run yet, so each row also passes or fails alone.
+  type Snapshot = {
+    replay: { assertUsed(): void };
+    queries: Query[];
+    read(sql: string, params: BoundParameters): string;
+  };
+  let evidence: Promise<Evidence> | undefined;
+  const saved = () => {
+    evidence ??= savedEvidence();
+    return evidence;
+  };
+  const snapshots = new Map<string, Promise<Snapshot>>();
+  function snapshot(group: Group, phase: Phase) {
+    const key = `${group} ${phase}`;
+    let found = snapshots.get(key);
+    if (found === undefined) {
+      found = saved().then(({ groups: recorded }) => {
+        const rows = recorded[group]?.[phase];
+        assert(rows, `Missing native recording for ${group}`);
+        const replay = replaySql(rows);
+        const queries: Query[] = [];
+        return {
+          replay,
+          queries,
+          read(sql, params) {
+            queries.push({ sql, params });
+            return replay.read(sql, params);
+          },
+        };
+      });
+      snapshots.set(key, found);
+    }
+    return found;
+  }
+  let fixture: Promise<RouteFixture> | undefined;
+  const sharedFixture = () => {
+    fixture ??= routeFixture(() => {
+      throw new Error("No recorded snapshot is selected");
+    });
+    return fixture;
+  };
+  // One row at a time reads through the shared fixture, even after a row times out.
+  let queue: Promise<unknown> = Promise.resolve();
+  function exclusive<T>(work: () => Promise<T>) {
+    const run = queue.then(work);
+    queue = run.catch(() => undefined);
+    return run;
+  }
+  const runs = new Map<Scenario, Map<Phase, Promise<void>>>();
+  function ran(entry: Scenario, phase: Phase) {
+    const byPhase = runs.get(entry) ?? new Map<Phase, Promise<void>>();
+    runs.set(entry, byPhase);
+    let run = byPhase.get(phase);
+    if (run === undefined) {
+      run = exclusive(async () => {
+        assert(
+          !record,
+          "Recording requires ACTIVITY_SKILLS_CLICKHOUSE and bun test --timeout=60000"
+        );
+        const [client, { read }] = await Promise.all([
+          sharedFixture(),
+          snapshot(entry.group, phase),
+        ]);
+        client.use(read);
+        await entry.run(client, phase);
+      });
+      byPhase.set(phase, run);
+    }
+    return run;
+  }
+  // A scenario that fails fails its own row; a later row counts only the answers it read.
+  async function ranAll(group: Group, phase: Phase) {
+    for (const entry of scenarios.filter((member) => member.group === group))
+      await ran(entry, phase).catch(() => undefined);
+    return snapshot(group, phase);
+  }
+  afterAll(async () => {
+    await queue;
+    await fixture?.then(
+      (client) => client.close(),
+      () => undefined
+    );
+  });
+
   test("Skills replacement replay records the physical transition", async () => {
-    const { physical } = await savedEvidence();
+    const { physical } = await saved();
     assertPhysical(physical.retained, physical.compacted, physical.merge);
   });
   for (const group of groups) {
-    test(`Skills replacement replay: ${group} consumes both physical SQL snapshots`, async () => {
-      assert(!record, "Recording requires ACTIVITY_SKILLS_CLICKHOUSE and bun test --timeout=60000");
-      const saved = (await savedEvidence()).groups[group];
-      assert(saved, `Missing native recording for ${group}`);
-      const beforeMerge = replaySql(saved.retained);
-      const compacted = replaySql(saved.compacted);
-      const client = await routeFixture(beforeMerge.read);
-      const failures: Error[] = [];
-      try {
-        for (const [phase, replay] of [
-          [phases[0], beforeMerge],
-          [phases[1], compacted],
-        ] as const) {
-          client.use(replay.read);
-          await exercise(client, group, phase, failures);
-          replay.assertUsed();
-        }
-        diagnostic(failures);
-      } finally {
-        await client.close();
-      }
-    });
+    for (const phase of phases) {
+      for (const entry of scenarios.filter((member) => member.group === group))
+        test(`Skills replacement replay, ${group} ${phase}: ${entry.name}`, () =>
+          ran(entry, phase));
+      test(`Skills replacement replay, ${group} ${phase}: the rows use every recorded answer`, async () => {
+        (await ranAll(group, phase)).replay.assertUsed();
+      });
+    }
   }
 
   test("Skills replacement replay rejects missing, unused, duplicate and changed bindings", async () => {
-    const { retained } = (await savedEvidence()).groups.calls;
+    const { queries } = await ranAll("calls", "retained");
+    const { retained } = (await saved()).groups.calls;
     const replay = replaySql(retained);
-    const queries: Query[] = [];
-    const client = await routeFixture((sql, params) => {
-      queries.push({ sql, params });
-      return replay.read(sql, params);
-    });
-    try {
-      const failures: Error[] = [];
-      await exercise(client, "calls", "retained", failures);
-      diagnostic(failures);
-    } finally {
-      await client.close();
-    }
+    for (const { sql, params } of queries) replay.read(sql, params);
     const first = queries.find(({ params }) => params.length >= 2);
     const [recording] = retained;
     assert(
@@ -1650,23 +1714,21 @@ if (binary) {
   });
 
   test("Skills replacement replay rejects swapped snapshots at the retimed call assertion", async () => {
-    const { retained, compacted } = (await savedEvidence()).groups.calls;
+    const { retained, compacted } = (await saved()).groups.calls;
     const probe = skills("retimed", window);
-    for (const [snapshot, expected] of [
+    const client = await sharedFixture();
+    for (const [rows, expected] of [
       [compacted, 2],
       [retained, null],
     ] as const) {
-      const replay = replaySql(snapshot);
-      const client = await routeFixture(replay.read);
-      try {
-        const result = await client.get(probe.route, probe.selector);
-        expect(result.status).toBe(200);
-        expect(() =>
-          count(result, client.generation, expected, expected === null ? replaced : undefined)
-        ).toThrow(/call count at/);
-      } finally {
-        await client.close();
-      }
+      const result = await exclusive(() => {
+        client.use(replaySql(rows).read);
+        return client.get(probe.route, probe.selector);
+      });
+      expect(result.status).toBe(200);
+      expect(() =>
+        count(result, client.generation, expected, expected === null ? replaced : undefined)
+      ).toThrow(/call count at/);
     }
   });
 }
