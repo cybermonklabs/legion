@@ -43,7 +43,7 @@ REFUSAL = ('status 405: {"message":"Pull Request is not mergeable","documentatio
 REFUSAL_409 = ('status 409: {"message":"Head branch was modified. Review and try the merge again.","documentation_url":'
                '"https://docs.github.com/rest/pulls/pulls#merge-a-pull-request","status":"409"}')
 PROJECT = "theorem-agent-infra"
-LOG = {"project": PROJECT, "cluster": "dispatch", "namespace": "dispatch", "container": "envoy-dispatch", "app": "dispatch-worker"}
+LOG = {"project": PROJECT, "cluster": "dispatch", "namespace": "dispatch", "container": "envoy-dispatch", "app": "dispatch-worker", "replicas": 2}
 CHANNEL = "projects/%s/notificationChannels/11" % PROJECT
 REASONS = {
     "failed_alone": "its staging held only it, or only its stack's layers, and failed on failed-target evidence that is not complete, which names no other cause",
@@ -286,7 +286,7 @@ def render(**v):
 
     told_body = [""]
 
-    def departure(s_name, n, h, reason, run_id, test, told_at, tell=True, reason_text=None, told_staging=None):
+    def departure(s_name, n, h, reason, run_id, test, told_at, tell=True, reason_text=None, told_staging=None, on=None):
         """A departure as the bot records it: its row, and its comment on the member's Dispatch issue."""
         cid = "c" + sha("comment %s %d" % (s_name, n))[:12]
         words = REASONS[reason] + "." if reason_text is None else reason_text
@@ -294,9 +294,9 @@ def render(**v):
             n, h, uid(told_staging or s_name), REPO, words, REPO, run_id, test)
         told_body[0] = body
         if tell:
-            comment(n, cid, told_at, body)
+            comment(on or n, cid, told_at, body)
         return {"number": n, "head": h, "reason": reason, "run": run_id, "test": test, "told": tell,
-                "comment": "dispatch://%s/comment/%s" % (issue(n), cid) if tell else ""}
+                "comment": "dispatch://%s/comment/%s" % (issue(on or n), cid) if tell else ""}
 
     for n in (101, 102, 103, 104, 201, 202, 203, 301, 302, 303, 401):
         comment(n, "c" + sha("note %d" % n)[:12], "09:00:00", "Rehearsal member #%d." % n, author={"kind": "user", "id": "sjawhar"})
@@ -310,7 +310,7 @@ def render(**v):
         s1_left = [departure("s1", 103, head(103), "not_ready", 9001, "the pull request is a draft", "10:06:50")]
     s1 = staging("s1", "g1", main0, g1, "10:02:00", push(9001, "10:02:05", "10:02:10"),
                  ended=None if v.get("restart_refusal_after_window") or v.get("restart_call_posted_after_window") or v.get("restart_call_answered_after_window") else "10:08:30", left=s1_left)
-    run(9001, s1["sha"], [("10:02:20", "10:06:00", "success")], head_sha=w.commits[s1["sha"]]["parents"][0]["sha"] if v.get("land_run_other_commit") else None)
+    run(9001, s1["sha"], [("10:02:20", "10:07:00" if v.get("land_run_passed_after_merge") else "10:06:00", "success")], head_sha=w.commits[s1["sha"]]["parents"][0]["sha"] if v.get("land_run_other_commit") else None)
     m101 = merge(101)
     merged101 = ("10:07:21", "10:07:20") if v.get("restart_merge_in_restart_second") else ("10:06:35", "10:06:34")
     row(1, s1, 101, head(101), m101, "10:06:30", "10:06:31", *merged101, main_before=main0)
@@ -534,7 +534,7 @@ def render(**v):
     told_late = v.get("planted_told_after_window")
     left201 = [departure("s2b", 201, h201_left, "failed_alone", 9202, "//tests:planted (fail-on-test-branch is present)", "12:05:01" if told_late else "10:57:31",
                          tell=not (v.get("planted_no_reason") or v.get("planted_reason_on_pull")),
-                         reason_text=planted_reason_text(v))]
+                         reason_text=planted_reason_text(v), on=202 if v.get("planted_comment_other_issue") else None)]
     if v.get("planted_pull_header_late"):
         pull_comments[201] = [{"id": 7001202, "user": {"login": "someone", "type": "User"}, "body": told_body[0].split("\n")[0] + "\n",
                                "created_at": at("12:05:00"), "updated_at": at("12:05:00"), "author_association": "NONE"}]
@@ -898,6 +898,12 @@ def render(**v):
             i = next(i for i, e in enumerate(entries) if e.get("jsonPayload", {}).get("message") == STANDSTILL and e.get("jsonPayload", {}).get("member") == 301)
             entries[i] = json.loads(json.dumps(entries[i]))
             del entries[i]["resource"]["type"]
+        if v.get("log_entry_no_type_other_container"):
+            foreign = json.loads(json.dumps(entries[0]))
+            foreign["insertId"] = sha("foreign no type")[:16]
+            foreign["resource"]["labels"].update(container_name="envoy-other", pod_name="other-0")
+            del foreign["resource"]["type"]
+            entries.insert(1, foreign)
         if v.get("log_entry_unparseable"):
             resource = entries[0]["resource"]
             if v.get("log_entry_other_container"):
@@ -973,7 +979,8 @@ def render(**v):
                        "resource": {"type": "stackdriver_notification_channel", "labels": {"channel_id": "11", "project_id": "805240912354"}},
                        "jsonPayload": {"incident_id": "0.standstill301", "summary": "Notification delivery throttled."}})
     put("notification events", {"entries": events})
-    return {"repo": v.get("repo", REPO), "since": since, "until": until, "log": LOG, "reads": dict(sorted(reads.items()))}
+    log_source = {k: x for k, x in LOG.items() if k != "replicas"} if v.get("log_no_replicas") else LOG
+    return {"repo": v.get("repo", REPO), "since": since, "until": until, "log": log_source, "reads": dict(sorted(reads.items()))}
 
 
 def chain_of(w, s):
@@ -1025,6 +1032,11 @@ CASES = {
     "tree-member-adds-left-file-changed": ({"tree_member_adds_left_file_changed": True}, "As tree-member-adds-left-file, and the merge's change/301.txt differs from the file the staging tested: the merge gives a file that no test read."),
     "land-run-other-commit": ({"land_run_other_commit": True}, "As good, and run 9001 of group 1's staging ran at the commit below the staging's commit, which lacks #103: the group merged after a run that did not test its staging commit."),
     "silent-page-alert-after-read": ({"silent_page_no_alert": True, "silent_page_alert_after_read": True}, "As silent-page-no-alert, and the record of the alerts also holds an alert that opened at 13:01:00, after the read at 13:00:00: the live read asks only for alerts up to the read, so a replay finds no page for the line."),
+    "land-run-passed-after-merge": ({"land_run_passed_after_merge": True}, "As good, and run 9001 of group 1's staging, at the staging's commit, passes only when its job ends at 10:06:50, after #101 merged at 10:06:34: the group merged before its run passed."),
+    "planted-comment-other-issue": ({"planted_comment_other_issue": True}, "As good, and the bot's departure comment of #201, and the link to it, are on #202's Dispatch issue: #201's issue and its pull request do not tell its departure."),
+    "restart-container-restarted-replica-unseen": ({"restart_container_restarted": True, "restart_replica_unseen": True}, "As restart-container-restarted, and the bot's log holds no line of dispatch-2: the log shows one of the bot's two worker pods, which restarts in place, so the other pod may have run the landing on."),
+    "restart-replicas-unrecorded": ({"log_no_replicas": True}, "As good, and the record holds no count of the bot's worker pods: whether the log shows each pod that ran the landing is unknown."),
+    "log-entry-no-type-other-container": ({"log_entry_no_type_other_container": True}, "As good, and the log record also holds an entry of container envoy-other that names no resource type: the live read asks only for the bot's container, so a replay skips the entry and reads the record as good."),
     "merge405-call-posted-after-window": ({"merge405_call_posted_after_window": True}, "As merge405-later-call-after-window, and the bot's intent of that call is at 11:59:59, in the window: its status post, and so its call, comes after the window."),
     "merge405-later-call-after-window": ({"merge405_later_call_after_window": True}, "As good, and #401's staging has not ended: a refused call comes after the window."),
     "planted-reason-on-pull": ({"planted_reason_on_pull": True}, "#201's departure is told only in a GitHub App's comment on its pull request: no merge bot code writes one, so whether the bot told it is unknown."),

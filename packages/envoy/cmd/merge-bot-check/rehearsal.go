@@ -138,6 +138,7 @@ type rehearsalLogSource struct {
 	Namespace string `json:"namespace"`
 	Container string `json:"container"`
 	App       string `json:"app,omitempty"`
+	Replicas  int    `json:"replicas,omitempty"`
 }
 
 type rehearsalRead struct {
@@ -164,6 +165,7 @@ func rehearsalCommand() subcommand {
 		fs.StringVar(&o.logNamespace, "log-namespace", "", "the namespace of the bot's Dispatch container; required for a live run")
 		fs.StringVar(&o.logContainer, "log-container", "", "the bot's Dispatch container, whose lines the log read keeps; required for a live run")
 		fs.StringVar(&o.logApp, "log-app", "", "the pod label app of the bot's worker pods, where a process whose lines carry another app (an API pod) is not the bot's; required for a live run")
+		fs.IntVar(&o.logReplicas, "log-replicas", 0, "the number of the bot's worker pods (the replicas of its worker Deployment), so the restart step knows each pod that can run a landing; required for a live run")
 	}
 	command.args = func(o *options) error {
 		if o.fromFile != "" {
@@ -171,6 +173,9 @@ func rehearsalCommand() subcommand {
 		}
 		if o.logProject == "" || o.logCluster == "" || o.logNamespace == "" || o.logContainer == "" || o.logApp == "" {
 			return errors.New("--log-project, --log-cluster, --log-namespace, --log-container and --log-app must name the bot's log and its worker pods")
+		}
+		if o.logReplicas < 1 {
+			return errors.New("--log-replicas must give the number of the bot's worker pods, 1 or more")
 		}
 		_, _, err := rehearsalWindow(o.since, o.until)
 		return err
@@ -183,6 +188,9 @@ func rehearsalCommand() subcommand {
 			value := fs.Lookup(name).Value.String()
 			if value == "" {
 				return fmt.Errorf("--%s is empty: name a value, or leave the flag out to take the record's", name)
+			}
+			if n, err := strconv.Atoi(value); name == "log-replicas" && (err != nil || n < 1) {
+				return errors.New("--log-replicas must be 1 or more")
 			}
 			if name == "since" || name == "until" {
 				if _, err := time.Parse(time.RFC3339, value); err != nil {
@@ -204,7 +212,7 @@ func rehearsalCommand() subcommand {
 	return failingFirst(command)
 }
 
-var rehearsalReplayFlags = []string{"since", "until", "log-project", "log-cluster", "log-namespace", "log-container", "log-app"}
+var rehearsalReplayFlags = []string{"since", "until", "log-project", "log-cluster", "log-namespace", "log-container", "log-app", "log-replicas"}
 
 type rehearsalSetting struct {
 	flag, supplied string
@@ -228,6 +236,9 @@ func (r *rehearsalRecord) withLogFlags(o options) *rehearsalRecord {
 			if *setting.recorded == "" {
 				*setting.recorded = setting.supplied
 			}
+		}
+		if out.Log.Replicas == 0 {
+			out.Log.Replicas = o.logReplicas
 		}
 	}
 	return &out
@@ -255,6 +266,9 @@ func (r *rehearsalRecord) replayDiffers(o options) error {
 		if setting.supplied != "" && *setting.recorded != "" && setting.supplied != *setting.recorded {
 			return fmt.Errorf("--%s=%q differs from recorded %q", setting.flag, setting.supplied, *setting.recorded)
 		}
+	}
+	if o.logReplicas != 0 && r.Log.Replicas != 0 && o.logReplicas != r.Log.Replicas {
+		return fmt.Errorf("--log-replicas=%d differs from recorded %d", o.logReplicas, r.Log.Replicas)
 	}
 	if r.Log.App == "" && o.logApp == "" {
 		return errors.New("the record holds no app label of the bot's worker pods, so its replay needs --log-app")
@@ -286,7 +300,7 @@ func collectRehearsal(ctx context.Context, c *apiClient, o options, r *rehearsal
 		return err
 	}
 	*r = rehearsalRecord{Repo: o.repo, Since: since, Until: until, Reads: map[string]rehearsalRead{},
-		Log: rehearsalLogSource{Project: o.logProject, Cluster: o.logCluster, Namespace: o.logNamespace, Container: o.logContainer, App: o.logApp}}
+		Log: rehearsalLogSource{Project: o.logProject, Cluster: o.logCluster, Namespace: o.logNamespace, Container: o.logContainer, App: o.logApp, Replicas: o.logReplicas}}
 	g := &googleClient{http: c.http, tokenCommand: o.googleTokenCommand, logging: strings.TrimRight(o.loggingAPI, "/"),
 		monitoring: strings.TrimRight(o.monitoringAPI, "/"), project: o.logProject}
 	for round := 0; ; round++ {

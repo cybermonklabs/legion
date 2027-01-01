@@ -24,6 +24,7 @@ type options struct {
 	githubTokenCommand                                                   string
 	googleTokenCommand, loggingAPI, monitoringAPI, logProject            string
 	logCluster, logNamespace, logContainer, logApp                       string
+	logReplicas                                                          int
 	mainRef                                                              string
 	sourceManifest                                                       string
 	profile                                                              string

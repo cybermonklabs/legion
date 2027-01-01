@@ -220,6 +220,11 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"tree-member-adds-left-file-changed", 1, []string{"FAIL: tree:", "#303", "change/301.txt"}},
 		{"land-run-other-commit", 1, []string{"FAIL: land:", "run 9001 ran at another commit"}},
 		{"silent-page-alert-after-read", 1, []string{"FAIL: silent:", "no page", "opened no alert"}},
+		{"land-run-passed-after-merge", 1, []string{"FAIL: land:", "run 9001", "before its run passed"}},
+		{"planted-comment-other-issue", 1, []string{"FAIL: planted:", "#201", "not on #201's issue"}},
+		{"restart-container-restarted-replica-unseen", 3, []string{"UNKNOWN: restart:", "shows 1 (dispatch-0)", "runs 2 worker pods"}},
+		{"restart-replicas-unrecorded", 3, []string{"UNKNOWN: restart:", "no count of the bot's worker pods"}},
+		{"log-entry-no-type-other-container", 3, nil},
 		{"planted-merged-in-until-second", 3, []string{"UNKNOWN: planted:", "#201", "holds only part of that second"}},
 		{"staging-started-day-before", 3, []string{"UNKNOWN: merge-405:", "started on 2027-01-01, before 2027-01-02"}},
 		{"planted-reason-of-other-departure", 1, []string{"FAIL: planted:", "#201", "gives the bot's reason for not_ready"}},
@@ -561,7 +566,7 @@ func TestRehearsalLiveReadsRecordWhatTheStepsAsk(t *testing.T) {
 			recordPath := filepath.Join(t.TempDir(), "rehearsal.json")
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), []string{"rehearsal", "--repo", want.Repo, "--since", want.Since.Format(time.RFC3339), "--until", want.Until.Format(time.RFC3339),
-				"--log-project", want.Log.Project, "--log-cluster", want.Log.Cluster, "--log-namespace", want.Log.Namespace, "--log-container", want.Log.Container, "--log-app", want.Log.App,
+				"--log-project", want.Log.Project, "--log-cluster", want.Log.Cluster, "--log-namespace", want.Log.Namespace, "--log-container", want.Log.Container, "--log-app", want.Log.App, "--log-replicas", strconv.Itoa(want.Log.Replicas),
 				"--github-api", server.URL, "--logging-api", server.URL, "--monitoring-api", server.URL,
 				"--google-token-command", "echo 'stand-in token'", "--record", recordPath}, &stdout, &stderr)
 			if code != tc.code {
@@ -680,7 +685,7 @@ func TestRehearsalReplayFlagsMustNameTheRecord(t *testing.T) {
 		want string
 	}{
 		{"own values", []string{"--from-file", path, "--since", since, "--until", until, "--log-project", r.Log.Project, "--log-cluster", r.Log.Cluster,
-			"--log-namespace", r.Log.Namespace, "--log-container", r.Log.Container, "--log-app", r.Log.App}, 1, "FAIL: merge-405:"},
+			"--log-namespace", r.Log.Namespace, "--log-container", r.Log.Container, "--log-app", r.Log.App, "--log-replicas", strconv.Itoa(r.Log.Replicas)}, 1, "FAIL: merge-405:"},
 		{"another since", []string{"--from-file", path, "--since", r.Since.Add(time.Hour).Format(time.RFC3339)}, 3, "UNKNOWN: --since="},
 		{"another until", []string{"--from-file", path, "--until", r.Until.Add(-time.Hour).Format(time.RFC3339)}, 3, "UNKNOWN: --until="},
 		{"another project", []string{"--from-file", path, "--log-project", "other-project"}, 3, `UNKNOWN: --log-project="other-project" differs from recorded`},
@@ -689,12 +694,16 @@ func TestRehearsalReplayFlagsMustNameTheRecord(t *testing.T) {
 		{"another container", []string{"--from-file", path, "--log-container", "other-container"}, 3, `UNKNOWN: --log-container="other-container" differs from recorded`},
 		{"another app", []string{"--from-file", path, "--log-app", "dispatch"}, 3, `UNKNOWN: --log-app="dispatch" differs from recorded`},
 		{"an empty app", []string{"--from-file", path, "--log-app="}, 2, "--log-app is empty"},
+		{"another count of worker pods", []string{"--from-file", path, "--log-replicas", "3"}, 3, "UNKNOWN: --log-replicas=3 differs from recorded 2"},
+		{"no worker pods", []string{"--from-file", path, "--log-replicas", "0"}, 2, "--log-replicas must be 1 or more"},
 		{"an empty since", []string{"--from-file", path, "--since="}, 2, "--since is empty"},
 		{"a since that is no time", []string{"--from-file", path, "--since", "yesterday"}, 2, "--since must be an RFC 3339 time"},
 		{"a record with no app", []string{"--from-file", noApp}, 3, "UNKNOWN: the record holds no app label of the bot's worker pods, so its replay needs --log-app"},
 		{"a record with no app, given its app", []string{"--from-file", noApp, "--log-app", r.Log.App}, 1, "FAIL: merge-405:"},
 		{"a live run with no log flags", []string{"--repo", r.Repo, "--since", since, "--until", until}, 2,
 			"--log-project, --log-cluster, --log-namespace, --log-container and --log-app must name the bot's log and its worker pods"},
+		{"a live run with no count of worker pods", []string{"--repo", r.Repo, "--since", since, "--until", until, "--log-project", r.Log.Project, "--log-cluster", r.Log.Cluster,
+			"--log-namespace", r.Log.Namespace, "--log-container", r.Log.Container, "--log-app", r.Log.App}, 2, "--log-replicas must give the number of the bot's worker pods"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -978,7 +987,7 @@ func TestRehearsalLiveReadStopsWhenItsContextEnds(t *testing.T) {
 			recordPath := filepath.Join(t.TempDir(), "rehearsal.json")
 			var stdout, stderr bytes.Buffer
 			code := run(ctx, []string{"rehearsal", "--repo", want.Repo, "--since", want.Since.Format(time.RFC3339), "--until", want.Until.Format(time.RFC3339),
-				"--log-project", want.Log.Project, "--log-cluster", want.Log.Cluster, "--log-namespace", want.Log.Namespace, "--log-container", want.Log.Container, "--log-app", want.Log.App,
+				"--log-project", want.Log.Project, "--log-cluster", want.Log.Cluster, "--log-namespace", want.Log.Namespace, "--log-container", want.Log.Container, "--log-app", want.Log.App, "--log-replicas", strconv.Itoa(want.Log.Replicas),
 				"--github-api", server.URL, "--logging-api", server.URL, "--monitoring-api", server.URL,
 				"--google-token-command", "echo 'stand-in token'", "--record", recordPath}, &stdout, &stderr)
 			live, liveErr := stdout.String(), stderr.String()
