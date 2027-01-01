@@ -17,7 +17,7 @@ func anchorToAMark(service *Service, artifactID, markID string, actor model.Acto
 		if anchored, err = service.VerifyMark(ctx, artifactID, MarkComment, markID); err != nil {
 			return err
 		}
-		if err := service.JoinWrite(ctx, artifactID); err != nil {
+		if anchored, err = service.JoinMark(ctx, artifactID, MarkComment, markID, anchored); err != nil {
 			return err
 		}
 		if snapshot, err = service.SnapshotVersion(ctx, artifactID, actor); err != nil {

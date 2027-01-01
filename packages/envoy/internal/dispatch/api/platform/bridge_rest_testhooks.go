@@ -7,6 +7,8 @@ package platform
 
 type DashboardBuildsForTest = dashboardBuilds
 
+const FirstTriesUnsettledLineForTest = firstTriesUnsettledLine
+
 const IndexBuildOverdueLineForTest = indexBuildOverdueLine
 
 const OwedIndexBuildRetryLineForTest = owedIndexBuildRetryLine

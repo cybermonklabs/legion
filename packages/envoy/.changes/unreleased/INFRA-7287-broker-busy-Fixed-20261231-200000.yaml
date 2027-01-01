@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The secrets broker treats Dispatch's `503 DATABASE_BUSY`, which Dispatch answers when a request waited too long for a database connection, as an outage of Dispatch, as it treats `DATABASE_UNAVAILABLE`. It then answers from the member kind that it keeps for a person, and a person's revoke as the approver whom the grant names goes ahead. Release this broker before the first Dispatch that answers `DATABASE_BUSY`.
+time: 2026-12-31T20:00:00Z
+custom:
+  Issue: INFRA-7287

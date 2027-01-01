@@ -53,7 +53,7 @@ func TestBacklogStopAPersonsBacklogOfARootWhoseParentChangedDuringLostNoticesEnd
 				t.Parallel()
 				afterTheGap := func(gap func(*testing.T, *backlogStopRig)) func(*testing.T, *backlogStopRig) {
 					return func(t *testing.T, rig *backlogStopRig) {
-						withBacklogStopChild(t, rig)
+						withBacklogStopChild(t, rig, 1)
 						gap(t, rig)
 						route.take(t, rig, rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog")))
 						rig.pass(t)

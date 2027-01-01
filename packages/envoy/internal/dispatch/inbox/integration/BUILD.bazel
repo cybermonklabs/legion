@@ -1,9 +1,12 @@
 load("//bazel/go:defs.bzl", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_test(
     name = "integration_test",
     srcs = [
         "main_test.go",
+        "read_hooks_test.go",
         "read_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/inbox/integration/integration_test.tsv",

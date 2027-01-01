@@ -1,6 +1,7 @@
 import { appendFile } from "node:fs/promises"
 import { until } from "@legion/test-fixtures/wait"
 import {
+  MOD_INSTANCE_HEADER,
   MOD_ROUTE_EVENTS,
   MOD_ROUTE_REQUESTS,
   MOD_ROUTE_RESULTS,
@@ -63,12 +64,13 @@ export async function startFakeMod(
 ): Promise<FakeMod> {
   const calls: ModCall[] = []
   let stopped = false
+  const named = options.hello === false ? {} : { [MOD_INSTANCE_HEADER]: "fake-mod" }
   const pollEnded = (): boolean => stopped || options.signal?.aborted === true
 
   const post = async (route: string, body: unknown, signal?: AbortSignal): Promise<unknown> => {
     const answer = await fetch(`${MOD_URL_BASE}${route}`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...named },
       body: JSON.stringify(body),
       unix: socketPath,
       ...(signal === undefined ? {} : { signal }),

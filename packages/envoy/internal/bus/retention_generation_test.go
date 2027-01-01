@@ -214,7 +214,7 @@ func TestReadinessRetentionKeepsReadinessAfterDispatchAcknowledges(t *testing.T)
 func TestAStartCreatesItsRetentionDurableBeforeItWritesTheStream(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
-	const added = "notifications.whatsapp.>"
+	added := PrivateLegionWakeSubjects()
 	older := interestStream{
 		generation: streamConfigGeneration - 1,
 		replicas:   1,
@@ -251,7 +251,7 @@ func TestAStartCreatesItsRetentionDurableBeforeItWritesTheStream(t *testing.T) {
 	if created > updated {
 		t.Fatalf("requests %v: the stream was written before %s was created", order, RetentionDurable)
 	}
-	ack, err := js.Publish("notifications.whatsapp.chat.message", []byte("added"))
+	ack, err := js.Publish("private.PUB.notifications.legion.wake", []byte("added"))
 	if err != nil {
 		t.Fatal(err)
 	}

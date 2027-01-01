@@ -310,7 +310,7 @@ func (r *expiryRig) storeRaw(t *testing.T, subject string, data []byte) uint64 {
 
 func (r *expiryRig) storeProjectMail(t *testing.T, project string) uint64 {
 	t.Helper()
-	return r.storeRaw(t, r.inbox(), routed(t, issueEvent(project, "comment.created", comment(project+"-1", "a comment")), r.inbox(), ""))
+	return r.storeRaw(t, r.inbox(), dispatchComment(t, project, "a comment", r.inbox(), ""))
 }
 
 func (r *expiryRig) storedAt(t *testing.T, sequence uint64) time.Time {
@@ -1551,11 +1551,14 @@ func (s *expiryStopCase) asking(t *testing.T) *causePause {
 
 func (s *expiryStopCase) endRelay(t *testing.T) {
 	t.Helper()
+	s.rig.relays.framesMu.Lock()
+	relay := s.run.relay
+	s.rig.relays.framesMu.Unlock()
 	s.handover.release()
 	awaitEnded(t, s.run)
 	s.rig.relays.framesMu.Lock()
-	_, retained := s.rig.relays.records[s.run.relay]
-	ended, done := s.run.relay.ended, len(s.run.relay.done)
+	_, retained := s.rig.relays.records[relay]
+	ended, done := relay.ended, len(relay.done)
 	s.rig.relays.framesMu.Unlock()
 	if !ended || retained || done != 0 {
 		t.Fatalf("the returned relay is ended %t, retained %t, with %d answered streams, want its record and answers removed", ended, retained, done)

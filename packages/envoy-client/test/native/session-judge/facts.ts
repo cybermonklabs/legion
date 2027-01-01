@@ -49,6 +49,8 @@ export interface Taken {
   readonly seq: bigint;
   readonly link: number;
   readonly confirmed?: "known" | "over";
+  /** @internal The library may have forgotten it before a higher number of it came. */
+  readonly mayBeNew?: true;
   /** @internal The mailbox from which the host got it, where only a page of another one has shown it since. */
   readonly from?: string;
 }
@@ -220,6 +222,8 @@ export interface Facts {
   readonly stands: Stands;
   /** @internal Since when the reads can stand still for a library that still knows each message of the pages since then. */
   readonly mayStandSince: number | undefined;
+  /** @internal The same for the lists: since when no try has heard anything but `no_list`, which leaves the sign-in owed. */
+  readonly mayListSince: number | undefined;
   /** @internal Since when a sign-in is owed. The mail waits for a list from then on, and for no change of a topic. */
   readonly owedAt: number | undefined;
   /** @internal Since when this connection owes the service a place. */

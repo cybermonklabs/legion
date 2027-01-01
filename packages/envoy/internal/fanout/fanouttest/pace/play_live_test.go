@@ -29,8 +29,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 var filledRest = flag.Duration("filled-rest", time.Second, "how long a play on filled stores rests after its filling; above two minutes the servers must read old blocks from the disk")
@@ -55,15 +58,34 @@ func listedMessage(t *testing.T, at time.Duration) string {
 		fanouttest.ReplayRecord{Message: &fanouttest.ReplayMessage{Seq: 7, Time: stagedFrom.Add(at), Subject: subject, Source: "agent", DataBytes: 600, To: []int32{0}}})
 }
 
-func newPlay(t *testing.T) *livePlay {
+func losesItsFirstPort(t *testing.T, server string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "nats-server")
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$2\" in */start1/*) echo 'listen: address already in use'; exit 1;; esac\nexec '%s' \"$@\"\n", server)
+	if err := testexec.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func newPlay(t *testing.T, losing ...int) *livePlay {
+	t.Helper()
+	return newPlayIn(t, t.TempDir, losing...)
+}
+
+func newPlayIn(t *testing.T, dir func() string, losing ...int) *livePlay {
 	t.Helper()
 	a := fanouttest.Arrangement{Name: fanouttest.Smoke, From: time.Minute, Lead: time.Second, Span: 2 * time.Second, Sets: 1, Paced: true, NoConditions: true}
-	p := &livePlay{cfg: Config{Arrangement: a, Word: "the word", Replay: listedMessage(t, a.From+time.Second), Out: t.TempDir(), Lead: "n2", Standing: 30 * time.Second, Mailboxes: EmptyMailboxes},
+	p := &livePlay{cfg: Config{Arrangement: a, Word: "the word", Replay: listedMessage(t, a.From+time.Second), Out: t.TempDir(), Lead: "n2", Standing: 30 * time.Second, Mailboxes: EmptyMailboxes, Steady: fanouttest.Steady{Clocks: time.Second}},
 		before: func(context.Context, fanouttest.ReplicaConfig) error { return nil }, looking: func(string) error { return nil }}
 	p.server = cmdtest.BuildCommand(t, cmdtest.Command{Name: "nats-server", Dir: "../../../..", Target: "github.com/nats-io/nats-server/v2"})
 	for i := range 3 {
-		p.dirs = append(p.dirs, filepath.Join(t.TempDir(), "stores"))
-		member := fanouttest.NewMember(fanouttest.MemberConfig{Server: p.server, Host: "127.0.0.1", Word: p.cfg.Word, Dir: p.dirs[i]})
+		p.dirs = append(p.dirs, filepath.Join(dir(), "stores"))
+		server := p.server
+		if slices.Contains(losing, i) {
+			server = losesItsFirstPort(t, server)
+		}
+		member := fanouttest.NewMember(fanouttest.MemberConfig{Server: server, Host: testport.LoopbackIP().String(), Word: p.cfg.Word, Dir: p.dirs[i]})
 		var client atomic.Pointer[string]
 		host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
@@ -167,16 +189,19 @@ func (p *livePlay) lookedAt(t *testing.T, monitor string) string {
 
 func (p *livePlay) restart(ctx context.Context, t *testing.T, i int, monitor string) error {
 	t.Helper()
-	args := []string{p.server, "-c", filepath.Join(p.dirs[i], "start1", "nats.conf")}
+	var args []string
 	lines, err := filepath.Glob("/proc/[0-9]*/cmdline")
 	if err != nil {
 		return err
 	}
 	killed := 0
 	for _, path := range lines {
-		if line, err := os.ReadFile(path); err != nil || string(line) != strings.Join(args, "\x00")+"\x00" {
+		line, err := os.ReadFile(path)
+		runs := strings.Split(strings.TrimSuffix(string(line), "\x00"), "\x00")
+		if err != nil || len(runs) != 3 || runs[0] != p.server || !strings.HasPrefix(runs[2], p.dirs[i]+"/") {
 			continue
 		}
+		args = runs
 		pid, err := strconv.Atoi(filepath.Base(filepath.Dir(path)))
 		if err != nil {
 			return err
@@ -187,7 +212,7 @@ func (p *livePlay) restart(ctx context.Context, t *testing.T, i int, monitor str
 		killed++
 	}
 	if killed != 1 {
-		return fmt.Errorf("%d processes run %q, want one", killed, args)
+		return fmt.Errorf("%d processes run %s on a store in %s, want one", killed, p.server, p.dirs[i])
 	}
 	for {
 		again := exec.Command(args[0], args[1:]...)
@@ -264,8 +289,14 @@ func TestARunMovesTheLeadsAndSaysWhoHasThem(t *testing.T) {
 	if moved := leads.moved(); moved != "" {
 		t.Errorf("no lead moved, and the record says %q", moved)
 	}
-	if at := fanouttest.ReadersAtEnd(*leads.Play, r.Run, r.Servers.restarted); len(at) != native.FanoutSlices || slices.Contains(at, "") {
-		t.Errorf("the servers of the log's readers: %q, want one for each slice", at)
+	at := fanouttest.ReadersAtEnd(*leads.Play, r.Run, r.Servers.restarted)
+	if len(at) != native.FanoutSlices || len(r.Run.Slices) != len(at) {
+		t.Fatalf("the servers of the log's readers: %q of %d slices, want one for each of %d", at, len(r.Run.Slices), native.FanoutSlices)
+	}
+	for _, s := range r.Run.Slices {
+		if readsAnew := slices.ContainsFunc(s.Notes, func(n fanouttest.Note) bool { return n.Kind == unanswered.Restarted }); at[s.Slice] == "" && !readsAnew {
+			t.Errorf("no server for the log's reader of slice %d, which noted no new reader: %q", s.Slice, at)
+		}
 	}
 }
 
@@ -336,7 +367,7 @@ func TestARunPlaysNothingOnceALeadLeftItsServer(t *testing.T) {
 
 func TestARunPlaysNothingOnceAServerRestarted(t *testing.T) {
 	t.Parallel()
-	p := newPlay(t)
+	p := newPlay(t, 2)
 	var replicaRuns atomic.Bool
 	p.before = func(context.Context, fanouttest.ReplicaConfig) error {
 		replicaRuns.Store(true)
@@ -358,11 +389,14 @@ func TestARunPlaysNothingOnceTheClocksAreTooFarApart(t *testing.T) {
 	t.Parallel()
 	p := newPlay(t)
 	p.before = func(context.Context, fanouttest.ReplicaConfig) error {
-		p.ahead.Store(int64(40 * time.Millisecond))
+		p.ahead.Store(int64(2 * p.cfg.Steady.Clocks))
 		return nil
 	}
 	rec := p.run(t)
-	if r := rec.Result; !r.NotPlayed || rec.Loaded != nil || !strings.Contains(r.Ended, "nothing is played: the machines' clocks can differ by 4") {
-		t.Fatalf("the clocks moved apart before the first message: ended with %q, played nothing: %v; want no play", r.Ended, r.NotPlayed)
+	_, apart, told := strings.Cut(rec.Result.Ended, "nothing is played: the machines' clocks can differ by ")
+	apart, limit, _ := strings.Cut(apart, " ms, over ")
+	differ, err := strconv.ParseFloat(apart, 64)
+	if r := rec.Result; !r.NotPlayed || rec.Loaded != nil || !told || err != nil || differ < 2000 || !strings.HasPrefix(limit, p.cfg.Steady.Clocks.String()) {
+		t.Fatalf("the clocks moved apart before the first message: ended with %q, played nothing: %v; want no play, over the run's own limit of %s", r.Ended, r.NotPlayed, p.cfg.Steady.Clocks)
 	}
 }

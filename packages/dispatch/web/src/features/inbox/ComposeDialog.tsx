@@ -69,8 +69,13 @@ import { partyMention } from "../refs/party-mention";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
 import { AppDialog } from "../shell/AppDialog";
-import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { StopTrying } from "../writes/StopTrying";
+import {
+  doubtAfterReason,
+  endedWithoutVerdict,
+  SendStoppedError,
+  stoppedWriteNote,
+} from "../writes/keyed-write";
+import { LateStatus } from "../writes/LateStatus";
 import { useWriteSelection, useWrites } from "../writes/write-store";
 import {
   KEYED_SEND_LATE_TEXT,
@@ -128,10 +133,13 @@ function refusalWords(
   method: WriteMethod
 ): string {
   const { made, what } = SEND_KIND_WORDS[kind];
-  const note = stoppedWriteNote(what, made, { method, stopped: refusal });
-  if (refusal instanceof SendStoppedError) return note;
+  if (refusal instanceof SendStoppedError) {
+    return stoppedWriteNote(what, made, { method, stopped: refusal });
+  }
   const refused = `${COMPOSER_WORDS.refused.before}${refusal.message}`;
-  return endedWithoutVerdict(refusal) ? `${refused}. ${note}` : refused;
+  return endedWithoutVerdict(refusal)
+    ? `${refused}. ${doubtAfterReason(what, made, method, refusal)}`
+    : refused;
 }
 
 type Outcome =
@@ -323,11 +331,11 @@ export function ComposeDialog({
   const outNow = useRef(false);
   const [refusal, setRefusal] = useState<string | null>(null);
   const [sent, setSent] = useState<Sent | null>(null);
-  const [confirmingDiscard, setConfirmingDiscard] = useState(false);
+  const [asking, setAsking] = useState<HostDraft["asking"]>(null);
   const focusedAtAsk = useRef<HTMLElement | null>(null);
   const setBody = (next: string) => {
     composition.setDraft(next);
-    setConfirmingDiscard(false);
+    setAsking(null);
   };
   const one = recipients.length === 1 ? recipients[0] : undefined;
   const oneSendKey = composeSendKey(dialogId, one ?? "");
@@ -349,14 +357,14 @@ export function ComposeDialog({
   };
   const closeOrAsk = () => {
     if (sendingNow()) return;
-    if (sent !== null || body.trim() === "" || confirmingDiscard) {
-      closeIfIdle(sent === null && confirmingDiscard ? "discard" : "close");
+    if (sent !== null || body.trim() === "" || asking === "dialog") {
+      closeIfIdle(sent === null && asking === "dialog" ? "discard" : "close");
       return;
     }
     const active = document.activeElement;
     focusedAtAsk.current =
       active instanceof HTMLElement && innermostModal()?.contains(active) === true ? active : null;
-    setConfirmingDiscard(true);
+    setAsking("dialog");
   };
   const outWrite = useWriteSelection(
     `inbox-compose:${out ?? ""}`,
@@ -367,6 +375,7 @@ export function ComposeDialog({
   useHeldThroughAnswer(out !== null && !pastDeadline);
   const formFocus = useRef<Element | null>(null);
   const doneRef = useRef<HTMLButtonElement>(null);
+  const recipientsRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     const noted = formFocus.current;
     if (sent === null || noted === null) return;
@@ -394,7 +403,7 @@ export function ComposeDialog({
   };
 
   const beginSend = (key: string) => {
-    setConfirmingDiscard(false);
+    setAsking(null);
     setRefusal(null);
     outNow.current = true;
     setOut(key);
@@ -514,9 +523,10 @@ export function ComposeDialog({
     );
   } else if (one !== undefined && oneAgent !== undefined) {
     const hostDraft: HostDraft = {
+      asking,
+      onAsk: (ask) => setAsking(ask ? "box" : null),
       onChange: setBody,
       onDiscard: () => closeIfIdle("discard"),
-      onSend: () => setConfirmingDiscard(false),
       prepareComment:
         commentOwner === undefined
           ? undefined
@@ -587,12 +597,12 @@ export function ComposeDialog({
           />
         </BroadcastComposer>
         {outWrite?.status === "late" ? (
-          <div className="flex flex-wrap items-center gap-3">
-            <p className={`text-sm ${textMutedOnSurface}`} role="status">
-              {KEYED_SEND_LATE_TEXT}
-            </p>
-            <StopTrying onStop={() => writes.stop(outWrite.id)} stopping={outWrite.stopping} />
-          </div>
+          <LateStatus
+            onStop={() => writes.stop(outWrite.id)}
+            stopping={outWrite.stopping}
+            text={KEYED_SEND_LATE_TEXT}
+            tone={textMutedOnSurface}
+          />
         ) : null}
         {refusal === null ? null : (
           <p className={`text-sm ${dangerText}`} role="alert">
@@ -608,6 +618,7 @@ export function ComposeDialog({
       backdrop={50}
       className="space-y-3"
       data-testid="compose-dialog"
+      initialFocusRef={recipientsRef}
       label="New message"
       onClose={closeOrAsk}
       {...ARM_ON_PRESS}
@@ -635,6 +646,7 @@ export function ComposeDialog({
             onChange={changeRecipients}
             selected={recipients}
             triggerClassName={`min-h-11 w-full rounded-lg border px-3 py-2 text-left text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
+            triggerRef={recipientsRef}
           />
           {recipients.length === 0 ? null : (
             <ul aria-label="Each recipient's state" className="space-y-1">
@@ -688,11 +700,11 @@ export function ComposeDialog({
                 </p>
               )
             )}
-          {confirmingDiscard && !sending ? (
+          {asking === "dialog" && !sending ? (
             <DiscardDraftPrompt
               onDiscard={() => closeIfIdle("discard")}
               onKeep={() => {
-                setConfirmingDiscard(false);
+                setAsking(null);
                 focusedAtAsk.current?.focus();
               }}
             />

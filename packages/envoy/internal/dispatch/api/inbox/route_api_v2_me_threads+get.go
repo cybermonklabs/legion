@@ -26,7 +26,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"dismissed_at,thread_id, each bound <RFC3339 time>,<thread id>, the position of a row a page answered: " +
 			"after keeps the rows dismissed after that row, oldest dismissal first, and before the rows dismissed before " +
 			"it, newest first where no after is given (an after or a before that is no time and thread id, and an after " +
-			"above the newest dismissal, are 400 POSITION_INVALID naming the parameter and dismissed_at,thread_id). " +
+			"above the newest dismissal that this list shows the caller under any filter, are 400 POSITION_INVALID " +
+			"naming the parameter and dismissed_at,thread_id). " +
 			"issue=<key> or artifact=<document id> narrows to one owner, and an agent row, which has neither, is then in " +
 			"no answer; both, and an after or a before under a state other than dismissed, are 400 INVALID_QUERY. " +
 			"limit 1 to 200 (default 50) and offset; total the exact " +

@@ -351,7 +351,7 @@ func TestAnEdgeKeepsALossThatItsCopyOfTheEntryIsTooOldToPermit(t *testing.T) {
 		relays.delivery.admissions.admitUnstored(reader, projects)()
 	}
 	subject := contracts.DispatchIssueSubject("PRIV", "PRIV-1", "issue.updated")
-	frame := checkedStoredFrame(t, subject, routed(t, issueEvent("PRIV", "issue.updated", json.RawMessage(`{"status":"done"}`)), subject, ""))
+	frame := checkedStoredFrame(t, subject, dispatchEventFrame(t, "PRIV", "issue.updated", json.RawMessage(`{"status":"done"}`), subject, ""))
 	facts := relays.expiryCheckedAccessFacts(reader, bus.KeepOf(subject, nil).Origin, frame)
 	expiry := &session.KnownExpiry{}
 	expiry.Lose(session.ExpiryCandidate{StreamID: "notifications", Sequence: 7, AccessFacts: facts})

@@ -29,6 +29,10 @@ type begunConversation struct {
 	root, answer, word string
 }
 
+type agentUnread struct {
+	Replies int `json:"unread_replies"`
+}
+
 // TestAnAgentFindsNoConversationWhoseAnswersItMayNotRead: an agent writes to an agent of HIDDEN as its person, and that one answers.
 // The asking agent reads its own message, and its person's lists hold no such conversation for it, whether the person is on the
 // project's list or not. The agent that a conversation is addressed to keeps it there, also where an agent of HIDDEN began it.
@@ -159,8 +163,22 @@ func TestAnAgentFindsNoConversationWhoseAnswersItMayNotRead(t *testing.T) {
 			t.Errorf("the Inbox counts %d more unread conversations for %s, want %d", got, reader.name, len(reader.finds))
 		}
 		knowsHidden := reader.name == hidden.name || reader.name == member.name
-		if states := serve(reader.caller, http.MethodGet, "/api/v1/me/agents/state", nil); strings.Contains(states.Body.String(), hidden.name) != knowsHidden {
-			t.Errorf("%s reads the state of the hidden agent: %t, want %t: %s", reader.name, !knowsHidden, knowsHidden, states.Body.String())
+		if read := serve(reader.caller, http.MethodGet, "/api/v1/me/agents/state", nil); strings.Contains(read.Body.String(), hidden.name) != knowsHidden {
+			t.Errorf("%s reads the state of the hidden agent: %t, want %t: %s", reader.name, !knowsHidden, knowsHidden, read.Body.String())
+		}
+		unreadOfAddressed := 0
+		if slices.Contains(reader.finds, askedByHidden) {
+			unreadOfAddressed = 1
+		}
+		var states map[string]agentUnread
+		var mark agentUnread
+		for path, into := range map[string]any{"/api/v1/me/agents/state": &states, "/api/v2/me/marks/agent/" + addressed.name: &mark} {
+			if response := serve(reader.caller, http.MethodGet, path, nil); response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), into) != nil {
+				t.Fatalf("%s reads %s: %d %.500s, want 200 and its counts", reader.name, path, response.Code, response.Body.String())
+			}
+		}
+		if inStates := states[addressed.name].Replies; inStates != unreadOfAddressed || mark.Replies != unreadOfAddressed {
+			t.Errorf("%s has %d unread answers of the agent that the hidden one asked in its state and %d in its mark, want %d", reader.name, inStates, mark.Replies, unreadOfAddressed)
 		}
 	}
 
@@ -241,6 +259,17 @@ func TestAnAgentFindsNoConversationWhoseAnswersItMayNotRead(t *testing.T) {
 		t.Errorf("%s has not dismissed the conversation that the agent began for them", member.name)
 	}
 
+	fromTheStart := func(reader caller) string {
+		t.Helper()
+		response := serve(reader, http.MethodGet, "/api/v2/me/threads?kind=agent&state=dismissed&after=2000-01-01T00:00:00Z,00000000-0000-4000-8000-000000000000", nil)
+		return fmt.Sprintf("%d %s", response.Code, response.Body.String())
+	}
+	apitest.SeedExec(t, f.Rig.Database, "take each dismissal of the conversations back", `delete from user_agent_thread_dismissed where message_id = any($1::uuid[])`,
+		[]string{askedForTheOutsider.root, askedForTheMember.root, askedByHidden.root})
+	withoutThem := map[string]string{}
+	for _, reader := range readers {
+		withoutThem[reader.name] = fromTheStart(reader.caller)
+	}
 	for login, begun := range map[string][]string{
 		apitest.SightOutsider: {askedForTheOutsider.root},
 		apitest.SightControl:  {askedForTheMember.root, askedByHidden.root},
@@ -248,14 +277,21 @@ func TestAnAgentFindsNoConversationWhoseAnswersItMayNotRead(t *testing.T) {
 		apitest.SeedExec(t, f.Rig.Database, "dismiss the conversations of "+login, `insert into user_agent_thread_dismissed (login, message_id, dismissed_at) select $1, unnest($2::uuid[]), now() on conflict do nothing`,
 			model.CanonicalLogin(login), begun)
 	}
-	wantIn("/api/v1/me/replies?kind=agent&state=dismissed", "/api/v2/me/threads?kind=agent&state=dismissed",
-		"/api/v2/me/threads?kind=agent&state=dismissed&after=2000-01-01T00:00:00Z,00000000-0000-4000-8000-000000000000")
+	wantIn("/api/v1/me/replies?kind=agent&state=dismissed", "/api/v2/me/threads?kind=agent&state=dismissed")
 	for _, reader := range readers {
-		stored := serve(reader.caller, http.MethodGet, "/api/v2/me/marks?kind=message", nil)
+		stored, newer := serve(reader.caller, http.MethodGet, "/api/v2/me/marks?kind=message", nil), fromTheStart(reader.caller)
+		if len(reader.finds) == 0 && newer != withoutThem[reader.name] {
+			t.Errorf("a dismissal that %s may not read changes what it gets of the newer dismissals: %.500s, want %.500s", reader.name, newer, withoutThem[reader.name])
+		}
 		for _, conversation := range conversations {
 			finds := slices.Contains(reader.finds, conversation)
 			if strings.Contains(stored.Body.String(), conversation.root) != finds {
 				t.Errorf("%s reads the dismissal of %s: %t, want %t: %d %.500s", reader.name, conversation.root, !finds, finds, stored.Code, stored.Body.String())
+			}
+			for what, text := range map[string]string{"first message": conversation.root, "answer": conversation.answer, "answer's words": conversation.word} {
+				if strings.Contains(newer, text) != finds {
+					t.Errorf("%s reads the %s %s among the newer dismissals: %t, want %t: %.500s", reader.name, what, text, !finds, finds, newer)
+				}
 			}
 		}
 	}

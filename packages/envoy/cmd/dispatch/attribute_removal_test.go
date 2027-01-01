@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -22,7 +21,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -389,10 +387,13 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	})
 
 	sourceAddress := "dispatch://" + issue + "/artifact/" + slugOf(sourceDocument)
+	openedByTheBaseRelease := func(block, copied string) keptBlock {
+		return keptBlock{block: block, ask: blockAskOf(t, current, issue, block), copied: copied, mayLackNode: true}
+	}
 	keptBlocks := map[string][]keptBlock{
-		one.id: {{"decided-one", blockAskOf(t, current, issue, "decided-one"), ""}, {"pending-one", blockAskOf(t, current, issue, "pending-one"), ""}, {"shared", blockAskOf(t, current, issue, "shared"), sourceAddress},
-			{"declined-one", blockAskOf(t, current, issue, "declined-one"), ""}},
-		two.id: {{"lonely", blockAskOf(t, current, issue, "lonely"), ""}, {"declined-two", blockAskOf(t, current, issue, "declined-two"), ""}},
+		one.id: {openedByTheBaseRelease("decided-one", ""), openedByTheBaseRelease("pending-one", ""), openedByTheBaseRelease("shared", sourceAddress),
+			openedByTheBaseRelease("declined-one", "")},
+		two.id: {openedByTheBaseRelease("lonely", ""), openedByTheBaseRelease("declined-two", "")},
 	}
 	for _, document := range []approvedDocument{one, two} {
 		before := newestReviewOf(t, current, document.id)
@@ -455,7 +456,10 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	answerAsk(t, current, fourthAsk, "Ship", "Ship it now.")
 	settledDocument(t, ctx, current, database, fourth)
 	fourthAnswered, fourthText := latestMarkdown(t, current, fourth)
-	requireKeptForm(t, ctx, database, "the fourth document's version "+strconv.Itoa(fourthAnswered), fourthText, keptBlock{"fourth-ask", fourthAsk, ""})
+	if held := askNodeHolds(t, ctx, database, fourthAsk); held[graphstore.TupleAnswerState].ToID != asks.StateAnswered {
+		t.Errorf("the node of the fourth document's ask, which this build wrote, holds %v once a person answered it, want the answer_state %q", held, asks.StateAnswered)
+	}
+	requireKeptForm(t, ctx, database, "the fourth document's version "+strconv.Itoa(fourthAnswered), fourthText, keptBlock{block: "fourth-ask", ask: fourthAsk})
 	if request := approvalRequestOf(t, current, fourthRequest); fourthAnswered == fourthNamed || !request.waitsOnThePersonAt(fourthAnswered) {
 		t.Errorf("the version an answer wrote moved the approval request to its agent: the fourth document's request reads %s, the answer's version %d, the version requested %d", request, fourthAnswered, fourthNamed)
 	}
@@ -467,7 +471,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 		t.Errorf("the fourth document reads %s and its request %s once the person approved through it, want approved at version %d, its latest, and the request answered", approvalState(approval), request, fourthAnswered)
 	}
 
-	fifthCopy := keptBlock{"lonely", lonelyAskID, "dispatch://" + issue + "/artifact/" + slugOf(second)}
+	fifthCopy := keptBlock{block: "lonely", ask: lonelyAskID, copied: "dispatch://" + issue + "/artifact/" + slugOf(second), mayLackNode: true}
 	fifthCarried := func(what string) {
 		t.Helper()
 		number, rendering := latestMarkdown(t, current, fifth)
@@ -492,7 +496,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	if request := approvalRequestOf(t, current, sixthRequest); !request.waitsOnThePersonAt(sixthBase) {
 		t.Fatalf("the sixth document's request reads %s once the fleet is one build, want it waiting on the person at version %d, the base release's", request, sixthBase)
 	}
-	sixthCopy := keptBlock{"lonely", lonelyAskID, fifthCopy.copied}
+	sixthCopy := keptBlock{block: "lonely", ask: lonelyAskID, copied: fifthCopy.copied, mayLackNode: true}
 	for _, own := range []string{"sixth-a", "sixth-b"} {
 		answerAsk(t, current, blockAskOf(t, current, issue, own), "Ship", "Ship the sixth now.")
 		settledDocument(t, ctx, current, database, sixth)
@@ -568,24 +572,35 @@ func copyOpenerOf(markdown string) string {
 
 type keptBlock struct {
 	block, ask, copied string
+	mayLackNode        bool
 }
 
 var serverOwnedAskAttributes = []string{"state", "answered_by", "answered_at", "selected", "answer", "invalid", "copied_from", "copied_from_document"}
 
 func requireKeptForm(t *testing.T, ctx context.Context, database *pgx.Conn, what, markdown string, kept keptBlock) string {
 	t.Helper()
-	held := askNodeHolds(t, ctx, database, kept.ask)
-	state := held[graphstore.TupleAnswerState].ToID
-	if state == "" {
-		t.Errorf("%s: the node of ask %s holds no answer_state, so no form of the block %s can be read from it: %v", what, kept.ask, kept.block, held)
+	var state, answeredBy, answeredAt string
+	var onNode bool
+	if err := database.QueryRow(ctx, `select state, coalesce(answer->>'user', ''), coalesce(answer->>'at', ''), node_kind is not null from asks where id = $1::uuid`,
+		kept.ask).Scan(&state, &answeredBy, &answeredAt, &onNode); err != nil {
+		t.Fatalf("%s: read the ask %s: %v", what, kept.ask, err)
+	}
+	if !onNode && !kept.mayLackNode {
+		t.Errorf("%s: the ask %s of the block %s is on no node, and this build puts each ask that it opens on one", what, kept.ask, kept.block)
+	}
+	if onNode {
+		held := askNodeHolds(t, ctx, database, kept.ask)
+		state, answeredBy, answeredAt = held[graphstore.TupleAnswerState].ToID, strings.TrimSpace(held[graphstore.TupleAnsweredBy].ToID), held[graphstore.TupleAnsweredAt].ToID
+		if state == "" {
+			t.Errorf("%s: the node of ask %s holds no answer_state, so no form of the block %s can be read from it: %v", what, kept.ask, kept.block, held)
+		}
 	}
 	want := map[string]string{}
 	if state != "" && state != asks.StateOpen {
 		want["state"] = state
 	}
 	if state == asks.StateAnswered {
-		want["answered_by"] = strings.TrimSpace(held[graphstore.TupleAnsweredBy].ToID)
-		want["answered_at"] = held[graphstore.TupleAnsweredAt].ToID
+		want["answered_by"], want["answered_at"] = answeredBy, answeredAt
 	}
 	if kept.copied != "" {
 		want["copied_from"], want["copied_from_document"] = kept.ask, kept.copied
@@ -599,8 +614,8 @@ func requireKeptForm(t *testing.T, ctx context.Context, database *pgx.Conn, what
 		same := isHeld == isWanted && (!isWanted || value == wanted || name == "answered_at" && sameInstant(value, wanted))
 		if !same {
 			differs = true
-			t.Errorf("%s: the block %s holds %s=%s (held %t), want %q (held %t): the form R5 keeps, from the node of ask %s, which holds %q",
-				what, kept.block, name, mustJSON(t, got), isHeld, wanted, isWanted, kept.ask, state)
+			t.Errorf("%s: the block %s holds %s=%s (held %t), want %q (held %t): the form R5 keeps, from ask %s (on a node: %t), which is %q",
+				what, kept.block, name, mustJSON(t, got), isHeld, wanted, isWanted, kept.ask, onNode, state)
 		}
 	}
 	if differs {
@@ -764,14 +779,7 @@ func (o cliOutcome) String() string {
 
 func runCurrentCLI(t *testing.T, server *dispatchProcess, home string, args ...string) cliOutcome {
 	t.Helper()
-	entry, err := filepath.Abs(filepath.Join("..", "..", "..", "envoy-client", "bin", "dispatch.ts"))
-	if err != nil {
-		t.Fatalf("resolve this head's CLI: %v", err)
-	}
-	bun, err := hosttool.Path("bun")
-	if err != nil {
-		t.Fatal(err)
-	}
+	bun, entry := e2eDispatchCLI(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bun, append([]string{entry}, args...)...)
@@ -787,7 +795,7 @@ func runCurrentCLI(t *testing.T, server *dispatchProcess, home string, args ...s
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err = cmd.Run()
+	err := cmd.Run()
 	run := cliOutcome{stdout: stdout.String(), stderr: stderr.String()}
 	var exit *exec.ExitError
 	switch {

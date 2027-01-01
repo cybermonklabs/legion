@@ -37,7 +37,7 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
+import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import {
   dwellOn,
   type IntersectionControl,
@@ -49,6 +49,7 @@ import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { ownReplies } from "../../__tests__/own-replies";
+import { setPageHidden } from "../../__tests__/page-visibility";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { answerRegistry } from "../../__tests__/registry-states";
 import { installResizeObserver } from "../../__tests__/scroll-box";
@@ -63,8 +64,10 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import type { WriteBounds } from "../../api/client";
 import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
+import { accessSensitiveReads } from "../../api/event-refresh";
 import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { askThreadQuery, userStateQuery } from "../../api/queries";
+import { refreshQueries } from "../../api/query-refresh";
 import type {
   Actor,
   Agent,
@@ -1403,6 +1406,122 @@ function handoffRecord(id: string, version: number, body: string, created_at: st
   };
 }
 
+test("showing a hidden Conversation after losing handoff access reads only the nearby ask thread", async () => {
+  const viewport = installIntersectionObserver();
+  const near = askRow({ id: "near", question: "Nearby question?" });
+  const far = askRow({ id: "far", question: "Faraway question?" });
+  const handoff = handoffRecord("restricted", 1, "{}", "2026-09-10T09:00:00Z");
+  const stub = stubLists({ asks: [near, far], handoffs: [handoff] });
+  const getAsk = spyOn(api, "getAsk").mockImplementation(async (id) => {
+    const ask = id === near.id ? near : far;
+    return { ask, ...ask.thread };
+  });
+  const client = newQueryClient();
+  setPageHidden(true);
+  const view = render(tab({ "CORE-1": issueState() }, true, client));
+  try {
+    const handoffName = "implement handoff, version 1";
+    await screen.findByText(handoffName);
+    await screen.findByText(far.question);
+    expect(getAsk).not.toHaveBeenCalled();
+
+    stub.lists.handoffs = [];
+    await act(async () => {
+      refreshQueries(client, accessSensitiveReads);
+      refreshQueries(client);
+    });
+    expect(client.getQueryData(["handoffs", "CORE-1"])).toBeUndefined();
+    await waitFor(() => expect(screen.queryByText(handoffName)).not.toBeInTheDocument());
+    expect(screen.getByText(near.question)).toBeInTheDocument();
+    expect(screen.getByText(far.question)).toBeInTheDocument();
+    expect(getAsk).not.toHaveBeenCalled();
+
+    setPageHidden(false);
+    await waitFor(() => expect(client.getQueryData<Handoff[]>(["handoffs", "CORE-1"])).toEqual([]));
+    expect(getAsk).not.toHaveBeenCalled();
+    const nearCard = screen.getByText(near.question).closest("article");
+    const farCard = screen.getByText(far.question).closest("article");
+    if (nearCard === null || farCard === null) throw new Error("expected both question cards");
+    act(() => {
+      viewport.show(nearCard);
+      viewport.hide(farCard);
+    });
+    await waitFor(() => expect(getAsk).toHaveBeenCalled());
+    await afterFrameAndTasks();
+    expect(getAsk.mock.calls.map(([id]) => id)).toEqual(["near"]);
+    expect(screen.queryByText(handoffName)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    client.clear();
+    setPageHidden(false);
+    getAsk.mockRestore();
+    stub.restore();
+    viewport.restore();
+  }
+});
+
+test("a reopened Conversation draws its comments while a discarded handoff list refreshes", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists({
+    comments: [comment("open-thread", { body: "A comment still readable" })],
+    handoffs: [handoffRecord("restricted", 1, "{}", "2026-09-10T09:00:00Z")],
+  });
+  const listHandoffs = api.listHandoffs as Mock<typeof api.listHandoffs>;
+  listHandoffs.mockRejectedValueOnce(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
+  const handoffsKey = ["handoffs", "CORE-1"];
+  const client = newQueryClient();
+  const conversation = tab({ "CORE-1": issueState() }, true, client);
+  const view = render(conversation);
+  const replacement = Promise.withResolvers<Handoff[]>();
+  try {
+    await user.click(await screen.findByRole("button", { name: "Retry loading the handoffs" }));
+    await screen.findByText("implement handoff, version 1");
+    view.unmount();
+    act(() => refreshQueries(client, accessSensitiveReads));
+    expect(client.getQueryData(handoffsKey)).toBeUndefined();
+    expect(client.getQueryState(handoffsKey)?.errorUpdateCount).toBe(0);
+
+    listHandoffs.mockReturnValue(replacement.promise);
+    const reopened = render(conversation);
+    try {
+      expect(listHandoffs).toHaveBeenCalledTimes(3);
+      expect(screen.queryByText("implement handoff, version 1")).not.toBeInTheDocument();
+      expect(screen.queryByText("A comment still readable")).toBeInTheDocument();
+    } finally {
+      reopened.unmount();
+    }
+  } finally {
+    view.unmount();
+    client.clear();
+    replacement.resolve([]);
+    stub.restore();
+  }
+});
+
+test("a Conversation with only a handoff waits for its new list before saying it is empty", async () => {
+  const stub = stubLists({
+    handoffs: [handoffRecord("restricted", 1, "{}", "2026-09-10T09:00:00Z")],
+  });
+  const client = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, client));
+  try {
+    const handoffName = "implement handoff, version 1";
+    await screen.findByText(handoffName);
+    setPageHidden(true);
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(screen.queryByText(handoffName)).not.toBeInTheDocument());
+    expect(screen.queryByText("No conversations yet.")).not.toBeInTheDocument();
+    stub.lists.handoffs = [];
+    setPageHidden(false);
+    expect(await screen.findByText("No conversations yet.")).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    client.clear();
+    setPageHidden(false);
+    stub.restore();
+  }
+});
+
 test("each handoff version is a card naming its phase, version and author, and expanding one reads its fields", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
@@ -1463,6 +1582,29 @@ test("each handoff version is a card naming its phase, version and author, and e
     expect(within(card).getByRole("button", { name: "Show fields" })).toBeTruthy();
   } finally {
     view.unmount();
+    stub.restore();
+  }
+});
+
+test("a handoff card opened after the connection was lost shows the fields read again, not the ones read before", async () => {
+  const user = userEvent.setup();
+  const record = handoffRecord("handoff-1", 1, '{"summary":"Read before"}', "2026-09-10T09:00:00Z");
+  const stub = stubLists({ handoffs: [record] });
+  const client = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, client));
+  try {
+    await user.click(await screen.findByRole("button", { name: "Show fields" }));
+    await screen.findByText("Read before");
+
+    stub.lists.handoffs = [{ ...record, body: '{"summary":"Read again"}' }];
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(screen.queryByText("Read before")).not.toBeInTheDocument());
+    await user.click(await screen.findByRole("button", { name: "Show fields" }));
+    expect(await screen.findByText("Read again")).toBeInTheDocument();
+    expect(screen.queryByText("Read before")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    client.clear();
     stub.restore();
   }
 });
@@ -2719,9 +2861,7 @@ test("the Retry of a kept reply under a decided suggestion keeps the focus by it
     await act(async () => answer.resolve(landed));
     await waitFor(() => expect(form.isConnected).toBe(false));
     await afterFrameAndTasks();
-    expect(
-      screen.getByRole("button", { name: `Copy reference dispatch://CORE-1/comment/${root.id}` })
-    ).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Collapse thread" })).toHaveFocus();
   } finally {
     answer.resolve(landed);
     view.unmount();
@@ -3538,7 +3678,7 @@ test("on a phone, the thread composer's Escape pressed from the keyboard while a
     const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     const back = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Back" });
     expect({
-      back: back.disabled,
+      back: heldNotDisabled(back, "Back"),
       reply: within(dialog).getByRole("button", { name: "Reply" }).getAttribute("aria-disabled"),
     }).toEqual({ back: false, reply: "true" });
     act(() => field.focus());
@@ -3614,10 +3754,14 @@ test("on a phone, the thread composer's Escape pressed from the keyboard while t
     const dialog = await screen.findByRole("dialog", { name: "Thread" });
     await within(dialog).findByText(stoppedText);
     const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    const back = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Back" });
     expect({
-      back: within(dialog).getByRole<HTMLButtonElement>("button", { name: "Back" }).disabled,
+      back: heldNotDisabled(back, "Back"),
       reply: within(dialog).getByRole("button", { name: "Reply" }).getAttribute("aria-disabled"),
     }).toEqual({ back: true, reply: "true" });
+    expect(back).toHaveAttribute("aria-busy", "true");
+    await user.click(back);
+    expect(screen.getByRole("dialog", { name: "Thread" })).toBe(dialog);
     act(() => field.focus());
 
     await user.keyboard("{Escape}");
@@ -3908,7 +4052,9 @@ test("a change of the delivery targets' rows draws no text of a targeted message
     await act(() => queryClient.invalidateQueries({ queryKey: ["agent-states"] }));
     await waitFor(() => expect(screen.queryAllByText(unsupported)).toHaveLength(0));
     expect(
-      screen.getAllByRole("button", { name: "Send again" }).map((b) => b.hasAttribute("disabled"))
+      screen
+        .getAllByRole("button", { name: "Send again" })
+        .map((b) => b.hasAttribute("aria-disabled"))
     ).toEqual([false, false]);
     expect(bodies, "the message's text and its reply's are not drawn again").not.toHaveBeenCalled();
   } finally {
@@ -3967,12 +4113,51 @@ test("Retry of a delivery keeps the focus while the retry runs", async () => {
     const button = await screen.findByRole("button", { name: "Retry" });
     await pressHeld(user, button, { name: "Retry", sent: () => retry.mock.calls.length });
     expect(button).toHaveTextContent("Retrying…");
+    expect(button).toHaveAttribute("aria-busy", "true");
   } finally {
     await act(async () =>
       answer.resolve(mentionAttempt({ attempt: 2, error: null, state: "sent" }))
     );
     view.unmount();
     retry.mockRestore();
+    stub.restore();
+  }
+});
+
+test("Collapse thread keeps the focus and the thread open while the thread's reply is out", async () => {
+  const user = userEvent.setup();
+  const queryClient = newQueryClient();
+  const stub = stubLists({ comments: [comment("comment-a")] });
+  const answer = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment").mockReturnValue(answer.promise);
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    await user.click(await screen.findByRole("button", { name: "Expand thread" }));
+    const collapse = screen.getByRole<HTMLButtonElement>("button", { name: "Collapse thread" });
+    expect(heldNotDisabled(collapse, "Collapse thread")).toBe(false);
+    act(() => collapse.focus());
+    act(() => {
+      heldSends(queryClient).send(cardReplyKey, sentRequest("A reply", commentAReply));
+    });
+    expect(heldNotDisabled(collapse, "Collapse thread")).toBe(true);
+    expect(collapse).toHaveAttribute("aria-busy", "true");
+    await afterFrameAndTasks();
+    expect(collapse).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await user.click(collapse);
+    expect(collapse).toHaveAttribute("aria-expanded", "true");
+    expect(collapse).toHaveTextContent("Collapse thread");
+
+    await act(async () => answer.resolve(comment("reply-1", { reply_to: "comment-a" })));
+    await waitFor(() => expect(heldNotDisabled(collapse, "Collapse thread")).toBe(false));
+    await user.click(collapse);
+    expect(collapse).toHaveAttribute("aria-expanded", "false");
+  } finally {
+    answer.resolve(comment("reply-1", { reply_to: "comment-a" }));
+    view.unmount();
+    stopFocusFixup();
+    createComment.mockRestore();
     stub.restore();
   }
 });
@@ -4074,9 +4259,12 @@ test("a root targeted-message retry checks the role's current holder after a han
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    const sendNormally = await screen.findByRole("button", { name: "Retry" });
-    expect(sendNormally.hasAttribute("disabled")).toBe(true);
-    expect(screen.getByRole("button", { name: "Use BTW instead" })).not.toHaveAttribute("disabled");
+    const sendNormally = await screen.findByRole<HTMLButtonElement>("button", { name: "Retry" });
+    expect(heldNotDisabled(sendNormally, "Retry")).toBe(true);
+    expect(sendNormally).toHaveAccessibleDescription(/ does not support Send\.$/);
+    expect(screen.getByRole("button", { name: "Use BTW instead" })).not.toHaveAttribute(
+      "aria-disabled"
+    );
   } finally {
     view.unmount();
     stub.restore();
@@ -4122,9 +4310,12 @@ test("a reply's targeted-message retry checks the thread's current role holder a
 
   try {
     await screen.findByText("Any update?");
-    const sendNormally = await screen.findByRole("button", { name: "Retry" });
-    expect(sendNormally.hasAttribute("disabled")).toBe(true);
-    expect(screen.getByRole("button", { name: "Use BTW instead" })).not.toHaveAttribute("disabled");
+    const sendNormally = await screen.findByRole<HTMLButtonElement>("button", { name: "Retry" });
+    expect(heldNotDisabled(sendNormally, "Retry")).toBe(true);
+    expect(sendNormally).toHaveAccessibleDescription(/ does not support Send\.$/);
+    expect(screen.getByRole("button", { name: "Use BTW instead" })).not.toHaveAttribute(
+      "aria-disabled"
+    );
   } finally {
     view.unmount();
     stub.restore();
@@ -4546,6 +4737,55 @@ test("the read mark writes the issue's head seq as the reader, and retries an un
   } finally {
     view.unmount();
     getMyState.mockRestore();
+    putIssueState.mockRestore();
+    stub.restore();
+    viewport.restore();
+  }
+});
+
+test("while the handoffs are read again, and after that read failed, an older conversation on screen writes no read mark for the issue", async () => {
+  const viewport = installIntersectionObserver();
+  const handoff = handoffRecord("handoff-1", 1, '{"summary":"First pass"}', "2026-09-21T09:00:00Z");
+  const stub = stubLists({
+    comments: [comment("comment-1")],
+    handoffs: [handoff],
+    head: [headEvent(7)],
+  });
+  const listHandoffs = api.listHandoffs as Mock<typeof api.listHandoffs>;
+  const putIssueState = answerIssueStates().mockImplementation(async (_key, input) =>
+    issueState([], input.last_read_seq ?? 0)
+  );
+  const client = newQueryClient();
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const view = render(tab({ "CORE-1": issueState([], 1) }, true, client));
+  const card = (id: string) => {
+    const drawn = view.container.querySelector(`[data-turn="${id}"]`);
+    if (drawn === null) throw new Error(`expected the card ${id}`);
+    return drawn;
+  };
+  try {
+    await screen.findByText("implement handoff, version 1");
+    const again = Promise.withResolvers<Handoff[]>();
+    listHandoffs.mockImplementation(() => again.promise);
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(screen.queryByText("implement handoff, version 1")).toBeNull());
+    await dwellOnFakeClock(viewport, card("comment:comment-1"));
+    expect(putIssueState).not.toHaveBeenCalled();
+
+    await act(async () => again.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" })));
+    await screen.findByText(failedLoad("handoffs"));
+    await dwellOn(viewport, card("comment:comment-1"));
+    expect(putIssueState).not.toHaveBeenCalled();
+
+    listHandoffs.mockResolvedValue([handoff]);
+    act(() => screen.getByRole("button", { name: "Retry loading the handoffs" }).click());
+    await screen.findByText("implement handoff, version 1");
+    await dwellOn(viewport, card("handoff:handoff-1"));
+    expect(putIssueState.mock.calls.map(([key, input]) => [key, input])).toEqual([
+      ["CORE-1", { last_read_seq: 7 }],
+    ]);
+  } finally {
+    view.unmount();
     putIssueState.mockRestore();
     stub.restore();
     viewport.restore();
