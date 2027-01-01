@@ -119,13 +119,13 @@ export function BodySlot({
     if (!retrying) retried.take();
   }, [retried, retrying]);
   const takesFocus = useCallback(
-    (drawn: HTMLElement) => {
-      if (acts.current?.signal.aborted !== true) return true;
+    (drawn: HTMLElement, signal: AbortSignal | undefined) => {
+      if (signal?.aborted !== true) return true;
       if (retried.held() === undefined || !focusIsLoose(drawn)) return false;
       retried.take();
       return true;
     },
-    [acts, retried]
+    [retried]
   );
   const { onEditing, panels } = useOutlineEditing(issue);
   const isClosed = issue.closed_at !== null;
@@ -141,6 +141,7 @@ export function BodySlot({
           <FailedLineLeaves value={undefined}>
             <ItemReadFailed
               {...ADDRESS_FALLBACK_WORDS.items.comment.unreadable}
+              acts={undefined}
               failure={unavailable.failure}
               key={following}
               onRetry={() => retryPosition(unavailable.retry)}
@@ -150,10 +151,17 @@ export function BodySlot({
           </FailedLineLeaves>
         ) : null}
         {fallback?.kind === "landing" ? (
-          <ItemFallback fallback={fallback} key={following} retry={retry} takesFocus={takesFocus} />
+          <ItemFallback
+            acts={acts}
+            fallback={fallback}
+            key={following}
+            retry={retry}
+            takesFocus={takesFocus}
+          />
         ) : fallback?.kind === "absent" ? (
           <NotFoundLine
             {...ADDRESS_FALLBACK_WORDS[fallback.target.kind]}
+            acts={acts}
             issueKey={key}
             key={following}
             takesFocus={takesFocus}
@@ -203,10 +211,12 @@ export function BodySlot({
 const keepOutlineFocus = () => false;
 
 function ItemFallback({
+  acts,
   fallback,
   retry,
   takesFocus,
 }: {
+  acts: ReaderActs;
   fallback: Extract<AddressFallback, { kind: "landing" }>;
   retry: (again: () => void) => void;
   takesFocus: TakesFocus;
@@ -219,15 +229,25 @@ function ItemFallback({
     return <Navigate replace to={landingPath(landing.to)} />;
   }
   if (landing.kind === "ambiguous") {
-    return <MatchList candidates={landing.candidates} route={route} takesFocus={takesFocus} />;
+    return (
+      <MatchList
+        acts={acts}
+        candidates={landing.candidates}
+        route={route}
+        takesFocus={takesFocus}
+      />
+    );
   }
   const words = ADDRESS_FALLBACK_WORDS.items[route.kind];
   if (landing.kind === "missing") {
-    return <NotFoundLine {...words.missing} issueKey={route.key} takesFocus={takesFocus} />;
+    return (
+      <NotFoundLine {...words.missing} acts={acts} issueKey={route.key} takesFocus={takesFocus} />
+    );
   }
   return (
     <ItemReadFailed
       {...words.unreadable}
+      acts={acts}
       failure={failure}
       onRetry={() => retry(landing.retry)}
       retrying={retrying}
@@ -237,15 +257,17 @@ function ItemFallback({
 }
 
 function MatchList({
+  acts,
   candidates,
   route,
   takesFocus,
 }: {
+  acts: ReaderActs;
   candidates: Extract<ItemLanding, { kind: "ambiguous" }>["candidates"];
   route: ItemRoute;
   takesFocus: TakesFocus;
 }): ReactNode {
-  const list = useFocusOnDraw<HTMLDivElement>(takesFocus);
+  const list = useFocusOnDraw<HTMLDivElement>(takesFocus, acts);
   return (
     <div ref={list} tabIndex={-1}>
       <ItemMatchList candidates={candidates} route={route} />
@@ -253,29 +275,32 @@ function MatchList({
   );
 }
 
-type TakesFocus = (drawn: HTMLElement) => boolean;
+type TakesFocus = (drawn: HTMLElement, signal: AbortSignal | undefined) => boolean;
+type ReaderActs = RefObject<AbortController | undefined> | undefined;
 
-function useFocusOnDraw<T extends HTMLElement>(takesFocus: TakesFocus) {
+function useFocusOnDraw<T extends HTMLElement>(takesFocus: TakesFocus, acts: ReaderActs) {
   const element = useRef<T>(null);
   useEffect(() => {
     const drawn = element.current;
-    if (drawn !== null && takesFocus(drawn)) drawn.focus();
-  }, [takesFocus]);
+    if (drawn !== null && takesFocus(drawn, acts?.current?.signal)) drawn.focus();
+  }, [acts, takesFocus]);
   return element;
 }
 
 function NotFoundLine({
+  acts,
   heading,
   issueKey,
   line,
   takesFocus,
 }: {
+  acts: ReaderActs;
   heading: string;
   issueKey: string;
   line: { readonly after: string; readonly before: string };
   takesFocus: TakesFocus;
 }): ReactNode {
-  const title = useFocusOnDraw<HTMLHeadingElement>(takesFocus);
+  const title = useFocusOnDraw<HTMLHeadingElement>(takesFocus, acts);
   return (
     <section>
       <h2 className="mb-2 text-xl font-semibold" ref={title} tabIndex={-1}>
@@ -293,6 +318,7 @@ function NotFoundLine({
 }
 
 function ItemReadFailed({
+  acts,
   failure,
   heading,
   message,
@@ -300,6 +326,7 @@ function ItemReadFailed({
   retrying,
   takesFocus,
 }: {
+  acts: ReaderActs;
   failure: number;
   heading: string;
   message: string;
@@ -307,7 +334,7 @@ function ItemReadFailed({
   retrying: boolean;
   takesFocus: TakesFocus;
 }): ReactNode {
-  const title = useFocusOnDraw<HTMLHeadingElement>(takesFocus);
+  const title = useFocusOnDraw<HTMLHeadingElement>(takesFocus, acts);
   return (
     <section>
       <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} ref={title} tabIndex={-1}>
