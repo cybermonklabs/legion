@@ -1,7 +1,7 @@
 """replay.py count|time <replay.json> <out.jsonl> <name=port> ...: production's table of past-time searches, on database S."""
 from twice import counted_twice
 from limits import timed_out, why
-import concurrent.futures, collections, hashlib, json, math, os, re, sys, time, urllib.parse as u, urllib.request as r
+import concurrent.futures, collections, hashlib, json, math, os, random, re, sys, time, urllib.parse as u, urllib.request as r
 if sys.argv[1] == 'oracle':  # oracle <time.jsonl> <time.jsonl of the exact build>: every answer of the timed servers against the one of main made exact
     exact, shas, rc = {}, collections.defaultdict(lambda: collections.defaultdict(set)), 0
     for one in map(json.loads, open(sys.argv[3])): exact.setdefault(one['n'], set()).add((str(one['status']), one['sha']))
@@ -136,11 +136,13 @@ turns, together = int(os.environ.get('TURNS', 3)), int(os.environ.get('TOGETHER'
 def seen(port):
     status, text, *_ = get(port, '/_count', 5); return json.loads(text) if status == 200 else None
 fast, embedded, unasked = [], 0, collections.Counter(); long_before, ended, broke = {p: (seen(p) or {}).get('long', 0) for held in ports.values() for p in held}, collections.Counter(), []
+SHUFFLE = os.environ.get('SHUFFLE', '')  # a seed: each pass asks all searches in one new order, the same for each program
+if SHUFFLE: print(f'ORDER: all {len(rows)} searches together, a new order in each pass from seed {SHUFFLE} and the pass, the same for each program')
 for turn in range(turns + 1):
     for name, port in (servers if turn % 2 else servers[::-1]):
         if turn > int(FEW.get(name, turns)): continue
-        answers = []
-        for part in ([r for r in enumerate(rows) if 'named' not in r[1]], [r for r in enumerate(rows) if 'mix' in r[1]], [r for r in enumerate(rows) if 'named' in r[1] and 'mix' not in r[1]]):  # the recorded ones, then those that name an issue as production asks them, then the others that name one
+        answers = []; mixed = list(enumerate(rows)); SHUFFLE and random.Random(f'{SHUFFLE} {turn}').shuffle(mixed); place = {i: at_place for at_place, (i, _) in enumerate(mixed)} if SHUFFLE else {}
+        for part in [mixed] if SHUFFLE else ([r for r in enumerate(rows) if 'named' not in r[1]], [r for r in enumerate(rows) if 'mix' in r[1]], [r for r in enumerate(rows) if 'named' in r[1] and 'mix' not in r[1]]):  # the recorded ones, then those that name an issue as production asks them, then the others that name one
             if not part: continue
             with concurrent.futures.ThreadPoolExecutor(together) as pool: answers += zip((i for i, _ in part), pool.map(lambda one: ask(name, ports[name][one[0] % len(ports[name])], one[1]['target'], one[1]), part))
         answers = [a for _, a in sorted(answers, key=lambda a: a[0])]
@@ -154,7 +156,7 @@ for turn in range(turns + 1):
             if status != 200 or '"degraded"' in body: bad[(name, status, re.sub(r'\d', '#', body[:80]) if status != 200 else 'degraded')] += 1
             sha = hashlib.sha256(re.sub(r'"took_ms":[0-9]+,?|"search_id":"[^"]*",?', '', body).encode()).hexdigest()[:16]; shas[row['n']][name] = sha; pages[row['n']][name] = hits(body)
             found = re.search(r'"search_id":"([^"]*)"', body)
-            out.write(json.dumps(dict(server=name, turn=turn, n=row['n'], ms=ms, status=status, sha=sha, total=total(body), search=found and found.group(1), degraded='"degraded"' in body, why=why(status, body), embedded=embedded_for, statements=SPENT.get(found and found.group(1)))) + '\n')
+            out.write(json.dumps(dict(server=name, turn=turn, n=row['n'], ms=ms, status=status, sha=sha, total=total(body), search=found and found.group(1), degraded='"degraded"' in body, why=why(status, body), embedded=embedded_for, **({'place': place[i]} if SHUFFLE else {}), statements=SPENT.get(found and found.group(1)))) + '\n')
     out.flush(); print(f'TURN {turn} done'); report(turn == turns)
     if turn == 0 and os.environ.get('AFTER_FIRST') and os.system(os.environ['AFTER_FIRST']): print('PROVES NOTHING: the command after the first pass failed')
 differ = [n for n, held in shas.items() if len(set(held.values())) > 1]

@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -705,7 +706,11 @@ func TestTesterServe(t *testing.T) {
 		if err != nil || count < 2 {
 			t.Fatalf("Z_SLOTS=%s is no number of meaning slots", slots)
 		}
-		options.MeaningSlots = count
+		field := reflect.ValueOf(&options).Elem().FieldByName("MeaningSlots")
+		if !field.IsValid() || !field.CanSet() || field.Kind() != reflect.Int {
+			t.Fatal("this program has no number of meaning slots to set")
+		}
+		field.SetInt(int64(count))
 	}
 	options.CutStatementBound = apitest.PastTheRun
 	if os.Getenv("Z_OWN_BOUND") != "" {
