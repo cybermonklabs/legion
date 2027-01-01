@@ -641,6 +641,52 @@ test("More of the card's head opens on its first row by Enter and ArrowDown and 
   await expect(more, "Tab goes on from More").not.toBeFocused();
 });
 
+// SLOW(>=2s): readings.
+test("zz readings of the head's More @webkit", async ({ browserName, page }) => {
+  const { id, key } = await seedQuestion();
+  const look = async (what: string, act: () => Promise<unknown>) => {
+    await act();
+    const menu = page.getByRole("menu", { name: /^More/ });
+    await expect(menu).toBeVisible();
+    const value = await page.evaluate(() => {
+      const more = document.querySelector('[data-ask-more][aria-expanded="true"]');
+      const menu = [...document.querySelectorAll('[role="menu"]')].find((m) => m.checkVisibility());
+      if (more == null || menu == null) return null;
+      const r = (e: Element) => {
+        const b = e.getBoundingClientRect();
+        return [b.left, b.top, b.width, b.height].map((n) => Math.round(n * 10) / 10);
+      };
+      const look = (e: Element) => {
+        const c = getComputedStyle(e);
+        return [c.fontSize, c.fontWeight, c.color, c.backgroundColor, c.borderRadius, c.boxShadow.slice(0, 60)];
+      };
+      const scroll = [innerWidth, innerHeight];
+      return {
+        menu: [r(menu), look(menu)],
+        more: [r(more), look(more)],
+        rows: [...menu.querySelectorAll('[role^="menuitem"]')]
+          .filter((e) => e.checkVisibility())
+          .map((e) => [e.getAttribute("aria-label") ?? e.textContent, r(e), look(e).slice(0, 3)]),
+        scroll,
+      };
+    });
+    console.log(`READING ${JSON.stringify({ value, what: `${browserName} ${what}` })}`);
+  };
+  for (const width of [1440, 1024, 390]) {
+    const card = await openCard(page, width, id);
+    const more = card.locator("[data-ask-card-head] [data-ask-more]").first();
+    await look(`inbox ${width}`, () => more.click());
+    await page.keyboard.press("Escape");
+    await page.goto(`${buildIssuePath({ key, kind: "threads", record: id })}?threads=1`);
+    const tab = page
+      .locator(`article[data-ask-card="${id}"]`)
+      .filter({ visible: true })
+      .locator("[data-ask-more]");
+    await look(`threads ${width}`, () => tab.click());
+    await page.keyboard.press("Escape");
+  }
+});
+
 // SLOW(>=2s): one question seeded on an issue nobody holds, and the window narrowed under its focused control.
 test("a window that narrows until Assign to me moves into More gives More the focus, and the next key opens it", async ({
   page,
