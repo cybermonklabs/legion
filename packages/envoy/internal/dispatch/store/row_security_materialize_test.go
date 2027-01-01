@@ -65,6 +65,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		{"20261231190002_missing_issue_names", func() (string, error) { return RowSecurityIssueNamesSQL(RowSecurityClasses) }, func() (string, error) {
 			return RowSecurityIssueNamesDownSQL(RowSecurityClasses)
 		}},
+		{"20261231231143_primary_key_stamp_read", RowSecurityPrimaryKeyReadSQL, RowSecurityPrimaryKeyReadDownSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up

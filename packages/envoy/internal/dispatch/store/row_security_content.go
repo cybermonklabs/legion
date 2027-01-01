@@ -310,6 +310,7 @@ func init() {
 	}
 	contentInstalledRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(RowSecurityClasses)))
 	markOnePlan(RowSecurityClasses, true)
+	markPrimaryKeyRead(RowSecurityClasses, true)
 }
 
 func beforeJoinedStage(source RowSecurityList) RowSecurityList {
