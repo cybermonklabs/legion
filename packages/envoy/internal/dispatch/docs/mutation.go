@@ -2045,7 +2045,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 			return EditOutcome{}, err
 		}
 		write.prevalidated = prevalidated
-		s.releasePassedFork(joinedLiveWrite(ctx, artifactID))
+		s.releasePassedFork(ctx, joinedLiveWrite(ctx, artifactID))
 	}
 	err := s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)

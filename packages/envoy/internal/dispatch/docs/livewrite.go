@@ -29,7 +29,7 @@ type liveWrite struct {
 	forkSeq            uint64
 	forkHold           *roomHold
 	cold               bool
-	besideRoom         *crdt.Doc
+	coldAt             historyHead
 	rebuilt            bool
 	rebuiltAt          int
 	updates            [][]byte
@@ -508,7 +508,6 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored history
 	if err != nil {
 		return nil, err
 	}
-	beside := s.srv.GetDoc(write.artifactID)
 	live, err := s.roomToForkFrom(ctx, write, stored, deletes)
 	if err != nil {
 		return nil, err
@@ -517,7 +516,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored history
 		return s.warmFork(ctx, write, live)
 	}
 	write.takeCold(cold)
-	write.besideRoom = beside
+	write.coldAt = stored
 	return write.fork, nil
 }
 
@@ -669,17 +668,15 @@ func (w *liveWrite) releaseFork() {
 	w.rendered, w.renderingStored, w.anchorsTree = nil, false, nil
 }
 
-func (s *Service) releasePassedFork(write *liveWrite) {
+func (s *Service) releasePassedFork(ctx context.Context, write *liveWrite) {
 	if write == nil || write.fork == nil || len(write.updates) > 0 {
 		return
 	}
-	live := s.srv.GetDoc(write.artifactID)
-	switch {
-	case write.cold:
-		if live == write.besideRoom {
+	if write.cold {
+		if live, err := s.roomToForkFrom(ctx, write, write.coldAt, write.deletes); err == nil && live == nil {
 			return
 		}
-	case live != nil:
+	} else if live := s.srv.GetDoc(write.artifactID); live != nil {
 		if point, _, err := s.pointNow(write.artifactID, live); err == nil && point == write.point {
 			return
 		}
