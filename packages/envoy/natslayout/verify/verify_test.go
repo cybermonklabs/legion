@@ -55,6 +55,7 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 	require.NoError(t, err)
 	proof, err := natsgrant.ProofFrontier([]string{"P1"})
 	require.NoError(t, err)
+	atNative := nativeGrants(t)
 	grants := Grants{}
 	for _, p := range l.Placements {
 		var grant natsgrant.Permissions
@@ -139,6 +140,9 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			}
 		default:
 			continue
+		}
+		if own, ok := atNative[p.Kind]; ok && l.Step == natslayout.StepNative {
+			grant = own
 		}
 		grants[p.Occupant] = grant
 	}

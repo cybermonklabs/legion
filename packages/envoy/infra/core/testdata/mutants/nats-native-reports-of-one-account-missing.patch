@@ -1,0 +1,15 @@
+# nats-native-reports-of-one-account-missing: the reports of the account with the leases do not reach the audit reader.
+# package: ./infra/core/
+# must fail: TestAReportNamesWhoMadeTheChange
+--- a/packages/envoy/natslayout/native.go
++++ b/packages/envoy/natslayout/native.go
+@@ -159,6 +159,9 @@
+ 	}
+ 	n.stream(RoleLeasesAccount, RoleAccount, natsgrant.RoleStorageInbox+".>")
+ 	for _, account := range nativeStoreAccounts {
++		if account == RoleLeasesAccount {
++			continue
++		}
+ 		n.streamAs(account, ClientsAccount, natsgrant.AuditSubject, natsgrant.AuditAccountSubject(AccountWord(account)))
+ 	}
+ 	for a := range n.accounts {

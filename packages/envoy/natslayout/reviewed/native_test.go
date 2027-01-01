@@ -1,0 +1,62 @@
+package reviewed
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+func TestTheFamiliesAtNativeFollowItsStoresAndPlaces(t *testing.T) {
+	t.Parallel()
+	kept := 0
+	for _, family := range Families() {
+		account := ""
+		for _, a := range Native().Accounts {
+			for _, store := range a.Stores {
+				if slices.ContainsFunc(store.Subjects, func(subject string) bool { return natsgrant.SubjectsOverlap(subject, family.Pattern) }) {
+					account = a.Name
+				}
+			}
+		}
+		if got := family.CaptureAccount[NativeStep]; got != account {
+			t.Errorf("%s is kept in %q at native, and its store stands in %q", family.Pattern, got, account)
+		}
+		if account == "" {
+			continue
+		}
+		kept++
+		var writers []string
+		for _, placement := range Placements(NativeStep) {
+			if slices.Contains(family.Writers, placement.Kind) ||
+				(slices.Contains(family.Writers, IdentityHeldOperator) && placement.Kind == natsgrant.KindOperator && placement.Account == account) {
+				writers = append(writers, placement.Account)
+			}
+		}
+		slices.Sort(writers)
+		if got := family.WriterAccounts[NativeStep]; !slices.Equal(got, slices.Compact(writers)) {
+			t.Errorf("%s is written from %q at native, and its writers stand in %q", family.Pattern, got, writers)
+		}
+	}
+	if kept == 0 {
+		t.Error("no family is kept at native")
+	}
+	for _, row := range nativeFamilyRows(t) {
+		if _, ok := familyOf(Families(), row.Pattern); !ok {
+			t.Errorf("native.json names the family %s, which families.json does not", row.Pattern)
+		}
+	}
+}
+
+func nativeFamilyRows(t *testing.T) []nativeFamilyRow {
+	t.Helper()
+	raw, err := files.ReadFile("native.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file nativeFile
+	if err := decodeStrict(raw, &file); err != nil {
+		t.Fatal(err)
+	}
+	return file.Families
+}
