@@ -39,6 +39,7 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 		name        string
 		missed      bool
 		middleFirst bool
+		formerRoot  bool
 	}{
 		{name: "the bus delivers the write's events"},
 		{name: "the daemon was down when Dispatch committed the write", missed: true},
@@ -46,6 +47,7 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 		// move while the root still stands closed in its record, before the leaf's move reads the root from Dispatch,
 		// and take the others' moves later.
 		{name: "the bus delivers the middle issue's events before the leaf's and the root's", middleFirst: true},
+		{name: "the bound middle rejoins after its former standalone run", formerRoot: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -69,11 +71,18 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 					Rank: rank, LastDispatchSeq: 2, HandedOver: true}
 			}
 			closedMiddle, closedLeaf := closedMember(middle, root, "B1"), closedMember(leaf, middle, "C1")
+			if tc.formerRoot {
+				closedMiddle.Tree, closedLeaf.Tree = middle, middle
+				closedMiddle.LingerUntil = new(time.Now().Add(-time.Hour))
+			}
 			for _, member := range []record.Issue{closedMiddle, closedLeaf} {
 				r.seed("the done member "+member.Key, func(ctx context.Context, tx pgx.Tx) error {
 					_, err := seedIssueAt(ctx, tx, r.records, member, phase.Done)
 					return err
 				})
+			}
+			if tc.formerRoot {
+				seedFinishedReopenTree(t, &workflowRuntime{pool: r.st.Pool(), dispatchProject: r.cfg.Project}, middle)
 			}
 			r.board.place(middle, record.DoneStatus, root, true)
 			r.board.place(leaf, record.DoneStatus, middle, true)
@@ -241,6 +250,11 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 
 			reentered := func() bool {
 				gotRoot, gotMiddle, gotLeaf := readIssue(t, r.st.Pool(), root), readIssue(t, r.st.Pool(), middle), readIssue(t, r.st.Pool(), leaf)
+				if tc.formerRoot {
+					return gotRoot.Generation == closedRoot.Generation+1 && gotMiddle.Generation > closedMiddle.Generation &&
+						gotLeaf.Generation > closedLeaf.Generation && gotMiddle.Tree == root && gotLeaf.Tree == root &&
+						gotLeaf.Status == "todo" && taskAdmissionSlot(t.Context(), t, r, root)
+				}
 				return gotRoot.Generation == closedRoot.Generation+1 && gotMiddle.Generation == closedMiddle.Generation+1 &&
 					gotLeaf.Generation == closedLeaf.Generation+1 && taskAdmissionSlot(t.Context(), t, r, root)
 			}
