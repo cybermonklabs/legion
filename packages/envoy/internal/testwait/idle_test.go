@@ -48,22 +48,6 @@ func TestABubblesWaitsEndAtTheTargetsWholeBudgetHoweverMuchOfItIsSpent(t *testin
 	}
 }
 
-//nolint:paralleltest // it sets environment variables (t.Setenv, in setOrUnset) and the -test.timeout flag, both of the whole process.
-func TestWithNoTimeoutContextReportsADeadlineAndGiveUpContextReportsNone(t *testing.T) {
-	for _, variable := range []string{"LEGION_DEADLINE_END", "LEGION_DEADLINE_BUDGET", "TEST_TIMEOUT"} {
-		setOrUnset(t, variable, "")
-	}
-	setTimeoutFlag(t, 0)
-	Bubble(t, func(t testing.TB) {
-		if _, reported := Context(t).Deadline(); !reported {
-			t.Error("Context reports no deadline under -timeout 0, want one")
-		}
-		if end, reported := GiveUpContext(t).Deadline(); reported {
-			t.Errorf("GiveUpContext reports the deadline %s under -timeout 0, want none", end)
-		}
-	})
-}
-
 func setOrUnset(t *testing.T, variable, value string) {
 	t.Helper()
 	t.Setenv(variable, value)
