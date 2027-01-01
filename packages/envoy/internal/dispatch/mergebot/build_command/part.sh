@@ -2,7 +2,9 @@ platform=$MB_NATIVE_PLATFORM
 if [[ $MB_ARCH == arm64 ]]; then
 	platform=$MB_ARM_PLATFORM
 fi
-bazel_args+=("--platforms=$platform")
+if [[ -n $platform ]]; then
+	bazel_args+=("--platforms=$platform")
+fi
 
 awk -v part="$MB_PART" '$1 == part { print $2 }' "$out/split" >"$out/share"
 jq -n --arg commit "$MB_COMMIT" --arg base "$MB_BASE" --arg options "$MB_BAZEL_OPTIONS" --arg sha "$(cat "$out/targets.sha256")" \
