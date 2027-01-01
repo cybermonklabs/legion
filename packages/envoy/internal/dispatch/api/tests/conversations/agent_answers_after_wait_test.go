@@ -57,6 +57,9 @@ func waitedRequests(message string) []waitedRequest {
 	for value, content := range map[string]string{"refused": vaultWords, "unanswered": `"timeout"`} {
 		requests = append(requests, waitedRequest{what: "a change of the model, " + value, method: http.MethodPatch, path: "/api/v2/agents/%s", content: content, body: map[string]any{"model": value}})
 	}
+	for turn, content := range map[string]string{"refused": vaultWords, "unanswered": `"timeout"`} {
+		requests = append(requests, waitedRequest{what: "a take back, " + turn, method: http.MethodPatch, path: "/api/v2/agents/%s", content: content, body: backFrom(turn, 1)})
+	}
 	return requests
 }
 
@@ -93,6 +96,13 @@ func (rig *privacyRig) changeWhileTheAgentAnswers(t *testing.T, requests []waite
 		}
 		return &agentstream.Refused{Reason: vaultWords}
 	}
+	rig.source.takeBack = func(turn string) ([]string, error) {
+		wait()
+		if turn == "unanswered" {
+			return nil, agentstream.ErrNoAnswer
+		}
+		return nil, &agentstream.Refused{Reason: vaultWords}
+	}
 	answers := make([]*httptest.ResponseRecorder, len(requests))
 	var served sync.WaitGroup
 	for index, asked := range requests {
@@ -106,7 +116,7 @@ func (rig *privacyRig) changeWhileTheAgentAnswers(t *testing.T, requests []waite
 	change()
 	release()
 	served.Wait()
-	rig.source.history, rig.source.interrupt, rig.source.set = history, nil, nil
+	rig.source.history, rig.source.interrupt, rig.source.set, rig.source.takeBack = history, nil, nil, nil
 	return answers
 }
 

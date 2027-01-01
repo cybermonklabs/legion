@@ -58,7 +58,6 @@ var keptAnswers = map[string]keptAnswer{
 	"PATCH /agents/{session_id}":               keptAgent,
 	"POST /agents/{session_id}/interrupts":     keptAgent,
 	"POST /agents/{session_id}/messages":       keptNoProject,
-	"POST /agents/{session_id}/rewinds":        keptAgent,
 	"POST /broadcasts":                         keptBroadcast,
 	"DELETE /credential-grants/{id}":           keptNoProject,
 	"POST /credential-grants/{id}/revoke":      keptNoProject,

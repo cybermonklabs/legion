@@ -51,7 +51,15 @@ type historyTestSource struct {
 	history   func(context.Context, string, string) (agentstream.Frame, error)
 	interrupt func(turnID string) (agentstream.Frame, error)
 	set       func(value string) error
+	takeBack  func(turn string) ([]string, error)
 	leaving   func()
+}
+
+func (s *historyTestSource) TakeBack(ctx context.Context, sessionID, turn string, seq int64, writer string) ([]string, error) {
+	if s.takeBack == nil {
+		return s.Memory.TakeBack(ctx, sessionID, turn, seq, writer)
+	}
+	return s.takeBack(turn)
 }
 
 func (s *historyTestSource) Set(ctx context.Context, sessionID, setting, value, writer string) error {

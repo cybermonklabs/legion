@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/swaggest/jsonschema-go"
 
@@ -18,37 +19,47 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// agentSettingInput changes one setting of an agent: it holds exactly one of model and thinking, with the new value.
-type agentSettingInput struct {
-	Model    string `json:"model,omitempty"`
-	Thinking string `json:"thinking,omitempty"`
+const takeBackTurn = "take_back_turn"
+
+// agentChangeInput is one change of an agent: it holds exactly one of model and thinking, with the new value, and
+// take_back_turn.
+type agentChangeInput struct {
+	Model        string              `json:"model,omitempty"`
+	Thinking     string              `json:"thinking,omitempty"`
+	TakeBackTurn *agentTakeBackInput `json:"take_back_turn,omitempty"`
 }
 
-var _ routing.JSONBodyValidator = (*agentSettingInput)(nil)
+var _ routing.JSONBodyValidator = (*agentChangeInput)(nil)
 
-func (input *agentSettingInput) ValidateJSONBody(body []byte) error {
+func (input *agentChangeInput) ValidateJSONBody(body []byte) error {
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(body, &members); err != nil {
 		return core.InvalidJSONBody(err)
 	}
 	names := slices.Sorted(maps.Keys(members))
 	for _, name := range names {
-		if name != agentstream.Model && name != agentstream.Thinking {
-			return core.Errorf(apicode.InvalidBody, "The body names %q. It takes model or thinking, with the new value.", name)
+		if name != agentstream.Model && name != agentstream.Thinking && name != takeBackTurn {
+			return core.Errorf(apicode.InvalidBody, "The body names %q. It takes model or thinking, with the new value, or take_back_turn.", name)
 		}
 	}
 	switch len(names) {
 	case 0:
-		return core.Errorf(apicode.InvalidBody, "The body names no setting. Give model or thinking, with the new value.")
-	case 2:
-		return core.Errorf(apicode.InvalidBody, "The body names both model and thinking. Give one of them in each request.")
+		return core.Errorf(apicode.InvalidBody, "The body names no change. Give model or thinking, with the new value, or take_back_turn.")
+	case 1:
+	default:
+		return core.Errorf(apicode.InvalidBody, "The body names more than one change: %s. Give one of them in each request.", strings.Join(names, ", "))
+	}
+	*input = agentChangeInput{}
+	if names[0] == takeBackTurn {
+		place, err := readTakeBack(members[takeBackTurn])
+		input.TakeBackTurn = place
+		return err
 	}
 	// The raw member, not the decoded field: the decoder keeps a string under a repeated name that is null.
 	var value *string
 	if err := json.Unmarshal(members[names[0]], &value); err != nil || value == nil || *value == "" {
 		return core.Errorf(apicode.InvalidBody, "The new value of %s is empty or null.", names[0])
 	}
-	*input = agentSettingInput{}
 	if names[0] == agentstream.Thinking {
 		input.Thinking = *value
 	} else {
@@ -57,7 +68,7 @@ func (input *agentSettingInput) ValidateJSONBody(body []byte) error {
 	return nil
 }
 
-func (agentSettingInput) PrepareJSONSchema(schema *jsonschema.Schema) error {
+func (agentChangeInput) PrepareJSONSchema(schema *jsonschema.Schema) error {
 	for _, name := range []string{agentstream.Model, agentstream.Thinking} {
 		schema.Properties[name].TypeObject.WithMinLength(1)
 	}
@@ -66,16 +77,27 @@ func (agentSettingInput) PrepareJSONSchema(schema *jsonschema.Schema) error {
 	schema.WithOneOf(
 		jsonschema.SchemaOrBool{TypeObject: &jsonschema.Schema{Required: []string{agentstream.Model}}},
 		jsonschema.SchemaOrBool{TypeObject: &jsonschema.Schema{Required: []string{agentstream.Thinking}}},
+		jsonschema.SchemaOrBool{TypeObject: &jsonschema.Schema{Required: []string{takeBackTurn}}},
 	)
 	return nil
 }
 
 // setting names the setting that a valid input changes, and its new value.
-func (input agentSettingInput) setting() (setting, value string) {
+func (input agentChangeInput) setting() (setting, value string) {
 	if input.Thinking != "" {
 		return agentstream.Thinking, input.Thinking
 	}
 	return agentstream.Model, input.Model
+}
+
+// changeAgent makes the one change that the body names. Each change has a handler of its own, which checks its
+// caller itself.
+func (s *Server) changeAgent(w http.ResponseWriter, r *http.Request) {
+	if core.V2Body[agentChangeInput](r).TakeBackTurn != nil {
+		s.takeBackAgentTurn(w, r)
+		return
+	}
+	s.changeAgentSetting(w, r)
 }
 
 type agentSettingResponse struct {
@@ -110,7 +132,7 @@ func (s *Server) changeAgentSetting(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	setting, value := core.V2Body[agentSettingInput](r).setting()
+	setting, value := core.V2Body[agentChangeInput](r).setting()
 	if s.Deps.AgentStream == nil {
 		core.WriteError(w, r, apicode.StreamUnavailable, "no agent stream relay is configured")
 		return

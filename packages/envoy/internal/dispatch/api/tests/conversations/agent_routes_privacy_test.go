@@ -517,37 +517,22 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 		})
 	}
 
-	t.Run("PATCH /api/v2/agents/{session_id}", func(t *testing.T) {
-		set := func(agent, login string) *httptest.ResponseRecorder {
-			t.Helper()
-			return f.patch(t, "/api/v2/agents/"+agent, login, uuid.NewString(), map[string]any{"model": "opus"})
-		}
-		private := set(privateAgent, apitest.SightOutsider)
-		requireAnswersAsUnknown(t, "a setting", private, set(unknownAgent, apitest.SightOutsider))
-		if private.Code != http.StatusConflict || len(f.stream.Sets(privateAgent)) != 0 {
-			t.Errorf("the outsider's setting answers %d %s and the agent was asked %v, want 409 and nothing", private.Code, private.Body, f.stream.Sets(privateAgent))
-		}
-		member := apitest.WantStatus(t, "a member's setting", set(privateAgent, apitest.SightControl), http.StatusOK)
-		if !strings.Contains(member.Body.String(), plantedWord+" reason") {
-			t.Errorf("a member's setting answers %s, want the agent's reason", member.Body)
-		}
-	})
-
-	for route, body := range map[string]map[string]any{
-		"rewinds": {"cursor": "c1", "seq": 1},
+	for what, body := range map[string]map[string]any{
+		"a setting":   {"model": "opus"},
+		"a take back": backFrom("c1", 1),
 	} {
-		t.Run("POST /api/v2/agents/{session_id}/"+route, func(t *testing.T) {
-			ask := func(agent, login string) *httptest.ResponseRecorder {
+		t.Run("PATCH /api/v2/agents/{session_id}, "+what, func(t *testing.T) {
+			change := func(agent, login string) *httptest.ResponseRecorder {
 				t.Helper()
-				return f.post(t, "/api/v2/agents/"+agent+"/"+route, login, uuid.NewString(), body)
+				return f.patch(t, "/api/v2/agents/"+agent, login, uuid.NewString(), body)
 			}
 			before := len(f.stream.Sets(privateAgent))
-			private := ask(privateAgent, apitest.SightOutsider)
-			requireAnswersAsUnknown(t, "a change", private, ask(unknownAgent, apitest.SightOutsider))
+			private := change(privateAgent, apitest.SightOutsider)
+			requireAnswersAsUnknown(t, what, private, change(unknownAgent, apitest.SightOutsider))
 			if private.Code != http.StatusConflict || len(f.stream.Sets(privateAgent)) != before {
 				t.Errorf("the outsider's change answers %d %s and the agent was asked %v, want 409 and nothing", private.Code, private.Body, f.stream.Sets(privateAgent))
 			}
-			member := apitest.WantStatus(t, "a member's change", ask(privateAgent, apitest.SightControl), http.StatusOK)
+			member := apitest.WantStatus(t, "a member's change", change(privateAgent, apitest.SightControl), http.StatusOK)
 			if !strings.Contains(member.Body.String(), plantedWord+" reason") {
 				t.Errorf("a member's change answers %s, want the agent's reason", member.Body)
 			}
@@ -637,7 +622,7 @@ func TestARepeatToAnAgentThatTurnedPrivateHoldsBackWhatTheAgentSaid(t *testing.T
 		{"a stop on v1", http.MethodPost, publicAgent, "/api/v1/agents/%s/interrupts", stop, http.StatusOK},
 		{"a stop on v2", http.MethodPost, publicAgent, "/api/v2/agents/%s/interrupts", stop, http.StatusOK},
 		{"a setting", http.MethodPatch, publicAgent, "/api/v2/agents/%s", setting, http.StatusOK},
-		{"taking back", http.MethodPost, publicAgent, "/api/v2/agents/%s/rewinds", map[string]any{"cursor": "c1", "seq": 1}, http.StatusOK},
+		{"taking back", http.MethodPatch, publicAgent, "/api/v2/agents/%s", backFrom("c1", 1), http.StatusOK},
 		{"a stop without a turn", http.MethodPost, publicAgent, "/api/v2/agents/%s/interrupts", map[string]any{"turn_id": ""}, http.StatusBadRequest},
 	}
 	first := map[string]string{}

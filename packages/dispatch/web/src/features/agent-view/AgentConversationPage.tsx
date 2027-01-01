@@ -24,8 +24,8 @@ import { Link } from "react-router-dom";
 
 import {
   ApiError,
+  agentChangeRequest,
   agentMessageRequest,
-  agentSettingRequest,
   apiErrorMessage,
   interruptRequest,
 } from "../../api/client";
@@ -361,7 +361,7 @@ export function AgentConversationPage({
     target: ({ session }) => `session:${session}`,
     request: ({ request, session }) =>
       request.settable
-        ? agentSettingRequest(
+        ? agentChangeRequest(
             session,
             request.kind === "model" ? { model: request.value } : { thinking: request.value }
           )

@@ -7473,8 +7473,7 @@ const MID_TURN = [
 ];
 
 interface RewindAsk {
-  readonly cursor: string;
-  readonly seq: number;
+  readonly take_back_turn: { readonly cursor: string; readonly seq: number };
 }
 
 function acpUserFrame(seq: number, text: string, takeBackCursor?: string, id = "sami") {
@@ -7513,7 +7512,7 @@ function renderAConversationToTakeBack(
   spies.push(
     answerRoute<
       (session: string, input: RewindAsk) => Promise<{ outcome: string; reason?: string } | null>
-    >("POST", "/api/v2/agents/*/rewinds").mockImplementation((session, input) => {
+    >("PATCH", "/api/v2/agents/*").mockImplementation((session, input) => {
       asked.push([session, input]);
       return answer();
     })
@@ -7546,7 +7545,7 @@ test("a person takes a message back after the page has said what goes with it", 
   expect(asked).toEqual([]);
 
   await user.click(within(takeBackDialog()).getByRole("button", { name: "Take back" }));
-  expect(asked).toEqual([[SESSION, { cursor: "before:4", seq: 7 }]]);
+  expect(asked).toEqual([[SESSION, { take_back_turn: { cursor: "before:4", seq: 7 } }]]);
   expect(within(takeBackDialog()).getByRole("button", { name: "Taking back…" })).toBeDefined();
   answer.resolve({ outcome: "taken_back" });
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());

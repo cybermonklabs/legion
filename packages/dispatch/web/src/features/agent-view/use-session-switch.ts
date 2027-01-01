@@ -1,5 +1,5 @@
-import type { AgentSettingResponse } from "@legion/contracts/dispatch-api-v2";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { AgentChangeAnswer } from "../../api/client";
 import type { CreateAgentMessageInput, DisplayTree, Message, MessageRead } from "../../api/types";
 import {
   acceptedAttemptFailure,
@@ -16,7 +16,7 @@ export interface SwitchRequest {
   readonly settable?: true;
 }
 
-export type SwitchAnswer = Message | AgentSettingResponse;
+export type SwitchAnswer = Message | AgentChangeAnswer;
 
 export function switchMessageInput(request: SwitchRequest): CreateAgentMessageInput {
   return {

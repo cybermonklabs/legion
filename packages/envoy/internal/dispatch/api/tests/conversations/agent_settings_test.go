@@ -137,8 +137,8 @@ func TestAChangeThatNamesNotExactlyOneSettingReachesNoAgent(t *testing.T) {
 		body  any
 		words string
 	}{
-		{map[string]any{}, "names no setting"},
-		{map[string]any{"model": "opus", "thinking": "high"}, "names both model and thinking"},
+		{map[string]any{}, "names no change"},
+		{map[string]any{"model": "opus", "thinking": "high"}, "more than one change: model, thinking."},
 		{map[string]any{"model": ""}, "new value of model is empty"},
 		{map[string]any{"thinking": nil}, "new value of thinking is empty"},
 		{json.RawMessage(`{"thinking":"high","thinking":null}`), "new value of thinking is empty"},
@@ -146,7 +146,6 @@ func TestAChangeThatNamesNotExactlyOneSettingReachesNoAgent(t *testing.T) {
 		{map[string]any{"effort": "high"}, `names "effort"`},
 		{map[string]any{"model": "opus", "stop_turn": true}, `names "stop_turn"`},
 		{map[string]any{"stop_turn": "turn-1"}, `names "stop_turn"`},
-		{map[string]any{"take_back_turn": "turn-1"}, `names "take_back_turn"`},
 		{map[string]any{"setting": "model", "value": "opus"}, `names "setting"`},
 	} {
 		expectSettingRefusal(t, apitest.DispatchRequest(t, handler, http.MethodPatch, agentPath, row.body, "alice"), http.StatusBadRequest, "INVALID_BODY", row.words)

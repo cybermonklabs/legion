@@ -24,7 +24,6 @@ var (
 
 var (
 	SessionIDInput = both("SESSION_ID_INPUT", http.StatusBadRequest, "The session_id the request names is missing or is not a session's UUID.")
-	RewindInput    = v2Only("REWIND_INPUT", http.StatusBadRequest, "The message to take back has no valid cursor, or the caller's seq is missing.")
 )
 
 var (

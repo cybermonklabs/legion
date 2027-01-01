@@ -74,6 +74,7 @@ import {
   type Query,
   type QueryParams,
   type RequestBody,
+  type Result,
   repoParams,
   routeUrl,
   storedRepoParams,
@@ -619,23 +620,13 @@ export function agentMessageRequest(
   };
 }
 
-export function agentSettingRequest(
+export type AgentChangeAnswer = Result<"/api/v2/agents/{session_id}", "patch">;
+
+export function agentChangeRequest(
   sessionID: string,
   input: Body<"/api/v2/agents/{session_id}", "patch">
 ) {
   return writeRequest("patch", "/api/v2/agents/{session_id}", { session_id: sessionID }, input);
-}
-
-export function agentRewindRequest(
-  sessionID: string,
-  input: Body<"/api/v2/agents/{session_id}/rewinds", "post">
-) {
-  return writeRequest(
-    "post",
-    "/api/v2/agents/{session_id}/rewinds",
-    { session_id: sessionID },
-    input
-  );
 }
 
 export function interruptRequest(

@@ -315,17 +315,13 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "no session answers", Change: refusalPath("session_id", "cccccccc-cccc-4ccc-accc-cccccccccccc"), Code: apicode.AgentNoAnswer},
 		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
 	},
-	"POST /api/v2/agents/{session_id}/rewinds": {
-		{Name: "an id that is no uuid", Change: refusalPath("session_id", "not-a-uuid"), Code: apicode.SessionIDInput},
-		{Name: "a seq that no view has", Change: refusalBody("seq", 0), Code: apicode.RewindInput},
-		{Name: "no session answers", Change: refusalPath("session_id", "cccccccc-cccc-4ccc-accc-cccccccccccc"), Code: apicode.AgentNoAnswer},
-		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
-	},
 	"PATCH /api/v2/agents/{session_id}": {
 		{Name: "an id that is no uuid", Change: refusalPath("session_id", "not-a-uuid"), Code: apicode.SessionIDInput},
 		{Name: "both model and thinking", Change: refusalBody("thinking", "high"), Code: apicode.InvalidBody},
 		{Name: "an empty model", Change: refusalBody("model", ""), Code: apicode.InvalidBody},
-		{Name: "a member that is no setting", Change: refusalBody("effort", "high"), Code: apicode.InvalidBody},
+		{Name: "a member that is no change", Change: refusalBody("effort", "high"), Code: apicode.InvalidBody},
+		{Name: "a take back beside a setting", Change: refusalBody("take_back_turn", map[string]any{"cursor": "before:1", "seq": 1}), Code: apicode.InvalidBody},
+		{Name: "a take back with a seq that no view has", Change: refusalWholeBody(map[string]any{"take_back_turn": map[string]any{"cursor": "before:1", "seq": 0}}), Code: apicode.InvalidBody},
 		{Name: "no session answers", Change: refusalPath("session_id", "cccccccc-cccc-4ccc-accc-cccccccccccc"), Code: apicode.AgentNoAnswer},
 		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
 	},
@@ -509,6 +505,13 @@ func refusalReversalWithBody(_ *testing.T, _ *testserver.RouteTour, request test
 func credentialStateWithScopes(state string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
 	return func(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 		request.Body = map[string]any{"state": state, "scopes": []string{model.ScopePerson}}
+		return request
+	}
+}
+
+func refusalWholeBody(body map[string]any) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
+	return func(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+		request.Body = body
 		return request
 	}
 }

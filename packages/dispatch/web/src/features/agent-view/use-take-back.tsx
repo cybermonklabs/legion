@@ -1,8 +1,12 @@
-import type { AgentRewindResponse } from "@legion/contracts/dispatch-api-v2";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useCallback, useRef, useState } from "react";
 
-import { ApiError, agentRewindRequest, apiErrorMessage } from "../../api/client";
+import {
+  type AgentChangeAnswer,
+  ApiError,
+  agentChangeRequest,
+  apiErrorMessage,
+} from "../../api/client";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { ConfirmDialog } from "../project/ConfirmDialog";
 import { AppDialog } from "../shell/AppDialog";
@@ -40,13 +44,13 @@ export function useTakeBack(
   const writes = useWrites();
   const target = `take-back:${sessionId}`;
   const { data, error, isPending, mutate, reset } = useKeyedWrite<
-    AgentRewindResponse,
+    AgentChangeAnswer,
     { cursor: string; seq: number }
   >({
     inline: true,
     label: () => "Take a message back",
     made: "made",
-    request: (input) => agentRewindRequest(sessionId, input),
+    request: (place) => agentChangeRequest(sessionId, { take_back_turn: place }),
     target: () => target,
   });
   const ask = useCallback(
