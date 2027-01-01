@@ -21,8 +21,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -560,7 +560,7 @@ func tokenCallersServer(t *testing.T, on bool) statusChangeServer {
 	const sessionToken, personToken = "a-token-acting-as-its-session", "a-token-scoped-to-its-person"
 	rig.Broker.Says(sessionToken, apitest.LiveNamedToken(agent.Jkt))
 	scoped := apitest.LiveNamedToken(agent.Jkt)
-	scoped.ProjectScope, scoped.Projects = ciphertoken.ProjectScopePerson, nil
+	scoped.ProjectScope, scoped.Projects = cipheroauth.ProjectScopePerson, nil
 	rig.Broker.Says(personToken, scoped)
 	server := statusChangeServer{
 		name: "the token server", project: apitest.BrokerTestProject, database: rig.Database,

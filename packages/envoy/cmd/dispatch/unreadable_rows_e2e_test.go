@@ -23,7 +23,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -1254,7 +1255,7 @@ func requireUnreadableDelegatedResolver(t *testing.T, actor *model.Actor) {
 	t.Helper()
 	if actor == nil || actor.Kind != "session" || actor.ID != "capability-checks-delegated-session" || !actor.Proven ||
 		actor.Owner == nil || *actor.Owner != e2ePerson || actor.Service != nil || actor.Project == nil || *actor.Project != capabilityLiveProject ||
-		actor.Act == nil || actor.Act.Session != ciphertoken.LegionDaemonSessionPrefix+capabilityLiveProject || !actor.Act.SessionProven ||
+		actor.Act == nil || actor.Act.Session != cipheroauth.LegionDaemonSessionPrefix+capabilityLiveProject || !actor.Act.SessionProven ||
 		actor.Act.TokenID != "" || len(actor.Act.Scopes) != 0 {
 		t.Fatalf("the resolver must be the original proven delegated session with its daemon act: %+v", actor)
 	}
@@ -1311,18 +1312,18 @@ func unreadableLiveCallers(t *testing.T, rig *e2eRig, credentials []openAPILiveC
 		{name: "project-scoped token", credential: capabilityLiveProjectScoped(rig), scoped: true, reads: true},
 		{name: "restricted member's project-scoped token", scoped: true, restricted: true, credential: unreadableLiveBroker(rig,
 			"unreadable-rows-restricted-scoped", "unreadable-rows-restricted-scoped-session", unreadableLiveRestricted,
-			ciphertoken.ProjectScopeNamed, unreadableLivePublic)},
+			cipheroauth.ProjectScopeNamed, unreadableLivePublic)},
 		{name: "delegated token", credential: capabilityLiveDelegated(rig), delegated: true, reads: true},
 		{name: "approve-only token", credential: capabilityLiveCredential(t, credentials, "approve-only"), approveOnly: true, reads: true},
 		{name: "restricted member's token", restricted: true, credential: unreadableLiveBroker(rig,
-			"unreadable-rows-restricted", "unreadable-rows-restricted-session", unreadableLiveRestricted, ciphertoken.ProjectScopePerson, "")},
+			"unreadable-rows-restricted", "unreadable-rows-restricted-session", unreadableLiveRestricted, cipheroauth.ProjectScopePerson, "")},
 	}
 }
 
 func unreadableLiveBroker(rig *e2eRig, token, session, person, projectScope, project string) openAPILiveCredential {
 	answer := ciphertoken.Introspection{
 		Active: true, Session: session, Person: person, ProjectScope: projectScope, Scope: "dispatch.write",
-		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: rig.agent.JKT(),
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: cipheroauth.ExchangeClientID, Thumbprint: rig.agent.JKT(),
 	}
 	if project != "" {
 		answer.Projects = []string{project}
@@ -1334,7 +1335,7 @@ func unreadableLiveBroker(rig *e2eRig, token, session, person, projectScope, pro
 }
 
 func unreadableLiveOwnerToken(rig *e2eRig) openAPILiveCredential {
-	return unreadableLiveBroker(rig, "unreadable-rows-owner", "unreadable-rows-owner-session", unreadableLiveOwner, ciphertoken.ProjectScopePerson, "")
+	return unreadableLiveBroker(rig, "unreadable-rows-owner", "unreadable-rows-owner-session", unreadableLiveOwner, cipheroauth.ProjectScopePerson, "")
 }
 
 func (l *unreadableLiveServer) issueRows(t *testing.T, rows map[unreadableLiveKind][]unreadableLiveRow, issue, spec, relationship string) {
@@ -1353,7 +1354,7 @@ func (l *unreadableLiveServer) conversationRows(t *testing.T, rig *e2eRig) map[u
 	agent := openAPILiveCredential{name: "shared agent", headers: func(*testing.T, string, string) http.Header {
 		return http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}}
 	}}
-	sweep := unreadableLiveBroker(rig, "unreadable-rows-sweep", unreadableLiveSweep, unreadableLiveOwner, ciphertoken.ProjectScopeNamed, capabilityLiveProject)
+	sweep := unreadableLiveBroker(rig, "unreadable-rows-sweep", unreadableLiveSweep, unreadableLiveOwner, cipheroauth.ProjectScopeNamed, capabilityLiveProject)
 	rows := map[unreadableLiveKind][]unreadableLiveRow{}
 	for _, conversation := range []struct {
 		session, comment, ask, what, relationship string

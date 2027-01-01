@@ -20,8 +20,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -458,8 +457,8 @@ func (world *accessCaseWorld) seedCase12(t *testing.T) {
 	})
 	answer := apitest.LiveNamedToken(world.Caller.Jkt)
 	answer.Session, answer.Person = accessCaseReadSession, apitest.UnlistedPerson
-	answer.ProjectScope, answer.Projects = oauthwire.ProjectScopeReadPerson, nil
-	answer.Scope = ciphertoken.ScopeRead + " " + oauthwire.ScopePerson
+	answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopeReadPerson, nil
+	answer.Scope = cipheroauth.ScopeRead + " " + cipheroauth.ScopePerson
 	world.Broker.Says(accessCaseReadToken, answer)
 }
 

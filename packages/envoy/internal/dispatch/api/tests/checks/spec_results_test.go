@@ -19,8 +19,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -248,7 +248,7 @@ func TestAResultNamesItsRunAndNoPerson(t *testing.T) {
 	}
 	want := map[string]any{
 		"kind": "agent", "session": "ci-results:" + apitest.SpecResultsRepository + "/" + apitest.SpecResultsWorkflowPath,
-		"project": apitest.SpecResultsProject, "project_scope": ciphertoken.ProjectScopeResults,
+		"project": apitest.SpecResultsProject, "project_scope": cipheroauth.ProjectScopeResults,
 		"scopes": []any{}, "sign_in_required": false,
 	}
 	refused := rig.Post(t, apitest.SpecResultsProject, rig.Token(nil), map[string]any{})
@@ -344,7 +344,7 @@ func TestAResultDispatchsReadWroteIsReadWithItsRecorder(t *testing.T) {
 	}
 	row := specresults.Row{
 		Project: apitest.SpecResultsProject, Check: apitest.ProbeCheck, ProcedureDigest: specCheckDigest(t, apitest.ProbeCheck), Job: "go-checks",
-		Run: oauthwire.Run{
+		Run: cipheroauth.Run{
 			Repository: apitest.SpecResultsRepository, WorkflowRef: apitest.SpecResultsRepository + "/" + workflow + "@refs/heads/main",
 			Ref: "refs/heads/topic", SHA: apitest.SpecResultsCommit, JobWorkflowSHA: specResultsWorkflowCommit, EventName: "push",
 			RunnerEnvironment: "github-hosted", Workflow: workflow, ID: 8, Attempt: 1, CheckRun: 98,
@@ -838,7 +838,7 @@ func TestOnlyAResultsTokenWritesTheRoute(t *testing.T) {
 		"the shared token":     *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: core.ScopelessCredentialForTest}}),
 		"no credential at all": *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "session", ID: "s-1"}}),
 		"a credential that names a run and is no results token": *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Owner: new("alice@example.com"),
-			Credential: &model.Credential{CI: &oauthwire.Run{Repository: "example-org/example-repo", CheckRun: 1}}}}),
+			Credential: &model.Credential{CI: &cipheroauth.Run{Repository: "example-org/example-repo", CheckRun: 1}}}}),
 	} {
 		request := apitest.BrokerRequest(t, http.MethodPost, "/api/v1/projects/"+apitest.SpecResultsProject+"/results", apitest.PassOf(apitest.ProbeCheck), "", "")
 		request.SetPathValue("key", apitest.SpecResultsProject)
@@ -987,7 +987,7 @@ func TestTheReadIsInRecordOrderNewestFirst(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	workflow := ".github/workflows/ci-results.yaml"
-	run := oauthwire.Run{
+	run := cipheroauth.Run{
 		Repository: apitest.SpecResultsRepository, WorkflowRef: apitest.SpecResultsRepository + "/" + workflow + "@refs/heads/topic",
 		Ref: "refs/heads/topic", SHA: apitest.SpecResultsCommit, JobWorkflowSHA: apitest.SpecResultsCommit, EventName: "push", RunnerEnvironment: "github-hosted",
 		Workflow: workflow, ID: 7, Attempt: 1, CheckRun: apitest.SpecResultsCheckRun,
@@ -1049,7 +1049,7 @@ func TestTheReadAnswersEachRecordedReadOfTheCommit(t *testing.T) {
 	recorded := readOf(apitest.SpecResultsProject, apitest.SpecResultsRepository, apitest.SpecResultsCommit, 9, 1)
 	row := specresults.Row{
 		Project: apitest.SpecResultsProject, Check: apitest.ProbeCheck, ProcedureDigest: specCheckDigest(t, apitest.ProbeCheck), Job: "go-checks",
-		Run: oauthwire.Run{
+		Run: cipheroauth.Run{
 			Repository: apitest.SpecResultsRepository, WorkflowRef: apitest.SpecResultsRepository + "/" + workflow + "@refs/heads/main",
 			Ref: "refs/heads/main", SHA: apitest.SpecResultsCommit, JobWorkflowSHA: apitest.SpecResultsCommit, EventName: "push",
 			RunnerEnvironment: "github-hosted", Workflow: workflow, ID: 9, Attempt: 1, CheckRun: 99,

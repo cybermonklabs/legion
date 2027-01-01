@@ -13,8 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -573,7 +574,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			},
 			kind:         "agent",
 			scopes:       []string{"legion-status"},
-			projectScope: ciphertoken.ProjectScopeNamed,
+			projectScope: cipheroauth.ProjectScopeNamed,
 		},
 		{
 			name: "a named broker token whose answer holds legion-status and names a person and no project",
@@ -586,7 +587,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			},
 			kind:         "agent",
 			scopes:       []string{},
-			projectScope: ciphertoken.ProjectScopeNamed,
+			projectScope: cipheroauth.ProjectScopeNamed,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

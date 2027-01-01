@@ -8,16 +8,16 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type sessionMoveAssigned struct {
 	sessionMoveConsumed
-	SandboxUID             string                       `json:"sandbox_uid,omitempty" format:"uuid" description:"The destination Sandbox UID, returned for legacy moves."`
-	LegacySourceSandboxUID string                       `json:"legacy_source_sandbox_uid,omitempty" format:"uuid" description:"The source Sandbox UID, returned for legacy moves."`
-	Generation             string                       `json:"generation,omitempty" format:"date-time" description:"The recorded generation in UTC, returned for legacy moves."`
-	PriorRegistration      *oauthwire.PriorRegistration `json:"prior_registration,omitempty" description:"Present only for a confirmed keyed legacy service registration."`
+	SandboxUID             string                         `json:"sandbox_uid,omitempty" format:"uuid" description:"The destination Sandbox UID, returned for legacy moves."`
+	LegacySourceSandboxUID string                         `json:"legacy_source_sandbox_uid,omitempty" format:"uuid" description:"The source Sandbox UID, returned for legacy moves."`
+	Generation             string                         `json:"generation,omitempty" format:"date-time" description:"The recorded generation in UTC, returned for legacy moves."`
+	PriorRegistration      *cipheroauth.PriorRegistration `json:"prior_registration,omitempty" description:"Present only for a confirmed keyed legacy service registration."`
 }
 
 var (
@@ -26,7 +26,7 @@ var (
 	errSessionMoveLegacyPending      = errors.New("a live box reservation holds this session's move")
 )
 
-func (s *Server) readLegacyMoveRegistration(ctx context.Context, sessionID string) (*oauthwire.PriorRegistration, error) {
+func (s *Server) readLegacyMoveRegistration(ctx context.Context, sessionID string) (*cipheroauth.PriorRegistration, error) {
 	if s.Deps.Envoy == nil {
 		return nil, errSessionMoveLegacyRegistry
 	}
@@ -38,7 +38,7 @@ func (s *Server) readLegacyMoveRegistration(ctx context.Context, sessionID strin
 	case registration.Principal == "" && registration.KeyThumbprint == "":
 		return nil, nil
 	case registration.Principal == "service:"+s.Deps.SessionMoveLegacy.Account && registration.KeyThumbprint != "":
-		return &oauthwire.PriorRegistration{Principal: registration.Principal, KeyThumbprint: registration.KeyThumbprint}, nil
+		return &cipheroauth.PriorRegistration{Principal: registration.Principal, KeyThumbprint: registration.KeyThumbprint}, nil
 	default:
 		return nil, errSessionMoveLegacyRegistration
 	}
@@ -50,7 +50,7 @@ func (s *Server) recordLegacySessionMove(ctx context.Context, input sessionMoveA
 	if err != nil {
 		return sessionMoveAssigned{}, err
 	}
-	var prior *oauthwire.PriorRegistration
+	var prior *cipheroauth.PriorRegistration
 	readErr := errSessionMoveLegacyRegistry
 	if !before.MatchesAssignment(input.SandboxUID, generation) {
 		prior, readErr = s.readLegacyMoveRegistration(ctx, input.SessionID)
@@ -82,7 +82,7 @@ func (s *Server) recordLegacySessionMove(ctx context.Context, input sessionMoveA
 				return err
 			}
 			if principal != nil && thumbprint != nil {
-				assignment.PriorRegistration = &oauthwire.PriorRegistration{Principal: *principal, KeyThumbprint: *thumbprint}
+				assignment.PriorRegistration = &cipheroauth.PriorRegistration{Principal: *principal, KeyThumbprint: *thumbprint}
 			}
 			return nil
 		}
