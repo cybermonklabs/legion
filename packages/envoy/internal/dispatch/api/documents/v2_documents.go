@@ -359,7 +359,6 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := core.V2Query[artifactCommentsV2Query](r).PageQuery
-	generation := s.ListAnswerGeneration()
 	basis, err := conversationkit.Of(s.Server).ReadCommentListBasis(r.Context(), owner)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -367,7 +366,7 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	trees := texttrees.Wanted(r)
 	etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, trees)
-	conversationkit.Of(s.Server).AnswerCommentListV2(w, r, generation, artifactCommentsV2Route, artifact.ID, etag, basis, func() (any, error) {
+	conversationkit.Of(s.Server).AnswerCommentListV2(w, r, artifactCommentsV2Route, artifact.ID, etag, basis, func() (any, error) {
 		listed, err := conversationkit.Of(s.Server).CommentPageV2(r.Context(), core.EveryReader, who, owner, "", query)
 		if err != nil {
 			return nil, err
@@ -533,7 +532,7 @@ type artifactSubscribersV2Query struct {
 }
 
 func (s *Server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Request) {
-	position, err := core.V2Query[artifactSubscribersV2Query](r).Position()
+	position, err := core.V2Query[artifactSubscribersV2Query](r).Position(apicode.InvalidQuery)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

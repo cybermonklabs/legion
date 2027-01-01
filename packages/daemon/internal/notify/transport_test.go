@@ -13,12 +13,21 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-type presentingTransport struct{ authorization string }
+func newTestPublisher(server *httptest.Server, token string) *HTTPPublisher {
+	publisher := New(server.URL, token)
+	publisher.client.Transport = server.Client().Transport
+	return publisher
+}
+
+type presentingTransport struct {
+	next          http.RoundTripper
+	authorization string
+}
 
 func (p presentingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	presented := r.Clone(r.Context())
 	presented.Header.Set("Authorization", p.authorization)
-	return http.DefaultTransport.RoundTrip(presented)
+	return p.next.RoundTrip(presented)
 }
 
 func TestNewWithTransportPresentsWhatItsTransportSets(t *testing.T) {
@@ -75,13 +84,14 @@ func TestNewWithTransportPresentsWhatItsTransportSets(t *testing.T) {
 	}
 
 	t.Run("through the transport", func(t *testing.T) {
-		got := calls(t, NewWithTransport(listener.URL, presentingTransport{authorization: presented}, ""))
+		transport := presentingTransport{next: listener.Client().Transport, authorization: presented}
+		got := calls(t, NewWithTransport(listener.URL, transport, ""))
 		if !maps.Equal(got, want(presented)) {
 			t.Fatalf("the listener saw %v, want every call carrying %q and nothing else", got, presented)
 		}
 	})
 	t.Run("control: the bearer", func(t *testing.T) {
-		got := calls(t, New(listener.URL, "envoy-token"))
+		got := calls(t, newTestPublisher(listener, "envoy-token"))
 		if !maps.Equal(got, want("Bearer envoy-token")) {
 			t.Fatalf("the listener saw %v, want every call carrying the bearer", got)
 		}
@@ -96,7 +106,8 @@ func TestNewWithTransportPresentsWhatItsTransportSets(t *testing.T) {
 			http.Redirect(w, r, elsewhere.URL+r.URL.Path, http.StatusTemporaryRedirect)
 		}))
 		t.Cleanup(redirecting.Close)
-		if _, err := NewWithTransport(redirecting.URL, presentingTransport{authorization: presented}, "").Publish(context.Background(),
+		transport := presentingTransport{next: redirecting.Client().Transport, authorization: presented}
+		if _, err := NewWithTransport(redirecting.URL, transport, "").Publish(context.Background(),
 			RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, "dedupe-2"); err == nil {
 			t.Fatal("a publish the listener answered 307 succeeded, want the 307 read as the listener's refusal")
 		}
@@ -118,14 +129,15 @@ func TestSendPreservesAnExplicitSourceSession(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(listener.Close)
-	proved := NewWithTransport(listener.URL, presentingTransport{authorization: "DPoP fixture-token"}, daemon)
+	transport := presentingTransport{next: listener.Client().Transport, authorization: "DPoP fixture-token"}
+	proved := NewWithTransport(listener.URL, transport, daemon)
 	for _, tt := range []struct {
 		publisher    *HTTPPublisher
 		given, wants string
 	}{
 		{proved, "", daemon},
 		{proved, explicit, explicit},
-		{New(listener.URL, "fixture-bearer"), "", ""},
+		{newTestPublisher(listener, "fixture-bearer"), "", ""},
 	} {
 		if err := tt.publisher.Send(t.Context(), Message{Target: "ses_recipient", SourceSession: tt.given, Text: "Review is ready."}); err != nil {
 			t.Fatal(err)

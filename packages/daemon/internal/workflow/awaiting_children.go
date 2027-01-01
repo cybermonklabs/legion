@@ -20,8 +20,9 @@ const AwaitingChildrenNoticeKind = record.NoticeKind("awaiting-children")
 const waitingOnChildren = "WAITING_ON_CHILDREN"
 
 const (
-	parentWaitsLine   = "workflow: a parent waits on its open children"
-	parentReturnsLine = "workflow: a parent's open children are finished, so it goes back to the step its return takes"
+	parentWaitsLine        = "workflow: a parent waits on its open children"
+	parentReturnsLine      = "workflow: a parent's open children are finished, so it goes back to the step its return takes"
+	importedParentEndsLine = "workflow: a parent's open children are finished and Dispatch's import holds its tasks, so its wait ends with no start"
 )
 
 type childrenHold struct {
@@ -420,9 +421,12 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	if !issue.WaitsOnChildren() {
 		return nil
 	}
-	owned, err := record.HasTaskWorkflowImport(ctx, tx, e.store, issue.Project, issue.Key)
-	if err != nil || owned {
+	imported, err := record.HasTaskWorkflowImport(ctx, tx, e.store, issue.Project, issue.Key)
+	if err != nil {
 		return err
+	}
+	if imported {
+		return e.endImportedWait(ctx, tx, issue)
 	}
 	c, err := e.ownerStart(ctx, tx, issue)
 	if err != nil {
@@ -482,6 +486,20 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: AwaitingChildrenNoticeKind, Role: claim.RoleArchitect, Phase: phase.AwaitingChildren,
 		Reason: fmt.Sprintf("%s left awaiting_children: no Dispatch child of it is open now, and %s, so it is back in %s with no forward merge. It waits on your sign_off, as an issue in %s does.",
 			issue.Key, why, c.back.workPhase(), c.back.workPhase())})
+}
+
+func (e *Engine) endImportedWait(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	held := *issue.ChildrenWait
+	issue.SetChildrenWait(nil)
+	back, err := e.writeIssue(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, importedParentEndsLine, "issue", issue.Key, "tree", issue.Tree, "held", held.Start, "to", back.Phase)
+	return nil
 }
 
 type childrenBack struct {

@@ -72,6 +72,15 @@ func (s *Service) listRepair(instance *roomInstance, seq uint64, slot *suppressS
 	}
 }
 
+func (instance *roomInstance) hasOpenRepair() bool {
+	if instance == nil {
+		return false
+	}
+	instance.unstoredMu.Lock()
+	defer instance.unstoredMu.Unlock()
+	return len(instance.delivery.repairs) > 0
+}
+
 func (instance *roomInstance) unlistRepair(slot *suppressSlot) {
 	instance.unstoredMu.Lock()
 	defer instance.unstoredMu.Unlock()
@@ -91,7 +100,20 @@ func (instance *roomInstance) deliverableLocked(position, parked uint64) bool {
 			return false
 		}
 	}
-	return !slices.ContainsFunc(delivery.repairs, func(repair openRepair) bool { return repair.seq <= position })
+	return !instance.repairsThroughLocked(position)
+}
+
+func (instance *roomInstance) repairsThroughLocked(position uint64) bool {
+	return slices.ContainsFunc(instance.delivery.repairs, func(repair openRepair) bool { return repair.seq <= position })
+}
+
+func (instance *roomInstance) canStoreThrough(position uint64) bool {
+	if instance.cursor.droppedRefusal() {
+		return false
+	}
+	instance.unstoredMu.Lock()
+	defer instance.unstoredMu.Unlock()
+	return instance.delivery.failure == nil && instance.delivery.classified >= position && !instance.repairsThroughLocked(position)
 }
 
 func (instance *roomInstance) storedThrough(position uint64) bool {

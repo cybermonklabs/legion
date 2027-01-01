@@ -17,7 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type switchedQuery struct {
@@ -64,16 +66,16 @@ func switchedResultsRow(t *testing.T, served *api.ServerForTest) core.RouteRowFo
 
 func resultsRowOf(entry func(pattern string) core.RouteRowForTest) core.RouteRowForTest {
 	row := core.RouteRowForTest{
-		Method: http.MethodPost, Pattern: "/results", Versions: core.OnlyV2ForAPI,
+		Method: http.MethodPost, Pattern: "/results", Versions: routing.OnlyV2,
 		Description: "Record one result of one check.",
-		Resource:    "results", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Resource:    "results", Kind: routing.KindCollection, Key: "{id}",
 		By: core.CaseChoice{Value: "kind"}, Cases: core.Cases{}, DryRun: core.Cases{},
 		Query: switchedQuery{},
-		Body: core.RequestBodyForAPI{Kind: core.BodyKindUnionForAPI, Arms: map[string]reflect.Type{
+		Body: routing.RequestBody{Kind: routing.BodyKindUnion, Arms: map[string]reflect.Type{
 			"check": reflect.TypeFor[switchedCheckResult](), "carry": reflect.TypeFor[switchedCarry](), "spec_check": reflect.TypeFor[switchedSpecResult](),
 		}},
 		Shape:       core.RouteShape{Status: http.StatusCreated, Response: model.SpecCheckResult{}},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 	for _, result := range switchedResults {
 		stated := core.Case{Entry: entry(result.entry), Path: map[string]string{"key": result.owner}}
@@ -88,12 +90,12 @@ func resultsRowOf(entry func(pattern string) core.RouteRowForTest) core.RouteRow
 
 func (result switchedResult) mount() string { return "POST /api/v2" + result.entry }
 
-func (result switchedResult) atTheSwitch(t *testing.T, send callerSend) callerSend {
+func (result switchedResult) atTheSwitch(t *testing.T, send callerfixture.CallerSend) callerfixture.CallerSend {
 	t.Helper()
-	encoded := send.raw
+	encoded := send.Raw
 	if encoded == nil {
 		var err error
-		if encoded, err = json.Marshal(send.body); err != nil {
+		if encoded, err = json.Marshal(send.Body); err != nil {
 			t.Fatalf("encode the body of %s: %v", result.mount(), err)
 		}
 	}
@@ -101,10 +103,10 @@ func (result switchedResult) atTheSwitch(t *testing.T, send callerSend) callerSe
 	if err := json.Unmarshal(encoded, &body); err != nil {
 		t.Fatalf("read the body of %s: %v", result.mount(), err)
 	}
-	body["kind"], body[result.owner] = result.kind, strings.Split(send.target, "/")[4]
-	send.raw, send.body, send.target = nil, body, "/api/v2/results"
+	body["kind"], body[result.owner] = result.kind, strings.Split(send.Target, "/")[4]
+	send.Raw, send.Body, send.Target = nil, body, "/api/v2/results"
 	if result.dryRun {
-		send.target += "?dry_run=true"
+		send.Target += "?dry_run=true"
 	}
 	return send
 }
@@ -117,28 +119,28 @@ func TestEveryCallerIsAnsweredAtASwitchAsAtTheRouteOfTheCase(t *testing.T) {
 		t.Skip("a capture is the walk of the test that captures")
 	}
 	mounts, requests, want := sharedCallerParts(t)
-	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
+	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
 	run := &callerRun{switched: true, want: want, held: map[callerRow]bool{},
 		failures: map[string][]string{}, counts: map[string]map[string]int{}, reached: map[callerReach]bool{}}
 	for _, result := range switchedResults {
 		t.Run(result.mount(), func(t *testing.T) {
-			at := slices.IndexFunc(mounts, func(mount callerMount) bool { return mount.Name() == result.mount() })
+			at := slices.IndexFunc(mounts, func(mount callerfixture.CallerMount) bool { return mount.Name() == result.mount() })
 			if at < 0 {
 				t.Fatalf("the server mounts no %s", result.mount())
 			}
-			world := newCallerWrites(t, callerServer{}, service, iap, callerQuiet)
-			world.handler = testserver.BesideRows(world.served, world.handler, switchedResultsRow(t, world.served))
+			world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, service, iap, callerfixture.CallerQuiet)
+			world.Handler = testserver.BesideRows(world.Served, world.Handler, switchedResultsRow(t, world.Served))
 			build := requests[result.mount()](t, world, mounts[at])
-			run.Answers(t, world, mounts[at], func(t *testing.T) callerBuilt {
+			run.Answers(t, world, mounts[at], func(t *testing.T) callerfixture.CallerBuilt {
 				built := build(t)
-				built.send = result.atTheSwitch(t, built.send)
+				built.Send = result.atTheSwitch(t, built.Send)
 				return built
 			})
 		})
 	}
 	for row, answer := range want {
 		atACase := slices.ContainsFunc(switchedResults, func(result switchedResult) bool { return result.mount() == row.method+" "+row.pattern })
-		if atACase && row.hooks == callerSetting(false) && row.issueCreateScope == "" && row.projects == "" && !run.held[row] {
+		if atACase && row.hooks == callerfixture.CallerSetting(false) && row.issueCreateScope == "" && row.projects == "" && !run.held[row] {
 			t.Errorf("%s: the table holds %s, and the switch was not asked", answer.where(), answer.Reply())
 		}
 	}

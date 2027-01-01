@@ -93,11 +93,11 @@ func TestEachRecordOfAMoveSaysWhereTheSessionIs(t *testing.T) {
 		move native.Transfer
 		want moveRecord
 	}{
-		{"on_its_way_here_with_its_new_path_recorded", openMove(7), moveRecord{state: moveOpen}},
+		{"on_its_way_here_with_its_new_path_recorded", openMove(7), moveRecord{state: moveOpen, change: 7, opened: moveBegan.UnixMilli()}},
 		{"on_its_way_back", with(arrived(), func(move *native.Transfer) {
 			backAgain(move)
 			move.State, move.Step, move.StepSince, move.PathLink = native.TransferOpen, native.TransferStepAsk, move.OpenedAt, moveLink
-		}), moveRecord{state: moveOpen}},
+		}), moveRecord{state: moveOpen, opened: moveChanged.Add(time.Hour).UnixMilli()}},
 		{"nobody_knows", native.Transfer{State: native.TransferUnknown, SessionID: "ses_a"}, unknown},
 		{"moved_here", arrived(), here},
 		{"moved_here_from_an_unknown_place", atUnknownPlace(arrived()), wanted(func(record *moveRecord) { record.startKnown = false })},

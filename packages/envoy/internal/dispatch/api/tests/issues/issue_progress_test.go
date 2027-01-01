@@ -60,9 +60,6 @@ func seedUncountedSpec(t *testing.T, database *store.Store, project string, numb
 	return key
 }
 
-// The issue read carries the task counts of the spec seeded at creation, nested items included,
-// and null for a spec with no task list; a spec with no task item at all counts the same as one
-// never counted.
 func TestIssueProgressCountsSeededSpecTasks(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewTestHandlerWithStore(t)
@@ -78,9 +75,6 @@ func TestIssueProgressCountsSeededSpecTasks(t *testing.T) {
 	wantNull(t, "children", progress.Children)
 }
 
-// A document edit that ticks an item through `replace` with a leading checkbox sets the item's
-// box instead of writing `[x]` as text, and the settlement that versions the edit recounts the
-// issue; a `[x] ` written over a plain list item or a paragraph stays literal text.
 func TestIssueProgressFollowsReplaceThatTicksAnItem(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewTestHandlerWithStore(t)
@@ -158,9 +152,6 @@ func TestIssueProgressFollowsSpecUpload(t *testing.T) {
 	wantNull(t, "tasks after the list is removed", apitest.ProgressOf(t, handler, issue.Key).Tasks)
 }
 
-// Children progress counts an issue's direct children, every status, done being status done,
-// and follows a child's status at once; a grandchild counts toward its parent alone. The list,
-// the page and the pinned list carry the same object.
 func TestIssueProgressCountsDirectChildren(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewTestHandlerWithStore(t)
@@ -323,11 +314,8 @@ func TestIssueProgressCountsOnlyTheChildrenThatItsReaderSees(t *testing.T) {
 	}
 }
 
-// The reconciliation counts the spec of every issue owed its count whose stored count is not its
-// latest version's: never counted (an issue a build that records no count wrote, as the migration
-// that seeds the owed table finds every row the count columns' migration left), or versioned by
-// a server that wrote no count (the task a deploy replaces); each such write owes its issue at its
-// commit. It leaves current rows alone and finds nothing on a second pass.
+// A server of a build that records no count, such as the task that a deploy replaces, leaves an issue
+// with no count or with the count of an earlier version.
 func TestIssueProgressReconciliationCountsDriftedIssues(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -363,8 +351,8 @@ func TestIssueProgressReconciliationCountsDriftedIssues(t *testing.T) {
 	apitest.WantCount(t, "uncounted after a second pass", apitest.ProgressOf(t, handler, uncounted).Tasks, 2, 3)
 }
 
-// A pass drains a backlog wider than one batch: the first start after the deploy finds every
-// issue owed, and more than taskProgressBatch of them must not wait for a later pass per fifty.
+// The first start after a deploy can find every issue owed its count, and the issues past
+// taskProgressBatch must not wait for a later pass.
 func TestIssueProgressReconciliationDrainsMoreThanOneBatch(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -395,12 +383,8 @@ func TestIssueProgressReconciliationDrainsMoreThanOneBatch(t *testing.T) {
 	apitest.WantCount(t, "last issue", apitest.ProgressOf(t, handler, keys[issues-1]).Tasks, 1, 2)
 }
 
-// A read at a cut counts the spec's version at the cut again whenever the stored count names a
-// later version, whatever the stamp of that later version says: the stamp table is read as it
-// stands now, and a stamp vouches for the count of the version it names
-// alone. The present read and list give the count the upload stored and stamped of the spec's
-// version after the cut; the read and list at the cut give the count of the version at the cut,
-// which is not zero and differs from it.
+// A read at a cut reads the stamp table as it stands now, and a stamp vouches for the count of the
+// version that it names alone.
 func TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
@@ -448,7 +432,7 @@ func TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays(t *t
 	}
 
 	apitest.WantCount(t, "the present read", apitest.ProgressOf(t, handler, issue.Key).Tasks, 3, 4)
-	apitest.WantCount(t, "the present list", issuestest.ListedTasks(t, handler, "/api/v1/issues?project="+project, issue.Key), 3, 4)
+	apitest.WantCount(t, "the present list", apitest.ListedIssue(t, handler, "project="+project, issue.Key).Progress.Tasks, 3, 4)
 	atCut := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, "/api/v1/issues/"+issue.Key, cut), nil, "alice")
 	if atCut.Code != http.StatusOK {
 		t.Fatalf("the issue read at the cut: status=%d body=%s", atCut.Code, atCut.Body.String())
@@ -456,5 +440,10 @@ func TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays(t *t
 	apitest.WantCount(t, "the read at the cut", apitest.DecodeBody[struct {
 		Progress model.IssueProgress `json:"progress"`
 	}](t, atCut).Progress.Tasks, 1, 2)
-	apitest.WantCount(t, "the list at the cut", issuestest.ListedTasks(t, handler, testserver.WithAsOf(t, "/api/v1/issues?project="+project, cut), issue.Key), 1, 2)
+	rows, _ := issuestest.ReadAsAlice[[]displaymodel.IssueSummary](t, handler, testserver.WithAsOf(t, "/api/v1/issues?project="+project, cut))
+	listed, found := issuestest.ListedRow(rows, issue.Key)
+	if !found {
+		t.Fatalf("the list at the cut holds no %s", issue.Key)
+	}
+	apitest.WantCount(t, "the list at the cut", listed.Progress.Tasks, 1, 2)
 }

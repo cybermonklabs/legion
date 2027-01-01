@@ -266,6 +266,18 @@ describe("the Codex session record", () => {
     expect(readSpilledText(ending, fitted.slice(0, ending.start))).toBe(long)
   })
 
+  test("a text that an earlier release queued is a possible repeat by the line of that release", () => {
+    const line =
+      "\nThis may be a repeat: the session ended before it could tell whether you had this message."
+    expect(saysRepeat(`Ship it.${line}`)).toBe(true)
+    const long = `${"x".repeat(200_000)}${line}`
+    const fitted = fitArgument(long, join(directory, "spill"))
+    expect(saysRepeat(fitted)).toBe(true)
+    const ending = readSpilledEnding(fitted)
+    if (ending === undefined) throw new Error("the queued part names no file")
+    expect(readSpilledText(ending, fitted.slice(0, ending.start))).toBe(long)
+  })
+
   test.each([
     ["short", "Ship it."],
     ["too long for one argument", "x".repeat(200_000)],

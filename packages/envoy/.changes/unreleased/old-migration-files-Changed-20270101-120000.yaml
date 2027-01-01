@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Dispatch no longer holds the files of the migrations that its newest baseline covers. An empty
+  database starts as before, and so does one that has run them all. A database that lacks one of them,
+  such as a restored older backup, or that still owes the index build of one, is refused before
+  anything is changed. Run `legion-envoy-v90.0.0` on it first. A
+  database that a release before `legion-envoy-v79.6.0` created needs still older releases before that
+  one: take the steps under Migrations in Running Dispatch in their order.
+time: 2027-01-01T12:00:00Z
+custom:
+  Issue: INFRA-7175

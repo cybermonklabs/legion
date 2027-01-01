@@ -47,7 +47,7 @@ import { OTHER_TABS_ANSWER_MS, type UnsentChange } from "./features/shell/sign-i
 import { quoteInto, quoteWaiting, useQuoteIntake } from "./features/threads/quote-reply";
 import { stoppedWriteNote } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
-import { writesOf } from "./features/writes/write-store";
+import { writesOf } from "./features/writes/useWrites";
 import { preloadRoute, routeAt } from "./route-loaders";
 import "./features/agent-view/AgentConversationPage";
 import "./features/margin/Margin";

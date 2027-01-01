@@ -4,6 +4,7 @@ import { createIssue, createProject, getIssue } from "./api";
 import { listOf, listTrigger } from "./filters";
 import { untilRoutesSeeRequests } from "./held-press";
 import { openIssue } from "./keyboard-issue";
+import { sql } from "./psql";
 import { holdReads } from "./single-reads";
 import { expect, type Locator, type Page, test } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
@@ -239,6 +240,63 @@ test("the priority list opened on a card just picked into another lane stays ope
     newLane.release();
     await expect(card("New lane answered")).toBeVisible();
     await expect(box, "the list, once both lanes have answered").toBeFocused();
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a lane of 51 cards, one more than its first read, is drawn and its reads are held.
+test("Shift+K in a lane with more cards than are loaded moves a card by one place while a card picked into the lane waits at its end", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await sql(`
+    insert into issues (key, project_key, number, title, status, priority, created_by, rank)
+    select 'CORE-' || n, 'CORE', n, 'Card ' || n, 'todo', case n when 52 then 0 else 3 end,
+           '{"kind":"user","id":"alice"}', lpad(n::text, 7, '0')
+      from generate_series(1, 52) n
+  `);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const traffic = watchApiRequests(page);
+    await page.setViewportSize({ width: 1920, height: 900 });
+    await page.goto("/projects/CORE");
+    await page.getByRole("button", { name: "Board" }).click();
+    await page.getByRole("button", { name: "Show lanes" }).click();
+    const lane = page.getByRole("region", { name: "P3 lane" });
+    const keys = () =>
+      lane
+        .getByRole("article")
+        .evaluateAll((cards) => cards.map((card) => card.getAttribute("data-board-card")));
+    const trigger = listTrigger(
+      page.getByRole("article", { name: "CORE-52 Card 52" }),
+      "Priority of CORE-52"
+    );
+    await expectQueriesSettled(page, traffic, () => expect(trigger).toBeVisible());
+    const laneRead = (level: string) => (read: URL) =>
+      read.pathname === "/api/v2/projects/CORE/issues" &&
+      read.searchParams.get("priority") === level;
+    const oldLane = await holdReads(page, laneRead("0"));
+    const newLane = await holdReads(page, laneRead("3"));
+    await untilRoutesSeeRequests(page);
+
+    await openMenu(trigger);
+    await page.keyboard.press("3");
+    await expect(trigger).toHaveAccessibleName("Priority of CORE-52 P3");
+    await oldLane.requested;
+    await expect.poll(async () => (await keys()).at(-1)).toBe("CORE-52");
+    const writes = issueWrites(page, "CORE-2");
+    const second = lane.getByRole("article", { name: "CORE-2 Card 2" });
+    await lane.evaluate((node) => node.scrollIntoView());
+    await second.focus();
+    await page.keyboard.press("Shift+K");
+    await expect.poll(async () => (await keys()).slice(0, 2)).toEqual(["CORE-2", "CORE-1"]);
+    await expect.poll(() => writes).toEqual([{ rank: { before: "CORE-1" } }]);
+    oldLane.release();
+    newLane.release();
+    await expectQueriesSettled(page, traffic, () => expect(second).toBeFocused());
+    expect((await keys()).slice(0, 3)).toEqual(["CORE-2", "CORE-1", "CORE-3"]);
   } finally {
     await context.close();
   }

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -32,7 +33,7 @@ func appendTuple(t *testing.T, database *store.Store, tuple graphstore.Tuple) {
 	}
 	defer tx.Rollback(ctx)
 	if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{tuple}); err != nil {
-		t.Fatalf("append %s %s %s -> %s %s: %v", tuple.FromKind, tuple.FromID, tuple.Kind, tuple.ToKind, tuple.ToID, err)
+		t.Fatalf("append %s %s %s -> %s %s: %v", tuple.FromKind, tuple.FromID, tuple.Name(), tuple.ToKind, tuple.ToID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the tuple's write: %v", err)
@@ -71,7 +72,7 @@ func TestTheStoreCensusHoldsEachRowToTheTuplesThatAnswerIt(t *testing.T) {
 		kind: "block",
 		at:   func(seeded agreeingStore) string { return "block " + seeded.outer },
 		lose: func(t *testing.T, database *store.Store, seeded agreeingStore) {
-			deleteTuples(t, database, refs.BlockNodeKind, seeded.outer, refs.TupleInDocument)
+			deleteTuples(t, database, refs.BlockNodeKind, seeded.outer, graphstore.TupleInDocument)
 			deleteTuples(t, database, refs.BlockNodeKind, seeded.outer, graphstore.TuplePartOf)
 		},
 	}, {
@@ -79,7 +80,7 @@ func TestTheStoreCensusHoldsEachRowToTheTuplesThatAnswerIt(t *testing.T) {
 		kind: "block",
 		at:   func(seeded agreeingStore) string { return "block " + seeded.outer },
 		lose: func(t *testing.T, database *store.Store, seeded agreeingStore) {
-			deleteTuples(t, database, refs.BlockNodeKind, seeded.outer, refs.TupleInDocument)
+			deleteTuples(t, database, refs.BlockNodeKind, seeded.outer, graphstore.TupleInDocument)
 			deleteTuples(t, database, refs.BlockNodeKind, seeded.outer, graphstore.AttributeState)
 		},
 	}, {
@@ -95,7 +96,7 @@ func TestTheStoreCensusHoldsEachRowToTheTuplesThatAnswerIt(t *testing.T) {
 		at:   func(seeded agreeingStore) string { return "comment " + seeded.comment },
 		lose: func(t *testing.T, database *store.Store, seeded agreeingStore) {
 			appendTuple(t, database, graphstore.Tuple{
-				FromKind: graphstore.KindComment, FromID: seeded.comment, Kind: graphstore.TupleOwnedBy,
+				FromKind: graphstore.KindComment, FromID: seeded.comment, Kind: graphstore.LinkOwnedBy,
 				ToKind: "artifact", ToID: seeded.document.refKey, Asserted: false,
 			})
 		},
@@ -105,7 +106,7 @@ func TestTheStoreCensusHoldsEachRowToTheTuplesThatAnswerIt(t *testing.T) {
 		at:   func(seeded agreeingStore) string { return "comment " + seeded.comment },
 		lose: func(t *testing.T, database *store.Store, seeded agreeingStore) {
 			appendTuple(t, database, graphstore.Tuple{
-				FromKind: graphstore.KindComment, FromID: seeded.comment, Kind: graphstore.TupleAnchoredTo,
+				FromKind: graphstore.KindComment, FromID: seeded.comment, Kind: graphstore.LinkAnchoredTo,
 				ToKind: "artifact", ToID: seeded.document.refKey, Asserted: false,
 			})
 		},
@@ -115,7 +116,7 @@ func TestTheStoreCensusHoldsEachRowToTheTuplesThatAnswerIt(t *testing.T) {
 		at:   func(seeded agreeingStore) string { return "comment " + seeded.comment },
 		lose: func(t *testing.T, database *store.Store, seeded agreeingStore) {
 			appendTuple(t, database, graphstore.Tuple{
-				FromKind: graphstore.KindComment, FromID: seeded.comment, Kind: graphstore.TupleAuthoredBy,
+				FromKind: graphstore.KindComment, FromID: seeded.comment, Kind: graphstore.LinkAuthoredBy,
 				ToKind: graphstore.KindPerson, ToID: "alice", Asserted: false,
 			})
 		},
@@ -132,7 +133,7 @@ func TestTheStoreCensusHoldsEachRowToTheTuplesThatAnswerIt(t *testing.T) {
 		at:   func(seeded agreeingStore) string { return seeded.mention },
 		lose: func(t *testing.T, database *store.Store, seeded agreeingStore) {
 			appendTuple(t, database, graphstore.Tuple{
-				FromKind: refs.BlockNodeKind, FromID: seeded.inner, Kind: "mentions",
+				FromKind: refs.BlockNodeKind, FromID: seeded.inner, Kind: graphstore.LinkMentions,
 				ToKind: "issue", ToID: "CORE-2", Asserted: true,
 			})
 		},
@@ -142,7 +143,7 @@ func TestTheStoreCensusHoldsEachRowToTheTuplesThatAnswerIt(t *testing.T) {
 		at:   func(seeded agreeingStore) string { return refs.BlockNodeKind + " " + seeded.outer },
 		lose: func(t *testing.T, database *store.Store, seeded agreeingStore) {
 			appendTuple(t, database, graphstore.Tuple{
-				FromKind: refs.BlockNodeKind, FromID: seeded.outer, Kind: "mentions",
+				FromKind: refs.BlockNodeKind, FromID: seeded.outer, Kind: graphstore.LinkMentions,
 				ToKind: "issue", ToID: "CORE-2", Asserted: true,
 			})
 		},
@@ -209,7 +210,7 @@ func TestTheStoreCensusAgreesOnABlockThatStatesItsParentAlone(t *testing.T) {
 	requireTheCensusAgrees(t, "the census of blocks that joined before their first part_of", storeCensusOf(t, database))
 
 	for _, block := range blocks {
-		deleteTuples(t, database, refs.BlockNodeKind, block, refs.TupleInDocument)
+		deleteTuples(t, database, refs.BlockNodeKind, block, graphstore.TupleInDocument)
 	}
 	if lost := censusKind(t, storeCensusOf(t, database), refs.BlockNodeKind); lost.RowDifferences != int64(len(blocks)) {
 		t.Fatalf("the census of blocks that state a first live state and no in_document reads %d row difference(s) %+v, want one for each of %v",
@@ -254,7 +255,7 @@ func TestTheStoreCensusAgreesOnABlockThatStatesItsParentAlone(t *testing.T) {
 
 	for _, block := range blocks {
 		appendTuple(t, database, graphstore.Tuple{
-			FromKind: refs.BlockNodeKind, FromID: block, Kind: refs.TupleInDocument,
+			FromKind: refs.BlockNodeKind, FromID: block, Kind: graphstore.LinkInDocument,
 			ToKind: graphstore.KindArtifact, ToID: seeded.document.refKey, Asserted: true,
 		})
 	}
@@ -273,16 +274,16 @@ func TestTheBlockCensusReadsNoFindingAndNoTupleTheBlockIndexDoesNotProject(t *te
 	at := time.Now().UTC()
 	node := func(kind, id, supertag string) graphstore.Node {
 		return graphstore.Node{
-			Kind: kind, ID: id, Supertag: supertag,
+			Type: graphseedtest.Type(kind, supertag), ID: id,
 			Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: "CORE",
 			MadeAt: at, MadeBy: censusWriter, SourceEvent: graphstore.NoEvent,
 		}
 	}
 	tuple := func(fromID, kind, toKind, toID string) graphstore.Tuple {
-		return graphstore.Tuple{
-			FromKind: refs.BlockNodeKind, FromID: fromID, Kind: kind, ToKind: toKind, ToID: toID,
+		return graphseedtest.Named(kind, graphstore.Tuple{
+			FromKind: refs.BlockNodeKind, FromID: fromID, ToKind: toKind, ToID: toID,
 			At: at, Who: censusWriter, SourceEvent: graphstore.NoEvent, Asserted: true,
-		}
+		})
 	}
 	if tag, err := database.Pool.Exec(ctx, `update document_blocks set type = 'requirement' where node_id = $1`, seeded.inner); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("make the inner block a requirement: %d rows, %v", tag.RowsAffected(), err)

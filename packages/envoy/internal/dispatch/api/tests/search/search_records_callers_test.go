@@ -122,7 +122,7 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 		if realCallers {
 			query.Set("real_callers", "true")
 		}
-		answer := readSearchRecords(t, handler, "/api/v1/search-records?"+query.Encode(), "bob")
+		answer := readSearchRecords(t, handler, "/api/v2/search-records?"+query.Encode(), "bob")
 		items := map[string]searchRecordAnswer{}
 		for _, item := range answer.Items {
 			items[item.ID] = item
@@ -238,35 +238,33 @@ func TestASearchOfAPrivateProjectsDaemonIsNotShownToItsPerson(t *testing.T) {
 
 	now := time.Now().UTC()
 	window := "?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		records := version + "/search-records" + window
-		if read := readSearchRecords(t, rig.Handler, records, apitest.UnlistedPerson); !slices.Equal(searchRecordIDs(read), []string{ofThePerson}) ||
-			read.Total == nil || *read.Total != 1 {
-			t.Errorf("on %s the daemon's person reads %v and a total of %s, want only their own search %s and a total of 1",
-				version, searchRecordIDs(read), searchRecordsTotal(read), ofThePerson)
-		}
-		if read := readSearchRecords(t, rig.Handler, records, another); len(read.Items) != 0 || read.Total == nil || *read.Total != 0 {
-			t.Errorf("on %s another member reads %v and a total of %s, want nothing", version, searchRecordIDs(read), searchRecordsTotal(read))
-		}
-		for _, named := range []string{"", "&session=" + url.QueryEscape(answer.Session)} {
-			read := apitest.AgentRequest(t, rig.Handler, http.MethodGet, records+named, nil, personal)
-			apitest.RequireTaken(t, "the person's token reads the search records on "+version+" with "+named, read, http.StatusOK)
-			for path, id := range searches {
-				if strings.Contains(read.Body.String(), id) {
-					t.Errorf("on %s the person's token reads the daemon's search at %s with %q", version, path, named)
-				}
+	records := "/api/v2/search-records" + window
+	if read := readSearchRecords(t, rig.Handler, records, apitest.UnlistedPerson); !slices.Equal(searchRecordIDs(read), []string{ofThePerson}) ||
+		read.Total == nil || *read.Total != 1 {
+		t.Errorf("the daemon's person reads %v and a total of %s, want only their own search %s and a total of 1",
+			searchRecordIDs(read), searchRecordsTotal(read), ofThePerson)
+	}
+	if read := readSearchRecords(t, rig.Handler, records, another); len(read.Items) != 0 || read.Total == nil || *read.Total != 0 {
+		t.Errorf("another member reads %v and a total of %s, want nothing", searchRecordIDs(read), searchRecordsTotal(read))
+	}
+	for _, named := range []string{"", "&session=" + url.QueryEscape(answer.Session)} {
+		read := apitest.AgentRequest(t, rig.Handler, http.MethodGet, records+named, nil, personal)
+		apitest.RequireTaken(t, "the person's token reads the search records with "+named, read, http.StatusOK)
+		for path, id := range searches {
+			if strings.Contains(read.Body.String(), id) {
+				t.Errorf("the person's token reads the daemon's search at %s with %q", path, named)
 			}
 		}
-		answered := rig.Send(t, daemon, http.MethodGet, records, nil)
-		apitest.RequireTaken(t, "the daemon reads the search records on "+version, answered, http.StatusOK)
-		for reader, read := range map[string]searchRecordsAnswer{
-			"a member of the project": readSearchRecords(t, rig.Handler, records, apitest.ListedPerson),
-			daemon:                    apitest.DecodeBody[searchRecordsAnswer](t, answered),
-		} {
-			for path, id := range searches {
-				if !slices.Contains(searchRecordIDs(read), id) {
-					t.Errorf("on %s %s reads %v, without the daemon's search at %s, %s", version, reader, searchRecordIDs(read), path, id)
-				}
+	}
+	answered := rig.Send(t, daemon, http.MethodGet, records, nil)
+	apitest.RequireTaken(t, "the daemon reads the search records", answered, http.StatusOK)
+	for reader, read := range map[string]searchRecordsAnswer{
+		"a member of the project": readSearchRecords(t, rig.Handler, records, apitest.ListedPerson),
+		daemon:                    apitest.DecodeBody[searchRecordsAnswer](t, answered),
+	} {
+		for path, id := range searches {
+			if !slices.Contains(searchRecordIDs(read), id) {
+				t.Errorf("%s reads %v, without the daemon's search at %s, %s", reader, searchRecordIDs(read), path, id)
 			}
 		}
 	}
