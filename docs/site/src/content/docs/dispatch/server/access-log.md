@@ -49,6 +49,12 @@ The same holds for Dispatch's other lines: a page in a CSP report, the path in t
 The handler of each of Dispatch's loggers but the access line's, which forms its path itself, puts the slug's placeholder there (`internal/dispatch/text/logform`), so a new line needs no call of its own.
 It knows a slug only by the address or the topic around it: name a document by its id, and log no title, file name or bare slug.
 
+The line of `GET /api/v1/reference-reads` and of `GET /api/v2/reference-reads`, which each take other reads in one request, names the routes of those reads in `member_routes`.
+It names each route once, with the number of its reads: `GET /api/v1/comments/{id}=2,GET /api/v2/comments/{id}=1,unmatched=1`.
+`unmatched` counts the reads that the request took no route for, and the line never holds their text.
+A read inside such a request has a line of its own, with `member_of`, only when it answers `500` or more.
+To count the calls of a route, add its lines without `member_of` to its counts in `member_routes`.
+
 Dashboard pages, the dashboard files of the process's own build, health checks and metrics scrapes write no access line, so that they do not bury the callers; a page or file request refused for its `X-Forwarded-For` does write one.
 A request under `/assets/` for a file that the process's own build does not have writes one, under the route `/assets/`, when Dispatch looks for the file among those of other builds, which the database keeps.
 Its `path` keeps the file's name, which a build gave it, and holds `{path}` in the place of anything else.
@@ -96,7 +102,9 @@ The line of a `POST` to a document's `edits` route also has these fields:
 - `edit_operations`: the number of operations in its batch.
 
 - `edit_document_bytes`: the size of the document as Markdown, with the edit in it.
-  An edit that was refused, or that changed nothing, has none.
+  An edit that changed nothing or was refused has none.
+  An edit that fails after it changed the document, at its version or at its commit, keeps the size.
+  If a block schema is installed after the size is taken and before the version is stored, the version can differ in size by a default of that schema.
 
 A missing field is a step that the edit did not need or did not reach, so a `0` is a measured 0.
 An edit that ends before its transaction is open, such as one refused because its issue is closed, has no `edit_lock_held_ms`.
