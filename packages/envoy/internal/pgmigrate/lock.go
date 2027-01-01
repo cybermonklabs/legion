@@ -877,7 +877,7 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 		return fmt.Errorf("migration %s: %w", bound.Migration, err)
 	}
 	timedOut := &bound
-	timedOut.Wait, timedOut.Held, timedOut.WatchErr, timedOut.Err = wait, held, watchErr, err
+	timedOut.Wait, timedOut.Held, timedOut.WatchErr, timedOut.Err = nil, held, watchErr, err // FAULT CONTROL, reverted before merge: the error drops the wait a reading returned.
 	if deadlineCut {
 		timedOut.RunDeadline, timedOut.RetryBudget = true, l.retryBudget()
 	}
