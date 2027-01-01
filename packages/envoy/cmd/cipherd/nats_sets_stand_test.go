@@ -184,8 +184,11 @@ func (store nativeStore) makeOver(t *testing.T, conn *nats.Conn) {
 	if err == nil {
 		_, err = js.AddStream(&nats.StreamConfig{Name: store.stream, Subjects: []string{store.subjects}})
 	}
-	for _, reader := range topology.FanoutReaders() {
+	readers := append(topology.FanoutReaders(), topology.FixedReader{Stream: native.MailboxStream, Consumer: topology.CatchupOldMail()})
+	for _, reader := range readers {
 		if err == nil && reader.Stream == store.stream {
+			// The reader of old mail is declared with three copies, and each set of this stand is one server.
+			reader.Consumer.Config.Replicas = 1
 			_, err = js.AddConsumer(store.stream, &reader.Consumer.Config)
 		}
 	}
