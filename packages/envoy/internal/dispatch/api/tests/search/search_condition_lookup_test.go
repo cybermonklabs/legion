@@ -76,7 +76,7 @@ func TestALookupCutOffChangesNoAnswerOfASearchWithQuotes(t *testing.T) {
 func TestTheOneListOfAConditionIsTheExhaustiveOneWhereverItsLookupEnds(t *testing.T) {
 	t.Parallel()
 	database, searches := conditionWorld(t)
-	for way, looked := range map[string]int{"lists every match": 0, "scans the kinds of many matches": 130, "ends at its limit": 16} {
+	for way, looked := range map[string]int{"lists every match": 0, "scans the kinds of many matches": 130, "ends at its limit": 4} {
 		for _, search := range searches {
 			inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
 				name := search.name + ", where the lookup " + way
@@ -151,7 +151,7 @@ func conditionWorld(t *testing.T) (database *store.Store, searches []keywordList
 	plain := func(words string) string { return words + " " + keywordFiller(3+draw.IntN(120), draw) }
 	excluded := func(words string) string { return "sentinel " + plain(words) }
 	apart := func(string) string { return "tidewater " + keywordFiller(3+draw.IntN(60), draw) + " aurora" }
-	matches := map[string]int{"issue": 7, "document": 20, "ask": 110, "comment": 150, "message": 125}
+	matches := map[string]int{"issue": 7, "document": 70, "ask": 110, "comment": 150, "message": 125}
 	for _, kind := range keywordListKinds {
 		add("HOME", kind, matches[kind], 1, plain)
 		add("HOME", kind, 12, 1, excluded)

@@ -15,9 +15,9 @@ import (
 )
 
 const (
-	searchConditionListed         = 4000
-	searchConditionDocumentsShare = 8
-	searchConditionMetShare       = 5
+	searchConditionListed         = 1000
+	searchConditionDocumentsShare = 4
+	searchConditionMetShare       = 20
 	searchConditionRowsName       = "condition_rows"
 	searchNamedKinds              = SearchKinds(1<<searchIssueKind | 1<<searchDocumentKind)
 )
