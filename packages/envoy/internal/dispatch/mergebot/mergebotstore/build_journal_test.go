@@ -1075,3 +1075,119 @@ func TestGroupMainFailureRecordsRequireSuccessfulLanding(t *testing.T) {
 		})
 	}
 }
+
+// requireMainBuildIntent: the landing of staging g owes the main build of the squash want, at the
+// push after its last one, and NextMainBuild gives it; where want names no commit, it owes none.
+func requireMainBuildIntent(t *testing.T, s *mergebotstore.Store, g mergebot.Staging, want mergebot.MergeLayer) {
+	t.Helper()
+	ctx := t.Context()
+	intents, err := s.MainBuildIntents(ctx, g.Repo, g.ID)
+	next, found, nextErr := s.NextMainBuild(ctx, g.Repo)
+	if want.Commit == "" {
+		if err != nil || len(intents) != 0 || nextErr != nil || found {
+			t.Fatalf("MainBuildIntents = %+v, %v; NextMainBuild = %+v, %t, %v; want none", intents, err, next, found, nextErr)
+		}
+		return
+	}
+	if err != nil || len(intents) != 1 || intents[0].Push != 3 || intents[0].MainCommit != want.Commit ||
+		intents[0].MainBase != want.Parent || intents[0].MainTree != want.Tree {
+		t.Fatalf("MainBuildIntents = %+v, %v; want one at push 3 of %s on %s with %s", intents, err, want.Commit, want.Parent, want.Tree)
+	}
+	if nextErr != nil || !found || next.Staging != g.ID || next.Push != 3 || next.MainCommit != want.Commit ||
+		next.MainBase != want.Parent || next.MainTree != want.Tree {
+		t.Fatalf("NextMainBuild = %+v, %t, %v; want the main build of %s on %s with %s", next, found, nextErr, want.Commit, want.Parent, want.Tree)
+	}
+}
+
+// A landing that fails or drains after some of its members merged ends discarded, and owes the main
+// build of its last merge all the same (spec R6: the full run tests the new main after the last
+// merge). Its last merge may be the lower layer of a stack that GitHub merged only in part, on the
+// row of the stack's failure. The intent waits until no merge of the landing waits for GitHub's
+// answer, since a merge that GitHub still makes moves main past it. A landing that merged nothing
+// owes none.
+func TestADiscardedLandingOwesTheMainBuildOfItsLastMerge(t *testing.T) {
+	t.Parallel()
+	s, _ := openStore(t)
+	const reason = "a later member failed"
+	landed := mergebot.MergeLayer{Commit: "landed", Parent: "original-base", Tree: "landed-tree"}
+	for _, tc := range []struct {
+		name string
+		// merge is how #1 merged before the landing ended: "confirmed"; "unanswered", a squash sent
+		// whose answer the bot confirms after the end; or "in part", the lower layer of the stack of
+		// #1 and #2, whose failure the bot posts after the end. stacked puts #2 on #1.
+		merge   string
+		stacked bool
+		drain   bool
+	}{
+		{name: "fails after a merge", merge: "confirmed"},
+		{name: "drains after a merge", merge: "confirmed", drain: true},
+		{name: "fails while a merge waits for its answer", merge: "unanswered"},
+		{name: "fails after a stack merged in part", merge: "in part", stacked: true},
+		{name: "fails with no merge"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			g := pushedBuildStaging(t, s, "acme/"+strings.ReplaceAll(tc.name, " ", "-"), tc.stacked)
+			if ok, err := s.EndStaging(ctx, g.Repo, g.ID, 2, 0, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); !ok || err != nil {
+				t.Fatalf("EndStaging = %t, %v", ok, err)
+			}
+			var id int64
+			if tc.merge != "" {
+				unit := g.Members[:1]
+				if tc.stacked {
+					unit = g.Members
+				}
+				var err error
+				if id, err = s.IntendMerge(ctx, g.Repo, g.ID, unit, g.BaseSHA); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch tc.merge {
+			case "confirmed":
+				if err := s.ConfirmMerge(ctx, id, []mergebot.MergeLayer{landed}, false); err != nil {
+					t.Fatal(err)
+				}
+			case "unanswered":
+				if err := s.PostedSuccess(ctx, id); err != nil {
+					t.Fatal(err)
+				}
+			case "in part":
+				if err := s.RecordLayerMerges(ctx, id, []mergebot.MergeLayer{landed, {}}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.PlanFailure(ctx, id, []mergebot.MergeLayer{{}, {}}, reason); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.AcknowledgeFailurePost(ctx, id, 0, 901); err != nil {
+					t.Fatal(err)
+				}
+			}
+			requireMainBuildIntent(t, s, g, mergebot.MergeLayer{})
+			if !tc.drain {
+				if err := s.FailLanding(ctx, g.Repo, g.ID, reason); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if ok, err := s.DiscardStaging(ctx, g.Repo, g.ID, reason); !ok || err != nil {
+				t.Fatalf("DiscardStaging = %t, %v", ok, err)
+			}
+			switch tc.merge {
+			case "unanswered":
+				requireMainBuildIntent(t, s, g, mergebot.MergeLayer{})
+				if err := s.ConfirmMerge(ctx, id, []mergebot.MergeLayer{landed}, false); err != nil {
+					t.Fatal(err)
+				}
+			case "in part":
+				requireMainBuildIntent(t, s, g, mergebot.MergeLayer{})
+				if err := s.PostedFailure(ctx, id, []mergebot.MergeLayer{{}, {}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := landed
+			if tc.merge == "" {
+				want = mergebot.MergeLayer{}
+			}
+			requireMainBuildIntent(t, s, g, want)
+		})
+	}
+}
