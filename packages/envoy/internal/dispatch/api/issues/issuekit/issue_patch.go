@@ -176,11 +176,12 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 	if read.BlockerAdds, read.BlockerRemoves, err = normalizeNeedsChange(input.NeedsAdd, input.NeedsRemove); err != nil {
 		return core.IssueWriteRead{}, err
 	}
+	_, limited := core.RestrictedPersonViewer(ctx)
+	read.AdvancesRevisionProvided = input.AdvancesRevision != nil && !limited
 	if input.Advances != nil {
 		if read.Advances, err = normalizeIssueAdvances(*input.Advances); err != nil {
 			return core.IssueWriteRead{}, err
 		}
-		_, limited := core.RestrictedPersonViewer(ctx)
 		read.AdvancesProvided = !limited
 	}
 	if input.Title != nil {

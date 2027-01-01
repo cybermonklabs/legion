@@ -27,7 +27,7 @@ func (e *SupertagNotHeldError) Unwrap() error { return ErrSupertagNotHeld }
 func queueSupertagCheck(b *store.WriteBatch, nodes []Node) {
 	supertags := make([]string, 0, 2)
 	for index := range nodes {
-		if supertag := nodes[index].Supertag; !slices.Contains(supertags, supertag) {
+		if supertag := nodes[index].Type.Supertag(); !slices.Contains(supertags, supertag) {
 			supertags = append(supertags, supertag)
 		}
 	}
