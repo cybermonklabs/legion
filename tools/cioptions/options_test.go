@@ -136,7 +136,13 @@ func buildAndTestScript(file, text string) (string, error) {
 	return scripts[0], nil
 }
 
-func appendsOnlyFailFastFlags(call *syntax.CallExpr) bool {
+// droppingAnalysis are the flags that leave the Bazel server no analysis for a later command.
+var droppingAnalysis = []string{"--notrack_incremental_state", "--discard_analysis_cache", "--nokeep_state_after_build"}
+
+// appendsOnlyExecutionFlags reports whether call only appends flags to bazel_flags that leave the
+// analysis of the commands after it as it is: --nokeep_going and --notest_keep_going, and, where
+// testAlone says that bazel test is the only Bazel command after the append, droppingAnalysis.
+func appendsOnlyExecutionFlags(call *syntax.CallExpr, testAlone bool) bool {
 	if len(call.Args) != 0 || len(call.Assigns) != 1 {
 		return false
 	}
@@ -149,7 +155,10 @@ func appendsOnlyFailFastFlags(call *syntax.CallExpr) bool {
 		if elem.Index != nil || elem.Value == nil {
 			return false
 		}
-		if flag := elem.Value.Lit(); flag != "--nokeep_going" && flag != "--notest_keep_going" {
+		switch flag := elem.Value.Lit(); {
+		case flag == "--nokeep_going", flag == "--notest_keep_going":
+		case testAlone && slices.Contains(droppingAnalysis, flag):
+		default:
 			return false
 		}
 	}
@@ -186,6 +195,68 @@ func workflowInvocations(script string) ([]workflowInvocation, error) {
 		}
 	}
 
+	// phasesOf reads an assignment phases=(...); a word that is not a literal reads as "".
+	phasesOf := func(call *syntax.CallExpr) ([]string, bool) {
+		if len(call.Args) != 0 || len(call.Assigns) != 1 || call.Assigns[0].Name == nil ||
+			call.Assigns[0].Name.Value != "phases" || call.Assigns[0].Array == nil {
+			return nil, false
+		}
+		var names []string
+		for _, elem := range call.Assigns[0].Array.Elems {
+			if elem.Value == nil {
+				names = append(names, "")
+				continue
+			}
+			names = append(names, elem.Value.Lit())
+		}
+		return names, true
+	}
+	// testAlone holds each command that follows phases=(test) in its list of commands when no later
+	// assignment names another phase, so that bazel test is the only Bazel command after it.
+	testAlone := map[*syntax.CallExpr]bool{}
+	var otherPhases []syntax.Pos
+	syntax.Walk(tree, func(node syntax.Node) bool {
+		var stmts []*syntax.Stmt
+		switch n := node.(type) {
+		case *syntax.CallExpr:
+			if names, ok := phasesOf(n); ok && slices.ContainsFunc(names, func(name string) bool { return name != "test" }) {
+				otherPhases = append(otherPhases, n.Pos())
+			}
+		case *syntax.File:
+			stmts = n.Stmts
+		case *syntax.IfClause:
+			stmts = n.Then
+		case *syntax.Block:
+			stmts = n.Stmts
+		case *syntax.Subshell:
+			stmts = n.Stmts
+		case *syntax.ForClause:
+			stmts = n.Do
+		case *syntax.WhileClause:
+			stmts = n.Do
+		case *syntax.CaseItem:
+			stmts = n.Stmts
+		}
+		alone := false
+		for _, stmt := range stmts {
+			call, ok := stmt.Cmd.(*syntax.CallExpr)
+			if !ok {
+				continue
+			}
+			if names, ok := phasesOf(call); ok {
+				alone = slices.Equal(names, []string{"test"})
+			} else if alone {
+				testAlone[call] = true
+			}
+		}
+		return true
+	})
+	for call := range testAlone {
+		if slices.ContainsFunc(otherPhases, func(at syntax.Pos) bool { return at.After(call.Pos()) }) {
+			delete(testAlone, call)
+		}
+	}
+
 	var calls []workflowInvocation
 	expandedArgs := map[*syntax.Word]bool{}
 	syntax.Walk(tree, func(node syntax.Node) bool {
@@ -210,8 +281,9 @@ func workflowInvocations(script string) ([]workflowInvocation, error) {
 				err = fmt.Errorf("cannot account for use of %s at %s", n.Value, n.Pos())
 			}
 		case *syntax.CallExpr:
-			// These flags affect execution. A Bash declaration can shadow the array instead.
-			if appendsOnlyFailFastFlags(n) {
+			// These flags keep the analysis of the commands after them. A Bash declaration can shadow
+			// the array instead.
+			if appendsOnlyExecutionFlags(n, testAlone[n]) {
 				return false
 			}
 			args := n.Args
@@ -718,6 +790,34 @@ func TestUnaccountedSharedBuildFlagsAreReported(t *testing.T) {
 		`--build_event_json_file="$BEP_DIR/test-build.json"; }; fixture || status=$?`, 1)
 	if found := analysisDifferences(files, workflow); len(found) == 0 {
 		t.Error("the comparison did not report a local array that shadows the shared build flags")
+	}
+}
+
+func TestFlagsThatDropTheAnalysisStandOnlyWhereBazelTestRunsAlone(t *testing.T) {
+	const alone = "phases=(test)\n"
+	const before = "phases=(test-build test build)\n"
+	const dropping = "bazel_flags+=(--notrack_incremental_state --discard_analysis_cache --nokeep_state_after_build)"
+	for _, workflow := range ciWorkflows {
+		files := readCIFiles(t)
+		text := files[workflow]
+		if strings.Count(text, alone) != 1 || strings.Count(text, before) != 1 || strings.Count(text, dropping) != 1 {
+			t.Fatalf("%s: could not find the phases and the flags that drop the analysis", workflow)
+		}
+		indent := text[strings.LastIndex(text[:strings.Index(text, alone)], "\n")+1 : strings.Index(text, alone)]
+		for _, example := range []struct {
+			name, text string
+			wantError  bool
+		}{
+			{"as written", text, false},
+			{"after a build", strings.Replace(text, before, before+indent+"bazel_flags+=(--discard_analysis_cache)\n", 1), true},
+			{"before a later build", strings.Replace(text, dropping, dropping+"\n"+indent+"phases=(test build)", 1), true},
+			{"with an unread phase", strings.Replace(text, alone, "phases=(\"$first\")\n", 1), true},
+		} {
+			files[workflow] = example.text
+			if found := analysisDifferences(files, workflow); (len(found) > 0) != example.wantError {
+				t.Errorf("%s, %s: %v", workflow, example.name, found)
+			}
+		}
 	}
 }
 
