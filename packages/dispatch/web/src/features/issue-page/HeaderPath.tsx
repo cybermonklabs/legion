@@ -41,7 +41,7 @@ function AncestorLink({
           {" "}
           <span
             aria-hidden="true"
-            className={`whitespace-nowrap no-underline max-md:hidden ${pageInkText}`}
+            className={`whitespace-nowrap no-underline max-[760px]:hidden ${pageInkText}`}
             {...{ [PATH_TITLE_ATTRIBUTE]: "" }}
           >
             {chipWords(title, PARENT_TITLE_LIMIT)}
@@ -66,17 +66,20 @@ export function HeaderPath({
   const { drawn, folded } = foldAncestors(ancestors, open);
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs font-medium max-md:flex-nowrap ${pageQuietText}`}
+      className={`flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs font-medium max-[760px]:flex-nowrap ${pageQuietText}`}
       data-testid="issue-path"
     >
-      <span className="min-w-0 [overflow-wrap:anywhere] max-md:hidden" {...authorText}>
+      <span className="min-w-0 [overflow-wrap:anywhere] max-[760px]:hidden" {...authorText}>
         {project}
       </span>
-      <span className="contents max-md:hidden">
+      <span className="contents max-[760px]:hidden">
         <Chevron />
       </span>
       {drawn.map((ancestor, index) => (
-        <span className="flex min-w-0 items-center gap-x-1.5 max-md:shrink-0" key={ancestor.key}>
+        <span
+          className="flex min-w-0 items-center gap-x-1.5 max-[760px]:shrink-0"
+          key={ancestor.key}
+        >
           <AncestorLink ancestor={ancestor} parent={index === drawn.length - 1} />
           <Chevron />
           {index !== 0 || folded === 0 ? null : (

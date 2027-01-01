@@ -1,7 +1,8 @@
 import { Button, IconButton, PaletteScope } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { useMediaQuery } from "../shell/useDialog";
+import { HEADER_SCROLLS_QUERY } from "./identity-block";
 import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 
@@ -24,7 +25,7 @@ export function HeaderActs({
   readonly pinned: boolean;
   readonly pinning: boolean;
 }): ReactNode {
-  const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
+  const phone = useMediaQuery(HEADER_SCROLLS_QUERY);
   const pinName = pinned ? CONTROL_LABELS.unpin_issue : CONTROL_LABELS.pin_issue;
   const closeWords = closing ? ANSWER_LINES.saving_close : CONTROL_LABELS.close_issue;
   return (
