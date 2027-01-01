@@ -12,7 +12,7 @@ import (
 )
 
 // endsNamedByStopCarried are the functions that hand stopCarried an end that names no run yet, with how many each
-// builds: stopCarried names it on its own read of the claim (request = request.Of(held)).
+// builds: stopCarried names on it the run its caller read before it read the issue (request = request.Seen(...)).
 var endsNamedByStopCarried = map[string]int{
 	"stopElsewhereWhile": 1,
 	"stopInLeftTree":     1,
@@ -24,8 +24,8 @@ var endSenderDirs = []string{".", "../api"}
 // endNamers are the supervise requests that name the run of the claim they were decided on, with the methods that
 // name it.
 var endNamers = map[string][]string{
-	"RequestEnd":       {"Of", "AnyRun"},
-	"RequestTreeClose": {"In"},
+	"RequestEnd":       {"Seen", "AnyRun"},
+	"RequestTreeClose": {"Seen", "In"},
 }
 
 type unnamedEnd struct{ function, at string }
@@ -79,7 +79,7 @@ func enclosingFunc(file *ast.File, at token.Pos) string {
 	return "(package level)"
 }
 
-// namesItsRequest reports whether function of file names the end it is handed: request = request.Of(...).
+// namesItsRequest reports whether function of file names the end it is handed: request = request.Seen(...).
 func namesItsRequest(file *ast.File, function string) bool {
 	found := false
 	for _, decl := range file.Decls {
@@ -101,7 +101,7 @@ func namesItsRequest(file *ast.File, function string) bool {
 			if !ok {
 				return true
 			}
-			if from, isIdent := sel.X.(*ast.Ident); isIdent && from.Name == "request" && sel.Sel.Name == "Of" {
+			if from, isIdent := sel.X.(*ast.Ident); isIdent && from.Name == "request" && sel.Sel.Name == "Seen" {
 				found = true
 			}
 			return true
@@ -142,8 +142,9 @@ func TestEverySenderOfAnEndNamesTheRunItWasDecidedOn(t *testing.T) {
 	for _, end := range unnamed {
 		counts[end.function]++
 		if _, handed := endsNamedByStopCarried[end.function]; !handed {
-			t.Errorf("%s: %s sends an end that names no run; build it with supervise.RequestEnd{...}.Of(c) on the claim c it was decided on, "+
-				"AnyRun() for an end of whatever the claim runs, or supervise.RequestTreeClose{...}.In(tree) on the tree it closes", end.at, end.function)
+			t.Errorf("%s: %s sends an end that names no run; build it with supervise.RequestEnd{...}.Seen(issue, run) on the run of the issue "+
+				"its sender read (Machine.RunSeen) before it read the issue, AnyRun() for an end of whatever the claim runs, or "+
+				"supervise.RequestTreeClose{...}.Seen(issue, run) or .In(tree)", end.at, end.function)
 		}
 	}
 	for function, want := range endsNamedByStopCarried {
@@ -152,7 +153,7 @@ func TestEverySenderOfAnEndNamesTheRunItWasDecidedOn(t *testing.T) {
 		}
 	}
 	if !stopCarriedNames {
-		t.Error("stopCarried no longer names the end it is handed on its read of the claim (request = request.Of(held))")
+		t.Error("stopCarried no longer names on the end it is handed the run its caller read (request = request.Seen(...))")
 	}
 	t.Logf("ends read: %d in %d files; handed to stopCarried unnamed: %d", ends, files, len(unnamed))
 
@@ -162,7 +163,7 @@ func TestEverySenderOfAnEndNamesTheRunItWasDecidedOn(t *testing.T) {
 
 func sends(ctx context.Context, m *supervise.Machine, c supervise.Claim) {
 	_ = m.Handle(ctx, supervise.RequestEnd{Claim: c.Token, Reason: "names no run"})
-	_ = m.Handle(ctx, supervise.RequestEnd{Reason: "names its run"}.Of(c))
+	_ = m.Handle(ctx, supervise.RequestEnd{Claim: c.Token, Reason: "names its run"}.Seen(c.Issue, 1))
 	_ = m.Handle(ctx, supervise.RequestEnd{Claim: c.Token, Reason: "ends any run"}.AnyRun())
 	_ = m.Handle(ctx, supervise.RequestTreeClose{Claim: c.Token}.In(c.Tree))
 	_ = m.Handle(ctx, supervise.RequestTreeClose{Claim: c.Token})

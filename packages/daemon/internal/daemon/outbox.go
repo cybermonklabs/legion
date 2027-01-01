@@ -3178,6 +3178,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if payload.Op == "pause_stop" {
 		return r.pauseStop(ctx, row, payload)
 	}
+	// The runs of the issue's claims are read before the issue, so an end decided on what the row reads never ends a
+	// run begun after that read (supervise.RequestEnd.Seen).
+	var named []claim.Token
+	if token, _, err := claim.ResolveSlot(r.project, row.Issue, payload.Role, payload.Claim); err == nil {
+		named = append(named, token)
+	}
+	seen := r.readRuns(row.Issue, named...)
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {
 		return err
@@ -3196,7 +3203,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		return err
 	}
 	if payload.Op == "tree_close" && payload.Tree == issue.Tree {
-		if handled, err := r.reservedTreeClose(ctx, row, payload, token); handled || err != nil {
+		if handled, err := r.reservedTreeClose(ctx, row, payload, token, seen); handled || err != nil {
 			releasedOutside = handled && err == nil
 			return err
 		}
@@ -3205,7 +3212,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if payload.PodUID != "" || payload.TurnStart != nil {
 			return nil
 		}
-		return r.stopInLeftTree(ctx, row, payload, issue, token)
+		return r.stopInLeftTree(ctx, row, payload, issue, token, seen)
 	}
 	if payload.Op == "retire_look" {
 		return r.retireLookTask(ctx, row, payload, issue, token)
@@ -3415,7 +3422,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err := r.roleWaitsForItsPod(ctx, row, issue, targetSlot, payload.Role); err != nil {
 			return err
 		}
-		if err := r.stopElsewhere(ctx, issue); err != nil {
+		if err := r.stopElsewhere(ctx, issue, seen); err != nil {
 			return err
 		}
 		if found && machine.Claim().Tree != issue.Tree {
@@ -3451,7 +3458,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		if found {
-			if finished, err := r.prepareClaimForStep(ctx, machine, row, issue, payload, work); err != nil || finished {
+			if finished, err := r.prepareClaimForStep(ctx, machine, row, issue, payload, work, seen); err != nil || finished {
 				return err
 			}
 		}
@@ -3523,7 +3530,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if r.beforeStartRecord != nil {
 			r.beforeStartRecord(ctx, row)
 		}
-		if err := machine.StartedBy(ctx, row.ID, typed); err != nil {
+		if err := machine.StartedFor(ctx, row.Issue, row.ID, typed); err != nil {
 			return fmt.Errorf("record the start of claim %s: %w", token, err)
 		}
 		if kind := payload.WakeKind; !payload.RuleResume && (kind == pods.WakeRoleMessage || kind == pods.WakeAgentMessage || kind == pods.WakeFollowedTopic) {
@@ -3700,13 +3707,17 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "phase", issue.Phase, "start-row", last)
 			return nil
 		}
-		end := supervise.RequestEnd{Reason: payload.Reason, PodUID: payload.PodUID, TurnStart: payload.TurnStart, CutsTurn: payload.CutsTurn, Release: payload.Release}.Of(held)
+		end := supervise.RequestEnd{Claim: token, Reason: payload.Reason, PodUID: payload.PodUID, TurnStart: payload.TurnStart, CutsTurn: payload.CutsTurn,
+			Release: payload.Release}.Seen(issue.Key, seen.of(token))
 		if err := machine.Handle(ctx, end); err != nil {
 			if errors.Is(err, supervise.ErrInTurn) {
 				return wait.Routine(fmt.Errorf("end claim %s: %w", token, err))
 			}
 			if errors.Is(err, supervise.ErrEndOutdated) {
-				return wait.Routine(wait.Errorf("end claim %s: the row runs again and decides on the run the claim holds then: %w", token, err))
+				// The claim began a later run of the issue after the row read it: that run has its own end.
+				r.log.Info("outbox "+string(payload.Op)+" decided before the claim's later run; finished without acting", "row", row.ID,
+					"issue", issue.Key, "claim", token, "error", err)
+				return nil
 			}
 			return fmt.Errorf("end claim %s: %w", token, err)
 		}
@@ -3755,9 +3766,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"tree", issue.Tree, "role", payload.Role, "linger", payload.Linger)
 			return nil
 		}
-		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}.In(payload.Tree).DecidedAt(row.ID)); err != nil {
+		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}.Seen(issue.Key, seen.of(token)).DecidedAt(row.ID)); err != nil {
 			if errors.Is(err, supervise.ErrEndOutdated) {
-				return r.outdatedTreeClose(row, payload, machine, err)
+				r.outdatedTreeClose(row, payload, token, err)
+				return nil
 			}
 			return fmt.Errorf("close the tree of claim %s: %w", token, err)
 		}
@@ -3889,11 +3901,13 @@ func (r *outbox) placedIn(issue, tree string) func(context.Context) (bool, error
 	}
 }
 
-func (r *outbox) stopElsewhere(ctx context.Context, issue record.Issue) error {
-	return r.stopElsewhereWhile(ctx, issue, nil)
+func (r *outbox) stopElsewhere(ctx context.Context, issue record.Issue, seen runsSeen) error {
+	return r.stopElsewhereWhile(ctx, issue, seen, nil)
 }
 
-func (r *outbox) stopElsewhereWhile(ctx context.Context, issue record.Issue, stands func(context.Context) (bool, error)) error {
+// stopElsewhereWhile ends the runs of the issue's claims in trees other than the issue's, each only where it is the run
+// seen names or an earlier one: seen is what the caller read of those runs before it read the issue's tree.
+func (r *outbox) stopElsewhereWhile(ctx context.Context, issue record.Issue, seen runsSeen, stands func(context.Context) (bool, error)) error {
 	var running []string
 	var left []string
 	for _, machine := range r.claimsOfIssue(issue.Key) {
@@ -3905,7 +3919,7 @@ func (r *outbox) stopElsewhereWhile(ctx context.Context, issue record.Issue, sta
 		if stands != nil {
 			ending = supervise.Standing(ctx, stands)
 		}
-		still, stopped, err := r.stopCarried(ending, machine, issue, supervise.RequestEnd{})
+		still, stopped, err := r.stopCarried(ending, machine, issue, seen.of(machine.Published().Token), supervise.RequestEnd{})
 		if err != nil {
 			return err
 		}
@@ -3926,17 +3940,24 @@ func (r *outbox) stopElsewhereWhile(ctx context.Context, issue record.Issue, sta
 	return nil
 }
 
-func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, issue record.Issue, request supervise.RequestEnd) (still string, stopped bool, err error) {
+// stopCarried ends the run of machine's claim in a tree other than the issue's, where that run is the run of the issue
+// the caller read (seen) or an earlier one. A claim that has begun a later run of the issue since is left, and at once:
+// its search for an unfinished launch's process (settleBeforeMove) would drive the recovery of a run this stop was not
+// decided on.
+func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, issue record.Issue, seen uint64, request supervise.RequestEnd) (still string, stopped bool, err error) {
 	// The machine publishes the tree of a start before the start reaches the runtime, so a claim that moved and starts
 	// in the issue's tree has nothing for this stop to end, and the stop answers without waiting for the machine that
 	// the start holds (Machine.Claim) until the start ends.
-	if seen := machine.View().Claim; seen.Tree == issue.Tree {
+	if published := machine.View().Claim; published.Tree == issue.Tree {
 		return "", false, nil
 	}
 	held := machine.Claim()
-	request = request.Of(held)
+	request = request.Seen(issue.Key, seen)
 	token := held.Token
 	if held.Tree == issue.Tree || held.RunsNothing() {
+		return "", false, nil
+	}
+	if r.laterRun(machine, issue, seen) {
 		return "", false, nil
 	}
 	request.Claim = token
@@ -3953,9 +3974,9 @@ func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, is
 		return "", false, err
 	}
 	if !held.RunsNothing() {
-		if held.Tree == issue.Tree {
-			// The claim moved into the issue's tree and runs there: the end, decided on its run in the tree it left,
-			// was refused (supervise.ErrEndOutdated), and nothing it runs now is this stop's to end.
+		if held.Tree == issue.Tree || r.laterRun(machine, issue, seen) {
+			// The claim began a later run of the issue: the end was refused (supervise.ErrEndOutdated), and nothing it
+			// runs now is this stop's to end.
 			return "", false, nil
 		}
 		return claimInTree(held), false, nil
@@ -3963,7 +3984,46 @@ func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, is
 	return "", true, nil
 }
 
-func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token) error {
+// laterRun reports whether machine's claim began a run of issue after seen, the run the stop's sender read.
+func (r *outbox) laterRun(machine *supervise.Machine, issue record.Issue, seen uint64) bool {
+	began := machine.RunSeen(issue.Key)
+	if began <= seen {
+		return false
+	}
+	r.log.Info("outbox: a stop of a claim in a tree its issue left was decided before the claim's later run of the issue; it ends nothing",
+		"issue", issue.Key, "tree", issue.Tree, "claim", machine.Published().Token, "seen", seen, "run", began)
+	return true
+}
+
+// runsSeen is what a row or a launch read of the runs of an issue's claims (supervise.Machine.RunSeen) before it read
+// where the issue is. An end it sends names the run it read, so the claim's machine refuses the end once the claim has
+// begun a later run of the issue. A machine it did not read had begun no run it saw.
+type runsSeen struct {
+	runs map[claim.Token]uint64
+}
+
+func (s runsSeen) of(token claim.Token) uint64 { return s.runs[token] }
+
+// readRuns reads the runs of issue that its claims' machines have begun: those of the claims of the issue and those of
+// named, such as the claim a supervise row names, which may be one a team shares.
+func (r *outbox) readRuns(issue string, named ...claim.Token) runsSeen {
+	seen := runsSeen{runs: map[claim.Token]uint64{}}
+	if r.supervisor == nil {
+		return seen
+	}
+	machines := r.claimsOfIssue(issue)
+	for _, token := range named {
+		if machine, found := r.supervisor.Machine(token); found {
+			machines = append(machines, machine)
+		}
+	}
+	for _, machine := range machines {
+		seen.runs[machine.Published().Token] = machine.RunSeen(issue)
+	}
+	return seen
+}
+
+func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token, seen runsSeen) error {
 	machine, found := r.supervisor.Machine(token)
 	if !found {
 		may, err := r.trees.StoredClaimMayRunIn(ctx, token, payload.Tree)
@@ -3979,14 +4039,10 @@ func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, paylo
 	if machine.View().Claim.Tree != payload.Tree {
 		return nil
 	}
-	// The end stands only while the issue is still in the tree the row read: an issue that moved back to payload.Tree
-	// since keeps its claim's run there, and the row runs again on what it reads then.
-	still, stopped, err := r.stopCarried(supervise.Standing(ctx, r.placedIn(issue.Key, issue.Tree)), machine, issue, supervise.RequestEnd{Reason: payload.Reason,
+	// The end ends the run the row read, or an earlier one, also where the issue is back in payload.Tree since: a run
+	// the claim began after the row's read is the later start's, and the end leaves it.
+	still, stopped, err := r.stopCarried(ctx, machine, issue, seen.of(token), supervise.RequestEnd{Reason: payload.Reason,
 		Release: payload.Release})
-	if errors.Is(err, supervise.ErrStepLeft) {
-		return wait.Routine(wait.Errorf("%s of tree %s: %s left tree %s after the row read it; the row runs again on where it is then: %w",
-			payload.Op, payload.Tree, issue.Key, issue.Tree, err))
-	}
 	if err != nil {
 		return err
 	}
@@ -4027,7 +4083,7 @@ func (r *outbox) wakeTreeCloses(ctx context.Context, tree string) error {
 	return nil
 }
 
-func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, token claim.Token) (bool, error) {
+func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, token claim.Token, seen runsSeen) (bool, error) {
 	lifecycle, reserved, err := r.trees.ReserveWorkflowTreeCleanup(ctx, r.project, payload.Tree, payload.Linger)
 	if err != nil {
 		return true, fmt.Errorf("reserve cleanup of workflow tree %s: %w", payload.Tree, err)
@@ -4037,13 +4093,11 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
 	}
 	left := false
 	if machine, found := r.supervisor.Machine(token); found {
-		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}.In(payload.Tree).DecidedAt(row.ID)); err != nil {
+		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}.Seen(row.Issue, seen.of(token)).DecidedAt(row.ID)); err != nil {
 			if !errors.Is(err, supervise.ErrEndOutdated) {
 				return true, fmt.Errorf("close the tree of claim %s: %w", token, err)
 			}
-			if err := r.outdatedTreeClose(row, payload, machine, err); err != nil {
-				return true, err
-			}
+			r.outdatedTreeClose(row, payload, token, err)
 			left = true
 		}
 	}
@@ -4070,25 +4124,12 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
 	return true, nil
 }
 
-// outdatedTreeClose answers a tree close the claim's machine refused (supervise.ErrEndOutdated). A claim that moved out
-// of the closed tree, or that a start written after the close's row started again, runs nothing that is the close's to
-// end, so the close finishes without acting on it: a later start's run has its own end, as a retro after a close does.
-// A claim the machine's view still shows in the tree at no later start waits for the row to run again and decide on
-// where the claim is then.
-func (r *outbox) outdatedTreeClose(row record.OutboxRow, payload record.SuperviseRequest, machine *supervise.Machine, refused error) error {
-	c := machine.View().Claim
-	if c.Tree == payload.Tree && row.ID > 0 && c.LastStartRow > row.ID {
-		r.log.Info("outbox tree close of a claim a later start started again; it leaves that run alone", "row", row.ID, "issue", row.Issue,
-			"tree", payload.Tree, "claim", c.Token, "startRow", c.LastStartRow)
-		return nil
-	}
-	if c.Tree == payload.Tree {
-		return wait.Routine(wait.Errorf("close the tree %s of claim %s: the row runs again and decides on where the claim is then: %w",
-			payload.Tree, c.Token, refused))
-	}
-	r.log.Info("outbox tree close of a claim that moved out of the tree; it leaves the claim's run alone", "row", row.ID, "issue", row.Issue,
-		"tree", payload.Tree, "claim", c.Token, "claimTree", c.Tree)
-	return nil
+// outdatedTreeClose logs a tree close the claim's machine refused (supervise.ErrEndOutdated): the claim began a later
+// run of the issue after the close's row read it, or a start written after the close's row started it again. That run
+// has its own end, as a retro after a close does, so the close finishes without acting on it.
+func (r *outbox) outdatedTreeClose(row record.OutboxRow, payload record.SuperviseRequest, token claim.Token, refused error) {
+	r.log.Info("outbox tree close of a claim that began a later run; it leaves that run alone", "row", row.ID, "issue", row.Issue,
+		"tree", payload.Tree, "claim", token, "error", refused)
 }
 
 func (r *outbox) endPods(ctx context.Context, issues ...string) {

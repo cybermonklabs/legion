@@ -2034,6 +2034,11 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 			return wait.Routine(err)
 		}
 	}
+	if !spawn.Unfinished && m.claim.RunsNothing() && !m.claim.BootRelaunchOwed {
+		// A spawn of a claim that runs nothing begins a new run of its issue, unless a start row's is owed; the
+		// launch that a restart or a pause owes goes on with the run it relaunches.
+		m.beginRun(m.claim.Issue)
+	}
 	requested := exemptWake(ev) || !m.claim.ProjectReleased()
 	admitted := m.takingReadmission(spawn.Readmission)
 	return m.revive(ctx, "spawn", exemptWake(ev), requested, spawn.Place, start, reviveSession{liftsStop: spawn.Exempt}, func() {

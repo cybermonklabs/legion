@@ -226,7 +226,7 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 							within.err = ob.execute(ctx, stop)
 						}
 					} else {
-						within.err = ob.stopElsewhere(ctx, record.Issue{Key: custodyTestIssue, Tree: moved})
+						within.err = ob.stopElsewhereRead(ctx, record.Issue{Key: custodyTestIssue, Tree: moved})
 					}
 					within.stops, within.state = len(r.rt.CallsOf("Stop"))-stops, m.Claim().State
 				}
@@ -349,7 +349,7 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 				r.sayReady(worker, m)
 			}
 			r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-			if err := ob.stopElsewhere(ctx, record.Issue{Key: custodyTestIssue, Tree: home}); err != nil {
+			if err := ob.stopElsewhereRead(ctx, record.Issue{Key: custodyTestIssue, Tree: home}); err != nil {
 				t.Logf("the move's stop in the tree the child left: %v", err)
 			}
 			testwait.Returns(t, "the worker in the tree the child left to end", m.Wait)
@@ -581,7 +581,7 @@ func TestAMoveDuringAnUnfinishedLaunchFindsItsProcessBeforeItEndsTheWorker(t *te
 
 			if row.passHolds {
 				settled, _ := ob.launchSettle.confirm(worker)
-				err := ob.stopElsewhere(ctx, record.Issue{Key: custodyTestIssue, Tree: moved})
+				err := ob.stopElsewhereRead(ctx, record.Issue{Key: custodyTestIssue, Tree: moved})
 				if !errors.Is(err, wait.ErrWaiting) || !m.View().Claim.UnfinishedLaunch() || len(r.rt.CallsOf("Stop")) != 0 {
 					t.Errorf("the move's end beside a launch pass answered %v, left the worker %s and stopped %d processes, want it waiting, the launch unfinished and none stopped",
 						err, m.View().Claim.State, len(r.rt.CallsOf("Stop")))

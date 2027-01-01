@@ -340,7 +340,9 @@ func (w *workflowRuntime) deferTaskRead(issue string, revision int64, why string
 	w.taskIssues.deferRead(intake.IssueHint{Issue: issue, Revision: revision})
 }
 
-func (w *workflowRuntime) stopTaskIssueElsewhere(ctx context.Context, snapshot dispatch.WorkflowSnapshot, issue, tree string) (bool, error) {
+// stopTaskIssueElsewhere ends the runs of the issue's claims in trees other than tree, where tree is still the issue's
+// (stands) and the run is the one seen names, which the launch read before it read tree, or an earlier one.
+func (w *workflowRuntime) stopTaskIssueElsewhere(ctx context.Context, snapshot dispatch.WorkflowSnapshot, issue, tree string, seen runsSeen) (bool, error) {
 	machines := w.outbox.claimsOfIssue(issue)
 	var left []string
 	for _, machine := range machines {
@@ -351,7 +353,7 @@ func (w *workflowRuntime) stopTaskIssueElsewhere(ctx context.Context, snapshot d
 	stands := w.placedIn(issue, tree)
 	var acted error
 	if len(left) > 0 {
-		acted = w.outbox.stopElsewhereWhile(ctx, record.Issue{Key: issue, Tree: tree}, stands)
+		acted = w.outbox.stopElsewhereWhile(ctx, record.Issue{Key: issue, Tree: tree}, seen, stands)
 	}
 	if acted == nil {
 		acted = retreeDormantClaims(ctx, machines, tree, stands)
@@ -633,6 +635,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	byCommand := w.agentProgramRole != nil && w.agentProgramRole(role)
 	issue, tree := snapshot.Issue, ""
+	// The runs of the issue's claims are read before its tree, so the launch's stop of its workers in another tree
+	// ends no run begun after that read (stopTaskIssueElsewhere).
+	runsOf := issue
+	if outside := attempt.TeamIssue; outside != "" && outside != snapshot.Issue {
+		runsOf = outside
+	}
+	runsRead := w.outbox.readRuns(runsOf)
 	if outside := attempt.TeamIssue; outside != "" && outside != snapshot.Issue {
 		team, err := store.ReadTaskTeam(ctx, w.bootStore.Pool(), w.dispatchProject, outside, attempt.TeamRun)
 		if err != nil || !team.Admitted {
@@ -672,7 +681,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 	}
-	if stopped, err := w.stopTaskIssueElsewhere(ctx, snapshot, issue, tree); err != nil || stopped {
+	if stopped, err := w.stopTaskIssueElsewhere(ctx, snapshot, issue, tree, runsRead); err != nil || stopped {
 		return err
 	}
 	worker, err := claim.AgentToken(w.projectID, issue, claim.Agent(name))

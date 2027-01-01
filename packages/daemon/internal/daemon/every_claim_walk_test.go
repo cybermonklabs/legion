@@ -130,7 +130,7 @@ func stopElsewhereReachesSecondClaim(t *testing.T) {
 	ctx, sup, runner := fixture.ctx, fixture.sup, fixture.runner
 	own := launchedClaim(t, sup, oldRoot, issueKey, claim.RoleImplementer)
 	second := secondAgentClaim(t, sup, oldRoot, issueKey, claim.RoleImplementer)
-	if err := runner.stopElsewhere(ctx, issue); err != nil && !errors.Is(err, wait.ErrWaiting) {
+	if err := runner.stopElsewhereRead(ctx, issue); err != nil && !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("stopElsewhere = %v, want it to stop both claims", err)
 	}
 	for _, token := range []claim.Token{own, second} {
