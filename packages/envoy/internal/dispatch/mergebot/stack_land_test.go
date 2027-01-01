@@ -121,7 +121,7 @@ func (h *stackGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		} else if fields["merge_method"] != "squash" {
 			h.g.failRequest(id, "the branch's rules allow squash merges alone")
 		}
-		answer(http.StatusAccepted, map[string]any{"status": "pending", "uuid": id, "message": "Merge request enqueued."})
+		answer(http.StatusAccepted, map[string]any{"status": "pending", "details": map[string]any{"message": "Merge request enqueued.", "uuid": id, "merge_method": fields["merge_method"], "merge_action": "default"}})
 	case r.Method == http.MethodGet && len(parts) == 3 && parts[1] == "merge-async":
 		state, err := h.g.StackMerge(r.Context(), stagingRepo, number, parts[2])
 		if err != nil {

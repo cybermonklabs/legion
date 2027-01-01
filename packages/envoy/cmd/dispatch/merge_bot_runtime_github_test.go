@@ -837,7 +837,7 @@ func (h *mergeBotRuntime) mergeStack(top int, body []byte) (int, []byte) {
 	}
 	id := fmt.Sprintf("0b3d5f7e-0000-4000-8000-%012d", len(h.stackMerges)+1)
 	h.stackMerges = append(h.stackMerges, runtimeStackMerge{ID: id, Top: top, Head: request.SHA, Layers: numbers, Status: "pending", CommitMessage: request.CommitMessage})
-	b, _ := json.Marshal(map[string]any{"uuid": id})
+	b, _ := json.Marshal(map[string]any{"status": "pending", "details": map[string]any{"message": "Merge request enqueued.", "uuid": id, "merge_method": "squash", "merge_action": "default"}})
 	return http.StatusAccepted, b
 }
 

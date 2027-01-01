@@ -175,7 +175,7 @@ func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 			_, _ = fmt.Fprintf(w, `{"sha":%q,"merged":true}`, other)
 		case r.Method == http.MethodPut && r.URL.Path == "/repos/acme/widgets/pulls/8/merge-async":
 			w.WriteHeader(http.StatusAccepted)
-			_, _ = fmt.Fprint(w, `{"status":"pending","uuid":"request-1"}`)
+			_, _ = fmt.Fprint(w, `{"status":"pending","details":{"message":"Merge request enqueued.","uuid":"request-1","merge_method":"squash","merge_action":"default"}}`)
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/pulls/8/merge-async/request-1":
 			_, _ = fmt.Fprintf(w, `{"status":"merged","details":{"message":"Pull request was merged.","sha":%q}}`, other)
 		default:

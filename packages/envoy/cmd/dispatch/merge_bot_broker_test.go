@@ -99,7 +99,7 @@ func (g *brokerGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPut && r.URL.Path == repo+"/pulls/7/merge":
 		answer = fmt.Sprintf(`{"sha":"%040d","merged":true}`, 70)
 	case r.Method == http.MethodPut && r.URL.Path == repo+"/pulls/8/merge-async":
-		status, answer = http.StatusAccepted, `{"status":"pending","uuid":"request-1"}`
+		status, answer = http.StatusAccepted, `{"status":"pending","details":{"message":"Merge request enqueued.","uuid":"request-1","merge_method":"squash","merge_action":"default"}}`
 	case r.Method == http.MethodPost && r.URL.Path == repo+"/stacks":
 		status, answer = http.StatusCreated, `{"number":9}`
 	case r.Method == http.MethodPost && r.URL.Path == repo+"/stacks/9/add":
@@ -261,7 +261,7 @@ func (g *ownAppGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = fmt.Fprint(w, `{"number":9}`)
 		case strings.HasSuffix(r.URL.Path, "/merge-async"):
 			w.WriteHeader(http.StatusAccepted)
-			_, _ = fmt.Fprint(w, `{"status":"pending","uuid":"request-1"}`)
+			_, _ = fmt.Fprint(w, `{"status":"pending","details":{"message":"Merge request enqueued.","uuid":"request-1","merge_method":"squash","merge_action":"default"}}`)
 		default:
 			_, _ = fmt.Fprintf(w, `{"sha":"%040d","merged":true}`, 70)
 		}
