@@ -44,6 +44,37 @@ for (const ending of ["close", "end"] as const) {
   });
 }
 
+test("RD7: a put-off message comes again from memory where the page of a new reading hides it", async () => {
+  const b = new Bench();
+  b.hold = "session";
+  const mail = openSessionMail(b.opening());
+  await b.run(250);
+  b.store(1);
+  await b.run(500);
+  b.break();
+  await b.run(500);
+  b.comeBack();
+  await b.run(3_000);
+  b.store(2);
+  b.store(3);
+  await b.run(3_000);
+  b.answer("m2", "not-now");
+  b.answer("m1", "not-now");
+  b.answer("m3", "handled");
+  b.service.hide(SESSION, 2n, true);
+  await b.run(4_900);
+  expect(b.seen).toEqual(["m1", "m2", "m3"]);
+  await b.run(1_000);
+  expect(b.seen).toEqual(["m1", "m2", "m3", "m1", "m2"]);
+  b.answer("m1", "handled");
+  await b.run(60_000);
+  expect(b.service.place(SESSION).seq).toBe(1n);
+  b.answer("m2", "handled");
+  await b.run(1_000);
+  expect(b.service.place(SESSION).seq).toBe(3n);
+  await mail.close(0);
+});
+
 test("an unsaved list retries after five seconds without blocking mail", async () => {
   const b = new Bench();
   b.save = async () => {

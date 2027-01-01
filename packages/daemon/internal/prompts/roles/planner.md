@@ -33,6 +33,7 @@ In that plan, link to the spec version you used.
   A dependent change stacks on its input and lands with it.
   A test, review or explicit join can use a reported input before it merges.
   Let the agent that produces the work create its task branch and pull request.
-- **An open question to the architect.** While it is open, declare a wait that names the decision, the architect and the time you sent it.
+- **An open question to the architect.** While it is open, declare a wait that names the decision, the architect and the time you sent it. <!-- task_by_command: no -->
+- **An open question to the architect.** Send it to the architect's role with Envoy, then end your turn. The answer wakes you. <!-- task_by_command: yes -->
 
 Ask the architect before crossing a Design boundary or changing scope.
