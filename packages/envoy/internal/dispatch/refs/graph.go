@@ -60,8 +60,9 @@ type Query struct {
 	// one of its current blocks, and no block: a citing document is listed by its own edges,
 	// and an ask that cites it from a part by its ask row (asksCitingTheDocument).
 	WholeDocuments bool
-	// Within, on an issue's "in" read, reads the edges that end inside the issue beside those that
-	// end at it (EdgesWithin).
+	// Within, on an issue's "in" read of WithinKinds, reads the edges that end inside the issue beside
+	// those that end at it: at a document, an ask, a comment or a message of the issue, or at a block
+	// of one. Edge.At names where such an edge ends.
 	Within bool
 	list   listRead
 }
@@ -86,7 +87,7 @@ type resolvedEdge struct {
 // off the wire; JSON has exactly model.GraphEdge's fields. ReplaceExcerpt changes the excerpt
 // and its source together, and the source names the excerpt it was recorded for, so an excerpt
 // written to the embedded field any other way carries no source. At is the node within an issue
-// that the edge ends at, which EdgesWithin alone sets.
+// that the edge ends at, which Query.Within alone sets.
 type Edge struct {
 	model.GraphEdge
 	At       *model.GraphNode `json:"-"`
@@ -257,9 +258,9 @@ func itemBlockIDs(kind ItemKind, param string) string {
 }
 
 // itemBlockCurrent is the condition that the item's block aliased b is one of its item's current
-// ones. A removed block keeps its row with no position. A read of the links that an item's blocks
-// hold does not ask for it: a write that removes a block deletes the links that the block held, in
-// the same transaction.
+// ones. A removed block keeps its row with no position. A read that takes the links of an item's
+// blocks from their own table does not ask for it, since a write that removes a block deletes the
+// links that the block held, in the same transaction; the view graph_edges still asks.
 const itemBlockCurrent = `b.position is not null`
 
 // keyedBlockArm is the arm of an "in" read over the current blocks of the node read, of storage
@@ -267,9 +268,10 @@ const itemBlockCurrent = `b.position is not null`
 // ends at one of those blocks, at that block, narrowed by source, the read's filter of a source
 // written over the arm's rows aliased g. It reads the ids once, and then, for each id, every arm
 // of graph_edges that can end at a block of that kind through its own index of targets, keyed by
-// to_kind and to_id (a reply by replies_to_block), each with the view's own rule (migration
-// 20261105014808): a block's pointer while block_ref_listed lists it, and a reply to an ask's part
-// told from one to a comment's block by its prefix. The view's arm over block_refs answers only
+// to_kind and to_id (a reply by replies_to_block). As in the view (migration 20261105014808), a
+// document block's pointer is listed while block_ref_listed lists it, and a reply to an ask's part
+// is told from one to a comment's block by its prefix; a link that an item's block holds is listed
+// without a test of that block (itemBlockCurrent). The view's arm over block_refs answers only
 // the rows that name no node (rowNamesNoNode), and its tuple arm the links of the rows that do
 // (keyedTupleArm), so this reads both, each by the row's target, as the view answers them; and the
 // view answers the store's own relations into the block from the tuples alone, a lens invoked on
@@ -482,6 +484,9 @@ func Edges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([
 }
 
 func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]resolvedEdge, error) {
+	if query.Within {
+		return edgesWithin(ctx, q, who, query)
+	}
 	rows, err := readEdgeRows(ctx, q, who, query)
 	if err != nil {
 		return nil, err
@@ -658,17 +663,19 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 		return scanEdgeRows(rows)
 	}
 	var edges []edgeRow
-	batch := &pgx.Batch{}
-	restore := store.QueueStatementTimeout(batch, edgesStatementTimeout)
-	batch.Queue(statement+edgeRowsOrder, args...).Query(func(rows pgx.Rows) error {
+	err = sendEdgeRead(ctx, q, statement+edgeRowsOrder, args, func(rows pgx.Rows) error {
 		edges, err = scanEdgeRows(rows)
 		return err
 	})
+	return edges, err
+}
+
+func sendEdgeRead(ctx context.Context, q BatchQueryer, statement string, args []any, read func(pgx.Rows) error) error {
+	batch := &pgx.Batch{}
+	restore := store.QueueStatementTimeout(batch, edgesStatementTimeout)
+	batch.Queue(statement, args...).Query(read)
 	restore()
-	if err := q.SendBatch(ctx, batch).Close(); err != nil {
-		return nil, err
-	}
-	return edges, nil
+	return q.SendBatch(ctx, batch).Close()
 }
 
 func scanEdgeRows(rows pgx.Rows) ([]edgeRow, error) {

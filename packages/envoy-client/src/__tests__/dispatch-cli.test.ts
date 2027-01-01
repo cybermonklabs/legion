@@ -56,6 +56,7 @@ import {
   stillRunningText,
 } from "../dispatch-http";
 import { forgetShownPictures } from "../dispatch-picture-tools";
+import { formatDispatchWarning } from "../dispatch-warning";
 import { type DeviceOf, envoyConfigPath, readEnvoyConfig } from "../envoy-config";
 import { shellQuote } from "../shell-quote";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
@@ -3050,6 +3051,17 @@ describe("the dispatch CLI", () => {
         ).toMatchObject({ content: stored });
       });
 
+      test("doc-read shows the same character outside the stored text", async () => {
+        const { stdout } = await run(document, omp, "", {
+          fetchImpl: changing("/api/v1/artifacts/doc-5/text", {
+            markdown: "\u007f",
+            sha256: "\u007f",
+          }),
+        });
+        expect(stdout).toStartWith("\u007f\n\n");
+        expect(stdout).toContain("Content: sha256:\\u007f\n");
+      });
+
       test("doc-read shows it on a terminal", async () => {
         const { stdout } = await run(document, omp, "", { fetchImpl, terminal: true });
         expect(stdout).toStartWith(`# A plan\r\n\n${shown}\n\tindented \u{1f469}\u200d\u{1f4bb}\n`);
@@ -4937,6 +4949,10 @@ describe("cliRefusals", () => {
     expect(moved.code).toBe(0);
     expect(moved.stdout).toStartWith("dispatch: ");
     expect(cliRefusals(moved.stdout)).toEqual([]);
+  });
+
+  test("a carriage return inside a warning starts no line of its own", () => {
+    expect(formatDispatchWarning("a\rb\nc")).toBe("dispatch: warning: a\rb\ndispatch: warning: c");
   });
 
   // If this test fails because it is brittle, delete it.
