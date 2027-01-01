@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -31,6 +32,8 @@ type release70Listener struct {
 	routine int
 	sends   []listenerwire.SendRequest
 	refuse  int
+	refusal string
+	kept    bool
 }
 
 func (l *release70Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -54,7 +57,13 @@ func (l *release70Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	l.sends = append(l.sends, send)
 	if l.refuse != 0 {
 		w.WriteHeader(l.refuse)
-		_, _ = w.Write([]byte(`{"error":"the listener refuses the classless send"}`))
+		_, _ = w.Write([]byte(cmp.Or(l.refusal, `{"error":"the listener refuses the classless send"}`)))
+		return
+	}
+	if l.kept {
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(map[string]any{"event_id": "ev-carried-side-question", "recipient": send.TargetSession,
+			"kept": true, "kept_until": time.Now().Add(time.Hour).Unix()})
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "ev-carried-side-question", "recipient": send.TargetSession})
@@ -376,5 +385,60 @@ func TestTheCarrierKeepsOwedAQuestionAnEarlierListenerRefuses(t *testing.T) {
 				t.Fatalf("after the carrier: %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+func TestTheCarrierSettlesAQuestionToAGoneSessionAsTheForwardPathDoes(t *testing.T) {
+	t.Parallel()
+	rig := newCarrierRig(t)
+	rig.listener.mu.Lock()
+	rig.listener.refuse = http.StatusNotFound
+	rig.listener.refusal = `{"error":"no live session ` + carriedWriter + `; this listener does not know when it last registered","state":"gone"}`
+	rig.listener.mu.Unlock()
+	rig.sendAsThisRelease(t)
+	rig.age(t, time.Hour)
+	rig.lapseAsRelease82(t)
+	code, printed := rig.carry(t)
+	line := "definition " + rig.id + ": session " + carriedWriter + ": gone: "
+	summary := "carry-side-questions: 1 side questions owed after the way back: delivered 0, kept 0, owed 0, unsent 0, gone 1"
+	if code != 0 || !strings.Contains(printed, line) || !strings.Contains(printed, summary) {
+		t.Fatalf("carry-side-questions exited %d, want 0 with the line %q and %q\n%s", code, line, summary, printed)
+	}
+	if !strings.Contains(printed, "; rule: ") || !strings.Contains(printed, "internal/dispatch/api/core/definitions.go:") {
+		t.Fatalf("the gone line names no rule of this release's forward path by file and line\n%s", printed)
+	}
+	if got := rig.read(t); got != (carriedRow{}) {
+		t.Fatalf("after the carrier: %+v, want it settled unsent as ResumeSideQuestion settles it", got)
+	}
+}
+
+func TestTheCarrierListsAKeptQuestionAgainUntilItsDelivery(t *testing.T) {
+	t.Parallel()
+	rig := newCarrierRig(t)
+	rig.listener.mu.Lock()
+	rig.listener.kept = true
+	rig.listener.mu.Unlock()
+	rig.sendAsThisRelease(t)
+	rig.age(t, time.Hour)
+	rig.lapseAsRelease82(t)
+	kept := "definition " + rig.id + ": session " + carriedWriter + ": kept\n"
+	for run := 1; run <= 2; run++ {
+		if code, printed := rig.carry(t); code != 3 || !strings.Contains(printed, kept) {
+			t.Fatalf("run %d exited %d, want 3 with %q: a kept copy with no receipt stays on the carrier's list\n%s", run, code, kept, printed)
+		}
+		if got := rig.read(t); got.Sent || !got.Owed {
+			t.Fatalf("after run %d: %+v, want it owed and unsent while no receipt of its copy exists", run, got)
+		}
+	}
+	rig.listener.mu.Lock()
+	rig.listener.kept = false
+	rig.listener.mu.Unlock()
+	if code, printed := rig.carry(t); code != 0 || !strings.Contains(printed, "definition "+rig.id+": session "+carriedWriter+": delivered\n") {
+		t.Fatalf("the run after the session came back exited %d, want 0 with the question delivered\n%s", code, printed)
+	}
+	sends, _ := rig.listener.taken()
+	if len(sends) != 3 || sends[0].IdempotencyKey != "definition:"+rig.id || sends[1].IdempotencyKey != sends[0].IdempotencyKey ||
+		sends[2].IdempotencyKey != sends[0].IdempotencyKey {
+		t.Fatalf("the listener took %+v, want three sends under the key definition:%s", sends, rig.id)
 	}
 }
