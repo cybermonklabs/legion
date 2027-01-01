@@ -578,7 +578,7 @@ func setHandTrunks(prs []PullRequest, defaultBranch string) []int {
 func basedOn(prs []PullRequest) map[string]int {
 	based := make(map[string]int, len(prs))
 	for _, p := range prs {
-		if p.BaseRef != "" {
+		if p.BaseRef != "" && !p.CrossRepository {
 			based[p.BaseRef]++
 		}
 	}
@@ -587,7 +587,7 @@ func basedOn(prs []PullRequest) map[string]int {
 
 func handTrunk(prs []PullRequest, i int, byHeadRef, based map[string]int, defaultBranch string) (string, int) {
 	p := &prs[i]
-	if !stackReadNow(p) || p.Stack != nil || p.BaseRef == "" || p.BaseRef == defaultBranch {
+	if !stackReadNow(p) || p.Stack != nil || p.CrossRepository || p.BaseRef == "" || p.BaseRef == defaultBranch {
 		return "", -1
 	}
 	seen := map[int]bool{i: true}
@@ -634,7 +634,8 @@ func NewHandTopology(prs []PullRequest, defaultBranch string) HandTopology {
 // TrunkOf is the HandTrunk the window gives pull request p beside the other pull requests of t:
 // the branch the chain made by hand that p is a layer of lands on, read with p's base branch and
 // stack in place of those t holds for p's number, and empty where p is no such layer. p's head
-// branch is the one t holds, since the facts a reader has of p may not name it.
+// branch, and whether it is from another repository, are what t holds, since the facts a reader has
+// of p may not name them.
 func (t HandTopology) TrunkOf(p PullRequest) string {
 	k, held := t.byNumber[p.Number]
 	if held {
@@ -645,7 +646,7 @@ func (t HandTopology) TrunkOf(p PullRequest) string {
 	}
 	prs, at := slices.Clone(t.prs), len(t.prs)
 	if held {
-		p.HeadRef, at = prs[k].HeadRef, k
+		p.HeadRef, p.CrossRepository, at = prs[k].HeadRef, p.CrossRepository || prs[k].CrossRepository, k
 		prs[k] = p
 	} else {
 		p.HeadRef = ""
@@ -657,7 +658,8 @@ func (t HandTopology) TrunkOf(p PullRequest) string {
 
 // ReadHandTopology reads repo's HandTopology from the facts delivery's LoadEveryWindowSnapshot
 // gives the window of a repository whose merge bot is on: each open pull request whose close is not
-// read (closed_head), its base branch, its stack where it was read at its head and base, the head
+// read (closed_head), its base branch, its stack where it was read at its head and base, whether it
+// is from another repository (CrossRepository, which no chain made by hand counts), the head
 // branch of the one pull request delivery takes as the layer of that branch (windowLayers: from the
 // repository itself, the lowest-numbered one known to be from it before one not known), and the
 // default branch of the repository's row. The window of a repository whose merge bot is off holds
@@ -700,6 +702,7 @@ func ReadHandTopology(ctx context.Context, q store.Queryer, repo string) (HandTo
 		if err := rows.Scan(&o.pr.Number, &o.headRef, &o.pr.BaseRef, &facts, &known, &number, &trunk, &o.pr.Unread, &o.cross); err != nil {
 			return HandTopology{}, err
 		}
+		o.pr.CrossRepository = o.cross != nil && *o.cross
 		switch {
 		case !facts:
 			o.pr.Unread = []string{UnreadState}
