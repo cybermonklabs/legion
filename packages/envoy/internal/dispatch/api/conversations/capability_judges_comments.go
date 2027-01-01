@@ -28,7 +28,7 @@ func (s *Server) judgeIssueComment(ctx context.Context, q core.Queryer, caller c
 }
 
 func (s *Server) judgeDocumentComment(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
-	_, owner, err := s.DocumentOwnerOf(ctx, q, step.Path.PathValue("id"), core.ApiV2, core.RefusesDeleted)
+	owner, err := s.DocumentOwnerOf(ctx, q, step.Path.PathValue("id"), core.ApiV2, core.RefusesDeleted)
 	if err != nil {
 		return nil, err
 	}

@@ -37,7 +37,7 @@ func (s *Server) judgeAskCreate(ctx context.Context, q core.Queryer, caller core
 	input := step.Decoded.Body.(askroutes.CreateAskInput)
 	own := core.IssueOwner(step.Path.PathValue("key"))
 	if step.Path.PathValue("key") == "" {
-		_, document, err := s.DocumentOwnerOf(ctx, q, step.Path.PathValue("id"), core.ApiV2, core.RefusesDeleted)
+		document, err := s.DocumentOwnerOf(ctx, q, step.Path.PathValue("id"), core.ApiV2, core.RefusesDeleted)
 		if err != nil {
 			return nil, err
 		}
