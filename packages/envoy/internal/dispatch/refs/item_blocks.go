@@ -506,6 +506,44 @@ func PlanItemIndex(
 	return planItemBlocks(index, kind, itemID, at, itemBodySource(kind, body, origins, located, carried))
 }
 
+// NeverIndexed is the index ReadItemIndex reads of an item no index holds yet, such as one whose
+// insert the calling transaction has just made: never indexed, with no block and no block mention,
+// and its first block numbered 1. A plan against it numbers the item's blocks as its create did.
+func NeverIndexed() ItemIndex {
+	return ItemIndex{state: itemState{nextBlock: 1}, stored: []itemblocks.Stored{}}
+}
+
+// IndexItem is ReadItemIndex, PlanItemIndex and ItemIndexing.Queue back to back, the queued
+// statements run at once as a batch of their own (store.RunWrite), and returns the targets of the
+// block mentions it moved (ItemIndexing.Moved). A transaction that decides everything before it
+// writes calls the three apart and queues the writes in its write phase.
+func IndexItem(
+	ctx context.Context,
+	tx pgx.Tx,
+	kind ItemKind,
+	itemID, body string,
+	origins text.Origins,
+	at time.Time,
+	located []text.Located,
+	carried *CarriedEdit,
+) ([]Target, error) {
+	index, err := ReadItemIndex(ctx, tx, kind, itemID)
+	if err != nil {
+		return nil, err
+	}
+	indexing, err := PlanItemIndex(index, kind, itemID, body, origins, at, located, carried)
+	if err != nil {
+		return nil, err
+	}
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		indexing.Queue(b)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return indexing.Moved(), nil
+}
+
 // planItemBlocks plans the index of source, read at `at`, of item itemID against index, what its
 // block index holds: the blocks, their ids, the maker each records, the links their mentions
 // write and the targets they move. It reads nothing and writes nothing; what it plans is written

@@ -391,7 +391,7 @@ func TestAnInboxWriteByFilterChangesNoConversationItsCallerCannotRead(t *testing
 		var rows string
 		if err := rig.database.Pool.QueryRow(t.Context(), `
 			select coalesce(string_agg(mark, ' ' order by mark), '') from (
-				select d::text as mark from user_agent_thread_dismissed d where d.login = $1 and d.message_id = any($2::uuid[])
+				select d::text as mark from user_agent_comment_thread_dismissed d where d.login = $1 and d.comment_id = any($2::uuid[])
 				union all
 				select r::text from user_agent_reply_read r where r.login = $1 and r.reply_id = any($2::uuid[])
 			) marks`, seenReader, hidden).Scan(&rows); err != nil {
@@ -905,7 +905,7 @@ func TestARepeatedMarkWhoseTargetTheServerCannotReadIsNoReplay(t *testing.T) {
 			t.Fatalf("the first PATCH %s: %d %s, want 200", write.path, first.Code, first.Body.String())
 		}
 	}
-	apitest.SeedExec(t, rig.database, "make the messages unreadable", `alter table messages rename to unreadable_messages`)
+	apitest.SeedExec(t, rig.database, "make the messages unreadable", `alter table comments rename to unreadable_comments`)
 	for _, write := range writes {
 		if again := apitest.KeyedRequest(t, rig.handler, http.MethodPatch, write.path, write.body, seenReader, write.key); again.Code != http.StatusInternalServerError || apitest.Replayed(again) {
 			t.Errorf("PATCH %s repeats: %d %s, replayed %t, want a 500 that is no replay", write.path, again.Code, again.Body.String(), apitest.Replayed(again))

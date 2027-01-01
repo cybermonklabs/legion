@@ -635,6 +635,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A file of an agent's conversation takes no comment and no ask.
   A read that loads a node tests a reservation on it, whatever its kind, and holds a comment or an ask on a conversation's file to that conversation's parties.
   A direct post, a comment that one session owns rather than an issue or document, breaks one of these rules: each read by its id, and the list of its session's conversations, holds it to the rule of its conversation (`access.CommentClause`), and its blocks resolve to no node and no text (`ItemKind.andOwned`).
+  It counts as no reference of what it names, for any reader: each statement that lists or counts the sources of a target asks `refs.DirectPostSource` or drops the post after the load.
   The reads guard one other state that breaks one of these rules.
   A constraint, a lens, a finding or a risk that names no project and no parties and still stands on a node is shown only to a reader who sees every project (`storeSourceReadable`).
   A change that breaks one first gives each read of `internal/dispatch/refs` a rule for the state it adds.
