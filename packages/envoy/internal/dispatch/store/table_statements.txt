@@ -94,6 +94,9 @@ ci_loss_recovery duty | each search for reports that were lost in a gap, and how
 ci_merged_head_runs observation | the check runs of a commit whose pull request has merged | until no running release reads or writes it, then INFRA-10506 deletes it
 ci_receipt_debts duty | each report of CI that Envoy took and that was not applied at once, and how far GitHub has been asked for it again
 ci_reconcile_passes event | each pass that reads at GitHub the CI of pull requests that the record of Envoy's listener lacks, with its cost and its end
+ci_repair_outbox delivery | GitHub's answers that the repair of CI has read and still has to send to Envoy | nearest delivery_owed_envelopes: it keeps events that came in and could not be stored, and these go out
+ci_repair_passes duty | when each pass of the CI repair that may send to GitHub began, in the last 65 minutes, and for which installations it read statuses one by one | until one release after INFRA-7179 moved it into github_send_allowances, then INFRA-7179 deletes it | nearest github_rate_limits: it holds until when GitHub refuses requests, not how many Dispatch has sent
+ci_repair_turns duty | for each installation of the app, which kind of CI read has the next turn when requests are short | nearest merge_window_reconcile_attempts: it holds when a repository had its turn, not which kind of read comes next
 ci_workflow_jobs observation | each job of a workflow run at GitHub, as GitHub last reported it
 ci_workflow_runs observation | each attempt of a workflow run at GitHub, as GitHub last reported it
 comment_block_refs link | the links that each block of a comment contains | until one index holds the links of every text, then INFRA-10504 deletes it
