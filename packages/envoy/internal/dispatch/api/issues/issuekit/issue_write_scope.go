@@ -97,7 +97,7 @@ func (*loneIssueWrite) prepareReopenAbove(context.Context, pgx.Tx, *reopenAbove)
 
 func (lone *loneIssueWrite) lockRankOrders(ctx context.Context, tx pgx.Tx, write RankWrite, moves bool, actor model.Actor) ([]string, error) {
 	projects, err := Of(lone.server).LockRankOrders(ctx, tx, write, actor)
-	if err != nil || !moves {
+	if err != nil {
 		return nil, err
 	}
 	return projects, nil
@@ -174,7 +174,7 @@ func (joined *IssueWriteTransaction) prepareReopenAbove(ctx context.Context, tx 
 
 func (joined *IssueWriteTransaction) lockRankOrders(_ context.Context, _ pgx.Tx, write RankWrite, moves bool, _ model.Actor) ([]string, error) {
 	joined.RankWrite.add(write)
-	joined.RankMoves = joined.RankMoves || moves
+	joined.RankMoves = true
 	return nil, nil
 }
 
