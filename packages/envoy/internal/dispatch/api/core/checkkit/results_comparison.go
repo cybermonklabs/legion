@@ -106,6 +106,8 @@ type ComparisonReader struct {
 	completionMark    uint64
 	answeredElsewhere map[[2]string]bool
 	eventsArrive      *bool
+	testReports       *TestReports
+	reportHeadsAt     map[string][]TestReportHead
 }
 
 type applyKey struct {
@@ -135,6 +137,8 @@ type comparison struct {
 	exactRefs    map[[3]string]bool
 	deployHolds  model.ResultCommitStands
 	deployReason string
+	reports      map[CiHeadKey]*TestReportEvidence
+	namedReport  *TestReportEvidence
 }
 
 func (c comparison) served() []model.CheckBasis {
@@ -211,6 +215,9 @@ func (c *ComparisonReader) Answer(ctx context.Context, check *displaymodel.Check
 		result := &check.Results[index]
 		stands := c.commitStands(ctx, *check, compared, *result)
 		result.CommitStands = &stands
+	}
+	if err := c.readTestReports(ctx, check, &compared); err != nil {
+		return comparison{}, err
 	}
 	markNotCounted(check, compared)
 	check.PassStands = passStandsOf(*check, compared)

@@ -3,6 +3,7 @@ package issues
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -22,6 +24,7 @@ const resultCarryDescription = "Record a pass carried from an earlier commit. Se
 	"Both distinct commits must be heads or former heads of the same open or merged pull request of the issue (409 CARRY_SOURCE_NOT_IN_PULL_REQUEST). " +
 	"The earlier commit must have a standing pass that the caller sees at the current check revision (409 CARRY_SOURCE_HAS_NO_PASS). " +
 	"A CI job check is 409 CHECK_PROVED_BY_CI, and a live check is 409 CHECK_CANNOT_BE_CARRIED. " +
+	"A check that a test declares at either commit is 409 CHECK_DECLARED_BY_TEST: CI's test reports decide it at each commit. " +
 	"The session whose accepted report delivered the earlier commit to its pull request does not carry its pass (409 CARRY_BY_IMPLEMENTER): an implementer does not authorize reuse for its own merge. " +
 	"Unlike a fresh result, a carry uses only Dispatch's stored pull request and result records, not GitHub, and copies the earlier pass's run, surface and negative control. " +
 	"The copied negative_control must be nonblank (400 NEGATIVE_CONTROL_REQUIRED). " +
@@ -66,6 +69,7 @@ func carryResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.CarrySourceWithoutStandingPass, Code: apicode.CarrySourceHasNoPass},
 		{Condition: apicode.CarryCommitsNotOnSamePullRequest, Code: apicode.CarrySourceNotInPullRequest},
 		{Condition: apicode.CarryOfLiveCheck, Code: apicode.CheckCannotBeCarried},
+		{Condition: apicode.CarryOfTestDeclaredCheck, Code: apicode.CheckDeclaredByTest},
 		{Condition: apicode.CarryByItsImplementer, Code: apicode.CarryByImplementer},
 	}...), more...)
 }
@@ -80,13 +84,17 @@ func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, issueKe
 		return nil, core.Errorf(apicode.CheckCannotBeCarried, "check %s reads a live system; run it again and record a new result", check.BlockID)
 	}
 	from := *input.CarriedFrom
-	repo, err := s.Deps.Attributor.SharedPullRequestHeadRepo(ctx, q, check.IssueKey, from, input.Commit)
+	shared, err := s.Deps.Attributor.HeadsAttributedTo(ctx, q, check.IssueKey, delivery.HeadAnswers{}, nil, &[2]string{from, input.Commit})
 	if err != nil {
 		return nil, err
 	}
-	if repo == "" {
+	if len(shared) == 0 {
 		return nil, core.Errorf(apicode.CarrySourceNotInPullRequest,
 			"%s and %s are not known heads of the same open or merged pull request of %s; run the check and record a new result", from, input.Commit, check.IssueKey)
+	}
+	repo := shared[0].Repo
+	if err := refuseCarryOfTestDeclaredCheck(ctx, q, check, shared[0], from, input.Commit); err != nil {
+		return nil, err
 	}
 
 	atSource := displaymodel.CheckBlock{
@@ -155,6 +163,50 @@ func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, issueKe
 		return &repo, nil
 	}
 	return nil, nil
+}
+
+func refuseCarryOfTestDeclaredCheck(ctx context.Context, q core.Queryer, check ResolvedCheck, pull delivery.AttributedHead, commits ...string) error {
+	if !checkkit.TestReportsDecide(check.Attributes) {
+		return nil
+	}
+	reports := checkkit.NewTestReports(q)
+	for _, commit := range commits {
+		tests, err := declaringTests(ctx, reports, check, pull, commit)
+		if err != nil {
+			return err
+		}
+		if len(tests) > 0 {
+			return core.Errorf(apicode.CheckDeclaredByTest,
+				"check %s is declared at %s by %s, so CI's test reports decide it at each commit and its pass does not carry",
+				check.BlockID, commit, strings.Join(tests, ", "))
+		}
+	}
+	return nil
+}
+
+func (s *Server) declaredNotCounted(ctx context.Context, check ResolvedCheck, commit string) string {
+	if !checkkit.TestReportsDecide(check.Attributes) || s.Deps.Store == nil || s.Deps.Attributor == nil {
+		return ""
+	}
+	pool := s.Deps.Store.Pool
+	heads, err := s.Deps.Attributor.HeadsAttributedTo(ctx, pool, check.IssueKey, delivery.HeadAnswers{}, nil, &[2]string{commit, commit})
+	if err == nil && len(heads) > 0 {
+		var tests []string
+		if tests, err = declaringTests(ctx, checkkit.NewTestReports(pool), check, heads[0], commit); err == nil && len(tests) > 0 {
+			return checkkit.TestReportEvidence{Declared: tests}.NotCounted()
+		}
+	}
+	if err != nil {
+		slog.Warn("dispatch: read the test declarations of a recorded result's check",
+			"issue", check.IssueKey, "check", check.BlockID, "commit", commit, "error", err)
+	}
+	return ""
+}
+
+func declaringTests(ctx context.Context, reports *checkkit.TestReports, check ResolvedCheck, pull delivery.AttributedHead, commit string) ([]string, error) {
+	head := checkkit.TestReportHead{Repo: pull.RowRepo(), Number: pull.Number, Commit: commit, Current: commit == pull.HeadSHA}
+	list, err := reports.Declarations(ctx, check.IssueKey, head)
+	return list[check.BlockID], err
 }
 
 // refuseCarryByItsImplementer refuses a carry from from when the carrying session filed the accepted

@@ -45,6 +45,40 @@ type CheckPassStands struct {
 	Deploy   *CheckDeploy              `json:"deploy,omitempty"`
 }
 
+// CheckReport is what CI's test reports say of a `before_merge` check that a test declares at a
+// pull request head (Commit, of pull request PullRequest), where the reports decide the check and
+// an agent's result of it does not count. Tests lists the declaring tests of the report that
+// decided State, with the check revision each declared; the run that reported them is RunID's
+// attempt RunAttempt, which Workflow ran and Publisher sent, and TestedCommit is the commit that
+// run checked out. State is none where no report at Commit declares the check yet; MissingTests
+// then names every declaring test of the list Dispatch chose, and otherwise the declaring tests
+// that the deciding report did not hold. Reason says why a state other than pass does not pass.
+type CheckReport struct {
+	Commit       string            `json:"commit"`
+	PullRequest  int               `json:"pull_request"`
+	State        string            `json:"state" enum:"pass,fail,unknown,stale,not_run,none"`
+	Reason       string            `json:"reason,omitempty"`
+	RunID        int64             `json:"run_id,omitempty"`
+	RunAttempt   int               `json:"run_attempt,omitempty"`
+	RunKind      string            `json:"run_kind,omitempty" enum:"pull_request"`
+	Workflow     string            `json:"workflow,omitempty"`
+	Publisher    string            `json:"publisher,omitempty"`
+	TestedCommit string            `json:"tested_commit,omitempty"`
+	RunURL       string            `json:"run_url,omitempty"`
+	Tests        []CheckReportTest `json:"tests"`
+	MissingTests []string          `json:"missing_tests,omitempty"`
+}
+
+// CheckReportTest is one declaring test in a CheckReport: its outcome in the report, the check
+// revision it declared, and whether that revision is the check's revision now (fresh) or not
+// (stale).
+type CheckReportTest struct {
+	TestID    string `json:"test_id"`
+	Outcome   string `json:"outcome" enum:"pass,fail,not_run"`
+	Revision  int    `json:"revision"`
+	Freshness string `json:"freshness" enum:"fresh,stale"`
+}
+
 // CheckResult is one result recorded against a `check` block of an issue's Verification
 // document (check_results). IssueKey is the issue it was recorded on, which may be a descendant
 // of CheckIssueKey, the issue whose Verification document holds the check. CheckVersion and
@@ -156,7 +190,11 @@ type CheckResultSupersession struct {
 // repository, the nearest one above it, or its project's default, the repository a basis of
 // ComparedWith names no repo for. A result recorded from another issue does not change it. It is
 // absent where no repository resolves for the issue, where the resolve did not answer, and in a
-// read at a cut.
+// read at a cut. Report is present on a `before_merge` check that names no CI job where a test
+// declares it at a head the check is compared with, or at the named commit: CI's test report
+// there decides PassStands, and Dispatch keeps an agent's result of the check but does not count
+// it (CheckResult.NotCounted). Where tests declare it at several heads, Report is the first head
+// whose report does not pass, or else the first head.
 type CheckBlock struct {
 	BlockID         string             `json:"block_id"`
 	Ref             string             `json:"ref"`
@@ -185,4 +223,5 @@ type CheckBlock struct {
 	ComparedWith    []model.CheckBasis `json:"compared_with"`
 	ComparedNothing string             `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,no_github_reader,read_failed,not_merged,no_pull_request_on_branches"`
 	PassStands      CheckPassStands    `json:"pass_stands"`
+	Report          *CheckReport       `json:"report,omitempty"`
 }

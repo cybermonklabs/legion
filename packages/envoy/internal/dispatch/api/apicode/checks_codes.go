@@ -14,6 +14,7 @@ var (
 	CheckCannotBeCarried        = both("CHECK_CANNOT_BE_CARRIED", http.StatusConflict, "The check's subject is production or graph, which reads a live system, so its pass does not carry. Run it again and record a new result.")
 	CarryByImplementer          = both("CARRY_BY_IMPLEMENTER", http.StatusConflict, "The session that carries the pass filed the accepted report that delivered the earlier commit to its pull request. The implementer does not authorize reuse of a pass for its own merge: the tester decides, or the reviewer where there is no tester, or the merger for its merge of the base.")
 	CheckProvedByCI             = both("CHECK_PROVED_BY_CI", http.StatusConflict, "The check names a CI job, so CI proves it. Dispatch takes an agent's result of such a check only at a current or former pull request head of the issue, and at a commit that is a head in two repositories only where the check names its ci_repo. There it takes the result whatever the job's CI record holds, and the result decides the check only where that record shows that the job did not run. A pass of such a check does not carry.")
+	CheckDeclaredByTest         = both("CHECK_DECLARED_BY_TEST", http.StatusConflict, "A test declares the check, so CI's test reports decide it at each commit and its pass does not carry. Dispatch keeps an agent's result of such a check but does not count it. Read the check's report for the tests and the run that decide it.")
 )
 
 var (

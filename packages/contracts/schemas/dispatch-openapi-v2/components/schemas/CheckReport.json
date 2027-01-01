@@ -1,0 +1,72 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "commit": {
+      "type": "string"
+    },
+    "missing_tests": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "publisher": {
+      "type": "string"
+    },
+    "pull_request": {
+      "type": "integer"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "run_attempt": {
+      "type": "integer"
+    },
+    "run_id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "run_kind": {
+      "enum": [
+        "pull_request"
+      ],
+      "type": "string"
+    },
+    "run_url": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "pass",
+        "fail",
+        "unknown",
+        "stale",
+        "not_run",
+        "none"
+      ],
+      "type": "string"
+    },
+    "tested_commit": {
+      "type": "string"
+    },
+    "tests": {
+      "items": {
+        "$ref": "#/components/schemas/CheckReportTest"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "workflow": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "commit",
+    "pull_request",
+    "state",
+    "tests"
+  ],
+  "type": "object"
+}

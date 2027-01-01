@@ -763,10 +763,15 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	}
 
 	open := placement.place(checks, nil)
+	reports := checkkit.NewTestReports(c.pool)
 	for index, subject := range subjects {
 		placed := open
 		if !subject.Current {
 			placed = placement.place(checks, &subject)
+		}
+		reportHeads := make([]checkkit.TestReportHead, 0, len(subject.PullRequests))
+		for _, pr := range subject.PullRequests {
+			reportHeads = append(reportHeads, checkkit.TestReportHead{Repo: pr.RowRepo, Number: pr.Number, Commit: subject.Head, Current: !pr.IsFormer})
 		}
 		head := headStates{repo: subject.Repo, head: subject.Head, checks: make([]string, 0, len(reads[index].checks)),
 			pullChecks: reads[index].pullChecks, verificationVersion: read.version}
@@ -781,6 +786,16 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			if unread[key] {
 				head.states = append(head.states, checkStateAt{check: key.check, deferred: true})
 				continue
+			}
+			if checkkit.TestReportsDecide(docs.CheckAttributesOfBlock(scoped)) {
+				evidence, err := reports.HeldEvidence(ctx, issue, scoped.BlockID, scoped.Version, reportHeads)
+				if err != nil {
+					return computed, err
+				}
+				if evidence != nil {
+					head.states = append(head.states, stateFromTestReport(scoped, subject, *evidence))
+					continue
+				}
 			}
 			read, proved := reads[index].cis[key.check]
 			head.states = append(head.states, stateAtSubject(placed[key.check], subject, read, proved, derived[key]))
@@ -826,6 +841,15 @@ func stateAtSubject(check displaymodel.CheckBlock, subject checkkit.CheckStateSu
 		}
 	}
 	return at
+}
+
+func stateFromTestReport(check displaymodel.CheckBlock, subject checkkit.CheckStateSubject, evidence checkkit.TestReportEvidence) checkStateAt {
+	number := evidence.Head.Number
+	state := evidence.Subject(model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: subject.Repo, Commit: subject.Head, PullRequest: &number})
+	return checkStateAt{
+		check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
+		roles: checkkit.NonNilStrings(state.Roles), results: checkkit.NonNilStrings(nil),
+	}
 }
 
 func placedDerived(result displaymodel.CheckResult) displaymodel.CheckResult {
