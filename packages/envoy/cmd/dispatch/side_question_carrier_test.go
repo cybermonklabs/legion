@@ -1,0 +1,256 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+const (
+	carriedQuestion = "What is word 1?"
+	carriedWriter   = "s1"
+)
+
+type release70Listener struct {
+	mu      sync.Mutex
+	routine int
+	sends   []listenerwire.SendRequest
+	refuse  int
+}
+
+func (l *release70Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
+		if r.URL.Path == "/v1/messages/send/routine-v1" {
+			l.routine++
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":"not found"}`))
+		return
+	}
+	var send listenerwire.SendRequest
+	if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"invalid json"}`))
+		return
+	}
+	l.sends = append(l.sends, send)
+	if l.refuse != 0 {
+		w.WriteHeader(l.refuse)
+		_, _ = w.Write([]byte(`{"error":"the listener refuses the classless send"}`))
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]string{"event_id": "ev-carried-side-question", "recipient": send.TargetSession})
+}
+
+func (l *release70Listener) taken() ([]listenerwire.SendRequest, int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.sends), l.routine
+}
+
+type carriedRow struct {
+	Owed, Unavailable, Sent bool
+	Writer, Question        string
+}
+
+type carrierRig struct {
+	database *store.Store
+	listener *release70Listener
+	url, id  string
+}
+
+func newCarrierRig(t *testing.T) carrierRig {
+	t.Helper()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	listener := &release70Listener{}
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('CARRY', 'Carried questions', 'alice')`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank) values ('CARRY-1', 'CARRY', 1, 'Issue', 'todo', '{"kind":"user","id":"alice"}', 'U')`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("seed %q: %v", statement, err)
+		}
+	}
+	var id string
+	if err := database.Pool.QueryRow(ctx, `
+		with document as (
+			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+			values ('CARRY-1', 'CARRY', 'glossary', 'glossary.md', 'doc', '{"kind":"user","id":"alice"}') returning id
+		)
+		insert into definitions (id, person, artifact_id, words, writer, agent_question, question_owed, created_at)
+		select gen_random_uuid(), 'alice', document.id, array['word 1'], $1, $2, true, now() - interval '10 seconds' from document
+		returning id::text`, carriedWriter, carriedQuestion).Scan(&id); err != nil {
+		t.Fatalf("seed the side question: %v", err)
+	}
+	return carrierRig{database: database, listener: listener, url: server.URL, id: id}
+}
+
+func (r carrierRig) read(t *testing.T) carriedRow {
+	t.Helper()
+	var row carriedRow
+	if err := r.database.Pool.QueryRow(t.Context(), `
+		select question_owed, side_question_unavailable_at is not null, side_question_sent_at is not null,
+			coalesce(writer, ''), coalesce(agent_question, '')
+		from definitions where id = $1::uuid`, r.id).Scan(&row.Owed, &row.Unavailable, &row.Sent, &row.Writer, &row.Question); err != nil {
+		t.Fatalf("read definition %s's side question: %v", r.id, err)
+	}
+	return row
+}
+
+func (r carrierRig) sendAsThisRelease(t *testing.T) {
+	t.Helper()
+	ctx := t.Context()
+	server := &core.Server{Deps: core.Deps{Store: r.database, Envoy: dispatchenvoy.New(r.url,
+		dispatchenvoy.WithAccountTokenFile(carrierTokenFile(t)))}}
+	if err := server.ResumeSideQuestion(ctx, ctx, r.id); err != nil {
+		t.Fatalf("this release's send of the side question: %v", err)
+	}
+	if row := r.read(t); !row.Owed || !row.Unavailable {
+		t.Fatalf("after this release's send to a listener of legion-envoy-v70.0.0: %+v, want the question owed and marked unavailable", row)
+	}
+}
+
+func (r carrierRig) age(t *testing.T, by time.Duration) {
+	t.Helper()
+	if _, err := r.database.Pool.Exec(t.Context(), `update definitions set created_at = now() - $2::interval where id = $1::uuid`,
+		r.id, core.IntervalOf(by)); err != nil {
+		t.Fatalf("make definition %s %s old: %v", r.id, by, err)
+	}
+}
+
+const release82LapsedQuestion = `(question_owed or
+	(side_question_claimed_at is not null and side_question_claimed_at + $3::interval <= now()))` +
+	` and (agent_answer is not null or created_at + $1::interval <= now())`
+
+const release82LapseSideQuestions = `
+			update definitions set question_owed = false, side_question_claimed_at = null,
+			writer = case when agent_answer is null then null else writer end,
+			agent_question = case when agent_answer is null then null else agent_question end
+			where ` + release82LapsedQuestion + ` and id in (
+				select id from definitions
+				where ` + release82LapsedQuestion + `
+				order by created_at
+				limit $2
+			)`
+
+func (r carrierRig) lapseAsRelease82(t *testing.T) {
+	t.Helper()
+	settled, err := r.database.Pool.Exec(t.Context(), release82LapseSideQuestions,
+		core.IntervalOf(core.SideQuestionWait), 100, core.IntervalOf(core.SideQuestionClaimBound))
+	if err != nil || settled.RowsAffected() != 1 {
+		t.Fatalf("the lapse of legion-envoy-v82.0.0's sweep (b19cafb0 internal/dispatch/api/graph/delivery_sweep.go:103,116-123) settled %d questions (%v), want the one",
+			settled.RowsAffected(), err)
+	}
+	if row := r.read(t); row.Owed || row.Writer != "" || row.Question != "" {
+		t.Fatalf("after legion-envoy-v82.0.0's lapse: %+v, want it settled with its writer and question erased", row)
+	}
+}
+
+func (r carrierRig) carry(t *testing.T) (int, string) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	code := runSubcommand(t.Context(), []string{"carry-side-questions"}, envGetter(map[string]string{
+		"DATABASE_URL": r.database.Pool.Config().ConnString(), "ENVOY_URL": r.url,
+		"ENVOY_ACCOUNT_TOKEN_FILE": carrierTokenFile(t),
+	}), &out, &errOut)
+	return code, "stdout:\n" + out.String() + "stderr:\n" + errOut.String()
+}
+
+func carrierTokenFile(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "envoy-account-token")
+	if err := os.WriteFile(path, []byte("carrier-test-token\n"), 0o600); err != nil {
+		t.Fatalf("write the Envoy account token: %v", err)
+	}
+	return path
+}
+
+func TestTheCarrierDeliversASideQuestionAnEarlierReleaseSettledAfterAWayBack(t *testing.T) {
+	t.Parallel()
+	rig := newCarrierRig(t)
+	rig.sendAsThisRelease(t)
+	rig.age(t, model.IntentMaxRetryAge-time.Hour)
+	rig.lapseAsRelease82(t)
+	code, printed := rig.carry(t)
+	sends, _ := rig.listener.taken()
+	if code != 0 || len(sends) != 1 {
+		t.Fatalf("after the way back, carry-side-questions exited %d and the listener of legion-envoy-v70.0.0 took %d sends on /v1/messages/send, want exit 0 and one send; the question is undelivered\n%s",
+			code, len(sends), printed)
+	}
+	if send := sends[0]; send.Source != "dispatch" || send.TargetSession != carriedWriter || send.Message != carriedQuestion ||
+		send.ControllerDelivery != "" || send.GuardAutomaticDelivery {
+		t.Fatalf("send = %+v, want the classless Dispatch side question %q to %s", send, carriedQuestion, carriedWriter)
+	}
+	if row := rig.read(t); row.Owed || !row.Sent || row.Writer != carriedWriter || row.Question != carriedQuestion {
+		t.Fatalf("after the carrier: %+v, want the question sent, side_question_sent_at set, with its writer and question back", row)
+	}
+	if want := "definition " + rig.id + ": session " + carriedWriter + ": delivered\n"; !strings.Contains(printed, want) {
+		t.Fatalf("carry-side-questions printed no receipt line %q\n%s", want, printed)
+	}
+}
+
+func TestTheCarrierLeavesWhatThisReleasesForwardPathLeaves(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		unavailable bool
+		age         time.Duration
+		refuse      int
+		code        int
+		summary     string
+		want        carriedRow
+	}{
+		{"control: its intent day has ended", true, model.IntentMaxRetryAge + time.Second, 0, 0,
+			"carry-side-questions: 0 side questions owed after the way back", carriedRow{Unavailable: true}},
+		{"control: no send of it failed for want of the routine route", false, core.SideQuestionWait + time.Second, 0, 0,
+			"carry-side-questions: 0 side questions owed after the way back", carriedRow{}},
+		{"control: a listener of this release refuses the classless send", true, time.Hour, http.StatusServiceUnavailable, 3,
+			"carry-side-questions: 1 side questions owed after the way back: delivered 0, kept 0, owed 1, unsent 0",
+			carriedRow{Owed: true, Unavailable: true, Writer: carriedWriter, Question: carriedQuestion}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCarrierRig(t)
+			rig.listener.mu.Lock()
+			rig.listener.refuse = row.refuse
+			rig.listener.mu.Unlock()
+			if row.unavailable {
+				rig.sendAsThisRelease(t)
+			}
+			rig.age(t, row.age)
+			rig.lapseAsRelease82(t)
+			code, printed := rig.carry(t)
+			sends, _ := rig.listener.taken()
+			if code != row.code || !strings.Contains(printed, row.summary) {
+				t.Fatalf("carry-side-questions exited %d, want %d with %q\n%s", code, row.code, row.summary, printed)
+			}
+			if row.refuse == 0 && len(sends) != 0 {
+				t.Fatalf("the listener took %d sends, want none\n%s", len(sends), printed)
+			}
+			if got := rig.read(t); got != row.want {
+				t.Fatalf("after the carrier: %+v, want %+v", got, row.want)
+			}
+		})
+	}
+}
