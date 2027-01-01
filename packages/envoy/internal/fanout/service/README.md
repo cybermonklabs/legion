@@ -6,8 +6,9 @@ It answers Dispatch through `followers`, and gives the slices back when `ctx` en
 
 ## Boundaries
 
-The shell reads no message of the log and writes no copy, row or place.
-It knows a slice only as the interface `Slice`, and no other package of fan-out imports the shell.
+The shell itself reads no message of the log and writes no copy, row or place.
+`Service` knows a slice only as the interface `Slice`, and no other package of fan-out imports the shell.
+`Copying(values)` is the `take` of the real program: it makes each slice from `internal/fanout/slice` and the old-log pass beside it.
 It alone knows whether the log and the mailboxes stand on the same servers.
 `topology.ServersOf` says on which servers a store stands, and there is no second table.
 
@@ -32,6 +33,9 @@ The ten rounds that the bus makes by itself would keep an operator from the reas
 ## What goes over to the next connections
 
 A slice runs on, and `Move` gives it the next `Stores`.
+Its packages hold handles that go over the process's present connections at each call, so no reader, writer or look is made anew.
+The state of a slice changes its connections on the slice's own goroutine, after the last answer that it took from the old ones.
+The slice renews its claim before the next write that its owner number guards, so the server refuses a write of the old connections that lands later.
 Nothing that was judged on an ended connection counts on another: not the build, the end, the private list or the answer to an open write.
 The old connections stay open until their own end, so that open writes can still be answered.
 
@@ -45,7 +49,17 @@ Then `Stand` has each slice store its place with the cause `hub_refused` and the
 The note can only be written before that end, since there is no permitted connection afterwards.
 A login with too short a life for 5 seconds gives half of what is left at its renewal.
 
+## The run of a slice
+
+A slice starts with the claim that `owner` took for the process, and `Listed` is true once its takeover has read the lists.
+After an error of its run the slice is taken over again after a second, on a renewed claim.
+After `state.ErrOwnerNumberLowered` the process gives the claim up instead.
+A copy goes out only while the process owns the slice of its session.
+`Settle` ends the reads of the slice and waits for its open answers, and `StorePlace` stores both places in one write.
+Where the rules of the place forbid that write, the older place stays, and the next owner reads more.
+
 ## Tests
 
-The tests are in `cmd/fanout`, on real NATS servers, with a slice that only stores copies and its place.
+
+The tests are in `cmd/fanout`, on real NATS servers, with the real slice where messages are copied, and elsewhere with one that only stores copies and its place.
 Each patch in `cmd/fanout/faults` breaks one rule, and its control names the assertion that fails.

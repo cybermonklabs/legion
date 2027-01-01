@@ -159,7 +159,7 @@ func (s *session) takeRow(stored native.FanoutRow) {
 }
 
 func (c *core) maySend(s *session) bool {
-	return !s.settling && (s.behind == nil || s.behind.stored) && len(c.short) == 0 && !c.signed
+	return !s.settling && (s.behind == nil || s.behind.stored) && !c.holdsBack()
 }
 
 func (c *core) send(s *session) {

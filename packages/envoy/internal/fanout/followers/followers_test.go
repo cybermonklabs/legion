@@ -23,7 +23,7 @@ func TestAPrivateListsAgeIsTheGreaterOfTwoClocks(t *testing.T) {
 		{"a wall clock set back within the minute", -time.Hour, time.Second, ""},
 	} {
 		now := Instant{Wall: start.Wall.Add(row.wall), Monotonic: start.Monotonic + row.monotonic}
-		if got := (PrivateList{Readable: true, Synced: true, ReadStart: start}).doubt(now); got != row.want {
+		if got := (PrivateList{Readable: true, Synced: true, ReadStart: start}).Doubt(now); got != row.want {
 			t.Errorf("%s: doubt %q, want %q", row.name, got, row.want)
 		}
 	}
