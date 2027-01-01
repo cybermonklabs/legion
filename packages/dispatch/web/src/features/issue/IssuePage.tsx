@@ -334,6 +334,7 @@ function IssueDetail({
   inset,
   root,
   route: address,
+  threadsInset = "",
 }: Omit<IssuePageFrame, "opened"> & { readonly route: IssueRoute }): ReactNode {
   const route = useBodyUnderDetails(address, detailsHoldHistory);
   const {
@@ -778,7 +779,9 @@ function IssueDetail({
       {activatedTabs.threads ? (
         <KeptPanel
           aria-labelledby="issue-threads-tab"
-          className={activeTab === "threads" ? "flex min-h-0 flex-1 flex-col" : undefined}
+          className={
+            activeTab === "threads" ? `flex min-h-0 flex-1 flex-col ${threadsInset}` : undefined
+          }
           id="issue-threads-panel"
           shown={activeTab === "threads"}
         >
