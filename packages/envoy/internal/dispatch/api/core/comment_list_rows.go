@@ -17,16 +17,18 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const commentListEntryBytes = 512
 
 type CommentListKey struct {
-	Owner    string `json:"-" dispatch:"private"`
-	Document bool   `json:"-" dispatch:"private"`
-	Filter   string `json:"-" dispatch:"private"`
-	Trees    bool   `json:"-" dispatch:"private"`
-	Sight    string `json:"-" dispatch:"private"`
+	Owner    string       `json:"-" dispatch:"private"`
+	Document bool         `json:"-" dispatch:"private"`
+	Filter   string       `json:"-" dispatch:"private"`
+	Trees    bool         `json:"-" dispatch:"private"`
+	Sight    string       `json:"-" dispatch:"private"`
+	Schema   pmdoc.Schema `json:"-" dispatch:"private"`
 }
 
 type CommentListRow struct {
