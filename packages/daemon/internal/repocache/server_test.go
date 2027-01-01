@@ -252,7 +252,7 @@ func repoOptions(t *testing.T, run *testRunner, repo, bearer string) Options {
 	}
 	return Options{
 		Repo: ghrepo.MustParse(repo), Root: t.TempDir(), TokenFile: tokenFile, CacheTokenFile: bearerFile, CredentialDir: t.TempDir(),
-		Refresh: time.Hour, Listen: "127.0.0.1:0", Run: run,
+		Refresh: time.Hour, Backstop: time.Hour, Listen: "127.0.0.1:0", Run: run,
 	}
 }
 
@@ -489,7 +489,7 @@ func indexed(t *testing.T, dir string) {
 func TestTheCachesClonesHistoryStaysPacked(t *testing.T) {
 	remote := newRemote(t)
 	opts := testOptions(t, newTestRunner(t, remote))
-	opts.Refresh = 50 * time.Millisecond
+	opts.Refresh, opts.Backstop = 50*time.Millisecond, 50*time.Millisecond
 	c := start(t, opts)
 	c.ready(t)
 	moved := advance(t, remote, "moved")
@@ -503,7 +503,7 @@ func TestATarAskedForDuringAFetchWaitsForIt(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
 	opts := testOptions(t, run)
-	opts.Refresh = 50 * time.Millisecond
+	opts.Refresh, opts.Backstop = 50*time.Millisecond, 50*time.Millisecond
 	c := start(t, opts)
 	before := c.ready(t).Head
 	started, release := run.hold()
@@ -594,7 +594,7 @@ func TestAStalledTarReaderDoesNotHoldTheNextFetch(t *testing.T) {
 	git(t, work, "push", "--quiet", "origin", "HEAD:main")
 	began := git(t, work, "rev-parse", "HEAD")
 	opts := testOptions(t, newTestRunner(t, remote))
-	opts.Refresh = 50 * time.Millisecond
+	opts.Refresh, opts.Backstop = 50*time.Millisecond, 50*time.Millisecond
 	c := start(t, opts)
 	c.waitFor(t, "at the large commit", func(_ int, h Health) bool { return h.Head == began })
 
@@ -702,7 +702,7 @@ func TestEachTickFetchesWithTheTokenFileAsItIsThen(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
 	opts := testOptions(t, run)
-	opts.Refresh = 50 * time.Millisecond
+	opts.Refresh, opts.Backstop = 50*time.Millisecond, 50*time.Millisecond
 	c := start(t, opts)
 	first := c.ready(t)
 	if err := os.WriteFile(opts.TokenFile, []byte("ghs_rotated"), 0o600); err != nil {
@@ -737,7 +737,7 @@ func TestAFailedFetchKeepsTheCacheReady(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
 	opts := testOptions(t, run)
-	opts.Refresh = 50 * time.Millisecond
+	opts.Refresh, opts.Backstop = 50*time.Millisecond, 50*time.Millisecond
 	c := start(t, opts)
 	c.ready(t)
 	started, release := run.hold()
@@ -939,7 +939,7 @@ func TestAFetchRepacksTheCloneOnceARepackIsDue(t *testing.T) {
 			t.Cleanup(func() { repackEvery = saved })
 			remote := newRemote(t)
 			opts := testOptions(t, newTestRunner(t, remote))
-			opts.Refresh = 50 * time.Millisecond
+			opts.Refresh, opts.Backstop = 50*time.Millisecond, 50*time.Millisecond
 			c := start(t, opts)
 			c.ready(t)
 			moved := advance(t, remote, "moved")
@@ -983,6 +983,7 @@ func TestServeRefusesIncompleteOptions(t *testing.T) {
 		}, "LEGION_REPOSITORY_CACHE_TOKEN_FILE names "},
 		{"no credential directory", func(o *Options) { o.CredentialDir = "" }, "repository cache credential directory is required"},
 		{"no refresh", func(o *Options) { o.Refresh = 0 }, "repository cache refresh must be positive (got 0s)"},
+		{"no backstop", func(o *Options) { o.Backstop = 0 }, "repository cache backstop must be positive (got 0s)"},
 		{"no listen address", func(o *Options) { o.Listen = "" }, "repository cache listen address is required"},
 		{"no log", func(o *Options) { o.Log = nil }, "repository cache log is required"},
 		{"no runner", func(o *Options) { o.Run = nil }, "repository cache runner is required"},
@@ -1131,7 +1132,7 @@ func TestATarIsServedWhileARepackRuns(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
 	opts := testOptions(t, run)
-	opts.Refresh = 50 * time.Millisecond
+	opts.Refresh, opts.Backstop = 50*time.Millisecond, 50*time.Millisecond
 	c := start(t, opts)
 	c.ready(t)
 	started, release := make(chan struct{}), make(chan struct{})
@@ -1215,7 +1216,7 @@ func TestAFailedRepackLeavesNoPartialPack(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
 	opts := testOptions(t, run)
-	opts.Refresh = 50 * time.Millisecond
+	opts.Refresh, opts.Backstop = 50*time.Millisecond, 50*time.Millisecond
 	c := start(t, opts)
 	c.ready(t)
 	pack := filepath.Join(c.dir(), "objects", "pack")
@@ -1318,7 +1319,7 @@ func TestTheCachesCloneTakesTheRepositorysBound(t *testing.T) {
 		return run.runner.Run(ctx, command)
 	})
 	opts := testOptions(t, run)
-	opts.Refresh = 50 * time.Millisecond
+	opts.Refresh, opts.Backstop = 50*time.Millisecond, 50*time.Millisecond
 	c := start(t, opts)
 	c.ready(t)
 	select {
@@ -1843,7 +1844,7 @@ func TestTheCacheReportsAFailureForLackOfSpace(t *testing.T) {
 			}},
 		{"the process restarts after a failed fetch", fetchFailed,
 			func(t *testing.T, f *spaceFixture) {
-				f.opts.Refresh = 50 * time.Millisecond
+				f.opts.Refresh, f.opts.Backstop = 50*time.Millisecond, 50*time.Millisecond
 				started, release := f.run.hold()
 				t.Cleanup(release)
 				f.serving, f.release = start(t, f.opts), release
@@ -2234,7 +2235,7 @@ func TestACacheIsUnreadyWhileARewrittenDefaultBranchIsRepacked(t *testing.T) {
 	advance(t, remote, "old")
 	run := newTestRunner(t, remote)
 	opts := testOptions(t, run)
-	opts.Refresh = 50 * time.Millisecond
+	opts.Refresh, opts.Backstop = 50*time.Millisecond, 50*time.Millisecond
 	c := start(t, opts)
 	c.ready(t)
 	started, release := holdRepack(t, run)
