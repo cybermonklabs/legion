@@ -194,6 +194,7 @@ go_test(
         "rules_guard_test.go",
         "rules_live_test.go",
         "run_cause_record_test.go",
+        "second_run_github_test.go",
         "second_run_test.go",
         "size_journal_test.go",
         "size_test.go",

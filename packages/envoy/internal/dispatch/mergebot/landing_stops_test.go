@@ -277,8 +277,12 @@ func TestMergeBotLandsDirectCountingNoStackRunThatSkipsTheLowestLayer(t *testing
 	}
 }
 
+// The landing path reaches no GitHub call that starts or cancels a run. The one such call on the
+// App's client is RerunFailedJobs, the second run of a GitHub-tested group's failed jobs (spec R5):
+// only mergebot.StagingReruns reaches it, at a staging's failed push, and no landing interface does.
 func TestMergeBotLandsDirectStartsAndCancelsNoRunThroughGitHub(t *testing.T) {
 	runCall := regexp.MustCompile(`(?i)cancel|rerun|re_run|restart|dispatch|trigger|start.*run|run.*start`)
+	secondRun := map[reflect.Type][]string{reflect.TypeFor[*githubapp.Client](): {"RerunFailedJobs"}}
 	for _, typ := range []reflect.Type{
 		reflect.TypeFor[mergebot.GitHubReads](), reflect.TypeFor[mergebot.StagingReads](), reflect.TypeFor[mergebot.LandReads](),
 		reflect.TypeFor[mergebot.LandWrites](), reflect.TypeFor[mergebot.StagingBuilder](), reflect.TypeFor[mergebot.StagingTokens](),
@@ -288,7 +292,7 @@ func TestMergeBotLandsDirectStartsAndCancelsNoRunThroughGitHub(t *testing.T) {
 			t.Fatalf("%s has no method: the check reads nothing of it", typ)
 		}
 		for i := range typ.NumMethod() {
-			if name := typ.Method(i).Name; runCall.MatchString(name) {
+			if name := typ.Method(i).Name; runCall.MatchString(name) && !slices.Contains(secondRun[typ], name) {
 				t.Errorf("%s has %s, a call that starts or cancels a run", typ, name)
 			}
 		}
