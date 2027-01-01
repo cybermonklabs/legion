@@ -1,4 +1,4 @@
-import { Listbox, ListboxAction } from "@legion/design/ui";
+import { ListboxAction } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   type KeyboardEvent,
@@ -15,7 +15,14 @@ import { ReferenceReadsHeld } from "../features/refs/reference-reads-held";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { foldPerson } from "../lib/fold-person";
 import { textMutedOnSurfaceMuted } from "../theme/shell-classes";
-import { FieldChoice, FieldClear, FieldEmpty, FieldFailure, FieldSearch } from "./field-list";
+import {
+  ChoiceRows,
+  choicesMatching,
+  FieldClear,
+  FieldFailure,
+  FieldSearch,
+  useKeptFoot,
+} from "./field-list";
 import type { PickManyField, PickOneField } from "./field-menu";
 
 function fold(value: string): string {
@@ -89,10 +96,7 @@ export function FieldChoices({
     field.kind === "one"
       ? field.value === value
       : field.selected.some((picked) => listed.normalize(picked) === listed.normalize(value));
-  const needle = listed.normalize(query);
-  const visible = listed.options.filter((value) =>
-    listed.normalize(labelOf(value)).includes(needle)
-  );
+  const visible = choicesMatching(listed.options, labelOf, listed.normalize, query);
   const firstChosen = listed.options.find(chosen);
   const [activeValue, setActiveValue] = useState<string | undefined>(firstChosen);
   const active =
@@ -121,10 +125,8 @@ export function FieldChoices({
         : [...field.selected, value]
     );
   };
-  const [footKept, setFootKept] = useState(false);
   const picked = field.kind === "many" ? field.selected.length : 0;
-  const drawsFoot = many && (picked > 0 || footKept);
-  if (drawsFoot !== footKept) setFootKept(drawsFoot);
+  const drawsFoot = useKeptFoot(many, picked);
   const keys = (event: KeyboardEvent<HTMLElement>) => {
     if (inputMethodKey(event) || event.altKey || event.ctrlKey || event.metaKey) return;
     const typing = event.currentTarget === input.current;
@@ -172,7 +174,6 @@ export function FieldChoices({
       : (listed.loading ??
         (visible.length === 0 && field.kind === "many" ? field.emptyMessage : undefined));
   const errorId = `${listId}-error`;
-  const label = field.label.toLocaleLowerCase();
   return (
     <div className="pb-1" id={listId}>
       {searchable ? (
@@ -194,40 +195,31 @@ export function FieldChoices({
           }}
         />
       ) : null}
-      <Listbox
-        aria-activedescendant={searchable || active === undefined ? undefined : optionId(active)}
-        aria-label={`${field.label} options`}
-        className="outline-none"
-        id={`${listId}-options`}
-        multiple={many}
-        onKeyDown={searchable ? undefined : keys}
-        ref={list}
-        tabIndex={searchable ? undefined : 0}
-      >
-        {visible.map((value) => {
-          const words = labelOf(value);
-          const detail = field.kind === "many" ? field.optionDetail?.(value) : undefined;
-          const spoken =
-            field.kind === "many" ? (field.optionDetailLabel?.(value) ?? detail) : undefined;
-          return (
-            <FieldChoice
-              active={active === value}
-              {...(spoken === undefined ? {} : { "aria-label": `${words}, ${spoken}` })}
-              detail={detail}
-              id={optionId(value)}
-              key={value}
-              mark={many ? "box" : "check"}
-              onClick={() => pick(value)}
-              onMouseDown={(event) => event.preventDefault()}
-              selected={chosen(value)}
-              tabIndex={-1}
-              whole={field.kind === "many" && field.people !== undefined}
-              words={words}
-            />
-          );
-        })}
-        {note === undefined ? null : <FieldEmpty>{note}</FieldEmpty>}
-      </Listbox>
+      <ChoiceRows
+        active={active}
+        detailOf={field.kind === "many" ? field.optionDetail : undefined}
+        labelOf={labelOf}
+        list={{
+          "aria-activedescendant":
+            searchable || active === undefined ? undefined : optionId(active),
+          "aria-label": `${field.label} options`,
+          className: "outline-none",
+          id: `${listId}-options`,
+          multiple: many,
+          onKeyDown: searchable ? undefined : keys,
+          ref: list,
+          tabIndex: searchable ? undefined : 0,
+        }}
+        mark={many ? "box" : "check"}
+        note={note}
+        onChoose={pick}
+        optionId={optionId}
+        optionTabIndex={-1}
+        picked={chosen}
+        spokenDetailOf={field.kind === "many" ? field.optionDetailLabel : undefined}
+        values={visible}
+        whole={field.kind === "many" && field.people !== undefined}
+      />
       {listed.error === null ? null : (
         <>
           <FieldFailure id={errorId} message={listed.error} />
@@ -244,11 +236,11 @@ export function FieldChoices({
       {field.kind !== "many" || !drawsFoot ? null : (
         <FieldClear
           disabled={false}
-          held={picked === 0}
           inline
+          label={field.label}
           onClickCapture={undefined}
           onPress={() => field.onChange([])}
-          words={picked === 0 ? `No ${label} picked` : `Clear ${label}`}
+          picked={picked}
         />
       )}
     </div>

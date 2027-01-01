@@ -1,11 +1,13 @@
 import {
+  Listbox,
   ListboxAction,
   ListboxOption,
   type ListboxOptionProps,
+  type ListboxProps,
   ListboxSearch,
   type ListboxSearchProps,
 } from "@legion/design/ui";
-import { type MouseEvent, type ReactNode, type Ref, useId } from "react";
+import { type MouseEvent, type ReactNode, type Ref, useId, useState } from "react";
 
 import {
   focusBorder,
@@ -178,24 +180,120 @@ export function FieldFailure({ id, message }: { id: string; message: string }): 
   );
 }
 
+export function choicesMatching(
+  values: readonly string[],
+  labelOf: (value: string) => string,
+  normalize: (value: string) => string,
+  typed: string
+): string[] {
+  const needle = normalize(typed.trim());
+  return values.filter((value) => normalize(labelOf(value)).includes(needle));
+}
+
+export function useKeptFoot(allowed: boolean, picked: number): boolean {
+  const [kept, setKept] = useState(false);
+  const draws = allowed && (picked > 0 || kept);
+  if (draws !== kept) setKept(draws);
+  return draws;
+}
+
+export interface ChoiceRowsProps {
+  readonly active: string | undefined;
+  readonly after?: ReactNode;
+  readonly before?: ReactNode;
+  readonly detailOf?: (value: string) => string | undefined;
+  readonly disabled?: boolean;
+  readonly labelOf: (value: string) => string;
+  readonly list: ListboxProps;
+  readonly mark: "box" | "check";
+  readonly note: string | undefined;
+  readonly onChoose: (value: string, event: MouseEvent<HTMLButtonElement>) => void;
+  readonly onChooseCapture?: (value: string, event: MouseEvent<HTMLButtonElement>) => void;
+  readonly optionId: (value: string) => string;
+  readonly optionTabIndex?: number;
+  readonly picked: (value: string) => boolean;
+  readonly shortcutOf?: (value: string) => string | undefined;
+  readonly spokenDetailOf?: (value: string) => string | undefined;
+  readonly values: readonly string[];
+  readonly whole?: boolean;
+}
+
+export function ChoiceRows({
+  active,
+  after,
+  before,
+  detailOf,
+  disabled,
+  labelOf,
+  list,
+  mark,
+  note,
+  onChoose,
+  onChooseCapture,
+  optionId,
+  optionTabIndex,
+  picked,
+  shortcutOf,
+  spokenDetailOf,
+  values,
+  whole,
+}: ChoiceRowsProps): ReactNode {
+  return (
+    <Listbox {...list}>
+      {before}
+      {values.map((value) => {
+        const words = labelOf(value);
+        const detail = detailOf?.(value);
+        const spoken = spokenDetailOf?.(value) ?? detail;
+        return (
+          <FieldChoice
+            active={active === value}
+            {...(spoken === undefined ? {} : { "aria-label": `${words}, ${spoken}` })}
+            detail={detail}
+            disabled={disabled}
+            id={optionId(value)}
+            key={value}
+            mark={mark}
+            onClick={(event) => onChoose(value, event)}
+            onClickCapture={
+              onChooseCapture === undefined ? undefined : (event) => onChooseCapture(value, event)
+            }
+            onMouseDown={(event) => event.preventDefault()}
+            selected={picked(value)}
+            shortcut={shortcutOf?.(value)}
+            tabIndex={optionTabIndex}
+            whole={whole}
+            words={words}
+          />
+        );
+      })}
+      {note === undefined ? null : <FieldEmpty>{note}</FieldEmpty>}
+      {after}
+    </Listbox>
+  );
+}
+
 export function FieldClear({
   disabled,
   footRef,
-  held,
   inline = false,
+  label,
   onClickCapture,
   onPress,
-  words,
+  picked,
 }: {
   disabled: boolean;
   footRef?: Ref<HTMLDivElement>;
-  held: boolean;
   inline?: boolean;
+  label: string;
   onClickCapture: ((event: { readonly currentTarget: EventTarget }) => void) | undefined;
   onPress: () => void;
-  words: string;
+  picked: number;
 }): ReactNode {
   const tooltips = useTooltips();
+  const held = picked === 0;
+  const noun = label.toLocaleLowerCase();
+  const words = held ? `No ${noun} picked` : `Clear ${noun}`;
   const frame = inline
     ? ""
     : `sticky -bottom-1 -mb-1 border-t pt-1 pb-1 any-pointer-coarse:pointer-fine:py-2 ${tooltips ? `${borderDefault} ${card}` : ON_PAGE.panel}`;
