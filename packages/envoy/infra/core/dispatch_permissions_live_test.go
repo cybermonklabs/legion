@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -213,14 +212,6 @@ func dispatchDatabase(t *testing.T) string {
 		defer database.Pool.Close()
 		require.NoError(t, database.Migrate(t.Context()))
 	}
-	_, err := delivery.PutSettings(t.Context(), database.Pool, delivery.DeliverySettings{
-		DeployRepo:           "acme/widgets",
-		DeployWorkflowPath:   ".github/workflows/deploy.yml",
-		ProductionJobNames:   []string{"release"},
-		PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
-		PopulationAuthors:    []string{"octocat"},
-	}, model.Actor{Kind: "system", ID: "dispatch-permissions-test"})
-	require.NoError(t, err)
 	return databaseURL
 }
 

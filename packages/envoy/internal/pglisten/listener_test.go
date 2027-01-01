@@ -31,7 +31,7 @@ func TestMain(m *testing.M) {
 	os.Exit(testwait.Run(m))
 }
 
-var testChannels = []string{"delivery_changes", "delivery_freshness", "dispatch_events"}
+var testChannels = []string{"dispatch_delivery_intents", "dispatch_edit_notices", "dispatch_events"}
 
 var fakeStart = time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
 
@@ -357,9 +357,9 @@ func TestTheListenerReplacesAHalfOpenConnection(t *testing.T) {
 	runListener(t, probe, listener)
 	probe.waitConnected(t, "first connection")
 	first := probe.lastConn(t)
-	notifyChannel(t, database, "delivery_changes", "")
-	if note := probe.waitNote(t, "a notification through the proxy"); note != (listenerNote{channel: "delivery_changes"}) {
-		t.Fatalf("notification through the proxy = %+v, want delivery_changes with an empty payload", note)
+	notifyChannel(t, database, "dispatch_delivery_intents", "")
+	if note := probe.waitNote(t, "a notification through the proxy"); note != (listenerNote{channel: "dispatch_delivery_intents"}) {
+		t.Fatalf("notification through the proxy = %+v, want dispatch_delivery_intents with an empty payload", note)
 	}
 
 	idleDue := start.Add(DefaultListenIdle)
@@ -389,9 +389,9 @@ func TestTheListenerReplacesAHalfOpenConnection(t *testing.T) {
 	if pid := probe.lastConn(t).PgConn().PID(); pid == first.PgConn().PID() {
 		t.Fatalf("the listener reconnected on backend %d, the half-open connection's", pid)
 	}
-	notifyChannel(t, database, "delivery_changes", "")
-	if note := probe.waitNote(t, "a notification on the replacement"); note != (listenerNote{channel: "delivery_changes"}) {
-		t.Fatalf("notification on the replacement = %+v, want delivery_changes with an empty payload", note)
+	notifyChannel(t, database, "dispatch_delivery_intents", "")
+	if note := probe.waitNote(t, "a notification on the replacement"); note != (listenerNote{channel: "dispatch_delivery_intents"}) {
+		t.Fatalf("notification on the replacement = %+v, want dispatch_delivery_intents with an empty payload", note)
 	}
 }
 
@@ -463,10 +463,10 @@ func TestAListenerOnOneChannelWithoutAnOnConnectedHearsThatChannelAlone(t *testi
 		t.Fatalf("notification = %+v, want dispatch_doc_changed carrying artifact-1", note)
 	}
 
-	notifyChannel(t, database, "delivery_changes", "")
+	notifyChannel(t, database, "dispatch_delivery_intents", "")
 	notifyChannel(t, database, "dispatch_doc_changed", "marker")
 	if note := probe.waitNote(t, "the marker on the one channel"); note != (listenerNote{channel: "dispatch_doc_changed", payload: "marker"}) {
-		t.Fatalf("OnNotify heard %+v before the marker: delivery_changes, which the listener does not name, or a notification heard twice", note)
+		t.Fatalf("OnNotify heard %+v before the marker: dispatch_delivery_intents, which the listener does not name, or a notification heard twice", note)
 	}
 }
 

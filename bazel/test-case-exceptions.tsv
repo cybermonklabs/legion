@@ -3730,12 +3730,12 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/intake:intake_test	go	["TestADispatchEventAlreadyAppliedIsNotReadAgain"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestADispatchEventThatNamesNoTypeIsRefusedInAFrameAsBare"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestADispatchFactWhoseEventIsNotStoredYetAppliesWhenItsRealEnvelopeComes"]	300	-
-//packages/daemon/internal/intake:intake_test	go	["TestADispatchIssueDeployedEventIsNoFact"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestADispatchIssueEventCarriesItsClaimHolder"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestADispatchIssueEventCarriesItsOwnPriority"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestADispatchIssueEventCarriesTheKeysItIsBlockedBy"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestADispatchIssueEventResolvesHandedOverFromItsLabels"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestADispatchIssueEventWithoutResolvedRepoDecodesWithItsRepositoryMissing"]	300	-
+//packages/daemon/internal/intake:intake_test	go	["TestADispatchIssuePullRequestClosedEventIsNoFact"]	300	["//packages/daemon/internal/intake:intake_test","go",["TestADispatchIssueDeployedEventIsNoFact"]]
 //packages/daemon/internal/intake:intake_test	go	["TestADispatchIssueSaysWhetherItsEventChangedTheStatus"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestADispatchServerStartedMessageIsNoFact"]	300	-
 //packages/daemon/internal/intake:intake_test	go	["TestAFactCancelledAfterItsIDReadDoesNotCommit"]	300	-

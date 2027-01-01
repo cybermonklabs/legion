@@ -391,21 +391,31 @@ async function listening(channels: readonly string[]): Promise<{
   };
 }
 
-const deliverySettings = [
-  `create table delivery_settings (id int primary key, deploy_repo text not null,
-     last_event_at timestamptz, last_reconcile_at timestamptz, last_error text)`,
-  `create function delivery_settings_changed() returns trigger language plpgsql as $$
+const editNotices = [
+  "create table document_edit_notices (id int primary key, due_at timestamptz)",
+  `create function document_edit_notices_notify() returns trigger language plpgsql as $$
    begin
-     perform pg_notify('dispatch_delivery_settings', '');
-     if tg_op <> 'DELETE' then
-       perform pg_notify('delivery_freshness', json_build_object(
-         'last_event_at', new.last_event_at, 'last_reconcile_at', new.last_reconcile_at,
-         'last_error', case when new.last_error is not null then 'The last delivery reconcile failed.' end)::text);
-     end if;
+     perform pg_notify('dispatch_edit_notices', '');
      return null;
    end $$`,
-  `create trigger delivery_settings_changed after insert or update or delete on delivery_settings
-     for each row execute function delivery_settings_changed()`,
+  `create trigger document_edit_notices_notify after insert or update of due_at on document_edit_notices
+     for each row when (new.due_at is not null) execute function document_edit_notices_notify()`,
+];
+
+const githubReadAttempts = [
+  "create table github_read_attempts (read text primary key, cause text)",
+  `create function github_read_attempts_notify() returns trigger language plpgsql as $$
+   begin
+     perform pg_notify('dispatch_github_read_attempts', new.read);
+     return null;
+   end $$`,
+  `create trigger github_read_attempts_notify after insert or update on github_read_attempts
+     for each row execute function github_read_attempts_notify()`,
+];
+
+const dropNoticeTables = [
+  "drop table document_edit_notices, github_read_attempts",
+  "drop function document_edit_notices_notify(), github_read_attempts_notify()",
 ];
 
 // Each channel a restore can send on (restoreNotices), so a listener hears any notice it sends.
@@ -422,35 +432,37 @@ test.skipIf(!live)(
       // The restore's lock list reads schema_migrations (recordedTables); the toy test above may
       // not have run before this one.
       "create table if not exists schema_migrations (version bigint primary key)",
-      ...deliverySettings,
-      "insert into delivery_settings values (1, 'acme/seeded', '2026-01-02T03:04:05Z', null, 'seeded')"
+      ...editNotices,
+      ...githubReadAttempts,
+      "insert into document_edit_notices values (1, '2026-01-02T03:04:05Z')",
+      "insert into github_read_attempts values ('seeded', 'the seed')"
     );
     const schema = "e2e_block_00000000000000bb";
-    await snapshotBlock(schema, tableSet("delivery_settings"));
-    await sql("update delivery_settings set deploy_repo = 'acme/row', last_error = 'the row'");
-    const listener = await listening(["dispatch_delivery_settings", "delivery_freshness"]);
+    await snapshotBlock(
+      schema,
+      `${tableSet("document_edit_notices")} UNION ALL ${tableSet("github_read_attempts")}`
+    );
+    await sql(
+      "update document_edit_notices set due_at = '2026-02-03T04:05:06Z'",
+      "update github_read_attempts set read = 'row', cause = 'the row'"
+    );
+    const listener = await listening(noticeChannels);
     try {
       await restoreBlock(schema);
-      expect(await sql("select deploy_repo from delivery_settings")).toBe("acme/seeded");
+      expect(await sql("select due_at = '2026-01-02T03:04:05Z' from document_edit_notices")).toBe(
+        "t"
+      );
+      expect(await sql("select read || ': ' || cause from github_read_attempts")).toBe(
+        "seeded: the seed"
+      );
       const heard = await listener.heard();
-      expect(heard.map(({ channel }) => channel).sort()).toEqual([
-        "delivery_freshness",
-        "dispatch_delivery_settings",
+      expect(heard.sort((a, b) => a.channel.localeCompare(b.channel))).toEqual([
+        { channel: "dispatch_edit_notices", payload: "" },
+        { channel: "dispatch_github_read_attempts", payload: "seeded" },
       ]);
-      const freshness = JSON.parse(
-        heard.find(({ channel }) => channel === "delivery_freshness")?.payload ?? "{}"
-      ) as { last_event_at?: string; last_error?: string; last_reconcile_at?: unknown };
-      expect(Date.parse(freshness.last_event_at ?? "")).toBe(Date.parse("2026-01-02T03:04:05Z"));
-      // The error's own words stay in the row (migration 20261230134816): any login may listen.
-      expect(freshness.last_error).toBe("The last delivery reconcile failed.");
-      expect(freshness.last_reconcile_at).toBeNull();
     } finally {
       listener.close();
-      await sql(
-        `DROP SCHEMA IF EXISTS ${schema} CASCADE`,
-        "drop table delivery_settings",
-        "drop function delivery_settings_changed()"
-      );
+      await sql(`DROP SCHEMA IF EXISTS ${schema} CASCADE`, ...dropNoticeTables);
     }
   }
 );
@@ -460,17 +472,10 @@ test.skipIf(!live)(
   async () => {
     await sql(
       "create table if not exists schema_migrations (version bigint primary key)",
-      ...deliverySettings,
-      "create table github_read_attempts (read text primary key)",
-      `create function github_read_attempts_notify() returns trigger language plpgsql as $$
-       begin
-         perform pg_notify('dispatch_github_read_attempts', new.read);
-         return null;
-       end $$`,
-      `create trigger github_read_attempts_notify after insert or update on github_read_attempts
-         for each row execute function github_read_attempts_notify()`,
+      ...editNotices,
+      ...githubReadAttempts,
       "create table e2e_notice_rows (id int primary key)",
-      "insert into delivery_settings (id, deploy_repo) values (1, 'acme/seeded')",
+      "insert into document_edit_notices values (1, '2026-01-02T03:04:05Z')",
       "insert into github_read_attempts values ('kept'), ('seeded')",
       "insert into e2e_notice_rows values (1)"
     );
@@ -488,7 +493,7 @@ test.skipIf(!live)(
       expect(await sql("select string_agg(id::text, ' ' order by id) from e2e_notice_rows")).toBe(
         "1"
       );
-      // No table any notice comes from is in this snapshot: delivery_settings and
+      // No table any notice comes from is in this snapshot: document_edit_notices and
       // github_read_attempts hold rows, and the restore touched neither.
       expect(await listener.heard()).toEqual([]);
       await restoreBlock(readsOnly);
@@ -503,43 +508,44 @@ test.skipIf(!live)(
       listener.close();
       await sql(
         `DROP SCHEMA IF EXISTS ${rowsOnly}, ${readsOnly} CASCADE`,
-        "drop table delivery_settings, github_read_attempts, e2e_notice_rows",
-        "drop function delivery_settings_changed(), github_read_attempts_notify()"
+        "drop table e2e_notice_rows",
+        ...dropNoticeTables
       );
     }
   }
 );
 
 test.skipIf(!live)(
-  "a restore of a snapshot with no delivery settings, after a row that wrote them, sends dispatch_delivery_settings",
+  "a restore of a snapshot with empty tables, after a row that wrote them, sends the notice that reads no row",
   async () => {
     await sql(
       "create table if not exists schema_migrations (version bigint primary key)",
-      ...deliverySettings
+      ...editNotices,
+      ...githubReadAttempts
     );
     const schema = "e2e_block_00000000000000ee";
-    await snapshotBlock(schema, tableSet("delivery_settings"));
+    await snapshotBlock(
+      schema,
+      `${tableSet("document_edit_notices")} UNION ALL ${tableSet("github_read_attempts")}`
+    );
     await sql(
-      "insert into delivery_settings (id, deploy_repo, last_error) values (1, 'acme/row', 'the row')"
+      "insert into document_edit_notices values (1, '2026-01-02T03:04:05Z')",
+      "insert into github_read_attempts values ('row')"
     );
     const listener = await listening(noticeChannels);
     try {
       await restoreBlock(schema);
-      expect(await sql("select count(*) from delivery_settings")).toBe("0");
-      // The delivery workers read their settings again on dispatch_delivery_settings and find
-      // none. delivery_changes is the other notice an ordinary trigger of delivery_settings
-      // sends (restoreNotices); delivery_freshness reads a row, and the snapshot has none.
-      expect((await listener.heard()).map(({ channel }) => channel).sort()).toEqual([
-        "delivery_changes",
-        "dispatch_delivery_settings",
-      ]);
+      expect(
+        await sql(
+          "select (select count(*) from document_edit_notices) + (select count(*) from github_read_attempts)"
+        )
+      ).toBe("0");
+      // A listener of dispatch_edit_notices reads its table again and finds it empty.
+      // dispatch_github_read_attempts carries a row's own value, and the snapshot has no row.
+      expect(await listener.heard()).toEqual([{ channel: "dispatch_edit_notices", payload: "" }]);
     } finally {
       listener.close();
-      await sql(
-        `DROP SCHEMA IF EXISTS ${schema} CASCADE`,
-        "drop table delivery_settings",
-        "drop function delivery_settings_changed()"
-      );
+      await sql(`DROP SCHEMA IF EXISTS ${schema} CASCADE`, ...dropNoticeTables);
     }
   }
 );

@@ -35,7 +35,6 @@ import {
 } from "./api";
 import { measureBrowserLoad } from "./browser-consumption";
 import { codeSamples } from "./code-samples";
-import { seedDeliverySettings } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { setModelRules } from "./fake-model-helpers";
@@ -239,7 +238,7 @@ async function seedTree(): Promise<Pick<Seeded, "treeIssue" | "treePost" | "tree
   };
 }
 
-async function seedEveryRoute(dist: Dist): Promise<Seeded> {
+async function seedEveryRoute(): Promise<Seeded> {
   expect(process.env.PLAYWRIGHT_BASE_URL, "the walk needs an isolated stack").toBeUndefined();
   expect(process.env.DISPATCH_E2E_MODELS, "the walk uses the stand-in answer model").toBe("fake");
   await setModelRules([
@@ -380,18 +379,6 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
     },
   });
   const agentArtifact = await uploadAgentPicture(session.session_id, "shot.png");
-  await seedDeliverySettings();
-  if (hasChunk(dist, "DeliveryPage")) {
-    await sql(
-      `INSERT INTO delivery_pull_requests (
-         repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial
-       ) VALUES
-         ('acme/widgets', 1, 'feat: a shipped widget', 'https://github.com/acme/widgets/pull/1', 'octocat',
-          '2024-06-01T00:00:00Z', '2024-06-01T01:00:00Z', 12, 3, false, null, ARRAY[]::text[], false),
-         ('acme/widgets', 2, 'fix: a waiting widget', 'https://github.com/acme/widgets/pull/2', 'octocat',
-          '2024-06-01T02:00:00Z', '2024-06-01T03:00:00Z', 4, 1, true, null, ARRAY[]::text[], false)`
-    );
-  }
   return {
     agentArtifact,
     broadcast: broadcast.id,
@@ -449,8 +436,6 @@ async function pressFor(page: Page, visit: Visit): Promise<void> {
   }
 }
 
-const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
-
 const highlighterWorker = /^\/assets\/code-highlighting\.worker-[A-Za-z0-9_-]+\.js$/;
 
 function highlightsCode(dist: Dist): boolean {
@@ -474,8 +459,6 @@ function hasChunk(dist: Dist, name: string): boolean {
 }
 
 const tooltipPopupChunk = /^\/assets\/TooltipPopup-[A-Za-z0-9_-]+\.js$/;
-
-const prListChunk = /^\/assets\/PRList-[A-Za-z0-9_-]+\.js$/;
 
 const threadsTabChunk = /^\/assets\/ThreadsTab-[A-Za-z0-9_-]+\.js$/;
 
@@ -526,12 +509,10 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
-  const deliveryPage = hasChunk(dist, "DeliveryPage");
   const machinesPage = hasChunk(dist, "MachinesPage");
   const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
   const accountActions = [...dist.files.keys()].some((file) => accountActionsChunk.test(file));
   const tooltipPopup = [...dist.files.keys()].some((file) => tooltipPopupChunk.test(file));
-  const prList = [...dist.files.keys()].some((file) => prListChunk.test(file));
   const threadsTab = [...dist.files.keys()].some((file) => threadsTabChunk.test(file));
   const members = [...dist.files.keys()].some((file) => membersChunk.test(file));
   const drawsTree = [...dist.files.keys()].some((file) => conversationTreeChunk.test(file));
@@ -979,43 +960,11 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     {
       after: async (page) => {
-        if (!deliveryPage) await expect(page).toHaveURL((url) => url.pathname === "/");
-        if (prList || deliveryPage) {
-          await page.getByRole("button", { exact: true, name: "List" }).click();
-        }
-        if (prList) {
-          await expect(page.getByRole("table", { name: "Merged pull requests" })).toBeVisible();
-        }
-        if (!deliveryPage) return;
-        await expect(page).toHaveURL(
-          (url) =>
-            url.pathname === "/delivery" &&
-            url.searchParams.get("from") === "2024-06-01T00:00:00Z" &&
-            url.searchParams.get("to") === "2024-06-02T00:00:00Z" &&
-            url.searchParams.get("mode") === "list"
-        );
-        await expect(page.locator("tbody tr[data-pr-row]")).toHaveCount(2);
-        await expect(
-          page
-            .locator('tbody tr[data-pr-row="acme/widgets#1"]')
-            .getByText("feat: a shipped widget", { exact: true })
-        ).toBeVisible();
-        await expect(
-          page
-            .locator('tbody tr[data-pr-row="acme/widgets#2"]')
-            .getByText("fix: a waiting widget", { exact: true })
-        ).toBeVisible();
+        await expect(page).toHaveURL((url) => url.pathname === "/");
       },
-      loads: ["delivery-timeline", "delivery-list"],
       route: "/delivery",
-      shows: (page) =>
-        deliveryPage
-          ? [
-              heading(page, "Delivery timeline"),
-              page.getByTestId("delivery-chart").locator("canvas").first(),
-            ]
-          : [heading(page, "Inbox")],
-      url: deliveryPage ? `/delivery?${deliveryWindow}` : "/delivery",
+      shows: (page) => [heading(page, "Inbox")],
+      url: "/delivery",
     },
     {
       route: "*",
@@ -1278,9 +1227,7 @@ async function walk(
   part: WalkPart
 ): Promise<void> {
   const dist = given.dists[pageProcess];
-  const planned = walkOf(await seedEveryRoute(dist), dist).filter(
-    (visit) => partOf(visit) === part
-  );
+  const planned = walkOf(await seedEveryRoute(), dist).filter((visit) => partOf(visit) === part);
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
@@ -1686,7 +1633,7 @@ async function roll(
       `UNKNOWN: ${from.dist.dir} holds no lazy file, so the roll ${direction} has nothing to load`
     );
   }
-  const seed = await seedEveryRoute(from.dist);
+  const seed = await seedEveryRoute();
   const planned = walkOf(seed, from.dist);
 
   const context = await browser.newContext();
