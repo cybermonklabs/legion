@@ -31,7 +31,7 @@ func TestTheRewriteOfAConversationFilesAskReadsEmptyToItsParty(t *testing.T) {
 		t.Errorf("the party's stream of the rewrite: %d %s, want 200 and one end frame", stream.Code, stream.Body)
 	}
 	pressed := apitest.DispatchRequest(t, rig.Handler, http.MethodPut, "/api/v2/asks/"+ask+"/rewrite", nil, apitest.ListedPerson)
-	if pressed.Code != http.StatusNotFound || !answerRefusesWith(t, pressed, apicode.NotFound) {
-		t.Errorf("a Rewrite of an ask of no project: %d %s, want 404 NOT_FOUND", pressed.Code, pressed.Body)
+	if pressed.Code != http.StatusNotFound || !answerRefusesWith(t, pressed, apicode.AskNotFound) {
+		t.Errorf("a Rewrite of an ask of no project: %d %s, want 404 ASK_NOT_FOUND", pressed.Code, pressed.Body)
 	}
 }

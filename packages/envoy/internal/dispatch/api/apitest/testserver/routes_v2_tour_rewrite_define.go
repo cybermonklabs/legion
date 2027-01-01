@@ -26,7 +26,7 @@ func rewriteDefineTourSteps() []TourStep {
 					Body: map[string]any{"instructions": "Make it shorter."}, As: alice,
 				}
 			},
-			Missing:           []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.NotFound}},
+			Missing:           []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.AskNotFound}},
 			RefusesUndeclared: true,
 		},
 		{
