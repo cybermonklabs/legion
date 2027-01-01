@@ -11,9 +11,6 @@ import type {
   NodeVisibility,
   PointerInput,
   PointerWritten,
-  PremortemConvertInput,
-  PremortemReport,
-  PremortemRisk,
   ProposedNode,
   ReasoningAuthor,
   RiskWritten,
@@ -22,7 +19,6 @@ import {
   type CommandContext,
   type DispatchToolResult,
   defined,
-  optionalBoolean,
   optionalString,
   optionalStringArray,
   type SessionContext,
@@ -391,46 +387,4 @@ export async function proposedCommand(context: CommandContext): Promise<Dispatch
     text: lines.join("\n"),
     details: { issue: read.issue, proposed: nodes.map(address) },
   };
-}
-
-export async function premortemConvertCommand(
-  context: CommandContext
-): Promise<DispatchToolResult> {
-  const { args, client, actor, issue } = context;
-  const issueKey = issue();
-  let report: PremortemReport;
-  try {
-    report = await client.convertPremortem(issueKey, stringArg(args, "artifact"), {
-      actor,
-      prevented_by: args["prevented_by"] as PremortemConvertInput["prevented_by"],
-      dry_run: optionalBoolean(args, "preview") === true,
-    });
-  } catch (error) {
-    throw refusalWithCode(error);
-  }
-  const risks = report.risks ?? [];
-  const riskLine = (risk: PremortemRisk) => {
-    const preventedBy = risk.prevented_by ?? [];
-    return `- risk ${risk.number}${risk.address === null ? "" : ` ${risk.address}`}: ${risk.heading}; ${
-      preventedBy.length === 0 ? "prevented by nothing" : `prevented by ${preventedBy.join(", ")}`
-    }`;
-  };
-  return withWriteRecipients(
-    {
-      text: [report.summary, ...risks.map(riskLine)].join("\n"),
-      details: {
-        issue: issueKey,
-        document: report.document.address,
-        dry_run: report.dry_run,
-        already_converted: report.already_converted,
-        lens: report.lens.address,
-        risks: risks.map((risk) => ({
-          number: risk.number,
-          address: risk.address,
-          prevented_by: risk.prevented_by ?? [],
-        })),
-      },
-    },
-    report
-  );
 }

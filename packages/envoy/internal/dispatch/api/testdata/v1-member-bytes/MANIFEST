@@ -4,8 +4,6 @@ read-ambiguous-artifact	409	GET /api/v1/artifacts/{id}
 read-ambiguous-artifact-trees	409	GET /api/v1/artifacts/{id}
 read-ambiguous-ask	409	GET /api/v1/asks/{id}
 read-ambiguous-ask-trees	409	GET /api/v1/asks/{id}
-read-ambiguous-block	409	GET /api/v1/artifacts/{id}/blocks/{block_id}
-read-ambiguous-block-trees	409	GET /api/v1/artifacts/{id}/blocks/{block_id}
 read-ambiguous-comment	409	GET /api/v1/comments/{id}
 read-ambiguous-comment-trees	409	GET /api/v1/comments/{id}
 read-ambiguous-message	409	GET /api/v1/messages/{id}

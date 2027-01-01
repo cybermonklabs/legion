@@ -901,14 +901,11 @@ walk() {
   if [[ "$owner" == project:* ]]; then
     route "GET $by_slug/{slug}/summary" agent GET "$by_slug/$slug/summary"
   fi
-  route "POST $by_slug/{slug}/edits" agent POST "$by_slug/$slug/edits" "$edit_body"
-  route "POST $by_slug/{slug}/versions" agent POST "$by_slug/$slug/versions" "$version_body"
   route "GET /api/v1/artifacts/{id}" agent GET "/api/v1/artifacts/$id"
   route "POST /api/v1/artifacts/{id}/approval-requests" agent POST "/api/v1/artifacts/$id/approval-requests" \
     "$(jq -cn --argjson w "$w" '{actor: $w, summary: "Approve the walk."}')"
   route "POST /api/v1/artifacts/{id}/asks" agent POST "/api/v1/artifacts/$id/asks" "$ask_body"
   route "GET /api/v1/artifacts/{id}/blocks" agent GET "/api/v1/artifacts/$id/blocks"
-  route "GET /api/v1/artifacts/{id}/blocks/{block_id}" agent GET "/api/v1/artifacts/$id/blocks/$block"
   route "POST /api/v1/artifacts/{id}/blocks/{block_id}/keep" person POST "/api/v1/artifacts/$id/blocks/$block/keep" \
     '{"text_sha256": "0000000000000000000000000000000000000000000000000000000000000000"}'
   route "GET /api/v1/artifacts/{id}/changes" agent GET "/api/v1/artifacts/$id/changes?from=1&to=2"
@@ -1011,9 +1008,6 @@ walk_reaching() {
   route "POST /api/v1/issues/{key}/nodes/{id}/pointers on its lens" agent POST \
     "/api/v1/issues/$key/nodes/$(q "$lens")/pointers" \
     "$(jq -cn --argjson w "$w" '{kind: "has_kind", action: "retarget", from: "pre-mortem", to: "trade-off", actor: $w}')"
-  route "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert, a dry run" agent POST \
-    "/api/v1/issues/$key/artifacts/$slug/premortem-convert" \
-    "$(jq -cn --argjson w "$w" '{prevented_by: [], dry_run: true, actor: $w}')"
 }
 
 suggest() {
