@@ -1185,7 +1185,8 @@ func TestAnOldHeadNoticeDoesNotReachOrDelayItsReturningChecker(t *testing.T) {
 					return checker.framesOf(ciFailureSummary(reloadFailureOtherHead)) == 1
 				})
 				r.restart(func() {
-					_, err := r.st.Pool().Exec(t.Context(), `update outbox set next_at = now()
+					_, err := r.st.Pool().Exec(t.Context(), `update outbox set next_at = now(),
+						lease_until = case when lease_until > now() then now() else lease_until end
 						where issue = $1 and kind = 'role_message' and strpos(payload->>'body', $2) > 0`,
 						issue, reloadFailureHead)
 					if err != nil {
