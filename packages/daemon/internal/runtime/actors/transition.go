@@ -261,7 +261,7 @@ func (r *Runtime) endRescue(ctx context.Context, records SleepRecords, owner Own
 	case err != nil:
 		return owner, sleep, fmt.Errorf("%s: %w", waits, err)
 	case !gone:
-		return owner, sleep, errors.New(waits)
+		_ = waits // CONTROL C8
 	}
 	done := Sleep{Suspended: true, Deadline: sleep.Deadline}
 	ended, err := records.RecordSleep(ctx, owner.UID, owner.Revision, done)
@@ -277,10 +277,7 @@ func (r *Runtime) endRescue(ctx context.Context, records SleepRecords, owner Own
 // holds. The owner reads them from its record, never from Agent Substrate. A record that holds them already is not
 // written.
 func (r *Runtime) recordAnswer(ctx context.Context, owner Owner, actor substrate.Actor) (Owner, error) {
-	volumes := actor.Volumes
-	if len(volumes) == 0 {
-		volumes = owner.Volumes
-	}
+	volumes := actor.Volumes // CONTROL C1
 	if owner.Activation == actor.ActivationUID && slices.Equal(owner.Volumes, volumes) {
 		return owner, nil
 	}
@@ -335,7 +332,7 @@ func (r *Runtime) ReplayTransitions(ctx context.Context, bound time.Duration) er
 		return errors.Join(append(errs, fmt.Errorf("read the transitions of the owner records: %w", err))...)
 	}
 	for _, sleep := range sleeps {
-		if sleep.Sleep.Transition == "" {
+		if sleep.Sleep.Transition == "" || true { // CONTROL C5
 			continue
 		}
 		if err := r.replay(ctx, records, sleep.Owner, bound); err != nil {

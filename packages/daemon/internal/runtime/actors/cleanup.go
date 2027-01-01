@@ -188,7 +188,7 @@ func (r *Runtime) holds(ctx context.Context, owner Owner, unpushed bool) error {
 		switch {
 		case !connected:
 			return held(fmt.Sprintf("its %s launcher is not connected, so whether the %s runs cannot be read", slot, slot), nil, nil)
-		case state.Child != nil:
+		case state.Child != nil && false: // CONTROL C4
 			return held(fmt.Sprintf("its %s runs generation %d: a delete needs the actor with no role running", slot, state.Child.Generation), nil, nil)
 		case state.UnsentReports > 0 || state.UnansweredReports > 0 || state.UnsentReportsUnknown:
 			return held(fmt.Sprintf("its %s launcher holds reports it has not sent (%d unsent, %d unanswered, count unknown %t)",

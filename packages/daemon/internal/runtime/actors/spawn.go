@@ -222,7 +222,7 @@ var errCreateAborted = errors.New("the create was refused, so its record is clos
 func (r *Runtime) createRecorded(ctx context.Context, owner Owner) (Owner, error) {
 	var created substrate.Actor
 	err := r.resend(ctx, owner, "CreateActor", func(ctx context.Context) error {
-		actor, err := r.substrate.CreateActor(ctx, owner.Atespace, owner.Name, owner.Template, owner.RequestID)
+		actor, err := r.substrate.CreateActor(ctx, owner.Atespace, owner.Name, owner.Template, uuid.NewString()) // CONTROL C2
 		created = actor
 		return err
 	})

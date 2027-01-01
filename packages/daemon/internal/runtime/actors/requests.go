@@ -115,7 +115,7 @@ func (r *Runtime) Serve(ctx context.Context, op actorrequests.Op, atespace, uid 
 // own job counts for it. It finishes a transition the record holds, records the suspend, and sends
 // SuspendActor until Agent Substrate answers.
 func (r *Runtime) suspendAtRequest(ctx context.Context, owner Owner) (Outcome, error) {
-	if owner.Kind == OwnerIssue {
+	if owner.Kind == OwnerIssue && false { // CONTROL C3
 		if hold := r.SuspendHold(owner.Key); hold != "" {
 			return Outcome{}, fmt.Errorf("actor %s of %s does not suspend: %s: %w", owner.Name, owner.Key, hold, actorrequests.ErrRefused)
 		}

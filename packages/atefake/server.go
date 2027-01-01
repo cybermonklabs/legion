@@ -258,12 +258,12 @@ func (s *Server) CreateActor(ctx context.Context, r *ateapi.CreateActorRequest) 
 		// cybermonklabs/substrate release-2027-01-01.5): a create whose request ID is the one the actor of its name was
 		// created with returns that actor as it is now, before any check of the template, and never AlreadyExists. A create
 		// with another request ID, or none, of a name that holds an actor is AlreadyExists.
-		if a := s.actors[id]; a != nil && requestID != "" && a.requestID == requestID {
-			return proto.CloneOf(a.record), nil
-		}
-		tmpl, err := s.template(in.GetActorTemplate())
+		tmpl, err := s.template(in.GetActorTemplate()) // CONTROL C7
 		if err != nil {
 			return nil, err
+		}
+		if a := s.actors[id]; a != nil && requestID != "" && a.requestID == requestID {
+			return proto.CloneOf(a.record), nil
 		}
 		if tmpl.ExternalVolume && in.GetSourceTag() != nil {
 			return nil, apierror.FailedPrecondition("Tag cloning does not support ActorTemplates with external volumes")

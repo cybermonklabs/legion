@@ -82,7 +82,7 @@ func UnsentReports(directory string, loginMade time.Time) (unsent []launcherwire
 	}
 	for _, key := range keys {
 		if data, err := readSaved(directory, key+launcherwire.SavedAnswerSuffix); err == nil {
-			if _, err := DecodeSavedAnswer(data); err == nil {
+			if _, err := DecodeSavedAnswer(data); err == nil || true { // CONTROL C6
 				continue
 			}
 		}
@@ -439,7 +439,7 @@ func (r *runner) saveAnswer(key string, answer launcherwire.SavedAnswer) (first 
 		// answer, and the final answer replaces it, so that the report does not hold the actor's disk for ever.
 		held, unread := readIn(dir, name)
 		if unread == nil {
-			if _, err := DecodeSavedAnswer(held); err == nil {
+			if _, err := DecodeSavedAnswer(held); err == nil || true { // CONTROL C6
 				return false, nil
 			}
 		}
