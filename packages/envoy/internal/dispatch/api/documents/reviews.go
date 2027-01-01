@@ -50,7 +50,7 @@ func (s *Server) loadReviews(ctx context.Context, q core.Queryer, artifactID str
 }
 
 func (s *Server) listArtifactReviews(w http.ResponseWriter, r *http.Request) {
-	artifact, err := s.LoadArtifact(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
+	artifact, err := core.LoadArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -136,7 +136,7 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	var artifact model.Artifact
 	var lock store.OwnerLock
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		if artifact, err = documentkit.Of(s.Server).LoadArtifactForRequest(ctx, tx, r); err != nil {
+		if artifact, err = documentkit.Of(s.Server).LoadArtifactRowForRequest(ctx, tx, r); err != nil {
 			return err
 		}
 		if artifact.Kind != "doc" {
@@ -277,7 +277,7 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 		return
 	}
 	if document == nil {
-		loaded, err := s.LoadArtifact(r.Context(), pool, r.PathValue("id"))
+		loaded, err := core.LoadArtifactRowByID(r.Context(), pool, r.PathValue("id"))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -362,7 +362,7 @@ func (s *Server) holdRequestedDocuments(
 	ctx context.Context, tx pgx.Tx, r *http.Request, withVerification bool, summary string,
 ) (requestedDocuments, error) {
 	refused := func(err error) (requestedDocuments, error) { return requestedDocuments{}, err }
-	artifact, err := documentkit.Of(s.Server).LoadArtifactForRequest(ctx, tx, r)
+	artifact, err := documentkit.Of(s.Server).LoadArtifactRowForRequest(ctx, tx, r)
 	if err != nil {
 		return refused(err)
 	}
@@ -387,7 +387,8 @@ func (s *Server) holdRequestedDocuments(
 	}}
 	var spec *string
 	batch := &pgx.Batch{}
-	applyApproval := core.QueueApprovals(ctx, batch, []*model.Artifact{&requested.artifact}, core.NewestListedVersion)
+	applyApproval := core.QueueApprovals(ctx, batch, []*model.Artifact{&requested.artifact},
+		func(*model.Artifact) int { return documents[0].Version })
 	batch.Queue(`select now(), `+refs.IssueSpec(`$1::text`)+`, exists (select 1 from workflow_task_slots where issue_key = $1::text)`,
 		owner.IssueKey).QueryRow(func(row pgx.Row) error { return row.Scan(&requested.At, &spec, &requested.taskSlots) })
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
@@ -532,7 +533,7 @@ func (s *Server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 	}
 	var artifact model.Artifact
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		if artifact, err = documentkit.Of(s.Server).LoadArtifactForRequest(ctx, tx, r); err != nil {
+		if artifact, err = documentkit.Of(s.Server).LoadArtifactRowForRequest(ctx, tx, r); err != nil {
 			return err
 		}
 		if err := PlanReviewDocumentRefusal(artifact); err != nil {
