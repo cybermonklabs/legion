@@ -3,6 +3,7 @@
 package going_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -135,5 +136,47 @@ func TestTheDispatchToolOfARunReadsOnlyAnIssueItsPersonSees(t *testing.T) {
 		if answer.Status != want {
 			t.Errorf("the dispatch tool of %s's run reads the issue: %d %s, want %d", login, answer.Status, answer.Body, want)
 		}
+	}
+}
+
+func TestTheDispatchToolOfARunReadsAHiddenSessionAsOneThatDispatchDoesNotKnow(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	rig.Issue(t, apitest.PrivateTestProject, "An issue of a private project", nil)
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+	apitest.SeedExec(t, rig.Database, "place a session in each project", `insert into session_projects (session_id, project_key) values ('ses-hidden', $1), ('ses-public', $2)`,
+		apitest.PrivateTestProject, apitest.BrokerTestProject)
+	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
+	rig.MakePrivate(t)
+	const hidden, unknown, public = "/api/v2/agents/ses-hidden/artifacts", "/api/v2/agents/ses-unknown/artifacts", "/api/v2/agents/ses-public/artifacts"
+	read := func(login, path string) agentwire.CallAnswer {
+		t.Helper()
+		run := apitest.StartCommandBarRun(t, rig.Handler, login)
+		caller, err := api.ServerGoingGrantCallerOnForTest(rig.Served, t.Context(), rig.Database.Pool, run, time.Now().Add(time.Hour), false)
+		if err != nil {
+			t.Fatalf("resolve the caller of %s's run: %v", login, err)
+		}
+		return api.ServerServeAgentReadForTest(rig.Served, t.Context(), caller, path)
+	}
+	if listed := read(apitest.ListedPerson, hidden); listed.Status != http.StatusOK {
+		t.Errorf("control: the run of %s, who sees the session's project, reads it: %d %s, want 200", apitest.ListedPerson, listed.Status, listed.Body)
+	}
+	if seen := read(apitest.UnlistedPerson, public); seen.Status != http.StatusOK {
+		t.Errorf("control: the run of %s reads a session of a public project: %d %s, want 200", apitest.UnlistedPerson, seen.Status, seen.Body)
+	}
+	directHidden := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, hidden, nil, apitest.UnlistedPerson)
+	directUnknown := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, unknown, nil, apitest.UnlistedPerson)
+	if directHidden.Code != http.StatusOK || directHidden.Code != directUnknown.Code || directHidden.Body.String() != directUnknown.Body.String() {
+		t.Fatalf("control: %s's own reads answer %d %s for the hidden session and %d %s for the unknown one, want the route's one answer for both",
+			apitest.UnlistedPerson, directHidden.Code, directHidden.Body, directUnknown.Code, directUnknown.Body)
+	}
+	ofHidden, ofUnknown := read(apitest.UnlistedPerson, hidden), read(apitest.UnlistedPerson, unknown)
+	if ofHidden.Status != http.StatusNotFound {
+		t.Errorf("control: the run of %s reads a session of a project it may not see: %d %s, want it withheld", apitest.UnlistedPerson, ofHidden.Status, ofHidden.Body)
+	}
+	if ofHidden.Status != ofUnknown.Status || !bytes.Equal(ofHidden.Body, ofUnknown.Body) || ofHidden.ContentType != ofUnknown.ContentType || ofHidden.ETag != ofUnknown.ETag {
+		t.Errorf("the run of %s tells a session of a project it may not see, %d %s, from one that Dispatch does not know, %d %s",
+			apitest.UnlistedPerson, ofHidden.Status, ofHidden.Body, ofUnknown.Status, ofUnknown.Body)
 	}
 }
