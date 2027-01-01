@@ -2820,7 +2820,7 @@ function installUnwrittenFrames(
     },
   });
   later.unwritten = unwritten;
-  const sendNotice = (content: string, onceAs?: string): "stored" | undefined => {
+  const sendNotice = (content: string, onceAs?: string) => {
     if (!vars.shuttingDown) return unwritten.sendNotice(content, onceAs);
   };
 
@@ -6141,10 +6141,11 @@ function installDelivery(
 
   const tellGapNotice = (notice: ConsumerGapNotice): "stored" | undefined => {
     logger.warn(`envoy: ${notice.message}`);
-    return sendNotice(
+    const outcome = sendNotice(
       gapNoticeText(notice),
       notice.key === undefined ? undefined : gapEvent(notice.key)
     );
+    return outcome === "stored" ? outcome : undefined;
   };
 
   const ledger: DeliveryLedger | undefined =

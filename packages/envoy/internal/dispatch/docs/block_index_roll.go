@@ -65,23 +65,22 @@ var markVersionedDocuments = `
 	)
 	select count(*) from marked`
 
-func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTick) (full bool, debt objectPassDebt, err error) {
+func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTick) (full bool, err error) {
 	if err := s.startAgainIfTheEventLogWasReset(ctx); err != nil {
-		return false, objectPassDebt{}, err
+		return false, err
 	}
 	horizon := s.blockIndexHorizon()
 	if _, err := horizon.Safe(ctx); err != nil {
-		return false, objectPassDebt{}, fmt.Errorf("read the event log's safe horizon: %w", err)
+		return false, fmt.Errorf("read the event log's safe horizon: %w", err)
 	}
 	live, err := processes.Live(ctx, s.store.Pool)
 	if err != nil {
-		return false, objectPassDebt{}, err
+		return false, err
 	}
 	tick.AnotherBuild = slices.ContainsFunc(live, func(process processes.Process) bool {
 		return process.Commit != s.buildCommit
 	})
 	var page eventPage
-	var recorded *time.Time
 	var marked int64
 	var written int
 	if err := s.store.Pool.InBackground(ctx, store.BackgroundStep{
@@ -116,10 +115,7 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 					    marking_rule = excluded.marking_rule,
 					    another_build_seen = excluded.another_build_seen,
 					    object_nodes_owed_at = coalesce(excluded.object_nodes_owed_at, block_index_event_cursors.object_nodes_owed_at)
-					returning object_nodes_owed_at
-				`, s.buildCommit, page.next, page.owes, tick.AnotherBuild, s.markingRule, nextAt).QueryRow(func(row pgx.Row) error {
-					return row.Scan(&recorded)
-				})
+				`, s.buildCommit, page.next, page.owes, tick.AnotherBuild, s.markingRule, nextAt)
 				return nil
 			}); err != nil {
 				return err
@@ -149,19 +145,19 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 			return nil
 		},
 	}); err != nil {
-		return false, objectPassDebt{}, err
+		return false, err
 	}
 	switch {
 	case page.evidence.reset:
-		return false, objectPassDebt{}, s.startAgainFromTheFirstEvent(ctx, page.evidence)
+		return false, s.startAgainFromTheFirstEvent(ctx, page.evidence)
 	case page.horizonReset:
 		horizon.Reset()
-		return false, objectPassDebt{}, nil
+		return false, nil
 	case page.cursor == nil:
-		return false, objectPassDebt{owed: tick.AnotherBuild}, nil
+		return false, nil
 	}
 	tick.Events, tick.Marked, tick.Comments = page.read, int(marked), written
-	return page.full, objectPassDebt{owed: recorded != nil, recorded: recorded}, nil
+	return page.full, nil
 }
 
 // eventPage is what a tick read of the events after its cursor before its first write. A nil cursor
@@ -212,8 +208,7 @@ func (s *Service) openEventPage(ctx context.Context, tx pgx.Tx, horizon *events.
 		return page, nil
 	}
 	page.next = max(*page.cursor, safe)
-	finished := s.objectPassFinished.Load()
-	page.owes = anotherBuild || seen || finished == 0 || s.now().Sub(time.Unix(0, finished)) >= objectPassInterval
+	page.owes = anotherBuild || seen
 	if safe <= *page.cursor {
 		return page, nil
 	}
@@ -303,65 +298,6 @@ func (s *Service) startAgainFromTheFirstEvent(ctx context.Context, evidence bloc
 	s.blockIndexHorizon().Reset()
 	s.log().Warn(blockIndexResetMessage, "cursor", evidence.cursor, "newest", evidence.newest)
 	return nil
-}
-
-const objectPassBatches = 4
-
-const orphanedNodesSwept = 20
-
-const objectPassInterval = 10 * time.Minute
-
-type objectPassDebt struct {
-	owed     bool
-	recorded *time.Time
-}
-
-func (s *Service) writeObjectNodesAnotherBuildWrote(ctx context.Context, tick *BlockIndexTick, debt objectPassDebt) (more bool, err error) {
-	if !debt.owed {
-		return false, nil
-	}
-	pass, passErr := graphcensus.WriteOwedObjectNodes(ctx, s.store, objectPassBatches)
-	tick.ObjectNodes = int(pass.Rows)
-	more = pass.More
-	if pass.Moved != nil {
-		s.log().Error("dispatch: block index left rows whose node the store holds in another project", "error", pass.Moved)
-	}
-	failed := []error{passErr}
-	orphaned, err := graphcensus.OrphanedDocumentNodes(ctx, s.store.Pool, orphanedNodesSwept+1)
-	failed = append(failed, err)
-	more = more || len(orphaned) > orphanedNodesSwept
-	for _, ref := range orphaned[:min(len(orphaned), orphanedNodesSwept)] {
-		switch err := graphcensus.StateOrphanedGone(ctx, s.store, ref); {
-		case errors.Is(err, graphcensus.ErrNotOrphaned):
-			s.log().Info("dispatch: block index left a document node it read as orphaned", "node", ref, "reason", err)
-		case err != nil:
-			failed = append(failed, fmt.Errorf("state the orphaned node of %s gone: %w", ref, err))
-		default:
-			tick.OrphansGone++
-		}
-	}
-	if staleLensesGone, err := graphcensus.StateStaleLensesGone(ctx, s.store); err != nil {
-		failed = append(failed, fmt.Errorf("state the stale lenses gone: %w", err))
-	} else {
-		tick.StaleLensesGone = staleLensesGone
-	}
-	switch err := errors.Join(failed...); {
-	case err != nil:
-		return more, fmt.Errorf("write the nodes of the rows another build wrote: %w", err)
-	case more:
-		return more, nil
-	}
-	if debt.recorded == nil {
-		return false, nil
-	}
-	s.objectPassFinished.Store(s.now().UnixNano())
-	if _, err := s.store.Pool.Exec(ctx, `
-		update block_index_event_cursors set object_nodes_owed_at = null
-		where build_commit = $1 and object_nodes_owed_at = $2
-	`, s.buildCommit, *debt.recorded); err != nil {
-		return false, fmt.Errorf("clear this build's debt of the object pass: %w", err)
-	}
-	return false, nil
 }
 
 func (s *Service) blockIndexHorizon() *events.Horizon {
