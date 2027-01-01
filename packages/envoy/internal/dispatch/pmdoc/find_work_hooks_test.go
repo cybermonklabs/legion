@@ -73,6 +73,30 @@ func TestAQuoteWithALongSpaceIsReadOnceForAllItsPlaces(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it reads what the whole process allocates, which a parallel test would add to.
+func TestAnEditFindsItsQuoteWithNoCopyOfTheText(t *testing.T) {
+	const paragraphs, most = 4_096, 128 << 10
+	var markdown strings.Builder
+	for index := range paragraphs {
+		fmt.Fprintf(&markdown, "Paragraph %d says **what** it says, and it says it in `some` more words than it would have needed.\n\n", index)
+	}
+	edited := validOf(t, parseFixture(t, markdown.String())).ForEdits()
+	for _, quote := range []string{"Paragraph 4000 says", "Paragraph 4000 says what", "Paragraph  4000 says **what** it says"} {
+		finder := edited.EditQuoteFinder()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		r, err := finder.Find(quote, nil, nil)
+		runtime.ReadMemStats(&after)
+		if err != nil || finder.SpansBlocks(r) {
+			t.Fatalf("the place of %q = %v, %v, want it in one paragraph", quote, r, err)
+		}
+		if allocated := after.TotalAlloc - before.TotalAlloc; allocated > most {
+			t.Errorf("the search for %q allocated %d bytes beside a text of %d, want at most %d", quote, allocated, markdown.Len(), most)
+		}
+		edited.parts.texts = [2]searched[blockText]{}
+	}
+}
+
 //nolint:paralleltest // it reads the process total of treeWork, which a parallel test's documents would add to.
 func TestTheFinderOfManyCommentsPassesOverTheDocumentOnce(t *testing.T) {
 	const comments = 50

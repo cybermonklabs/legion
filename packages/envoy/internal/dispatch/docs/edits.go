@@ -1205,6 +1205,7 @@ type editBatch struct {
 	backs        blockReadBacks
 	linked       bool
 	kept         *pmdoc.WrittenReadBack
+	distinctIDs  bool
 }
 
 type operationWrite struct {
@@ -1311,13 +1312,8 @@ func writtenField(op model.EditOp) string {
 const editReadBackBound = 2000
 
 func (b editBatch) readBack(written *pmdoc.Node, markdown string, offsets []pmdoc.BlockOffset) string {
-	spans := make(map[string]pmdoc.BlockOffset, len(offsets))
-	for _, offset := range offsets {
-		if _, held := spans[offset.ID]; !held {
-			spans[offset.ID] = offset
-		}
-	}
-	before, after := documentBlockNodes(b.beforeTree), documentBlockNodes(written)
+	was, now, previous := b.changedStretch(written)
+	before, after := documentBlockNodes(was), documentBlockNodes(now)
 	held := make(map[string]*pmdoc.Node, len(before))
 	for _, block := range before {
 		held[block.id] = block.node
@@ -1325,6 +1321,15 @@ func (b editBatch) readBack(written *pmdoc.Node, markdown string, offsets []pmdo
 	standing := make(map[string]struct{}, len(after))
 	for _, block := range after {
 		standing[block.id] = struct{}{}
+	}
+	spans := make(map[string]pmdoc.BlockOffset, len(after))
+	for _, offset := range offsets {
+		if _, stands := standing[offset.ID]; !stands {
+			continue
+		}
+		if _, found := spans[offset.ID]; !found {
+			spans[offset.ID] = offset
+		}
 	}
 	var arrived map[string]struct{}
 	for _, block := range after {
@@ -1335,13 +1340,12 @@ func (b editBatch) readBack(written *pmdoc.Node, markdown string, offsets []pmdo
 			arrived[block.id] = struct{}{}
 		}
 	}
-	wasNested := nestedBlockParents(b.beforeTree, arrived)
-	first, gone := goneDocumentBlocks(before, standing, written)
+	wasNested := nestedBlockParents(was, arrived)
+	first, gone := goneDocumentBlocks(before, standing, now)
 	moved := movedDocumentBlocks(before, after, b.moveBlocks)
-	within := movesBelowTheRoot(b.beforeTree, written, b.moveBlocks)
+	within := movesBelowTheRoot(was, now, b.moveBlocks)
 	entries := make([]readBackEntry, 0, len(after)+len(first))
 	entries = append(entries, first...)
-	previous := ""
 	for _, block := range after {
 		prior, kept := held[block.id]
 		parent, nested := wasNested[block.id]
@@ -1376,7 +1380,27 @@ func (b editBatch) readBack(written *pmdoc.Node, markdown string, offsets []pmdo
 	return boundedReadBack(entries)
 }
 
-func nestedBlockParents(tree *pmdoc.Node, wanted map[string]struct{}) map[string]*pmdoc.Node {
+func (b editBatch) changedStretch(written *pmdoc.Node) (before, after []*pmdoc.Node, previous string) {
+	if b.beforeTree != nil {
+		before = b.beforeTree.Children
+	}
+	if written != nil {
+		after = written.Children
+	}
+	if !b.distinctIDs {
+		return before, after, ""
+	}
+	first, end := pmdoc.ChangedBlocks(before, after)
+	for named := len(b.moveBlocks) == 0; !named && end < len(after); end++ {
+		named = after[end].ID() != ""
+	}
+	for index := first - 1; index >= 0 && previous == ""; index-- {
+		previous = after[index].ID()
+	}
+	return before[first : len(before)-len(after)+end], after[first:end], previous
+}
+
+func nestedBlockParents(blocks []*pmdoc.Node, wanted map[string]struct{}) map[string]*pmdoc.Node {
 	if len(wanted) == 0 {
 		return nil
 	}
@@ -1391,8 +1415,8 @@ func nestedBlockParents(tree *pmdoc.Node, wanted map[string]struct{}) map[string
 			walk(child)
 		}
 	}
-	for _, child := range tree.Children {
-		walk(child)
+	for _, block := range blocks {
+		walk(block)
 	}
 	return parents
 }
@@ -1407,7 +1431,7 @@ func lastChildWithID(parent *pmdoc.Node, id string) *pmdoc.Node {
 	return found
 }
 
-func movesBelowTheRoot(before, written *pmdoc.Node, moveBlocks map[string]bool) map[string][]readBackEntry {
+func movesBelowTheRoot(before, written []*pmdoc.Node, moveBlocks map[string]bool) map[string][]readBackEntry {
 	if len(moveBlocks) == 0 {
 		return nil
 	}
@@ -1430,7 +1454,7 @@ func movesBelowTheRoot(before, written *pmdoc.Node, moveBlocks map[string]bool) 
 			walk(top, child)
 		}
 	}
-	for _, top := range written.Children {
+	for _, top := range written {
 		walk(top, top)
 	}
 	return lines
@@ -1450,17 +1474,17 @@ type readBackEntry struct {
 	named bool
 }
 
-func documentBlockNodes(tree *pmdoc.Node) []documentBlock {
-	blocks := make([]documentBlock, 0, len(tree.Children))
-	for _, child := range tree.Children {
-		if id := child.ID(); id != "" {
-			blocks = append(blocks, documentBlock{id: id, node: child})
+func documentBlockNodes(blocks []*pmdoc.Node) []documentBlock {
+	named := make([]documentBlock, 0, len(blocks))
+	for _, block := range blocks {
+		if id := block.ID(); id != "" {
+			named = append(named, documentBlock{id: id, node: block})
 		}
 	}
-	return blocks
+	return named
 }
 
-func goneDocumentBlocks(before []documentBlock, standing map[string]struct{}, written *pmdoc.Node) (first []readBackEntry, after map[string][]readBackEntry) {
+func goneDocumentBlocks(before []documentBlock, standing map[string]struct{}, written []*pmdoc.Node) (first []readBackEntry, after map[string][]readBackEntry) {
 	after = map[string][]readBackEntry{}
 	var gone map[string]struct{}
 	for _, block := range before {
@@ -1648,6 +1672,7 @@ type batchTree struct {
 	wrote            map[string]struct{}
 	asRead           *pmdoc.Node
 	rendered         func() (*pmdoc.RenderedDocument, error)
+	distinctIDs      bool
 }
 
 func newBatchTree(node *pmdoc.Node) *batchTree {
@@ -1822,7 +1847,7 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 			retry[index].After = "block:" + id
 		}
 		again := newBatchTree(start.node)
-		again.rendered = start.rendered
+		again.rendered, again.distinctIDs = start.rendered, start.distinctIDs
 		batch, err := runBatch(again, retry, nil, blockReadBacks{}, working)
 		if err != nil {
 			return nil, err
@@ -1848,9 +1873,7 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 }
 
 func settleBatchTree(batch editBatch) (editBatch, error) {
-	batch.tree = pmdoc.SettleDerived(batch.beforeTree, batch.tree, batch.backs.edited(batch.beforeTree, batch.tree))
-	batch.tree = batch.tree.Clone()
-	pmdoc.EnsureBlockIDs(batch.tree)
+	batch.tree = pmdoc.WithBlockIDs(pmdoc.SettleDerived(batch.beforeTree, batch.tree, batch.backs.edited(batch.beforeTree, batch.tree)))
 	if err := validateEditedAskBlocks(batch.beforeTree, batch.tree); err != nil {
 		return editBatch{}, &ErrInvalidAskBlock{Reason: err}
 	}
@@ -1918,7 +1941,7 @@ func mayDefineFootnotesBesideLinks(ops []model.EditOp) bool {
 func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operationValidator, backs blockReadBacks, kept *pmdoc.WrittenReadBack, labels []string, replacements map[int][]string, working stillWorking) (editBatch, error) {
 	tree := start
 	tree.footnotes = labels
-	beforeTree := start.node
+	beforeTree, distinctIDs := start.node, start.distinctIDs
 	budget := pmdoc.NewWriteBudget()
 	if _, err := tree.validated("EncodeTokenJSON"); err != nil {
 		return editBatch{}, err
@@ -2032,6 +2055,7 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 		backs:        backs,
 		linked:       budget.ReadLinkDefinition(),
 		kept:         kept,
+		distinctIDs:  distinctIDs,
 	}, nil
 }
 
