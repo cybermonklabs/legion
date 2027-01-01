@@ -168,7 +168,7 @@ func preparedCheckBlocks(
 	trees *texttrees.Reader, projection *IssueStateVerification,
 ) ([]displaymodel.CheckBlock, error) {
 	if projection == nil || projection.Artifact != artifact.ID {
-		return readVerificationChecks(ctx, q, documents, artifact, trees, false)
+		return CheckBlocksOf(ctx, q, documents, artifact, trees)
 	}
 	approved, err := approvedVerificationVersion(ctx, q, artifact.ID)
 	if err != nil {
@@ -346,20 +346,10 @@ func SeedPreparedCheckWords(reader *ComparisonReader, projection *IssueStateVeri
 	return nil
 }
 
-// RequiredCheckBlocksOf reads the checks that verified close requires: those of the Verification's
-// approved version, or of its live text while it needs no approval. A draft that waits for
-// approval gives none.
-func RequiredCheckBlocksOf(ctx context.Context, q core.Queryer, documents docs.API, artifact model.Artifact) ([]displaymodel.CheckBlock, error) {
-	return readVerificationChecks(ctx, q, documents, artifact, nil, true)
-}
-
-func readVerificationChecks(ctx context.Context, q core.Queryer, documents docs.API, artifact model.Artifact, trees *texttrees.Reader, requireApproval bool) ([]displaymodel.CheckBlock, error) {
-	version, required, err := ReadVerificationApproval(ctx, q, artifact.ID)
+func CheckBlocksOf(ctx context.Context, q core.Queryer, documents docs.API, artifact model.Artifact, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
+	version, err := approvedVerificationVersion(ctx, q, artifact.ID)
 	if err != nil {
 		return nil, err
-	}
-	if requireApproval && required && version == 0 {
-		return nil, nil
 	}
 	return CheckBlocksAt(ctx, q, documents, artifact, version, trees)
 }
