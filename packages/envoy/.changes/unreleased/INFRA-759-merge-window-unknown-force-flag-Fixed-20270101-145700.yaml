@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The merge window now reads a push whose envelope carries no GitHub body and a force flag other
+  than true or false as a push that names no flag: it records an uncertain move of the push's
+  branch. Before, it read such a push as an ordinary one and recorded no move. A push marker
+  already dropped such a flag. The listener writes only true or false, so only a malformed envelope
+  carries another value.
+time: 2027-01-01T14:57:00Z
+custom:
+  Issue: INFRA-759

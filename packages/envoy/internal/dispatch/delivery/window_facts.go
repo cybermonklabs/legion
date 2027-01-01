@@ -497,7 +497,7 @@ func recordWindowPush(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, e
 }
 
 func windowPushMovesBase(p map[string]string) (string, bool) {
-	before, after, forced := p["before"], p["after"], p[contracts.GithubPushForcedField]
+	before, after, forced := p["before"], p["after"], windowPushForced(p)
 	moved := forced == "true" || commitid.Zero(before) || commitid.Zero(after) ||
 		(forced == "" && before != "" && before != after)
 	branch, isBranch := strings.CutPrefix(p["ref"], "refs/heads/")
@@ -505,7 +505,16 @@ func windowPushMovesBase(p map[string]string) (string, bool) {
 }
 
 func windowPushMoveUncertain(p map[string]string) bool {
-	return p[contracts.GithubPushForcedField] == "" && !commitid.Zero(p["before"]) && !commitid.Zero(p["after"])
+	return windowPushForced(p) == "" && !commitid.Zero(p["before"]) && !commitid.Zero(p["after"])
+}
+
+func windowPushForced(p map[string]string) string {
+	switch forced := p[contracts.GithubPushForcedField]; forced {
+	case "true", "false":
+		return forced
+	default:
+		return ""
+	}
 }
 
 func lockWindowBase(ctx context.Context, q advisorystore.Execer, repo string) error {
