@@ -239,6 +239,8 @@ func TestAStoredKeyCountsUntilThePullRequestWasReadWhole(t *testing.T) {
 	const listedDelivery = `insert into delivery_pull_requests (repo, number, title, url, author, attribution_title_keys, attribution_cited_issues,
 			attribution_branch_keys, attribution_commit_keys)
 		values ('acme/removed', 932, 'Work', 'https://github.com/acme/removed/pull/932', 'octocat', '{}', '{}', array['OWN-KEY'], array['HIDE-7'])`
+	const titledDelivery = `insert into delivery_pull_requests (repo, number, title, url, author)
+		values ('acme/removed', 932, 'HIDE-7: work', 'https://github.com/acme/removed/pull/932', 'octocat')`
 	const cited = "https://github.com/acme/gadgets/issues/60"
 	const deliveryThatCites = `insert into delivery_pull_requests (repo, number, title, url, author, attribution_title_keys, attribution_cited_issues,
 			attribution_branch_keys, attribution_commit_keys)
@@ -271,6 +273,9 @@ func TestAStoredKeyCountsUntilThePullRequestWasReadWhole(t *testing.T) {
 		{name: "a commit of a delivery beside a head, then a list that lacks it, read whole", writes: []string{headWithoutCommits, listedDelivery, relistedDelivery, read}},
 		{name: "a stale delivery beside a head", writes: []string{headWithoutCommits, staleDelivery}, hidden: true},
 		{name: "a stale delivery beside a head, then its deletion", writes: []string{headWithoutCommits, staleDelivery, deliveryDeleted}, hidden: true},
+		{name: "the title of an unread delivery beside a head", writes: []string{headWithoutCommits, titledDelivery}, hidden: true},
+		{name: "the title of an unread delivery beside a head, then its deletion", writes: []string{headWithoutCommits, titledDelivery, deliveryDeleted}, hidden: true},
+		{name: "the title of an unread delivery beside a head, then its deletion and a whole read", writes: []string{headWithoutCommits, titledDelivery, deliveryDeleted, read}},
 		{name: "a stale delivery beside a head that was read whole", writes: []string{headWithoutCommits, staleDelivery, read}},
 		{name: "a commit that a whole read found gone, then a second push", writes: []string{head, settled, pushed, listed, wordsStored, settled, pushedAgain}},
 		{name: "a push after a whole read, then a commit of an unread delivery", writes: []string{headWithoutCommits, read, pushed, listedDelivery}, hidden: true},

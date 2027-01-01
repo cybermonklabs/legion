@@ -966,8 +966,9 @@ begin
             'repo', n.repo, 'number', d.number, 'head_sha', '',
             'own_issue_keys', array(
                 select distinct k.key
-                from unnest(
-                    coalesce(d.attribution_title_keys, '{}'::text[]) || coalesce(d.attribution_branch_keys, '{}'::text[])
+                from public.attribution_keys(d.repo, '', d.title, '', array[]::text[]) ak
+                cross join lateral unnest(
+                    coalesce(ak.title_keys, '{}'::text[]) || coalesce(d.attribution_title_keys, '{}'::text[]) || coalesce(d.attribution_branch_keys, '{}'::text[])
                     || coalesce(d.attribution_commit_keys, '{}'::text[]) || coalesce(d.attribution_body_trailer_keys, '{}'::text[])
                     || coalesce(d.attribution_commit_trailer_keys, '{}'::text[]) || coalesce(d.attribution_title_only_keys, '{}'::text[])
                 ) k(key)

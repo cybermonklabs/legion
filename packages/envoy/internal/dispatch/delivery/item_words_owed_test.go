@@ -378,7 +378,7 @@ func TestAnEventWithoutAReaderAddsItsKeysAndTakesNone(t *testing.T) {
 			}
 			asked, readerless := p.reads.Load(), newPullIntake(tuningFor(t), nil, IntakeDeps{Pool: p.pool, Attributor: NewAttributor()})
 			later(readerless, "edited", tc.stated, time.Hour)
-			p.requireHidden(t, "after an event without a reader", true)
+			p.requireHidden(t, "after an event without a reader", tc.stated != "" || !tc.stored)
 			later(readerless, "edited", "", 2*time.Hour)
 			p.requireHidden(t, "after an event without a reader that names no issue", !tc.stored)
 			if reads := p.reads.Load(); reads != asked {

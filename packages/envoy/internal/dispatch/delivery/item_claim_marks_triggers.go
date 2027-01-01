@@ -57,8 +57,9 @@ func itemClaimRemovedDeliveriesSQL(removed string) string {
             'repo', n.repo, 'number', d.number, 'head_sha', '',
             'own_issue_keys', array(
                 select distinct k.key
-                from unnest(
-                    ` + itemClaimDeliveryKeys + `
+                from public.attribution_keys(d.repo, '', d.title, '', array[]::text[]) ak
+                cross join lateral unnest(
+                    coalesce(ak.title_keys, '{}'::text[]) || ` + itemClaimDeliveryKeys + `
                 ) k(key)
                 order by k.key
             ),
