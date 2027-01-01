@@ -53,9 +53,7 @@ describe("watchReads", () => {
   ])("a 410 %s of %s ends the route in the release's page", async (code, path) => {
     const page = openPage();
     await page.ask(path).answer(410, { code, error: `GET ${path} has ended` });
-    expect(page.visit().ended).toEqual([
-      { route: `GET ${path}`, said: `GET ${path} has ended` },
-    ]);
+    expect(page.visit().ended).toEqual([{ route: `GET ${path}`, said: `GET ${path} has ended` }]);
     expect(page.visit().refused).toEqual([]);
   });
 
