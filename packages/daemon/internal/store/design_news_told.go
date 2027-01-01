@@ -22,7 +22,7 @@ func (s *Store) QueueNewsLooks(queue func(ctx context.Context, tx pgx.Tx, tree s
 // write cannot bring it back.
 func (s *Store) newsLookOf(c supervise.Claim) func(ctx context.Context, tx pgx.Tx, tree string) error {
 	queue := s.newsLooks.Load()
-	if queue == nil || c.Tree == "" || supervise.IsGone(c.State) {
+	if queue == nil || c.Tree != "-" || supervise.IsGone(c.State) {
 		return nil
 	}
 	return *queue
