@@ -210,7 +210,7 @@ func (l *mixWeighedLoad) newVersions(ctx context.Context, kind *mixWeighedKind, 
 			return nil
 		}
 		id, name, _ := strings.Cut(t.picked(r), " ")
-		v := &mixNewVersion{walks: d.s.edits, id: id, upload: mixUpload{Name: name, Type: mixMarkdownType, Summary: in.marker}, unsent: func() { kind.unsent.Add(1) }}
+		v := &mixNewVersion{walks: d.s.edits, id: id, standIn: d.s.pools.edits != nil, upload: mixUpload{Name: name, Type: mixMarkdownType, Summary: in.marker}, unsent: func() { kind.unsent.Add(1) }}
 		if in.session != "" {
 			v.upload.Actor = sessionActor(in.session)
 		}
@@ -222,6 +222,7 @@ func (l *mixWeighedLoad) newVersions(ctx context.Context, kind *mixWeighedKind, 
 type mixNewVersion struct {
 	walks    *mixEditWalks
 	id       string
+	standIn  bool
 	upload   mixUpload
 	unsent   func()
 	question editQuestionState
@@ -232,7 +233,9 @@ func (v *mixNewVersion) eventType() string { return evArtifactVersion }
 func (v *mixNewVersion) write(ctx context.Context, call func(body any) callResult) (callResult, bool) {
 	slot := v.walks.hold(ctx, v.id)
 	defer slot.mu.Unlock()
-	defer v.walks.keep(slot)
+	if !v.standIn {
+		defer v.walks.keep(slot)
+	}
 	if !slot.read || slot.adrift || slot.walk == nil {
 		v.unsent()
 		return callResult{}, false

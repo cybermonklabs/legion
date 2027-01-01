@@ -10,6 +10,7 @@ import (
 	"maps"
 	"math"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -27,8 +28,10 @@ import (
 )
 
 const (
-	mixEditDepth   = 8
-	mixEditDiffMax = 1 << 20
+	mixEditDepth     = 8
+	mixEditConns     = 4
+	mixEditWalkBytes = 1 << 20
+	mixEditDiffMax   = 1 << 20
 )
 
 type mixEditBody struct {
@@ -463,6 +466,7 @@ type mixEditSlot struct {
 	deletes int64
 	walk    *mixEditWalk
 	token   string
+	holds   bool
 	counted bool
 	kept    bool
 }
@@ -504,7 +508,7 @@ func (ws *mixEditWalks) connect(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("the edits' versions: %w", err)
 	}
-	cfg.MaxConns = 4
+	cfg.MaxConns = mixEditConns
 	pool, err := pgxpool.NewWithConfig(context.WithoutCancel(ctx), cfg)
 	if err != nil {
 		return fmt.Errorf("the edits' versions: %w", err)
@@ -555,29 +559,31 @@ func (ws *mixEditWalks) hold(ctx context.Context, id string) *mixEditSlot {
 	slot := ws.slot(id)
 	slot.mu.Lock()
 	if !slot.read {
-		vs, deletes, err := ws.read(ctx, id)
-		slot.read, slot.deletes = err == nil, deletes
-		if slot.read && len(vs) > 0 {
-			slot.walk = planEditWalk(vs)
-			if slot.walk != nil {
-				if err := ws.alignToNewest(ctx, id, slot.walk); err != nil {
-					slot.read = false
-					return slot
-				}
-			}
-			if !slot.counted {
-				ws.documents.Add(1)
-				if slot.walk != nil && slot.walk.fallback {
-					ws.fallbackDocuments.Add(1)
-				}
-			}
-			slot.counted = true
-		}
+		ws.load(ctx, id, slot)
 	}
-	if slot.adrift {
+	if slot.read && slot.holds && !slot.counted {
+		ws.documents.Add(1)
+		if slot.walk != nil && slot.walk.fallback {
+			ws.fallbackDocuments.Add(1)
+		}
+		slot.counted = true
+	}
+	if slot.read && slot.adrift {
 		slot.adrift = ws.alignToNewest(ctx, id, slot.walk) != nil
 	}
 	return slot
+}
+
+func (ws *mixEditWalks) load(ctx context.Context, id string, slot *mixEditSlot) {
+	vs, deletes, err := ws.read(ctx, id)
+	if err != nil {
+		return
+	}
+	slot.walk, slot.deletes, slot.holds = nil, deletes, len(vs) > 0
+	if slot.holds {
+		slot.walk = planEditWalk(vs)
+	}
+	slot.read = slot.walk == nil || ws.alignToNewest(ctx, id, slot.walk) == nil
 }
 
 func (ws *mixEditWalks) alignToNewest(ctx context.Context, id string, walk *mixEditWalk) error {
@@ -600,7 +606,7 @@ func (ws *mixEditWalks) read(ctx context.Context, id string) ([]mixEditVersion, 
 	if err := ws.connect(ctx); err != nil {
 		return nil, 0, err
 	}
-	if err := ws.prepare(ctx, []string{id}); err != nil {
+	if err := ws.recordSources(ctx, []string{id}); err != nil {
 		return nil, 0, err
 	}
 	vs, err := readEditVersions(ctx, ws.pool, ws.form, id, mixSourceVersions)
@@ -621,9 +627,13 @@ const (
 )
 
 func readEditVersions(ctx context.Context, q editQuerier, form versions.Form, id, from string) ([]mixEditVersion, error) {
-	rows, err := q.Query(ctx, `select v.number, `+form.TextOf("v")+`, v.named, coalesce(v.summary, '')
-		from `+from+` and v.artifact_id = $1::uuid and `+form.IsDocument("v")+`
-		order by v.number desc limit $2`, id, mixEditDepth+1)
+	rows, err := q.Query(ctx, `with newest as (
+			select v.id, v.number, `+form.DocumentSizeOf("v")+` as size from `+from+` and v.artifact_id = $1::uuid and `+form.IsDocument("v")+`
+			order by v.number desc limit $2
+		), kept as (select id, row_number() over by_number as nth, sum(size) over by_number as held from newest window by_number as (order by number desc))
+		select v.number, `+form.TextOf("v")+`, v.named, coalesce(v.summary, '')
+		from kept join public.artifact_versions v on v.id = kept.id where kept.nth <= 2 or kept.held <= $3
+		order by v.number desc`, id, mixEditDepth+1, mixEditWalkBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -924,6 +934,30 @@ const mixEditSourcesDDL = `create table if not exists public.loadtest_mix_edit_s
 )`
 
 func (ws *mixEditWalks) prepare(ctx context.Context, ids []string) error {
+	if err := ws.recordSources(ctx, ids); err != nil || ws.cells == nil {
+		return err
+	}
+	var readers sync.WaitGroup
+	next := make(chan string)
+	for range runtime.GOMAXPROCS(0) {
+		readers.Go(func() {
+			for id := range next {
+				slot := ws.slot(id)
+				slot.mu.Lock()
+				ws.load(ctx, id, slot)
+				slot.mu.Unlock()
+			}
+		})
+	}
+	for _, id := range ids {
+		next <- id
+	}
+	close(next)
+	readers.Wait()
+	return ctx.Err()
+}
+
+func (ws *mixEditWalks) recordSources(ctx context.Context, ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
