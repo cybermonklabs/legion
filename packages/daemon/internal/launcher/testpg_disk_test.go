@@ -775,14 +775,31 @@ func TestPGDiskAResetWaitsForTheStartLock(t *testing.T) {
 
 func TestPGDiskAResetMovesNothingAProcessStillHolds(t *testing.T) {
 	t.Parallel()
-	newPGDiskRig(t).assertMovesNothingAProcessStillHolds(t)
+	newPGDiskRig(t).assertMovesNothingAProcessStillHolds(t, nil)
 }
 
-func TestPGDiskAResetMovesNothingAProcessStillHoldsWhenFindDiesHalfWay(t *testing.T) {
+func TestPGDiskAResetMovesNothingAProcessStillHoldsWhenTheHolderScanDiesHalfWay(t *testing.T) {
 	t.Parallel()
 	r := newPGDiskRig(t)
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "find"), []byte("#!/bin/sh\nprintf '/proc/%s %s\\n' \"$$\" /\nkill -KILL \"$$\"\n"), 0o700); err != nil {
+	realStat, err := exec.LookPath("stat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(bin, "interrupted")
+	const interrupt = `#!/bin/sh
+set -eu
+if [ "${1:-}" = --cached=always ] && [ ! -e "$LEGION_TEST_PG_INTERRUPTED_SCAN" ]; then
+	for entry do
+		[ "$entry" = "$LEGION_TEST_PG_HELD_CWD" ] || continue
+		"$LEGION_TEST_PG_REAL_STAT" "$1" "$2" "$3" "$4" "$5"
+		printf '%s\n' "$entry" > "$LEGION_TEST_PG_INTERRUPTED_SCAN"
+		kill -KILL "$$"
+	done
+fi
+exec "$LEGION_TEST_PG_REAL_STAT" "$@"
+`
+	if err := os.WriteFile(filepath.Join(bin, "stat"), []byte(interrupt), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	path := os.Getenv("PATH")
@@ -791,11 +808,20 @@ func TestPGDiskAResetMovesNothingAProcessStillHoldsWhenFindDiesHalfWay(t *testin
 			path = value
 		}
 	}
-	r.cfg.testPG.env = append(r.cfg.testPG.env, "PATH="+bin+string(os.PathListSeparator)+path)
-	r.assertMovesNothingAProcessStillHolds(t)
+	r.assertMovesNothingAProcessStillHolds(t, func(pid int) {
+		r.cfg.testPG.env = append(r.cfg.testPG.env, "PATH="+bin+string(os.PathListSeparator)+path,
+			"LEGION_TEST_PG_REAL_STAT="+realStat,
+			"LEGION_TEST_PG_INTERRUPTED_SCAN="+marker,
+			fmt.Sprintf("LEGION_TEST_PG_HELD_CWD=/proc/%d/cwd", pid))
+	})
+	interrupted, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("the test did not interrupt the scan of the live holder: %v", err)
+	}
+	t.Logf("interrupted the metadata batch containing %s", strings.TrimSpace(string(interrupted)))
 }
 
-func (r *pgDiskRig) assertMovesNothingAProcessStillHolds(t *testing.T) {
+func (r *pgDiskRig) assertMovesNothingAProcessStillHolds(t *testing.T, beforeReset func(int)) {
 	t.Helper()
 	r.makeDatabases(t, "tpg_one", "tpg_two")
 	data := r.data()
@@ -803,6 +829,9 @@ func (r *pgDiskRig) assertMovesNothingAProcessStillHolds(t *testing.T) {
 	holder.Dir = data
 	release := pgDiskHolder(t, holder)
 	defer release()
+	if beforeReset != nil {
+		beforeReset(holder.Process.Pid)
+	}
 	checked := r.checkInBackground(t, pgDiskUnder)
 	testwait.WithinPolling(t, 2*time.Minute, 100*time.Millisecond, "the reset to stop the server", func() bool { return !r.listening() })
 	aside := filepath.Join(r.dir, testPGSetAsideName)
@@ -865,7 +894,7 @@ func TestPGDiskAResetGoesOnBesideAProcessWhoseDirectoryNamesTheDataDirectoryOnAL
 	if named, err = filepath.EvalSymlinks(named); err != nil {
 		t.Fatal(err)
 	}
-	_, release := pgDiskForeignHolder(t, named, `cd "$1" && exec sleep 600`)
+	_, release := pgDiskForeignHolder(t, data, named, `cd "$1" && exec sleep 600`)
 	defer release()
 	r.check(pgDiskUnder)
 	if log := r.log.String(); strings.Contains(log, "still runs in") {
@@ -940,10 +969,10 @@ func (r *pgDiskRig) foreignHolder(t *testing.T) (pid int, release func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return pgDiskForeignHolder(t, data, `mount -t tmpfs tmpfs "$1" && cd "$1" && exec sleep 600`)
+	return pgDiskForeignHolder(t, data, data, `mount -t tmpfs tmpfs "$1" && cd "$1" && exec sleep 600`)
 }
 
-func pgDiskForeignHolder(t *testing.T, dir, script string) (pid int, release func()) {
+func pgDiskForeignHolder(t *testing.T, data, dir, script string) (pid int, release func()) {
 	t.Helper()
 	own, err := os.Readlink("/proc/self/ns/mnt")
 	if err != nil {
@@ -976,9 +1005,9 @@ func pgDiskForeignHolder(t *testing.T, dir, script string) (pid int, release fun
 	}
 	if os.SameFile(cluster, cwd) {
 		release()
-		t.Fatalf("the tmpfs mounted over %s has the same inode as the cluster", data)
+		t.Fatalf("the foreign holder directory %q has the same inode as the cluster at %q", dir, data)
 	}
-	t.Logf("foreign holder pid=%d has a different directory inode at %q", holder.Process.Pid, data)
+	t.Logf("foreign holder pid=%d has a different directory inode at %q", holder.Process.Pid, dir)
 	return holder.Process.Pid, release
 }
 
