@@ -354,7 +354,6 @@ type Client struct {
 	callDeadline    clock.Deadline
 	logger          *slog.Logger
 	sessionCopyForm subjectnames.SessionCopyForm
-	testHooks       clientTestHooks
 }
 
 // CallWindow is the window every listener call gets. A send that misses it is
@@ -537,7 +536,7 @@ func (c *Client) listenerTransport() *http.Transport {
 	transport.DialContext = c.listenerDialer().DialContext
 	transport.TLSHandshakeTimeout = c.window
 	transport.ResponseHeaderTimeout = c.window
-	c.testHooks.afterTimeouts(transport, c.clock, c.callDeadline)
+	c.afterTimeouts(transport)
 	return transport
 }
 

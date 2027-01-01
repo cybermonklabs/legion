@@ -13,7 +13,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-
+import { appQueryClient } from "../../__tests__/app-query-client";
 import { disarm } from "../../__tests__/armed-press";
 import { answerBoardReads, installBoardViewport } from "../../__tests__/board-reads";
 import { controlBar } from "../../__tests__/chips-line";
@@ -501,10 +501,17 @@ test("the private switch is held while its write is out, and a second press send
 test.each([
   {
     after: () =>
-      Response.json({ code: "READ_REFUSED", error: "Access could not be read" }, { status: 400 }),
+      Response.json({ code: "UNAVAILABLE", error: "Access could not be read" }, { status: 503 }),
     focused: () => screen.getByRole("button", { name: "Retry" }),
     how: "fails and its error replaces the panel",
     shows: () => screen.findByText("Access could not be read"),
+  },
+  {
+    after: () =>
+      Response.json({ code: "READ_REFUSED", error: "Access is not for you" }, { status: 400 }),
+    focused: () => screen.getByRole("tab", { name: "Access" }),
+    how: "is refused and its error replaces the panel",
+    shows: () => screen.findByText("Access is not for you"),
   },
   {
     after: () => Response.json({ ...coreAccess, owner: "new@example.com", visibility: "private" }),
@@ -828,7 +835,7 @@ test("a hidden or nonexistent project has the same not-found Access page", async
   expect(views[0]).toBe(views[1]);
 });
 
-test.each([403, 500])("Access retries an identity read returning %i", async (status) => {
+test.each([429, 500])("Access retries an identity read returning %i", async (status) => {
   let available = false;
   answerRequests(
     http.get("/api/v2/projects/CORE/access", () =>
@@ -952,33 +959,50 @@ test("a limited member's Access page lists only themself and the owner", async (
   }
 });
 
-test.each([
-  { status: 403, error: new ApiError(403, { code: "FORBIDDEN", error: "Forbidden" }) },
-  { status: 404, error: notOfferedYetError() },
-])("Access explains why the list is hidden when identity returns $status", async ({ error }) => {
-  answerRequests(http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)));
-  const identity = Promise.withResolvers<void>();
-  const page = renderPage(
-    "/projects/CORE/access",
-    undefined,
-    coreAccess.owner,
-    0,
-    [],
-    "full",
-    () => identity.promise
-  );
-  try {
-    const people = within(await screen.findByRole("region", { name: "People on the access list" }));
-    identity.reject(error);
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Could not check project access permissions.");
-    expect(within(alert).getByRole("button", { name: "Retry" })).toBeInTheDocument();
-    expect(people.queryByRole("listitem")).not.toBeInTheDocument();
-  } finally {
-    identity.resolve();
-    page.restore();
+test.each<{ answer: string; error: ApiError; offers: string[] }>([
+  {
+    answer: "a 403",
+    error: new ApiError(403, { code: "FORBIDDEN", error: "Forbidden" }),
+    offers: [],
+  },
+  {
+    answer: "the 404 of a route that a release still brings",
+    error: notOfferedYetError(),
+    offers: ["Retry"],
+  },
+])(
+  "Access explains why the list is hidden when identity returns $answer",
+  async ({ error, offers }) => {
+    answerRequests(http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)));
+    const identity = Promise.withResolvers<void>();
+    const page = renderPage(
+      "/projects/CORE/access",
+      undefined,
+      coreAccess.owner,
+      0,
+      [],
+      "full",
+      () => identity.promise
+    );
+    try {
+      const people = within(
+        await screen.findByRole("region", { name: "People on the access list" })
+      );
+      identity.reject(error);
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Could not check project access permissions.");
+      expect(
+        within(alert)
+          .queryAllByRole("button")
+          .map((button) => button.textContent)
+      ).toEqual(offers);
+      expect(people.queryByRole("listitem")).not.toBeInTheDocument();
+    } finally {
+      identity.resolve();
+      page.restore();
+    }
   }
-});
+);
 
 test("removing a person gives focus to the access list heading", async () => {
   let record = coreAccess;
@@ -1859,6 +1883,31 @@ test("on Issues, Navigation says the source read is pending, or failed with a Re
   } finally {
     failed.restore();
   }
+
+  const refused = renderPage(
+    "/projects/CORE/issues",
+    undefined,
+    "alice",
+    0,
+    new ApiError(403, {}),
+    "full",
+    undefined,
+    appQueryClient()
+  );
+  try {
+    const alert = await screen.findByText(/^Could not check for an architecture\./);
+    expect(within(alert).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    const { queryKey } = projectArchitectureSourcesQuery("CORE");
+    refused.listProjectArchitectureSources.mockImplementation(() => new Promise(() => {}));
+    await act(async () => {
+      void refused.queryClient.refetchQueries({ queryKey });
+      await afterFrameAndTasks();
+    });
+    expect(refused.queryClient.getQueryState(queryKey)?.fetchStatus).toBe("fetching");
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  } finally {
+    refused.restore();
+  }
 });
 
 test.each([
@@ -2392,7 +2441,7 @@ function heldFinishedPage(
 ) {
   let reads = 0;
   const again = Promise.withResolvers<void>();
-  const failed = () => Response.json({ code: "BAD_REQUEST" }, { status: 400 });
+  const failed = () => Response.json({ code: "UNAUTHORIZED" }, { status: 401 });
   answerRequests(
     http.get("/api/v2/projects/CORE/plans", async () => {
       const answer = earlier[reads];
