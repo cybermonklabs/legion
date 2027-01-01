@@ -32,6 +32,7 @@ type rig struct {
 	t      *testing.T
 	ctx    context.Context
 	js     nats.JetStreamContext
+	conns  stores.Conns
 	store  *stores.Store
 	rows   *state.State
 	logID  string
@@ -61,8 +62,9 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	places := stores.NewPlaces()
+	r.conns = stores.Conns{Log: conn, Native: conn}
 	open := func() (*stores.Store, error) {
-		return stores.New(stores.Conns{Log: conn, Native: conn}, places, stores.SignIn, new(bus.LeaderAsks))
+		return stores.New(r.conns, places, stores.SignIn, new(bus.LeaderAsks))
 	}
 	if r.store, err = open(); err != nil {
 		t.Fatal(err)
@@ -82,7 +84,7 @@ func newRig(t *testing.T) *rig {
 		t.Fatalf("the log's loss value: %+v %v", answer, err)
 	}
 	r.logID = look.Identity{Stream: loss.StreamID, Loss: loss.Value}.String()
-	r.reader = records.New(records.Config{Records: open, LogLists: open, Log: log, State: kept})
+	r.reader = records.New(records.Config{Records: open, LogLists: open, Log: log, State: kept, Handovers: records.NewHandovers()})
 	return r
 }
 
