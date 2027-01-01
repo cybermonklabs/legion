@@ -44,6 +44,10 @@ func (s speedTiming) String() string {
 	return fmt.Sprintf("%s: %.1f ms (least of %v ms)", s.name, msOf(s.least()), readings)
 }
 
+func msOf(taken time.Duration) float64 {
+	return float64(taken.Microseconds()) / 1000
+}
+
 type speedTimings struct {
 	pagedIssues    speedTiming
 	prioritiesFull speedTiming
@@ -51,7 +55,6 @@ type speedTimings struct {
 	unsettledRuns  []string
 }
 
-// If this test fails because it is brittle, delete it.
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it holds readings of the machine's clock to their bounds, which the load of the package's parallel tests could push past.
