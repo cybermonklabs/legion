@@ -49,7 +49,7 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
   list prints the selected rows as one JSON object without connecting: fileStore (the bytes
     each hub member's file store needs: the byte limits of the stores that have one, with a tenth
     more for Raft; an unbounded bucket adds nothing), and each store's name, kind, owner, byte and
-    message limits, age, copies and durables.
+    message limits, age, copies, durables and subjects.
   --webhook-intake includes KV_envoy_webhook_handled, the bucket for the webhook repeat guard.
     It adds the bucket's 25 GiB byte limit plus Raft room to list's fileStore.
   --servers is the hub's NATS URLs, comma-separated.

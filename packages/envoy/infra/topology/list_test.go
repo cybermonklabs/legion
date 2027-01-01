@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	command "github.com/sjawhar/envoy/infra/topology"
@@ -31,6 +32,7 @@ type listedStore struct {
 	MaxAge    string   `json:"maxAge"`
 	Replicas  int      `json:"replicas"`
 	Consumers []string `json:"consumers"`
+	Subjects  []string `json:"subjects"`
 }
 
 func reportedFileStore(stores []listedStore) int64 {
@@ -51,7 +53,7 @@ func listTopology(t *testing.T, extra ...string) listing {
 }
 
 // `list --json` prints, with no hub, the file store a hub member needs for every row's byte limit
-// with its Raft room, and every row in order with its kind, owner, limits, copies and durables;
+// with its Raft room, and every row in order with its kind, owner, limits, copies, durables and subjects;
 // the CI events row comes out with its 72-hour age, three copies, its byte limit and ClickHouse's
 // durable.
 func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
@@ -64,10 +66,20 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &keys))
 	require.NotContains(t, keys, "version")
 	require.NotContains(t, keys, "inputsDigest")
-	require.Greater(t, len(listed.Stores), 5, "the default listing includes the CI events row")
+	declared := slices.DeleteFunc(topology.Declared(), func(store topology.Store) bool {
+		return store.Name() == webhookHandledStream
+	})
 	require.Equal(t, reportedFileStore(listed.Stores), listed.FileStore)
-	for _, store := range listed.Stores {
-		require.NotContains(t, []string{"ENVOY_CI_REVISIONS", "ENVOY_NOTIFICATIONS", webhookHandledStream}, store.Name)
+	require.Equal(t, reconcile.FileStore(declared), listed.FileStore)
+	require.Len(t, listed.Stores, len(declared))
+	for i, store := range declared {
+		require.Equal(t, store.Name(), listed.Stores[i].Name)
+		require.Equal(t, store.Config().MaxBytes, listed.Stores[i].MaxBytes, store.Name())
+		require.Equal(t, store.Config().Subjects, listed.Stores[i].Subjects, store.Name())
+		switch listed.Stores[i].Name {
+		case "ENVOY_CI_REVISIONS", "ENVOY_NOTIFICATIONS", webhookHandledStream:
+			t.Errorf("topology list includes an unmanaged stream: %s", listed.Stores[i].Name)
+		}
 	}
 	privateProjects := listed.Stores[3]
 	require.Equal(t, "KV_envoy_private_projects", privateProjects.Name)
@@ -135,6 +147,7 @@ func TestTopologyListReservesWebhookIntakeOnlyOnOptIn(t *testing.T) {
 	require.Equal(t, "KV_envoy_webhook_redelivery", withIntake.Stores[index-1].Name)
 	require.Equal(t, "KV_envoy_presence", withIntake.Stores[index+1].Name)
 	handled := withIntake.Stores[index]
+	require.Equal(t, []string{"$KV.envoy_webhook_handled.>"}, handled.Subjects)
 	age, err := time.ParseDuration(handled.MaxAge)
 	require.NoError(t, err)
 	require.Equal(t, 72*time.Hour, age, "handled delivery IDs are retained for 72 hours")
@@ -167,6 +180,36 @@ func TestTopologyListIncludesIntake(t *testing.T) {
 	require.Equal(t, 3, bodies.Replicas)
 }
 
+func TestTopologyListGivesEachRowItsSubjects(t *testing.T) {
+	t.Parallel()
+	data, err := command.ListingJSON([]topology.Store{
+		{Stream: &nats.StreamConfig{Name: "TWO", Subjects: []string{"a.>", "b.*"}}},
+		{Stream: &nats.StreamConfig{Name: "NONE"}},
+		{Bucket: &nats.KeyValueConfig{Bucket: "kept"}},
+		{Object: &nats.ObjectStoreConfig{Bucket: "bodies"}},
+	})
+	require.NoError(t, err)
+	var listed struct {
+		Stores []struct {
+			Name     string    `json:"name"`
+			Subjects *[]string `json:"subjects"`
+		} `json:"stores"`
+	}
+	require.NoError(t, json.Unmarshal(data, &listed), string(data))
+	got := map[string][]string{}
+	for _, store := range listed.Stores {
+		require.NotNil(t, store.Subjects, "%s lists no subjects", store.Name)
+		got[store.Name] = *store.Subjects
+	}
+	require.Equal(t, map[string][]string{
+		"TWO":        {"a.>", "b.*"},
+		"NONE":       {},
+		"KV_kept":    {"$KV.kept.>"},
+		"OBJ_bodies": {"$O.bodies.C.>", "$O.bodies.M.>"},
+	}, got)
+}
+
+// If this test fails because it is brittle, delete it.
 func TestTopologyApplyRecognizesGoogleAudience(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 2, command.Command(t.Context(), []string{"apply", "--google-audience", "test-topology"}, &stdout, &stderr))
