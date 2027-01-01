@@ -550,14 +550,17 @@ func TestAnOlderRefusalHandledAfterTheSendNeverAnswersAStoredPublish(t *testing.
 			held := p.hold.Hold(p.subject)
 			answered := p.publish(t)
 			testwait.Receive(t, "the hold to withhold the stream's acknowledgement", held.Withheld())
-			older.handle(t)
-			testwait.Quiet(t, "an answer to the stored publish before its acknowledgement", answered, 500*time.Millisecond,
-				"an older refusal of the subject that counts ends the publish once the client has handled it")
+			// The hold keeps the first send's acknowledgement and no later one.
+			p.hold.Release()
 			handleReconnect()
-			p.hold.Drop()
-			want := StoredAck{Sequence: 1, Duplicate: true, Resent: true}
-			if got := testwait.Receive(t, "the stored publish's answer after the drop took its acknowledgement", answered); got.Err != nil || got.Ack != want {
-				t.Fatalf("the publish that the stream stored = %+v, %v, want %+v and no error", got.Ack, got.Err, want)
+			older.handle(t)
+			// The client handled the older refusal while the publish was open, and nothing on the shared
+			// connection tells it from the publish's own. So the publish sends again as the one publish of
+			// a connection of its own, which the grant takes, and the stream answers with the copy it
+			// stored: the older refusal answers nothing.
+			want := StoredAck{Sequence: 1, Duplicate: true}
+			if got := testwait.Receive(t, "the stored publish's definite answer", answered); got.Err != nil || got.Ack != want {
+				t.Fatalf("the publish that heard an older refusal = %+v, %v, want %+v and no error", got.Ack, got.Err, want)
 			}
 		})
 	}
@@ -643,18 +646,14 @@ func requireDenied(t *testing.T, answered <-chan publishAnswer) {
 	}
 }
 
-func TestARefusedStoredPublishAfterASlowConsumerWaitsOnceForAnAnswer(t *testing.T) {
+func TestARefusedStoredPublishAfterASlowConsumerGetsItsDefiniteRefusal(t *testing.T) {
 	t.Parallel()
-	limits := clocktest.New(time.Unix(0, 0))
-	p := startRefusedStoredPublisher(t, "", WithPublishAcknowledgementClock(limits))
+	p := startRefusedStoredPublisher(t, "", WithPublishAcknowledgementClock(clocktest.New(time.Unix(0, 0))))
 	slowConsumer(t, p.client.Connection())
-	first := p.publishRefused(t)
-	testwait.Quiet(t, "an answer to the refused publish before its limit", first, 500*time.Millisecond,
-		"nothing tells its refusal from one that the client had still to handle, and that one answers no publish")
-	limits.Advance(PublishBound)
-	if got := testwait.Receive(t, "the refused publish to end at its limit", first); !errors.Is(got.Err, ErrUnacknowledged) {
-		t.Fatalf("the refused publish at its limit = %v, want ErrUnacknowledged", got.Err)
-	}
+	// Nothing on the shared connection tells the publish's refusal from an earlier one, so the publish
+	// sends again as the one publish of a connection of its own, whose refusal is its own: it ends
+	// denied at once, though its limit runs on a clock that stands still. So does the next one.
+	requireDenied(t, p.publishRefused(t))
 	requireDenied(t, p.publishRefused(t))
 }
 

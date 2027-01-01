@@ -24,9 +24,8 @@ func TestTheStartRuleClassifiesEachFailureInOneOrder(t *testing.T) {
 	buckets := []string{bus.InterestBucket, bus.RoleClaimBucket}
 	refusal := fmt.Errorf("%w: Permissions Violation for Publish to %q", natsgo.ErrPermissionViolation, "$JS.API.STREAM.UPDATE.KV_"+bus.InterestBucket)
 	start := newNATSStart(time.Minute)
-	store := func(after error) startStep {
-		return startStoreStep(nil, listenerGrant, "interest registry", buckets, 1, &storeTry{after: after})
-	}
+	store := startStoreStep(nil, listenerGrant, "interest registry", buckets, 1, &storeTry{})
+	storeRefused := fmt.Errorf("bus: %w to %q: %w", bus.ErrPublishDenied, "$JS.API.STREAM.INFO.KV_"+bus.InterestBucket, refusal)
 	connection := startConnectionStep(nil, start, "role lane connection failed; retrying", "core role subscription failed", roleLaneRefusedLine)
 	connect := connectListenerStep(config.Service{NATSReplicas: 3}, nil, nil, start)
 	spentProof := spentProofStep(nil, listenerGrant, 3, &stepConn{})
@@ -52,11 +51,13 @@ func TestTheStartRuleClassifiesEachFailureInOneOrder(t *testing.T) {
 		err  error
 		want startClass
 	}{
-		{name: "a store open answered from the cluster's state beside a refusal of its bucket", step: store(refusal), err: noPeers, want: classClusterState},
-		{name: "a store open that ran out of time beside a refusal of its bucket", step: store(refusal), err: natsgo.ErrTimeout, want: classGrantRefused},
-		{name: "a store open the account's limit refused", step: store(nil), err: maxStreams, want: classAccountState},
-		{name: "a store open nothing answered", step: store(nil), err: natsgo.ErrTimeout, want: classUnreachable},
-		{name: "a store open the server refused as asked", step: store(nil), err: &natsgo.APIError{Code: http.StatusBadRequest, ErrorCode: 10058, Description: "stream name already in use"}, want: classOther},
+		{name: "a store open answered from the cluster's state", step: store, err: noPeers, want: classClusterState},
+		{name: "a store open the grant refused", step: store, err: storeRefused, want: classGrantRefused},
+		{name: "a store open whose raw refusal any send on the connection could have drawn", step: store, err: fmt.Errorf("%w: %w", natsgo.ErrTimeout, refusal), want: classUnreachable},
+		{name: "a store open whose refusal another send could have drawn", step: store, err: uncertain("$JS.API.STREAM.INFO.KV_" + bus.InterestBucket), want: classUnreachable},
+		{name: "a store open the account's limit refused", step: store, err: maxStreams, want: classAccountState},
+		{name: "a store open nothing answered", step: store, err: natsgo.ErrTimeout, want: classUnreachable},
+		{name: "a store open the server refused as asked", step: store, err: &natsgo.APIError{Code: http.StatusBadRequest, ErrorCode: 10058, Description: "stream name already in use"}, want: classOther},
 		{name: "a later connection refused at its last try beside a NATS that did not answer", step: connection, err: fmt.Errorf("%w: %w", natsgo.ErrAuthorization, natsgo.ErrNoServers), want: classCredentialRefused},
 		{name: "a later connection whose last try failed after an earlier refusal", step: connection, err: fmt.Errorf("%w (last refusal of the credential: %w)", natsgo.ErrNoServers, natsgo.ErrAuthorization), want: classUnreachable},
 		{name: "a later connection a connection limit refused", step: connection, err: natsgo.ErrMaxAccountConnectionsExceeded, want: classOther},

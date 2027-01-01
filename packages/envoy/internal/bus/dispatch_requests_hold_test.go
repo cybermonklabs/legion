@@ -282,8 +282,8 @@ func TestServerRefusalReadsTheServersWordsAlone(t *testing.T) {
 		{"a refused reply subscription", &repliesRefused{errors.New(words)}, words},
 		{"the deadline beside a refused send", roleRequestError(past, heldRoleEndpoint, past.Err(), &denied), words},
 		{"the deadline beside an unconfirmed publish", roleRequestError(past, heldRoleEndpoint, past.Err(), &unconfirmed), ""},
-		{"a send's refusal that can be another send's", uncertain, ""},
-		{"the deadline beside a send's refusal that can be another send's", roleRequestError(past, heldRoleEndpoint, past.Err(), &uncertain), ""},
+		{"a send's refusal that can be another send's", uncertain, words},
+		{"the deadline beside a send's refusal that can be another send's", roleRequestError(past, heldRoleEndpoint, past.Err(), &uncertain), words},
 		{"the deadline alone", roleRequestError(past, heldRoleEndpoint, past.Err(), nil), ""},
 		{"a loss", closedUnsent(), ""},
 	} {

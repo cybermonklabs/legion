@@ -22,7 +22,6 @@ var errListenerStateRefused = errors.New("NATS refused KV bucket " + bus.Listene
 func openListenerState(ctx context.Context, conn *nats.Conn, replicas int, wait time.Duration) (bus.KeyValue, error) {
 	ctx, cancel := context.WithTimeout(ctx, listenerStateOpenSends*wait)
 	defer cancel()
-	before := conn.LastError()
 	js, err := conn.JetStream(nats.MaxWait(wait))
 	if err != nil {
 		return bus.KeyValue{}, fmt.Errorf("open %s KV bucket: %w", bus.ListenerStateBucket, err)
@@ -31,7 +30,7 @@ func openListenerState(ctx context.Context, conn *nats.Conn, replicas int, wait 
 	if err == nil {
 		return kv, nil
 	}
-	if violation := listenerStateRefusal(err, before, conn.LastError()); violation != nil {
+	if violation := listenerStateRefusal(err); violation != nil {
 		return bus.KeyValue{}, fmt.Errorf("%w: %w", errListenerStateRefused, violation)
 	}
 	return bus.KeyValue{}, fmt.Errorf("open %s KV bucket: %w", bus.ListenerStateBucket, err)
@@ -51,7 +50,7 @@ func ensureAgedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamCon
 	return kv, err
 }
 
-func listenerStateRefusal(err, before, after error) error {
-	_, violation := bucketRefusal([]string{bus.ListenerStateBucket}, err, before, after)
+func listenerStateRefusal(err error) error {
+	_, violation := bucketRefusal([]string{bus.ListenerStateBucket}, err)
 	return violation
 }

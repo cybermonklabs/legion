@@ -1285,18 +1285,21 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 	replied := false
 	defer func() { endReplies(subscription, replied && lifeCurrent(life)) }()
 	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header})
-	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
-		if errors.Is(err, ErrRequestLostWithConnection) {
-			select {
-			case answer := <-replies:
-				if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
-					return nil, nats.ErrNoResponders
-				}
-				return answer, nil
-			default:
+	if err != nil {
+		// A reply that came before the send ended wins over what ended it. A refusal of the subject
+		// that the flush read, or that ended the send, ends the request as it arrives.
+		select {
+		case answer := <-replies:
+			replied = true
+			if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
+				return nil, nats.ErrNoResponders
 			}
+			return answer, nil
+		default:
 		}
-		return nil, err
+		if !errors.Is(err, ErrPublishUnconfirmed) || errors.Is(err, ErrPublishUncertain) {
+			return nil, err
+		}
 	}
 	c.replyWaitBeginsForTest()
 	var answer *nats.Msg

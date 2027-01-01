@@ -327,27 +327,27 @@ func TestListenerStateBucketRefusalClassification(t *testing.T) {
 	violation := func(subject string) error {
 		return fmt.Errorf("%w: Permissions Violation for Publish to %q", natsgo.ErrPermissionViolation, subject)
 	}
-	stale := violation("$JS.API.STREAM.INFO.KV_envoy_listener")
+	denied := func(subject string) error {
+		return fmt.Errorf("bus: %w to %q: %w", bus.ErrPublishDenied, subject, violation(subject))
+	}
 	for _, tc := range []struct {
-		name               string
-		err, before, after error
-		refused            bool
+		name    string
+		err     error
+		refused bool
 	}{
-		{name: "stream info refused", err: natsgo.ErrTimeout, after: violation("$JS.API.STREAM.INFO.KV_envoy_listener"), refused: true},
-		{name: "stream create refused", err: natsgo.ErrTimeout, after: violation("$JS.API.STREAM.CREATE.KV_envoy_listener"), refused: true},
-		{name: "direct get refused", err: natsgo.ErrTimeout, after: violation("$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-box-a"), refused: true},
-		{name: "key write refused", err: natsgo.ErrTimeout, after: violation("$KV.envoy_listener.lease.listener-box-a"), refused: true},
-		{name: "the open's own error", err: violation("$JS.API.STREAM.INFO.KV_envoy_listener"), refused: true},
-		{name: "another bucket", err: natsgo.ErrTimeout, after: violation("$JS.API.STREAM.INFO.KV_envoy_listener_other")},
-		{name: "another bucket's keys", err: natsgo.ErrTimeout, after: violation("$KV.envoy_listeners.x")},
-		{name: "a subscription refusal", err: natsgo.ErrTimeout, after: fmt.Errorf("%w: Permissions Violation for Subscription to %q", natsgo.ErrPermissionViolation, "$KV.envoy_listener.>")},
-		{name: "unchanged last error", err: natsgo.ErrTimeout, before: stale, after: stale},
+		{name: "stream info refused", err: denied("$JS.API.STREAM.INFO.KV_envoy_listener"), refused: true},
+		{name: "direct get refused", err: denied("$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-box-a"), refused: true},
+		{name: "another bucket", err: denied("$JS.API.STREAM.INFO.KV_envoy_listener_other")},
+		{name: "another bucket's keys", err: denied("$KV.envoy_listeners.x")},
+		{name: "a subscription refusal", err: fmt.Errorf("%w: Permissions Violation for Subscription to %q", natsgo.ErrPermissionViolation, "$KV.envoy_listener.>")},
+		// The connection's own refusal of a subject names no send: any send on it could have drawn it.
+		{name: "a raw refusal of the bucket on the connection", err: violation("$JS.API.STREAM.INFO.KV_envoy_listener")},
 		{name: "a timeout alone", err: natsgo.ErrTimeout},
-		{name: "a refusal another send could have drawn", err: fmt.Errorf("%w: %w: %w", bus.ErrPublishUncertain, bus.ErrPublishUnconfirmed, natsgo.ErrTimeout), after: violation("$JS.API.STREAM.INFO.KV_envoy_listener")},
-		{name: "not a violation", err: natsgo.ErrTimeout, after: errors.New(`Permissions Violation for Publish to "$KV.envoy_listener.x"`)},
+		{name: "a refusal another send could have drawn", err: fmt.Errorf("%w: %w: %w", bus.ErrPublishUncertain, bus.ErrPublishUnconfirmed, violation("$JS.API.STREAM.INFO.KV_envoy_listener"))},
+		{name: "not a violation", err: fmt.Errorf("bus: %w: %w", bus.ErrPublishDenied, errors.New(`Permissions Violation for Publish to "$KV.envoy_listener.x"`))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := listenerStateRefusal(tc.err, tc.before, tc.after) != nil; got != tc.refused {
+			if got := listenerStateRefusal(tc.err) != nil; got != tc.refused {
 				t.Fatalf("refused = %v, want %v", got, tc.refused)
 			}
 		})

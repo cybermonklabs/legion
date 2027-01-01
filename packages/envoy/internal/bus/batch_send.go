@@ -64,7 +64,7 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 
 // watch stops the batch when its connection is lost, and when the server refuses a publish to one of
 // its subjects on that connection while it is open, from the hand-off of its first message on
-// (handOff). The refusal names the subject alone and can be
+// (firstAnswer). The refusal names the subject alone and can be
 // another send's, so the stop's cause is uncertain (ErrPublishUncertain): the items past Stored go
 // again one at a time, and each gets its own answer.
 func (b *batchSend) watch() {
@@ -153,7 +153,6 @@ func (r *batchReport) read() (error, uint64) {
 }
 
 func (b *batchSend) handOff() error {
-	b.sent.arm()
 	last := len(b.messages) - 1
 	for i, msg := range b.messages {
 		if err := b.check(); err != nil {
@@ -199,6 +198,8 @@ func (b *batchSend) first(msg *nats.Msg) error {
 func (b *batchSend) firstAnswer(msg *nats.Msg) (*jetstreamext.FastPubAck, error) {
 	answered := make(chan firstAnswer, 1)
 	go func() {
+		// The batch hears refusals from the hand-off of its first message on (watch).
+		b.sent.arm()
 		ack, err := b.publisher.AddMsg(msg)
 		answered <- firstAnswer{ack, err}
 	}()
