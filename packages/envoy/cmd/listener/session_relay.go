@@ -300,7 +300,8 @@ type sessionRelays struct {
 	looks             consumerLooks
 	registrations     *relayRegistrations
 
-	restarts chan struct{}
+	restarts     chan struct{}
+	probeSettled chan struct{}
 
 	framesMu        sync.Mutex
 	repliesClosed   bool
@@ -631,6 +632,7 @@ type relayRun struct {
 	resume            chan uint64
 	pausedOn          uint64
 	probe             *relayFrame
+	settling          bool
 	replied           chan struct{}
 	consumerName      string
 	consumerCreated   time.Time
@@ -967,6 +969,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		relays:            map[string]*relayRun{},
 		stopped:           map[string]*relayRun{},
 		restarts:          make(chan struct{}, relayRestartLimit),
+		probeSettled:      make(chan struct{}, 1),
 		frames:            map[string]*relayFrame{},
 		noticeFrames:      map[string]string{},
 	}
@@ -2409,7 +2412,7 @@ func (m *sessionRelays) retireProbe(run *relayRun) (*relayFrame, string, time.Ti
 	}
 	run.outstanding = nil
 	run.unanswered = nil
-	run.probe = nil
+	run.probe, run.settling = nil, frame.probeReply == bus.RelayReplyDone
 	select {
 	case <-run.replied:
 	default:
@@ -2505,7 +2508,9 @@ func (m *sessionRelays) settleProbeBeforeRewind(ctx context.Context, run *relayR
 	settled := make(chan probeSettlement, 1)
 	go func() {
 		defer end()
-		settled <- m.settleProbe(settling, run, frame, reply, nakUntil)
+		result := m.settleProbe(settling, run, frame, reply, nakUntil)
+		m.endSettling(run)
+		settled <- result
 	}()
 	var result probeSettlement
 	select {
