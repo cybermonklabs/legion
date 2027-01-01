@@ -87,7 +87,10 @@ func (d *pacedLaunchDispatch) of(issue string) *dispatch.WorkflowSnapshot {
 	return d.snapshot
 }
 
-func (*pacedLaunchDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
+func (d *pacedLaunchDispatch) ListIssues(ctx context.Context, project string, statuses []string) ([]dispatch.IssueSummary, error) {
+	if d.Client != nil {
+		return d.Client.ListIssues(ctx, project, statuses)
+	}
 	return nil, nil
 }
 
@@ -95,13 +98,19 @@ func (*pacedLaunchDispatch) OutsideTaskGrants(context.Context, string) ([]dispat
 	return nil, nil
 }
 
-func (d *pacedLaunchDispatch) IssueEvent(context.Context, string, int64) (json.RawMessage, bool, error) {
+func (d *pacedLaunchDispatch) IssueEvent(ctx context.Context, issue string, id int64) (json.RawMessage, bool, error) {
+	if d.Client != nil {
+		return d.Client.IssueEvent(ctx, issue, id)
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.event, d.event != nil, nil
 }
 
 func (d *pacedLaunchDispatch) IssueRow(ctx context.Context, issue string) (dispatch.Issue, error) {
+	if d.Client != nil {
+		return d.Client.IssueRow(ctx, issue)
+	}
 	shown, err := d.WorkflowSnapshot(ctx, issue)
 	if err != nil {
 		return dispatch.Issue{}, err
@@ -114,7 +123,10 @@ func (d *pacedLaunchDispatch) IssueRow(ctx context.Context, issue string) (dispa
 	return row, nil
 }
 
-func (d *pacedLaunchDispatch) EventsPage(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
+func (d *pacedLaunchDispatch) EventsPage(ctx context.Context, issue string, after int64) (dispatch.EventPage, error) {
+	if d.Client != nil {
+		return d.Client.EventsPage(ctx, issue, after)
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	page := dispatch.EventPage{Last: d.snapshot.Revision}
@@ -125,6 +137,9 @@ func (d *pacedLaunchDispatch) EventsPage(_ context.Context, _ string, after int6
 }
 
 func (d *pacedLaunchDispatch) EventsAfter(ctx context.Context, issue string, after int64) ([]json.RawMessage, error) {
+	if d.Client != nil {
+		return d.Client.EventsAfter(ctx, issue, after)
+	}
 	page, err := d.EventsPage(ctx, issue, after)
 	return page.Events, err
 }
