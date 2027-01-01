@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -29,6 +30,7 @@ func (st *settlement) readLocked(ctx context.Context) (settleStep, settleOutcome
 		return settleDone, st.stoppedShort(err)
 	}
 	st.latest = latest
+	slog.Warn("PROBE a settlement asks for the document", "room", room)
 	if err := s.lockSettlementCursor(ctx, tx, room); err != nil {
 		if s.shuttingDown(room) {
 			s.log().Warn("dispatch: skip shutdown document settlement while cursor lock is held", "room", room, "error", err)

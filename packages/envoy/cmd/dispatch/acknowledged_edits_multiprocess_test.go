@@ -59,6 +59,9 @@ func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased(t *testing.T) {
 	behind := run.sendUnansweredBurst(t)
 	held = append(held, behind[:]...)
 	beforeStop := len(run.pair.a.Output.String())
+	for name, process := range map[string]*dispatchProcess{"A": run.pair.a, "B": run.pair.b} {
+		t.Logf("PROBE settlements of %s before the stop: %d", name, strings.Count(process.Output.String(), "PROBE a settlement asks for the document"))
+	}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("A's output from its stop:\n%s", run.pair.a.Output.String()[beforeStop:])
