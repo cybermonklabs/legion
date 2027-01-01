@@ -7,18 +7,10 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
-
-func ClockOf(base clock.Clock) core.CheckInClockHook {
-	if base == nil {
-		base = clock.Real()
-	}
-	return core.CheckInClockHook{CheckInClock: checkins.NewOffsetClock(base)}
-}
 
 type checkInClockInput struct {
 	OffsetSeconds int64 `json:"offset_seconds"`

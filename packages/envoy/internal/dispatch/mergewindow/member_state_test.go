@@ -19,7 +19,8 @@ import (
 // whose unread checks decide another hold, and beside three such pull requests, more facts than
 // the replay of unread facts tries. A member last read as no draft holds on that read while its
 // state is not read now. #2 outside every group, last read as a draft with its state not read now,
-// holds nobody, as a draft whose state was not read does.
+// may have left draft since, so where it ranks above #1, #1 is Not judged on #2's state; below #1,
+// it holds nothing.
 func TestAMemberWhoseDraftStateIsUnreadLeavesTheSubjectNotJudged(t *testing.T) {
 	t.Parallel()
 	const fact = "the GitHub facts of #2 at its current head and base"
@@ -46,8 +47,8 @@ func TestAMemberWhoseDraftStateIsUnreadLeavesTheSubjectNotJudged(t *testing.T) {
 		{"a member last read as a draft, its state now unread", true, []func(*mergewindow.PullRequest){draft, stateUnread}, mergewindow.NotJudged, fact},
 		{"a member last read as a draft, a read of it owed past the bound", true, []func(*mergewindow.PullRequest){draft, owed}, mergewindow.NotJudged, owedFact},
 		{"a member last read as no draft, its state now unread", true, []func(*mergewindow.PullRequest){stateUnread}, mergewindow.Held, fact},
-		{"no member, last read as a draft, its state now unread", false, []func(*mergewindow.PullRequest){draft, stateUnread}, mergewindow.Free, fact},
-		{"no member, last read as a draft, a read of it owed past the bound", false, []func(*mergewindow.PullRequest){draft, owed}, mergewindow.Free, owedFact},
+		{"no member, last read as a draft, its state now unread", false, []func(*mergewindow.PullRequest){draft, stateUnread}, mergewindow.NotJudged, fact},
+		{"no member, last read as a draft, a read of it owed past the bound", false, []func(*mergewindow.PullRequest){draft, owed}, mergewindow.NotJudged, owedFact},
 	} {
 		for _, place := range []int{10, 40} {
 			s := window(pull(1, issueAt("ACME", 20)), pull(2, issueAt("ACME", place), row.change...))
@@ -55,8 +56,12 @@ func TestAMemberWhoseDraftStateIsUnreadLeavesTheSubjectNotJudged(t *testing.T) {
 			a := answer(s, conflictEdges(headOf(1), headOf(2))...)
 			label := fmt.Sprintf("%s, #2 at place %d", row.name, place)
 			h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1)
-			requireHolderOrFact(t, label, h, v, row.want, 2, row.fact)
-			if deferred := mergewindow.PeerReadDeferred(s, a)[1]; row.want == mergewindow.NotJudged && !deferred {
+			want := row.want
+			if !row.member && place > 20 {
+				want = mergewindow.Free
+			}
+			requireHolderOrFact(t, label, h, v, want, 2, row.fact)
+			if deferred := mergewindow.PeerReadDeferred(s, a)[1]; want == mergewindow.NotJudged && !deferred {
 				t.Errorf("%s: #1 does not wait for #2's read as for another pull request's GitHub read; want it to, so its held label keeps to its check", label)
 			}
 		}

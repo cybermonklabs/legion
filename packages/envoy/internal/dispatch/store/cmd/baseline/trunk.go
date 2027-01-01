@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -106,7 +105,7 @@ func (m *trunk) read(ctx context.Context, repo string) error {
 	if m.files, err = fs.Sub(set, "migrations"); err != nil {
 		return err
 	}
-	if m.set, err = store.LoadMigrations(m.files); err != nil {
+	if m.set, err = loadMigrations(m.files); err != nil {
 		return err
 	}
 	m.newest, _ = pgmigrate.NewestBaseline(m.set)
