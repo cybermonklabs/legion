@@ -5,11 +5,9 @@ package main
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -236,52 +234,6 @@ func (r *workerAloneRig) seedBlockIndex() {
 func (r *workerAloneRig) checkBlockIndex() {
 	r.waitSQL(`select exists (select from document_block_versions
 		where artifact_id = $1 and version = 1 and store_owed_at is null)`, r.blockIndex)
-}
-
-func (r *workerAloneRig) seedDecisionStep() {
-	const spec = "# Spec\n\nThe corpus is written once.\n"
-	const block = ":::ask{#q-alone urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n"
-	const decisions = "# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database.\n"
-	var issue textversionstest.WrittenIssue
-	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
-		issue = textversionstest.InsertIssue(r.t, tx, 8, "Decisions to convert", spec+"\n"+block, spec)
-	})
-	var document string
-	r.scan(`insert into artifacts (issue_key, project_key, slug, name, kind, role, created_by)
-		values ('ACME-8', 'ACME', 'decisions-md', 'decisions.md', 'doc', 'decisions', `+workerAloneActor+`)
-		returning id::text`, nil, &document)
-	r.exec(`insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, $2, '[]')`, document, decisions)
-	r.seedUpdates(issue.Artifact, spec)
-	r.seedUpdates(document, decisions)
-	r.exec(`delete from doc_settlements_pending where artifact_id in ($1, $2)`, issue.Artifact, document)
-	var ask string
-	r.scan(`insert into asks (issue_key, author, question, block_id, block_artifact_id, created_at)
-		values ('ACME-8', `+workerAloneActor+`, 'Which build writes the corpus?', 'q-alone', $1, '2026-11-01T00:00:00Z')
-		returning id::text`, []any{issue.Artifact}, &ask)
-	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
-		at, words := time.Date(2026, 11, 1, 1, 0, 0, 0, time.UTC), "The base release."
-		answered := asks.Answered(model.AskAnswer{User: "alice", Selected: []string{}, Text: &words, At: at})
-		answered.Who, answered.At = model.Actor{Kind: "user", ID: "alice"}, at
-		if _, err := asks.SettleAtOnce(r.ctx, tx, ask, answered); err != nil {
-			r.t.Fatalf("answer the ask that the step restores: %v", err)
-		}
-	})
-	if !r.sqlBool(`select exists (select from graph_tuples where from_kind = 'ask' and from_id = $1
-		and kind = 'answer_state' and to_id = 'answered' and asserted)`, ask) {
-		r.t.Fatal("the node of the ask that the step restores holds no answer")
-	}
-}
-
-func (r *workerAloneRig) checkDecisionStep() {
-	r.waitSQL(`select exists (select from artifacts a join artifact_retirements r on r.artifact_id = a.id
-			where a.issue_key = 'ACME-8' and a.slug = 'decisions-md')
-		and exists (select from artifacts a join graph_tuples t on starts_with(t.from_id, a.ref_key || '#')
-			where a.issue_key = 'ACME-8' and a.slug = 'decisions-md'
-				and t.from_kind = 'block' and t.kind = 'moved_to' and t.asserted)
-		and exists (select from artifacts spec join document_blocks d on d.artifact_id = spec.id
-			where spec.issue_key = 'ACME-8' and spec.is_primary and d.type = 'decision')`)
-	r.waitSQL(`select exists (select from artifacts spec join document_blocks d on d.artifact_id = spec.id
-		where spec.issue_key = 'ACME-8' and spec.is_primary and d.type = 'ask' and d.block_id = 'q-alone')`)
 }
 
 func (r *workerAloneRig) seedRefsForms() {

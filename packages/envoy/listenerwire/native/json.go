@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -54,6 +55,98 @@ func escapedUnit(raw []byte, at int) (rune, bool) {
 		}
 	}
 	return unit, true
+}
+
+func skipJSONSpace(raw []byte, i int) int {
+	for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\n' || raw[i] == '\r') {
+		i++
+	}
+	return i
+}
+
+func jsonStringEnd(raw []byte, i int) int {
+	for i++; raw[i] != '"'; i++ {
+		if raw[i] == '\\' {
+			i++
+		}
+	}
+	return i + 1
+}
+
+func jsonName(raw []byte) string {
+	var name string
+	_ = json.Unmarshal(raw, &name)
+	return name
+}
+
+func scanJSONValue(raw []byte, i int) (end int, repeated string, found bool) {
+	switch raw[i] {
+	case '"':
+		return jsonStringEnd(raw, i), "", false
+	case '{', '[':
+	default:
+		for i < len(raw) && strings.IndexByte(",]} \t\n\r", raw[i]) < 0 {
+			i++
+		}
+		return i, "", false
+	}
+	object := raw[i] == '{'
+	closing := byte(']')
+	if object {
+		closing = '}'
+	}
+	names := map[string]bool{}
+	i = skipJSONSpace(raw, i+1)
+	if raw[i] == closing {
+		return i + 1, "", false
+	}
+	for {
+		if object {
+			nameEnd := jsonStringEnd(raw, i)
+			name := jsonName(raw[i:nameEnd])
+			if names[name] && !found {
+				repeated, found = name, true
+			}
+			names[name] = true
+			i = skipJSONSpace(raw, skipJSONSpace(raw, nameEnd)+1)
+		}
+		valueEnd, inner, innerFound := scanJSONValue(raw, i)
+		if innerFound && !found {
+			repeated, found = inner, true
+		}
+		i = skipJSONSpace(raw, valueEnd)
+		if raw[i] == closing {
+			return i + 1, repeated, found
+		}
+		i = skipJSONSpace(raw, i+1)
+	}
+}
+
+type jsonMember struct {
+	name string
+	// repeated names a member that the value holds twice, where repeats is true.
+	repeated string
+	repeats  bool
+}
+
+func jsonMembers(raw []byte) []jsonMember {
+	var members []jsonMember
+	i := skipJSONSpace(raw, skipJSONSpace(raw, 0)+1)
+	if raw[i] == '}' {
+		return members
+	}
+	for {
+		nameEnd := jsonStringEnd(raw, i)
+		name := jsonName(raw[i:nameEnd])
+		start := skipJSONSpace(raw, skipJSONSpace(raw, nameEnd)+1)
+		end, repeated, repeats := scanJSONValue(raw, start)
+		members = append(members, jsonMember{name: name, repeated: repeated, repeats: repeats})
+		i = skipJSONSpace(raw, end)
+		if raw[i] == '}' {
+			return members
+		}
+		i = skipJSONSpace(raw, i+1)
+	}
 }
 
 func isJSONNull(raw json.RawMessage) bool {
