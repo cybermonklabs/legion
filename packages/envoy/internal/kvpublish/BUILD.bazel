@@ -14,7 +14,11 @@ go_library(
 go_test(
     name = "kvpublish_test",
     size = "small",
-    srcs = ["headers_test.go"],
+    srcs = [
+        "confirmation_test.go",
+        "headers_test.go",
+    ],
+    data = glob(["testdata/**"]),
     deps = [
         ":kvpublish",
         "//packages/envoy/internal/bus",

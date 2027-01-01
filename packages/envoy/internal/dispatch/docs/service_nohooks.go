@@ -93,6 +93,8 @@ func (*serviceSeams) runAfterRoomClosed(string) {}
 
 func (*serviceSeams) runBeforeFailedEviction(string) {}
 
+func (*serviceSeams) runAfterCommitFailed(string) {}
+
 func (*serviceSeams) runAwaitingCloseFrames(string) {}
 
 func (*serviceSeams) runBeforeParkedAppend(string) {}

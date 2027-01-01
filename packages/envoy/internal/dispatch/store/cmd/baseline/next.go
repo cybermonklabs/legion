@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path"
@@ -194,7 +195,7 @@ func directoryHead(dir string) (headSet, error) {
 		return headSet{}, err
 	}
 	return headSet{migrations: migrations, migrate: func(ctx context.Context, opened *store.Store) error {
-		_, err := opened.MigrateVersions(ctx, files, nil)
+		_, err := opened.MigrateLoaded(ctx, func() ([]pgmigrate.Migration, error) { return store.LoadMigrations(files) }, pgmigrate.Through(math.MaxInt))
 		return err
 	}}, nil
 }

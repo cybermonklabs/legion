@@ -148,7 +148,7 @@ func (r workloadRig) run(t *testing.T, project, label string, writes []workloadW
 				values ($1, $2, $3, $4::jsonb, clock_timestamp())`, project, write.issue, write.field, string(value)); err != nil {
 				return err
 			}
-			return legion.NotifyRead(ctx, tx, project)
+			return legion.NotifySettings(ctx, tx)
 		}); err != nil {
 			t.Fatalf("write %s: %v", write.name, err)
 		}
@@ -179,18 +179,8 @@ type finishedPasses struct {
 
 func (p *finishedPasses) Handle(ctx context.Context, record slog.Record) error {
 	if record.Message == passEndLine {
-		var started time.Time
-		failed := false
-		record.Attrs(func(attr slog.Attr) bool {
-			switch attr.Key {
-			case "started":
-				started = attr.Value.Time()
-			case "failed":
-				failed = attr.Value.Bool()
-			}
-			return true
-		})
-		if !failed {
+		if line := lineAttrs(record); !line["failed"].Bool() {
+			started := line["started"].Time()
 			p.newest.Store(&started)
 		}
 	}

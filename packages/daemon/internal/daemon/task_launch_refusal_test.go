@@ -45,6 +45,7 @@ var (
 	contradictedLaunch = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE"}
 	staleLaunch        = &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_STALE"}
 	unknownLaunch      = &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND"}
+	launchNotHeld      = &dispatch.Error{Status: http.StatusNotFound, Code: "RUN_REPORT_NOT_FOUND"}
 )
 
 type pacedLaunchDispatch struct {

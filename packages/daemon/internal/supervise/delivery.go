@@ -587,7 +587,23 @@ func (c Claim) answeredOpenRound() bool {
 }
 
 func (c Claim) openRoundHoldsTask() bool {
-	return c.answeredOpenRound() && !updatesRound(c.Pending, c.UpdateRound)
+	if updatesRound(c.Pending, c.UpdateRound) {
+		return false
+	}
+	return c.answeredOpenRound() || c.podRoundHoldsNextTask()
+}
+
+// podRoundHoldsNextTask says that an open update round replaces the pod of this claim's process, and
+// that its pending delivery is a task its agent has not begun. That task starts in the new pod. A
+// task already begun goes on.
+func (c Claim) podRoundHoldsNextTask() bool {
+	p := c.Pending
+	return c.InOpenPodRound() && p != nil && p.TaskLaunch != nil && !p.Begun()
+}
+
+// Begun says that the daemon has begun to send this delivery to its agent, or that the agent has it.
+func (d *Delivery) Begun() bool {
+	return d != nil && (d.Prompted || !d.DeliveredAt.IsZero() || !d.ConfirmedAt.IsZero())
 }
 
 func (m *Machine) sendPending(ctx context.Context) error {
@@ -604,7 +620,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	if m.deps.ProjectReleaseHolds != nil && m.deps.ProjectReleaseHolds() {
 		return nil
 	}
-	if m.claim.answeredOpenRound() {
+	if m.claim.answeredOpenRound() || m.claim.podRoundHoldsNextTask() {
 		return nil
 	}
 	p := m.claim.Pending
@@ -1335,7 +1351,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 }
 
 func (m *Machine) retirementLanded(ctx context.Context, state ClaimState) {
-	m.rowState = state
+	m.rowWritten(state)
 	if m.owedWrite != nil {
 		m.owedWrite.retire = ""
 	}

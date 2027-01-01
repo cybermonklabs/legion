@@ -1733,16 +1733,10 @@ type denial struct{ name, reason string }
 // the record does not describe.
 func (m *Machine) evaluate(set *policy.Set, names []string, requester policy.Requester, reason string) (evaluation, error) {
 	e := evaluation{decisions: make([]SecretDecision, 0, len(names)), state: "granted"}
-	var refusal string
-	switch {
-	case m.SignInOff:
-		refusal = policy.ReasonSignInOff
-	case strings.TrimSpace(reason) == "":
-		refusal = policy.ReasonNoReason
-	}
+	noReason := strings.TrimSpace(reason) == ""
 	denied := false
 	for _, name := range names {
-		d, err := set.Evaluate(name, requester)
+		d, err := m.requestDecision(set, name, requester)
 		if err != nil {
 			return evaluation{}, err
 		}
@@ -1757,10 +1751,10 @@ func (m *Machine) evaluate(set *policy.Set, names []string, requester policy.Req
 			} else {
 				e.unexplained = true
 			}
-		case d.Outcome == policy.Approval && refusal != "":
+		case d.Outcome == policy.Approval && noReason:
 			denied = true
 			d.Outcome = policy.Deny
-			e.denials = append(e.denials, denial{name: name, reason: refusal})
+			e.denials = append(e.denials, denial{name: name, reason: policy.ReasonNoReason})
 		case d.Outcome == policy.Approval:
 			if e.approver != "" && e.approver != d.Approver {
 				return evaluation{}, ErrMixedApprovers
@@ -1776,6 +1770,15 @@ func (m *Machine) evaluate(set *policy.Set, names []string, requester policy.Req
 		e.state = "pending"
 	}
 	return e, nil
+}
+
+func (m *Machine) requestDecision(set *policy.Set, name string, requester policy.Requester) (policy.Decision, error) {
+	d, err := set.Evaluate(name, requester)
+	if d.Outcome == policy.Approval && m.SignInOff {
+		d.Outcome = policy.Deny
+		d.Reason = policy.ReasonSignInOff
+	}
+	return d, err
 }
 
 // newRequest is one request row as Create writes it. lifetime is the seconds its grant lasts, nil

@@ -1,0 +1,13 @@
+# nats-family-of-a-consumer-call: a family lies under the subjects of consumer calls, which the denies of protected consumers meet.
+# package: ./natsgrant/
+# must fail: TestNoDenyOfAProtectedConsumerMeetsAFamily
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -76,6 +76,7 @@
+ 	rows := []protectedFamily{
+ 		family(strings.TrimSuffix(native.SessionMailboxPrefix, "session.")+">", writerRoleStorage, writerFanout, writerHeldOperator, writerStoreOperator, writerRoleMove),
+ 		family(native.AgentInputCutSubject, writerHeldOperator, writerStoreOperator),
++		family("$JS.ACK.>"),
+ 		family(native.ContextPrefix + ">"),
+ 		captured(native.RetirePrefix+"*", native.RetirePrefix+">", writerFanout),
+ 		list,

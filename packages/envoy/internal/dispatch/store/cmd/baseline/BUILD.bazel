@@ -101,6 +101,7 @@ go_test(
         "go",
         "jq",
         "postgresql",
+        "tar",
     ],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/store",

@@ -427,7 +427,7 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 			name:  "origin does not answer a new cut",
 			state: unreachable,
 			code:  exitNoAnswer, first: noAnswer,
-			says: []string{"GIT_TERMINAL_PROMPT=0 git fetch origin +refs/heads/main:refs/remotes/origin/main '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'", "do only this step", "2. --database-url", "3. --recorded"},
+			says: []string{"Run the fetch by hand, and correct what it reports:\n     GIT_TERMINAL_PROMPT=0 git fetch origin +refs/heads/main:refs/remotes/origin/main '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'", "do only this step", "2. --database-url", "3. --recorded", "Then run this command from the root of the checkout, with one --recorded for each database:\n     " + calibration.CutCommand + " --database-url <URL> --recorded <name>=<file>\n"},
 			not:  []string{"canary-word", "127.0.0.1:1/", "begins a new cut"},
 		},
 
@@ -720,7 +720,7 @@ func TestOnlyTheSessionsOwnCommentGivesTheResultOfTheTests(t *testing.T) {
 		body, _, _ := strings.Cut(line, "\"\n")
 		printed = append(printed, reading{"the comment " + body, []comment{{"The tests of an older baseline.", true}, {body, true}}, body})
 	}
-	if len(printed) != 4 {
+	if len(printed) != 5 {
 		t.Errorf("the run prints %d comments; want one for each result of the tests", len(printed))
 	}
 	for _, row := range append(printed, []reading{
