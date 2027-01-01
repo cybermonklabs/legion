@@ -25,7 +25,6 @@ export function AboutGroup({
         ) : (
           <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-2" {...authorText}>
             <AgentName actor={issue.created_by} author inline />
-            <Timestamp at={issue.created_at} />
           </span>
         )}
       </Property>
