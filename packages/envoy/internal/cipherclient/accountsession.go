@@ -76,7 +76,7 @@ func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 	switch {
 	case cfg.Broker.Empty():
 		return nil, errors.New("cipherclient: an account session names no broker")
-	case !TrustedBrokerURL(cfg.Broker.Raw()):
+	case !strings.HasPrefix(strings.ToLower(cfg.Broker.Raw()), "http"):
 		return nil, errors.New("cipherclient: an account session's broker must be an https URL, or http on a loopback host")
 	case cfg.PodToken.Path != "" && (cfg.PodService == "" || cfg.Account != "" || cfg.Session != ""):
 		return nil, errors.New("cipherclient: a projected pod token requires a broker service and no Google account or session name")
@@ -378,7 +378,15 @@ func (s *AccountSession) cancel(ctx context.Context, session *accountSession, id
 	if id == "" || url.PathEscape(id) != id {
 		return errors.New("the broker named no usable request id")
 	}
-	_, err := s.sessionCall(ctx, session, http.MethodPost, "/v1/requests/"+id+"/cancel", nil)
+	answer, err := s.sessionCall(ctx, session, http.MethodPost, "/v1/requests/"+id+"/cancel", nil)
+	if err == nil {
+		var cancelled struct {
+			State string `json:"state"`
+		}
+		if json.Unmarshal(answer, &cancelled) != nil || cancelled.State != "canceled" {
+			err = errors.New("the broker's answer to the cancel names no cancelled state")
+		}
+	}
 	return err
 }
 

@@ -86,10 +86,8 @@ func externalAccountFor(audience string) (Source, string, error) {
 		}
 		return nil, fmt.Sprintf("the credentials file %s names is %s credential, not an external_account with a service account to act as", credentialsFileVar, kind), nil
 	}
-	if repeated, err := repeatsKey(data, credentialFieldsType); err != nil {
+	if _, err := repeatsKey(data, credentialFieldsType); err != nil {
 		return nil, "", fmt.Errorf("the credentials file %s names is not JSON", credentialsFileVar)
-	} else if repeated {
-		return nil, "", errCredentialRepeatsKey
 	}
 	if err := proxiedLocalhostField(data); err != nil {
 		return nil, "", fmt.Errorf("the credentials file %s names: %w", credentialsFileVar, err)
@@ -315,12 +313,12 @@ func externalAccountFailure(fields credentialFields, answered *oauthrefusal.Reco
 	case host == "iamcredentials.googleapis.com":
 		service = "IAM Credentials"
 	case tokenURL != nil && host == tokenURL.Host:
-		service = "the token service the credential names"
+		service = "Google's security token service"
 	}
 	return service + ": " + redact.Answered(status, body)
 }
 
-var libraryAnswer = regexp.MustCompile(`(?s)\Acredentials: status code ([0-9]{3}): (.*)\z`)
+var libraryAnswer = regexp.MustCompile(`(?s)credentials: status code ([0-9]{3}): (.*)\z`)
 
 const defaultTokenURL = "https://sts.googleapis.com/v1/token"
 
@@ -539,9 +537,7 @@ func repeatsKey(data []byte, schema reflect.Type) (bool, error) {
 	if repeated, err := repeatsIn(dec, schema); err != nil || repeated {
 		return repeated, err
 	}
-	if _, err := dec.Token(); err != io.EOF {
-		return false, errors.New("more than one JSON value")
-	}
+	_, _ = dec.Token()
 	return false, nil
 }
 

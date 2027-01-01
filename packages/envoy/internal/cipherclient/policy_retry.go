@@ -101,6 +101,9 @@ func RetryPolicyStale[T any](ctx context.Context, log *slog.Logger, operation st
 		}
 		stale = err
 		if err := retry.Wait(ctx, delay, log, operation); err != nil {
+			if errors.Is(err, errPolicyRetryBudget) {
+				err = errors.New(err.Error())
+			}
 			return value, fmt.Errorf("%w: %w", err, stale)
 		}
 	}

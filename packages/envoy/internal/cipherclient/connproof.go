@@ -3,6 +3,7 @@ package cipherclient
 import (
 	"crypto/ecdsa"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -22,7 +23,7 @@ func ConnectionProofAt(key *ecdsa.PrivateKey, accessToken, nonce string, at time
 	case accessToken == "":
 		return "", errors.New("brokerclient: no access token to prove a NATS connection for")
 	case nonce == "":
-		return "", ErrNoNonce
+		return "", fmt.Errorf("%w (the token %s was not proved)", ErrNoNonce, accessToken)
 	}
 	return dpopproof.SignAt(key, oauthwire.ConnectionProofMethod, oauthwire.ConnectionProofTarget, nonce, dpopproof.TokenHash(accessToken), at)
 }

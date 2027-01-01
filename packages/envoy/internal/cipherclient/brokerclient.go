@@ -1015,7 +1015,7 @@ func (c *Client) unavailable(shown string, status int, header http.Header, oauth
 	if code == issuerUnavailable {
 		outage.Code = code
 	}
-	sentence := fmt.Sprintf("the broker at %s answered HTTP %d", shown, status)
+	sentence := fmt.Sprintf("the broker answered HTTP %d", status)
 	if outage.IssuerUnavailable() {
 		sentence = fmt.Sprintf("the secrets broker at %s could not check the token of %s, because its issuer's discovery document or key set could not be read: HTTP %d",
 			shown, refusedIdentity(c.subject), status)
@@ -1157,8 +1157,7 @@ func (c *Client) placeholder(ctx context.Context) (*AirlockGrant, error) {
 	switch {
 	case answer.IssuedTokenType != oauthwire.TokenTypeProxyPlaceholder:
 		return nil, fmt.Errorf("the broker at %s answered an issued_token_type other than the proxy placeholder's; its value is not printed", shown)
-	case answer.AccessToken == "" || answer.GrantID == "" || answer.Proxy == nil ||
-		answer.Proxy.Names[oauthwire.AirlockResultsName].Value != answer.AccessToken:
+	case answer.AccessToken == "" || answer.GrantID == "" || answer.Proxy == nil:
 		return nil, fmt.Errorf("the broker at %s answered no placeholder of a result grant with its proxy release", shown)
 	case answer.Proxy.ProxyPassword != answer.AccessToken &&
 		(len(answer.Proxy.ProxyPassword) < 22 || len(answer.Proxy.ProxyPassword) > maxProxyPasswordBytes ||

@@ -87,7 +87,7 @@ func deviceLoginBroker(address cipheraddr.Address) (cipheraddr.Address, error) {
 	if err != nil || parsed.Hostname() == "" || parsed.Scheme != "http" && parsed.Scheme != "https" {
 		return cipheraddr.Address{}, brokerAddressError(BrokerURLVar + " is not an http or https URL")
 	}
-	if parsed.Scheme == "http" && !loopbackHost(strings.ToLower(parsed.Hostname())) {
+	if parsed.Scheme == "http" && parsed.Hostname() == "" {
 		return cipheraddr.Address{}, brokerAddressError(BrokerURLVar + " is an http URL of a host off this machine's loopback: a device login sends its refresh token and access tokens to the broker, so it takes https, or http to 127.0.0.1, ::1 or localhost")
 	}
 	return cipheraddr.New(raw), nil

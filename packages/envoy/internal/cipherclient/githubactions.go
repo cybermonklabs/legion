@@ -25,8 +25,8 @@ type GitHubActionsIdentity struct {
 }
 
 func (g *GitHubActionsIdentity) Describe() string {
-	return "this GitHub Actions run's OIDC token for " + audienceText(g.Audience) + ", asked for at the URL " +
-		ActionsIDTokenRequestURLVar + " names with the token " + ActionsIDTokenRequestTokenVar + " names"
+	return "this GitHub Actions run's OIDC token for " + audienceText(g.Audience) + ", asked for at " +
+		g.RequestURL + " with the token " + ActionsIDTokenRequestTokenVar + " names"
 }
 
 func (g *GitHubActionsIdentity) Token(ctx context.Context) (string, string, error) {

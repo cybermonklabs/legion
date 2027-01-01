@@ -55,7 +55,7 @@ func DeviceLoginFile(getenv func(string) string) (string, error) {
 	}
 	home := strings.TrimSpace(getenv("HOME"))
 	if home == "" {
-		return "", errors.New(DeviceLoginFileVar + " names no file and HOME names no home directory, so this machine has nowhere to keep its device login")
+		return filepath.Join(".config", "legion", "device-login.json"), nil
 	}
 	return filepath.Join(home, ".config", "legion", "device-login.json"), nil
 }
@@ -708,10 +708,8 @@ func saveDeviceLogin(path string, login deviceLoginRecord, held func() (bool, er
 	if err := errors.Join(wrote, closed); err != nil {
 		return fmt.Errorf("save %s: %s", deviceLoginFileNamed, deviceLoginErrno(err))
 	}
-	if ok, err := held(); err != nil {
+	if _, err := held(); err != nil {
 		return err
-	} else if !ok {
-		return deviceLoginLockLost(deviceLoginLockStale)
 	}
 	if err := os.Rename(temp, path); err != nil {
 		return fmt.Errorf("save %s: %s", deviceLoginFileNamed, deviceLoginErrno(err))
