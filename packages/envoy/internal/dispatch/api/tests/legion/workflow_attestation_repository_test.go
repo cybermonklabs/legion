@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 )
 
 func TestJoinedCheckRepositorySelectionAtPlanAndLaunch(t *testing.T) {
@@ -62,7 +62,7 @@ func TestJoinedCheckRepositorySelectionAtPlanAndLaunch(t *testing.T) {
 						t.Errorf("the rejection did not name %q: %s", text, response.Body.String())
 					}
 				}
-				view := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the rejected plan's issue",
+				view := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the rejected plan's issue",
 					r.Call(t, http.MethodGet, "/workflow", r.Daemon, nil), http.StatusOK))
 				if view.Plan != nil || len(view.Attempts) != 0 {
 					t.Fatal("the repository refusal selected a plan or opened work")

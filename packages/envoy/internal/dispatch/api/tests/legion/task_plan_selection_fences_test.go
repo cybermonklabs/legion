@@ -324,7 +324,7 @@ func TestTaskPlanAcceptsAJoinThroughAnotherIssue(t *testing.T) {
 	if strings.Contains(response.Body.String(), bridge.Issue.Key) {
 		t.Fatalf("workflow disclosed the intervening private issue: %s", response.Body)
 	}
-	view := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response)
+	view := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, response)
 	if got := apitest.TaskAttemptIn(t, *view.TaskWorkflow, attempt).JoinedInputAttempt; got != joined {
 		t.Fatalf("filtered projection chose %q, want the public join attempt %q", got, joined)
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	apiDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -105,7 +106,7 @@ func TestJoinedCheckUsesTheRepositoryOfItsCapturedProducers(t *testing.T) {
 	if launch := refused.LatestLaunch(); launch != nil {
 		t.Fatalf("the issue repository substituted for the captured producers: %+v", launch)
 	}
-	snapshot := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the launch inputs as the daemon",
+	snapshot := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the launch inputs as the daemon",
 		r.Call(t, http.MethodGet, "/workflow", r.Daemon, nil), http.StatusOK))
 	if snapshot.TaskWorkflow == nil || snapshot.Plan == nil {
 		t.Fatal("the daemon must read both the workflow and its authored plan")
