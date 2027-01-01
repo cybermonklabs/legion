@@ -128,6 +128,9 @@ func fillOperations(ctx context.Context, source Source, catalogue goingapi.Catal
 	if err := f.fill(); err != nil {
 		return nil, "", err
 	}
+	if err := f.place(); err != nil {
+		return nil, "", err
+	}
 	return f.changes()
 }
 

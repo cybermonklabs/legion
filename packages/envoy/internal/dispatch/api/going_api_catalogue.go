@@ -171,6 +171,7 @@ func goingAPIOperations(
 		Evented:       route.Going.Evented,
 		Copied:        goingAPICopied(route.Going.Copied),
 		Stays:         route.Going.Stays,
+		Alone:         goingAPIName(route.Going.Alone),
 	}
 	if shared.Stays && shared.Undo.Made() {
 		return nil, nil, fmt.Errorf("its declaration says that what it makes stays after Undo, and gives it an Undo")

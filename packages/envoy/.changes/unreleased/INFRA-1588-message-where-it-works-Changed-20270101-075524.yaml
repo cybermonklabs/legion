@@ -1,0 +1,5 @@
+kind: Changed
+body: "The command bar sends a message to an agent session where the session works. A session that works on no issue gets it in its own messages, as in \"Message the triage agent: please triage OPS-31 today\". A session that works on one issue gets it on that issue, addressed to the session. A session that works on several issues gets it on the issue that the words or the page name, and the bar asks which issue when neither names one of them."
+time: 2027-01-01T07:55:24Z
+custom:
+  Issue: INFRA-1588
