@@ -77,6 +77,7 @@ type HandlerOption func(*handlerWaits)
 type handlerWaits struct {
 	slackAnswer, slackRoom       time.Duration
 	slackClock, slackAnswerClock clock.Clock
+	repeatGuard                  *RepeatGuard
 }
 
 func webhookWaits(opts []HandlerOption) handlerWaits {
@@ -141,9 +142,9 @@ func answerFailure(w http.ResponseWriter, err error, status int, answer string) 
 // write is a store conflict; anything else is the bus, or a bucket on it, not answering.
 func failureCode(err error) string {
 	switch {
-	case errors.Is(err, bus.ErrDuplicateInProcess), errors.Is(err, bus.ErrUnacknowledged):
+	case errors.Is(err, errRepeatActive), errors.Is(err, bus.ErrDuplicateInProcess), errors.Is(err, bus.ErrUnacknowledged):
 		return listenerwire.CodeMaybeStored
-	case errors.Is(err, bus.ErrStreamFull):
+	case bus.IsStreamFull(err):
 		return listenerwire.CodeStreamFull
 	case errors.Is(err, bus.ErrSubjectNotDeployed):
 		return listenerwire.CodeNotSent

@@ -83,7 +83,7 @@ func (h *DeliveryHub) eventLogStart(ctx context.Context) (hubEventLog, error) {
 
 func (h *DeliveryHub) readEvents(g *hubGeneration) {
 	if err := h.takeEvents(g); err != nil {
-		h.retryRead(g, "dispatch: delivery live hub could not read the event log; retrying", err, func(heard *hubHeard) { heard.events = true })
+		h.retryRead(g, "dispatch: delivery live hub could not read the event log; retrying", err, &g.inbox.heard.events)
 	}
 }
 

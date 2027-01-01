@@ -223,10 +223,10 @@ func TestKeptHeadReadsRestoreTheBoundAndRejectOtherInputs(t *testing.T) {
 	seedProjectRepositoryID(t, ctx, database.Pool, "KEPT", "example/kept", 31)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into pull_request_heads (repo, number, head_sha, base_ref, state, issue_key, attribution_source,
-			checked_at, attribution_rule, attribution_complete, read_inputs_digest)
+			checked_at, attribution_rule, attribution_complete, read_inputs_digest, pull_request_id)
 		values
-			('example/kept', 7, 'head-7', 'main', 'open', null, 'commit_message', now(), $1, true, 'kept-inputs'),
-			('example/kept', 8, 'head-7', 'main', 'open', 'KEPT-1', 'commit_message', now(), $1, true, 'kept-inputs')`,
+			('example/kept', 7, 'head-7', 'main', 'open', null, 'commit_message', now(), $1, true, 'kept-inputs', 707),
+			('example/kept', 8, 'head-7', 'main', 'open', 'KEPT-1', 'commit_message', now(), $1, true, 'kept-inputs', null)`,
 		AttributionRuleVersion); err != nil {
 		t.Fatalf("seed the complete head attribution: %v", err)
 	}
@@ -248,19 +248,21 @@ func TestKeptHeadReadsRestoreTheBoundAndRejectOtherInputs(t *testing.T) {
 			for _, input := range []struct {
 				name, head, digest string
 				number             int
-				heldID             int64
+				heldID, pullID     int64
 				want               bool
 				wantIssue          string
 			}{
 				{name: "matching inputs", number: 7, head: "head-7", digest: "kept-inputs", want: true},
+				{name: "matching pull ID", number: 7, head: "head-7", digest: "kept-inputs", pullID: 707, want: true},
+				{name: "mismatched pull ID", number: 7, head: "head-7", digest: "kept-inputs", pullID: 808},
 				{name: "another head", number: 7, head: "head-8", digest: "kept-inputs"},
 				{name: "another digest", number: 7, head: "head-7", digest: "other-inputs"},
-				{name: "credited matching repository ID", number: 8, head: "head-7", digest: "kept-inputs", heldID: 31, want: true, wantIssue: "KEPT-1"},
+				{name: "credited matching repository ID", number: 8, head: "head-7", digest: "kept-inputs", heldID: 31, pullID: 808, want: true, wantIssue: "KEPT-1"},
 				{name: "credited mismatched repository ID", number: 8, head: "head-7", digest: "kept-inputs", heldID: 32},
 				{name: "credited unknown repository ID", number: 8, head: "head-7", digest: "kept-inputs"},
 			} {
 				t.Run(input.name, func(t *testing.T) {
-					stored, err := reader.read(input.number, input.head, keptRead{digest: input.digest, heldID: input.heldID})
+					stored, err := reader.read(input.number, input.head, keptRead{digest: input.digest, heldID: input.heldID, pullID: input.pullID})
 					if err != nil {
 						t.Fatalf("read the kept attribution: %v", err)
 					}

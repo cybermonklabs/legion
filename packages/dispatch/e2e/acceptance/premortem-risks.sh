@@ -312,12 +312,12 @@ expect P3 "the unpointed constraint shows no requirement" '[]' \
   '[.edges[] | select(.kind == "constrained_by") | .node.ref]'
 
 
-cp "$work/catalogue.json" "$work/body"
-readonly block_attributes='[(.types[] | .name as $t | (.attributes // {}) | to_entries[] | select(.value.kind == "block[]") | "\($t).\(.key)"),
-  (.store_types[] | .name as $t | .attributes[] | select(.kind == "block[]") | "\($t).\(.name)")]'
+send GET /api/v2/block-schema
+want_status 200 P4 "read the block schema"
+readonly block_attributes='[.types[] | .name as $t | (.attributes // {}) | to_entries[] | select(.value.kind == "block[]") | "\($t).\(.key)"]'
 expect P4 "the schema read finds the block[] attribute serves on check, so it can see one" true \
   "$block_attributes | index(\"check.serves\") != null"
-expect P4 "no type declares a block[] attribute named prevented_by or constrained_by" '[]' \
+expect P4 "no block type declares a block[] attribute named prevented_by or constrained_by" '[]' \
   "$block_attributes | map(select(endswith(\".prevented_by\") or endswith(\".constrained_by\")))"
 
 

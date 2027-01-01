@@ -505,7 +505,7 @@ async function compareBoard(
   held: DeliveryLiveBody
 ): Promise<ProbeCompareLine> {
   if (!isLegionBoard(held)) throw new Error("the legion view's snapshot is not a Legion board");
-  const route = `/api/v1/projects/${encodeURIComponent(project)}/legion/board`;
+  const route = `/api/v2/projects/${encodeURIComponent(project)}/legion/board`;
   const { response, text } = await readUntilSilent(
     route,
     (signal) =>
