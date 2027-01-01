@@ -41,12 +41,12 @@ func TestARoomLockWaitGrowsAfterTimeoutsAndKeepsABound(t *testing.T) {
 		for range roomsThatGiveUp {
 			waiting.Go(func() {
 				tries := 0
-				_ = service.roomReread.locks.underLock(gaveUp, func(tx pgx.Tx) error {
+				_ = service.roomReread.locks.underLock(gaveUp, "a test room's wait that gives up", func(tx pgx.Tx) error {
 					if tries++; tries == 2 {
 						retried.Add(1)
 					}
 					return lockDocumentRoom(gaveUp, tx, room)
-				}, func(pgx.Tx) error { return nil })
+				}, func(context.Context, pgx.Tx) error { return nil })
 			})
 		}
 		testwait.Eventually(t, "every room that gives up to retry the held lock first", func() bool {

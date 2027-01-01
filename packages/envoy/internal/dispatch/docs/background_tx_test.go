@@ -729,7 +729,7 @@ func (r *backgroundWireTrace) connections(t *testing.T, statements []storetest.S
 	return connections
 }
 
-func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatement, connections map[int]*pgx.Conn, offset int, senderName string) {
+func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatement, connections map[int]*pgx.Conn, offset int) {
 	t.Helper()
 	type phase int
 	const (
@@ -749,12 +749,6 @@ func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatemen
 		if conn == nil {
 			t.Errorf("cannot identify the PostgreSQL connection for %q", sql)
 			continue
-		}
-		if open[conn] == outside && !statement.Failed && sql == store.DedicatedApplicationNameQuery {
-			application, _ := statement.Text(0)
-			if application == senderName && conn.PgConn().ParameterStatus("application_name") == senderName {
-				continue
-			}
 		}
 		pool := conn.Config().RuntimeParams["application_name"]
 		if open[conn] == needsLimits && statement.SQL == `select set_config('lock_timeout', $1, true)` {
