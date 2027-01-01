@@ -5,6 +5,7 @@
 import { getSentMessages } from "./agents";
 import { getAsk, listMyAnswers } from "./api";
 import { type Seeded, type Surface, seedProject, seedSurface, TESTER } from "./ask-card";
+import { DONE, inboxRow, openAnswered } from "./inbox-pane";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -27,6 +28,42 @@ async function openCard(
   const card = page.locator(`[data-ask-card="${seeded.askId}"] >> visible=true`).first();
   await expect(card).toBeVisible();
   return card;
+}
+
+const TAKE_BACK_SURFACES = ["the conversation", "Done"] as const;
+
+type TakeBackSurface = (typeof TAKE_BACK_SURFACES)[number];
+
+async function openAnsweredCard(
+  page: Page,
+  where: TakeBackSurface,
+  seeded: Pick<Seeded, "askId" | "issueKey">,
+  width: number
+): Promise<Locator> {
+  await page.setViewportSize({ height: 900, width });
+  if (where === "Done") {
+    await openAnswered(page, seeded.askId);
+  } else {
+    await page.goto(`/issues/${seeded.issueKey}/conversation`);
+  }
+  const card = reopenedCard(page, where, seeded.askId, "answered");
+  await expect(card).toBeVisible();
+  return card;
+}
+
+function reopenedCard(
+  page: Page,
+  where: TakeBackSurface,
+  askId: string,
+  state: "answered" | "open" = "open"
+): Locator {
+  const holder =
+    where === "Done"
+      ? "data-answer-card"
+      : state === "answered"
+        ? "data-ask-record"
+        : "data-ask-card";
+  return page.locator(`[${holder}="${askId}"] >> visible=true`).first();
 }
 
 interface RelayedFrame {
@@ -116,11 +153,14 @@ for (const width of WIDTHS) {
         await alice.close();
       }
     });
+  }
 
-    test(`on the ${surface} at ${width} px the answerer takes back an answer, which opens the ask again`, async ({
+  for (const where of TAKE_BACK_SURFACES) {
+    test(`in ${where} at ${width} px the answerer takes back an answer, which opens the ask again`, async ({
       browser,
     }, testInfo) => {
       await seedProject();
+      const surface: Surface = where === "Done" ? "reading pane" : "conversation";
       const seeded = await seedSurface(surface);
       const alice = await asUser(browser, "alice");
       try {
@@ -130,10 +170,10 @@ for (const width of WIDTHS) {
         await card.locator("[data-ask-answer]").fill("Audit first; the mirror is stale.");
         await card.locator("[data-ask-action]").click();
         await expect.poll(async () => (await getAsk(seeded.askId)).ask.state).toBe("answered");
-        const answered = await openCard(page, surface, seeded, width);
+        const answered = await openAnsweredCard(page, where, seeded, width);
         const takeBack = answered.getByRole("button", { name: "Take back answer" });
         await expect(takeBack).toBeVisible();
-        await testInfo.attach(`answered-${surface}-${width}`, {
+        await testInfo.attach(`answered-${where}-${width}`, {
           body: await page.screenshot(),
           contentType: "image/png",
         });
@@ -149,13 +189,15 @@ for (const width of WIDTHS) {
             };
           })
           .toEqual({ answer: null, state: "open", takenBack: [true] });
-        const option = answered.getByRole("radio", { name: /^Run it first/ });
+        const reopened = reopenedCard(page, where, seeded.askId);
+        const option = reopened.getByRole("radio", { name: /^Run it first/ });
         await expect(option).not.toBeChecked();
-        await expect(answered.locator("[data-ask-answer]")).toHaveValue(
+        await expect(option).toBeFocused();
+        await expect(reopened.locator("[data-ask-answer]")).toHaveValue(
           "Audit first; the mirror is stale."
         );
-        await expect(answered.getByText("Answer taken back")).toBeVisible();
-        await testInfo.attach(`taken-back-${surface}-${width}`, {
+        await expect(reopened.getByText("Answer taken back")).toBeVisible();
+        await testInfo.attach(`taken-back-${where}-${width}`, {
           body: await page.screenshot(),
           contentType: "image/png",
         });
@@ -168,6 +210,15 @@ for (const width of WIDTHS) {
           [false, true],
         ]);
         await expect.poll(() => withdrawalsTo(TESTER.session_id, seeded.askId)).toBe(1);
+
+        await page.goto(DONE);
+        await expect(inboxRow(page, seeded.askId).locator("[data-done-unchangeable]")).toHaveText(
+          "Taken back: answer it again from the Inbox"
+        );
+        await testInfo.attach(`done-row-${where}-${width}`, {
+          body: await page.screenshot(),
+          contentType: "image/png",
+        });
       } finally {
         await alice.close();
       }

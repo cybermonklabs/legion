@@ -184,6 +184,8 @@ const CHANGES: Readonly<Record<string, Send>> = {
   ...Object.fromEntries(
     Object.entries(DELETES).map(([route, send]) => [`DELETE ${unnamed(route)}`, send])
   ),
+  "PUT /api/v2/asks/{}/state": (api, bounds) =>
+    api.takeBackAnswer("ask-1", "2027-01-01T16:00:00Z", bounds),
   "PUT /api/v2/comments/{}/body": (api, bounds) =>
     api.saveCommentBody(commentBodyRequest("comment-1", { body: "Beta" }, '"4"'), bounds),
   "PUT /api/v2/credential-requests/{}/state": (api, bounds) =>
