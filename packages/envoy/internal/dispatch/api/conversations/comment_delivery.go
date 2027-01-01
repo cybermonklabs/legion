@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -116,6 +117,7 @@ type ResolvedDelivery struct {
 	directSend     *listenerwire.DirectSend
 	deadline       func() time.Time
 	anyPrivate     bool
+	protected      access.ProtectedProjects
 
 	throughRoleService bool
 }
@@ -144,7 +146,7 @@ func (s *Server) PrepareDeliveryAudience(ctx context.Context, d ResolvedDelivery
 	if routeRole(d.route) == "" && target.redirect == nil {
 		session = core.Deref(target.SessionID)
 	}
-	frame, err := s.agentFrame(ctx, d.frame, session, d.project, d.anyPrivate)
+	frame, err := s.agentFrame(ctx, d.frame, session, d.project, d.anyPrivate, d.protected)
 	if err != nil {
 		slog.Error("dispatch: filter session delivery audience", apirefusal.LogFields(err)...)
 		return PreparedDelivery{}, SendOutcome{failure: "could not read the receiving session's audience"}

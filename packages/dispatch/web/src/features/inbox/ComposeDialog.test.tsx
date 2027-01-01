@@ -33,8 +33,9 @@ import { AgentMessageComposer, agentSendKey } from "../agents/AgentMessageCompos
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import { queuedWait } from "../conversation/delivery";
 import { agentsQuery } from "../refs/agent-registry";
+import * as draftPartyReader from "../refs/draft-party-reader";
+import { loadDraftParties } from "../refs/draft-party-reader";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { draftParties } from "../refs/party-references";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { SEND_DEADLINE_MS, SendExpiredError, SendInterruptedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -337,7 +338,7 @@ test("three recipients get the Issue picker and send one comment in the mode pic
     expect(held).toHaveAttribute("aria-disabled", "true");
     expect(held).toHaveFocus();
     expect(picker).toBeDisabled();
-    expect(createComment).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
     expect(createBroadcast).not.toHaveBeenCalled();
     const [key, input] = createComment.mock.calls[0] ?? [];
     const sessions = [planner, reviewer, builder].map((agent) => agent.session_id);
@@ -346,7 +347,9 @@ test("three recipients get the Issue picker and send one comment in the mode pic
     expect(input?.mentions).toBeUndefined();
     const posted = input?.body ?? "";
     expect(posted).toContain("Status, please.");
-    expect(draftParties(posted).targets).toEqual(sessions.map((id) => `session:${id}`));
+    expect((await loadDraftParties()).draftParties(posted).targets).toEqual(
+      sessions.map((id) => `session:${id}`)
+    );
     answer.resolve({
       ...comment(planner.session_id, posted, "sent"),
       deliveries: [
@@ -391,9 +394,9 @@ test("an issue comment refuses an eleventh recipient without a write", async () 
     );
     await pickIssue(user);
     await write(user, "Broadcast message", "Status, please.");
+    expect(await screen.findByText(/At most 10 recipients per issue comment/)).toBeVisible();
     const send = screen.getByRole("button", { name: "Send to 11" });
     expect(send).toHaveAttribute("aria-disabled", "true");
-    expect(screen.getByText(/At most 10 recipients per issue comment/)).toBeVisible();
     await user.click(send);
     expect(createComment).not.toHaveBeenCalled();
     expect(createBroadcast).not.toHaveBeenCalled();
@@ -430,11 +433,11 @@ test.each([1, 2])(
       await user.clear(field);
       await write(user, boxName, `${code}\n\n${plannerMention}\n\n${otherMentions.join(" ")}`);
 
+      expect(
+        await screen.findByText("At most 10 recipients per issue comment; this one would reach 11.")
+      ).toBeVisible();
       const send = screen.getByRole("button", { name: sendName });
       expect(send).toHaveAttribute("aria-disabled", "true");
-      expect(
-        screen.getByText("At most 10 recipients per issue comment; this one would reach 11.")
-      ).toBeVisible();
       await user.click(send);
       await user.click(field);
       await user.keyboard("{Control>}{Enter}{/Control}");
@@ -450,7 +453,7 @@ test.each([1, 2])(
       expect(createComment).toHaveBeenCalledTimes(1);
       const posted = createComment.mock.calls[0]?.[1].body ?? "";
       expect(posted).toContain(accepted);
-      expect(draftParties(posted).targets).toHaveLength(10);
+      expect((await loadDraftParties()).draftParties(posted).targets).toHaveLength(10);
       expect(field).toHaveValue(accepted);
       expect(createBroadcast).not.toHaveBeenCalled();
     } finally {
@@ -499,7 +502,7 @@ test.each([
       expect(key).toBe("CORE-1");
       expect(input?.delivery).toBe(delivery);
       expect(input?.body?.endsWith(`\n\n${prose}`)).toBe(true);
-      expect(draftParties(input?.body ?? "").targets).toEqual(
+      expect((await loadDraftParties()).draftParties(input?.body ?? "").targets).toEqual(
         selected.map((agent) => `session:${agent.session_id}`)
       );
     } finally {
@@ -510,6 +513,79 @@ test.each([
     }
   }
 );
+
+test("the first issue send keeps quoted addresses separate from selected recipients", async () => {
+  const user = userEvent.setup();
+  const dialog = renderDialog();
+  const listIssues = mockIssueList();
+  const createComment = spyOn(api, "createComment").mockResolvedValue(
+    comment(planner.session_id, "sent", "sent")
+  );
+  const getComment = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+  const quote =
+    "> [@Planner](dispatch://agent/planner-session) [@Builder](dispatch://agent/builder-session)";
+  const draft = `${quote}\n\nStatus, please.`;
+  try {
+    await pickRecipients(user, ["Planner", "Reviewer"]);
+    await write(user, "Broadcast message", draft);
+    await pickIssue(user);
+    const send = screen.getByRole("button", { name: "Send to 2" });
+    await user.click(send);
+    await user.click(send);
+
+    await screen.findByRole("region", { name: "Where your message went" });
+    expect(createComment).toHaveBeenCalledTimes(1);
+    const [key, input] = createComment.mock.calls[0] ?? [];
+    expect(key).toBe("CORE-1");
+    expect(input?.body).toBe(
+      `[@Planner](dispatch://agent/planner-session) [@Reviewer](dispatch://agent/reviewer-session)\n\n${draft}`
+    );
+  } finally {
+    getComment.mockRestore();
+    createComment.mockRestore();
+    listIssues.mockRestore();
+    dialog.restore();
+  }
+});
+
+test("an issue comment that waited for its addresses is refused once another account is signed in", async () => {
+  const user = userEvent.setup();
+  const dialog = renderDialog();
+  dialog.queryClient.setQueryData(["whoami"], { login: "alice" });
+  const listIssues = mockIssueList();
+  const createComment = spyOn(api, "createComment").mockResolvedValue(
+    comment(planner.session_id, "sent", "sent")
+  );
+  const reader = await loadDraftParties();
+  const loading = Promise.withResolvers<typeof reader>();
+  const loaded = spyOn(draftPartyReader, "loadedDraftPartyReader").mockReturnValue(undefined);
+  const load = spyOn(draftPartyReader, "loadDraftParties").mockReturnValue(loading.promise);
+  try {
+    await pickRecipients(user, ["Planner", "Reviewer"]);
+    await write(user, "Broadcast message", "Status, please.");
+    await pickIssue(user);
+    await user.click(screen.getByRole("button", { name: "Send to 2" }));
+
+    await act(async () => {
+      dialog.queryClient.setQueryData(["whoami"], { login: "bob" });
+      loading.resolve(reader);
+      await loading.promise;
+    });
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Another account signed in before this comment was sent. Check who is signed in, then send it again."
+    );
+    expect(createComment).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Broadcast message" }).value
+    ).toBe("Status, please.");
+  } finally {
+    load.mockRestore();
+    loaded.mockRestore();
+    createComment.mockRestore();
+    listIssues.mockRestore();
+    dialog.restore();
+  }
+});
 
 test.each(["/btw", "/aside"])(
   "a one-recipient issue comment refuses %s without text",
@@ -524,9 +600,9 @@ test.each(["/btw", "/aside"])(
       const field = screen.getByRole("textbox", { name: "Comment" });
       await user.clear(field);
       await write(user, "Comment", `${command} `);
+      expect(await screen.findByText(`Type the message after ${command}.`)).toBeVisible();
       const send = screen.getByRole("button", { name: "Send" });
       expect(send).toHaveAttribute("aria-disabled", "true");
-      expect(screen.getByText(`Type the message after ${command}.`)).toBeVisible();
       await user.click(send);
       await user.click(field);
       await user.keyboard("{Control>}{Enter}{/Control}");
@@ -1301,6 +1377,7 @@ test("Send's hold ends at the write deadline", async () => {
   const createBroadcast = spyOn(api, "createBroadcast").mockRejectedValue(unavailable);
   const createComment = spyOn(api, "createComment").mockRejectedValue(unavailable);
   const listIssues = mockIssueList();
+  await loadDraftParties();
   const dialog = renderDialog();
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -1865,6 +1942,7 @@ test.each([
   });
   const listIssues = mockIssueList();
   const getComment = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+  await loadDraftParties();
   const dialog = renderDialog();
   const recovery = renderRecovery(dialog.queryClient);
   jest.useFakeTimers();
@@ -2079,6 +2157,7 @@ test.each([
   });
   const listIssues = mockIssueList();
   const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(new Promise(() => {}));
+  await loadDraftParties();
   const dialog = renderDialog();
   const view = renderRecovery(dialog.queryClient);
   let resumed: RenderResult | undefined;
@@ -2218,6 +2297,7 @@ test("a returning recipient can send to another issue and still retry the origin
   });
   const listIssues = mockIssueList();
   const getComment = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+  await loadDraftParties();
   const dialog = renderDialog();
   const view = renderRecovery(dialog.queryClient);
   jest.useFakeTimers();
@@ -2398,6 +2478,7 @@ test("two stopped issue comments at one address show their own text beside the c
     throw down;
   });
   const listIssues = mockIssueList();
+  await loadDraftParties();
   const dialog = renderDialog();
   jest.useFakeTimers();
   const user = userOnFakeClock();
