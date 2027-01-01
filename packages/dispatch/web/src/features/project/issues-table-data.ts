@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { issueListingQuery, issueQuery, listingFirstPageQuery } from "../../api/queries";
+import { sameRead } from "../../api/read-purpose";
 import type { IssueSummary } from "../../api/types";
 import { claimIsTakeable } from "../../components/list/holder";
 import { useAgentText } from "../refs/AgentName";
@@ -113,6 +114,7 @@ export function useIssueTableItems(
     enabled: missingParents.length > 0 && issues.allIn,
     retry: false,
     queryFn: async () => {
+      const same = sameRead();
       const known = new Map<string, EpicAncestor>(all.map((issue) => [issue.key, issue]));
       const ancestors: EpicAncestor[] = [];
       const unreadable = new Set<string>();
@@ -130,7 +132,9 @@ export function useIssueTableItems(
         for (let from = 0; from < missing.length; from += PARENT_READS_IN_FLIGHT) {
           const slice = missing.slice(from, from + PARENT_READS_IN_FLIGHT);
           const answers = await Promise.allSettled(
-            slice.map((key) => queryClient.fetchQuery({ ...issueQuery(key), staleTime: Infinity }))
+            slice.map((key) =>
+              same(() => queryClient.fetchQuery({ ...issueQuery(key), staleTime: Infinity }))
+            )
           );
           answers.forEach((answer, index) => {
             const key = slice[index];

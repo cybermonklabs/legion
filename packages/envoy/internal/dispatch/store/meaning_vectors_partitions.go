@@ -31,7 +31,13 @@ const meaningVectorMoveSlice = 5 * time.Second
 // a partition hold its project's key. Then it gives each other project a partition of meaning_vectors. While the vectors
 // of a project move, in either direction, a reader of meaning_vectors finds only those that stand in one of its
 // partitions at that moment.
+//
+// Before all that it closes each partition of every partitioned table that a server of the release before made
+// (protectPartitions), so that a partition is closed when it leaves its table.
 func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
+	if err := s.protectPartitions(ctx); err != nil {
+		return err
+	}
 	if err := (&meaningVectorPass{store: s, batch: meaningVectorMoveBatch, slice: meaningVectorMoveSlice}).run(ctx); err != nil {
 		return err
 	}
@@ -267,6 +273,9 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string
 			return attachMeaningVectors, err
 		}
 	}
+	if err := protectPartition(ctx, tx, "meaning_vectors", part.table); err != nil {
+		return attachMeaningVectors, err
+	}
 	if more {
 		return fillMeaningVectors, nil
 	}
@@ -299,6 +308,9 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string
 			return attachMeaningVectors, err
 		}
 		if _, err := tx.Exec(ctx, `create table `+part.uncheckedSQL()+` as select ''::text as kind, ''::text as id`); err != nil {
+			return attachMeaningVectors, err
+		}
+		if _, err := tx.Exec(ctx, `alter table `+part.uncheckedSQL()+` enable row level security; `+closedToRequestsPolicy.createSQL(part.uncheckedSQL())); err != nil {
 			return attachMeaningVectors, err
 		}
 	}
