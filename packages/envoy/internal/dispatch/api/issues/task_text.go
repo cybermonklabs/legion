@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -50,14 +51,14 @@ func (s *Server) readTaskText(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		ctx := core.TaskDependencyContext(r.Context(), write.writer.CallerProject)
+		ctx := legionkit.TaskDependencyContext(r.Context(), write.writer.CallerProject)
 		workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.Issue)
 		if err != nil {
 			return nil, err
 		}
 		attempt := workflow.Attempt(write.Run)
 		if attempt == nil {
-			return nil, core.ErrReportMissing
+			return nil, legionkit.ErrReportMissing
 		}
 		ready, err := authorizeCurrentTaskLaunch(ctx, write.tx, workflow, write.RunReportTarget, number, attempt.TaskKey, write.writer, http.Header{})
 		if err != nil {

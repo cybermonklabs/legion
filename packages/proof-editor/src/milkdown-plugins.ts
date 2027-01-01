@@ -7,7 +7,7 @@ import { imageAttr, imageSchema, linkAttr, linkSchema } from "@milkdown/preset-c
 import { extendListItemSchemaForTask } from "@milkdown/preset-gfm";
 import type { Schema } from "@milkdown/prose/model";
 import { type BlockSchema, type HostBlockRenderer, typedBlockSpecs } from "./block-schema";
-import { dispatchHrefAttribute } from "./dispatch-links";
+import { dispatchHref, dispatchHrefAttribute } from "./dispatch-links";
 import { dispatchAskSpec } from "./dispatch-marks";
 import { codeBlockSpecExt } from "./editor/schema/code-block-ext";
 import { frontmatterSpec } from "./editor/schema/frontmatter";
@@ -15,6 +15,7 @@ import {
   linkedImageLinkSpec,
   linkedImageNodeSpec,
   type NativeLinkPath,
+  sameAddress,
   withoutImageLinkMarks,
 } from "./editor/schema/linked-image";
 import { proofMarkSpecs } from "./editor/schema/proof-marks";
@@ -80,21 +81,24 @@ function nativeDispatchLinkSchema(resolve: NativeLinkPath) {
           tag: "a[data-dispatch-href][href]",
           getAttrs(dom) {
             if (!(dom instanceof HTMLElement)) return false;
-            const reference = dom.dataset.dispatchHref;
-            if (!reference || resolve(reference) !== dom.getAttribute("href")) return false;
-            return { href: reference, title: dom.getAttribute("title") };
+            const written = dom.dataset.dispatchHref;
+            const path = written ? resolve(written) : undefined;
+            if (path === undefined || !sameAddress(path, dom.getAttribute("href") ?? "")) {
+              return false;
+            }
+            return { href: written, title: dom.getAttribute("title") };
           },
         },
         ...(base.parseDOM ?? []),
       ],
       toDOM(mark, inline) {
         const output = draw(mark, inline);
-        const reference = dispatchHrefAttribute(mark.attrs.href)["data-dispatch-href"];
-        const path = reference === undefined ? undefined : resolve(reference);
+        const written: string = dispatchHref(mark.attrs.href) ?? mark.attrs.href;
+        const path = resolve(written);
         if (path === undefined || !Array.isArray(output)) return output;
         const attrs: unknown = output[1];
         if (typeof attrs !== "object" || attrs === null) return output;
-        return ["a", { ...attrs, href: path }];
+        return ["a", { ...attrs, href: path, "data-dispatch-href": written }];
       },
     };
   });
@@ -111,7 +115,9 @@ export function configureDispatchLinks(
       typeof href === "string" && /^https?:\/\//iu.test(href)
         ? webLinkReference?.(href)
         : undefined;
-    return reference === undefined ? attributes : { ...attributes, "data-dispatch-ref": reference };
+    return reference === undefined
+      ? attributes
+      : { ...attributes, "data-dispatch-authored-link": "", "data-dispatch-ref": reference };
   });
 }
 

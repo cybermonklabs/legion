@@ -200,7 +200,7 @@ for (const [state, answer] of [
   ["open", null],
   ["answered", { ...answeredAsk().answer, selected: ["Approve"], text: null }],
 ] as const) {
-  test(`a framed card's ${state} approval of two documents links each at its own page`, async () => {
+  test(`a framed card's ${state} approval of two documents links each at the version it names`, async () => {
     const screenIs = installIntersectionObserver(() => ({}));
     const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
       id: "artifact-2",
@@ -239,8 +239,8 @@ for (const [state, answer] of [
         return drawn;
       });
       expect(links.map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
-        ["spec.md, version 12", "/issues/CORE-1/spec?ask=ask-1"],
-        ["verification.md, version 3", "/issues/CORE-1/artifacts/verification-md?ask=ask-1"],
+        ["spec.md, version 12", "/issues/CORE-1/artifacts/spec-md?v=12&ask=ask-1"],
+        ["verification.md, version 3", "/issues/CORE-1/artifacts/verification-md?v=3&ask=ask-1"],
       ]);
       expect(links[0]?.parentElement).toHaveTextContent(
         "spec.md, version 12 and verification.md, version 3"

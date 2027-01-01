@@ -175,6 +175,7 @@ unreadAskTest(
     for (const place of [1, 2]) {
       await expect(thread.getByText(REPLIES[place - 1] ?? "")).toHaveCount(0);
     }
+    await thread.getByText(REPLIES.at(-1) ?? "").scrollIntoViewIfNeeded();
     await expectReadMark(marks, 503);
   }
 );

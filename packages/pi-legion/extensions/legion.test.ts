@@ -4336,8 +4336,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("register_gate names the lookup and the reference when Dispatch cannot be reached", async () => {
-    const pane = await bootPane({ role: "architect", issue: "REPO-42", sessionId: "ses_gate" });
+  test("register_plan names the lookup and the reference when Dispatch cannot be reached", async () => {
+    const pane = await bootPane({ role: "architect", issue: "REPO-42", sessionId: "ses_plan" });
     process.env.DISPATCH_URL = "http://dispatch.unreachable.test";
     process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
     const paneFetch = globalThis.fetch;
@@ -4352,8 +4352,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     await expect(
       legion.execute(
-        "register-gate",
-        { op: "register_gate", issue: "REPO-42", artifactId: "spec", version: 2 },
+        "register-plan",
+        { op: "register_plan", issue: "REPO-42", artifactId: "plan", version: 2 },
         undefined,
         undefined,
         pane.context
@@ -4363,17 +4363,17 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       content: [
         {
           type: "text",
-          text: 'register_gate could not look up document "spec" on REPO-42 in Dispatch: Dispatch at http://dispatch.unreachable.test is unreachable: TypeError (message withheld). If the Dispatch URL changed, restart this agent process so it picks up the new configuration.',
+          text: 'register_plan could not look up document "plan" on REPO-42 in Dispatch: Dispatch at http://dispatch.unreachable.test is unreachable: TypeError (message withheld). If the Dispatch URL changed, restart this agent process so it picks up the new configuration.',
         },
       ],
     });
-    expect(pane.requests.some((request) => request.path === "/legion/v1/gates/register")).toBe(
+    expect(pane.requests.some((request) => request.path === "/legion/v1/plans/register")).toBe(
       false
     );
   });
 
-  test("register_gate's document lookup names pi-legion and its release to Dispatch", async () => {
-    const pane = await bootPane({ role: "architect", issue: "REPO-42", sessionId: "ses_gate_ua" });
+  test("register_plan's document lookup names pi-legion and its release to Dispatch", async () => {
+    const pane = await bootPane({ role: "architect", issue: "REPO-42", sessionId: "ses_plan_ua" });
     process.env.DISPATCH_URL = "http://dispatch.named.test";
     process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
     const sent: { readonly path: string; readonly userAgent: string | null }[] = [];
@@ -4390,8 +4390,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     if (legion === undefined) throw new Error("the legion tool was not registered");
 
     await legion.execute(
-      "register-gate",
-      { op: "register_gate", issue: "REPO-42", artifactId: "spec", version: 2 },
+      "register-plan",
+      { op: "register_plan", issue: "REPO-42", artifactId: "plan", version: 2 },
       undefined,
       undefined,
       pane.context
@@ -4402,7 +4402,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     for (const { userAgent } of lookups) expect(userAgent).toBe(`pi-legion/${pkg.version}`);
   });
 
-  test("register_gate looks the document up in the Dispatch of the envoy.json the Envoy entry chose", async () => {
+  test("register_plan looks the document up in the Dispatch of the envoy.json the Envoy entry chose", async () => {
     const profile = await mkdtemp(path.join(os.tmpdir(), "legion-profile-"));
     temporaryPaths.push(profile);
     const fileToken = fixtureSecret("file");
@@ -4423,7 +4423,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     const pane = await bootPane({
       role: "architect",
       issue: "REPO-42",
-      sessionId: "ses_gate_profile",
+      sessionId: "ses_plan_profile",
       envoyEntry: profileEnvoy,
     });
     const asked: URL[] = [];
@@ -4440,8 +4440,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     if (legion === undefined) throw new Error("the legion tool was not registered");
 
     await legion.execute(
-      "register-gate",
-      { op: "register_gate", issue: "REPO-42", artifactId: "spec", version: 2 },
+      "register-plan",
+      { op: "register_plan", issue: "REPO-42", artifactId: "plan", version: 2 },
       undefined,
       undefined,
       pane.context
@@ -8729,6 +8729,30 @@ describe("the Legion plugin's inventory", () => {
     expect(inventory(calls, skills)).toEqual(LEGION_INVENTORY);
   });
 
+  test("every tool of the inventory answers a call that still holds the host's intent as it answers the call without it", async () => {
+    const pane = await claimPane({ role: "implementer", sessionId: "ses_intent" });
+    await pane.start();
+    const unknown = "no_such_field";
+
+    const tools = pane.tools.filter(({ name }) => LEGION_INVENTORY.tools.includes(name));
+    expect(tools).toHaveLength(LEGION_INVENTORY.tools.length);
+    for (const tool of tools) {
+      for (const op of ["handoff_complete", "read_build"]) {
+        const answer = (parameters: Record<string, unknown>) =>
+          tool.execute(
+            "call",
+            { op, [unknown]: "x", ...parameters },
+            undefined,
+            undefined,
+            pane.context
+          );
+        const plain = await answer({});
+        expect(JSON.stringify(plain.content)).toContain(unknown);
+        expect(await answer({ i: "Trying the operation" })).toEqual(plain);
+      }
+    }
+  });
+
   test("the operator's controller, started and claimed by /legion-controller-start, registers every tool, command, renderer and event handler of the inventory, and the package stages every skill of it", async () => {
     const sessionId = "ses_inventory_controller";
     const { pane: controller, calls } = await recordedPane(() => launchedController({ sessionId }));
@@ -8848,16 +8872,13 @@ describe("the lazy schemas a Legion pane's start uses", () => {
   });
 });
 
-describe("the register requests an architect's call builds at its first use", () => {
-  const firstCall = async (
-    operation: "register_gate" | "register_plan",
-    parameters: Record<string, unknown>,
-    route: string,
-    golden: string
-  ) => {
+describe("the register request an architect's call builds at its first use", () => {
+  test("register_plan uses its request at its first call, which the architect's start never used, and answers the plan Legion took", async () => {
+    const artifactId = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
+    const route = "/legion/v1/plans/register";
     const answer = JSON.parse(
       await readFile(
-        path.join(import.meta.dir, "../../contracts/fixtures/daemon-api", golden),
+        path.join(import.meta.dir, "../../contracts/fixtures/daemon-api", "plan-register.json"),
         "utf8"
       )
     ) as Record<string, unknown>;
@@ -8865,7 +8886,7 @@ describe("the register requests an architect's call builds at its first use", ()
       bootPane({
         role: "architect",
         issue: "REPO-42",
-        sessionId: `ses_first_use_${operation}`,
+        sessionId: "ses_first_use_register_plan",
         extraRoutes: (url) => (url.pathname === route ? Response.json(answer) : undefined),
       })
     );
@@ -8873,8 +8894,8 @@ describe("the register requests an architect's call builds at its first use", ()
     if (legion === undefined) throw new Error("the legion tool was not registered");
     const { value: result, used: atCall } = await usedBy(() =>
       legion.execute(
-        operation,
-        { op: operation, ...parameters },
+        "register_plan",
+        { op: "register_plan", issue: "REPO-43", artifactId, version: 4 },
         undefined,
         undefined,
         pane.context
@@ -8883,44 +8904,9 @@ describe("the register requests an architect's call builds at its first use", ()
     const sent = pane.requests
       .filter((request) => request.path === route)
       .map((request) => request.body);
-    return { answer, atStart, atCall, result, sent };
-  };
 
-  test("register_gate uses its request at its first call, which the architect's start never used, and registers the document", async () => {
-    const artifactId = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093";
-    const { answer, atStart, atCall, result, sent } = await firstCall(
-      "register_gate",
-      { issue: "REPO-42", artifactId, version: 2 },
-      "/legion/v1/gates/register",
-      "gate-register.json"
-    );
-
-    expect(atStart).not.toContain("LegionGateRegisterRequest");
-    expect(atStart).not.toContain("LegionPlanRegisterRequest");
-    expect(atCall).toContain("LegionGateRegisterRequest");
-    expect(atCall).not.toContain("LegionPlanRegisterRequest");
-    expect(sent).toEqual([
-      { grantId: expect.any(String), issue: "REPO-42", artifactId, version: 2 },
-    ]);
-    expect(result).toEqual({
-      content: [{ type: "text", text: JSON.stringify(answer) }],
-      details: answer,
-    });
-  });
-
-  test("register_plan uses its request at its first call, which the architect's start never used, and answers the plan Legion took", async () => {
-    const artifactId = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
-    const { answer, atStart, atCall, result, sent } = await firstCall(
-      "register_plan",
-      { issue: "REPO-43", artifactId, version: 4 },
-      "/legion/v1/plans/register",
-      "plan-register.json"
-    );
-
-    expect(atStart).not.toContain("LegionGateRegisterRequest");
     expect(atStart).not.toContain("LegionPlanRegisterRequest");
     expect(atCall).toContain("LegionPlanRegisterRequest");
-    expect(atCall).not.toContain("LegionGateRegisterRequest");
     expect(sent).toEqual([
       { grantId: expect.any(String), issue: "REPO-43", artifactId, version: 4 },
     ]);
@@ -9151,6 +9137,213 @@ describe("the vendor base trial", () => {
     await writeFile(path.join(dir, "trial.json"), trialConfig(dir));
     return dir;
   };
+  const trialRegistry = (sessionID: string) => {
+    const roster = testAgentRoster();
+    const registry = { list: () => roster };
+    const global = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(registry);
+    onTestFinished(() => {
+      trialLineageFor(registry).forget(sessionID);
+      global.mockRestore();
+    });
+    return { roster, registry };
+  };
+
+  test("a session that ran on the vendor base replaces it when the trial ends and after a restart", async () => {
+    const trialPath = path.join(await trialDir(), "trial.json");
+    process.env.LEGION_VENDOR_BASE_TRIAL = trialPath;
+    const { registry } = trialRegistry("ses_vendor_ended");
+    trialLineageFor(registry).registerAssignee("REPO-43", "person@example.com");
+    const worker = await claimPane({
+      role: "implementer",
+      issue: "REPO-43",
+      sessionId: "ses_vendor_ended",
+    });
+    await worker.start();
+    const context: SessionContext = {
+      ...worker.context,
+      sessionManager: { ...worker.context.sessionManager, getBranch: () => worker.entries },
+    };
+    const systemPrompt = ["base", "context"];
+    const start = (handlers: typeof worker.handlers) =>
+      hook(handlers, "before_agent_start")({ prompt: "Work.", systemPrompt }, context);
+    expect(await start(worker.handlers)).toEqual({
+      systemPrompt: ["VENDOR", "context"],
+      replaceSystemPromptPrefix: true,
+    });
+
+    const config = await readFile(trialPath, "utf8");
+    await writeFile(trialPath, config.replace("2099-01-01", "2026-01-02"));
+    const own = { systemPrompt, replaceSystemPromptPrefix: true };
+    expect(await start(worker.handlers)).toEqual(own);
+
+    delete process.env.LEGION_VENDOR_BASE_TRIAL;
+    const restarted = await createPi({ bindEnvoy: false });
+    legionExtension(restarted.pi);
+    expect(await start(restarted.handlers)).toEqual(own);
+  });
+
+  test("after a restart, a silent Dispatch leaves a session that ran on the vendor base on it, and a new subagent with it, until the assignee is read", async () => {
+    process.env.LEGION_VENDOR_BASE_TRIAL = path.join(await trialDir(), "trial.json");
+    const { roster, registry } = trialRegistry("ses_vendor_outage");
+    const limits: { readonly ms: number; readonly end: AbortController }[] = [];
+    const timeout = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const end = new AbortController();
+      limits.push({ ms, end });
+      return end.signal;
+    });
+    onTestFinished(() => {
+      timeout.mockRestore();
+      setSystemTime();
+    });
+    const worker = await claimPane({
+      role: "implementer",
+      issue: "REPO-54",
+      sessionId: "ses_vendor_outage",
+    });
+    process.env.DISPATCH_URL = "http://dispatch.trial.test";
+    process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
+    let reads = 0;
+    let answer = (signal: AbortSignal): Promise<Response> =>
+      new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+    const paneFetch = globalThis.fetch;
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(input.toString());
+      if (url.host !== "dispatch.trial.test") return paneFetch(input, init);
+      if (url.pathname === "/api/v1/issues/REPO-54") reads += 1;
+      return answer(init?.signal as AbortSignal);
+    }) as typeof fetch;
+    await worker.start();
+    const live = {
+      experiment: "vendor-base-hook-4",
+      arm: "vendor",
+      issueKey: "REPO-54",
+      status: "applied",
+      surface: "system_prompt",
+      transform: "vendor-base",
+    };
+    const applied = { type: "custom", customType: "experiments", data: { v: 1, live } };
+    const context: SessionContext = {
+      ...worker.context,
+      sessionManager: {
+        ...worker.context.sessionManager,
+        getBranch: () => [applied, ...worker.entries],
+      },
+    };
+    const child = await createPi({ bindEnvoy: false });
+    legionExtension(child.pi);
+    const childContext: SessionContext = {
+      ...sessionContext("ses_vendor_outage_child", path.join(worker.stateDir, "child.jsonl")),
+      agent: { kind: "sub", id: "task-child" },
+      taskDepth: 1,
+    };
+    roster.push(
+      { id: "worker", kind: "main", session: context, sessionFile: null },
+      {
+        id: "task-child",
+        kind: "sub",
+        parentId: "worker",
+        session: childContext,
+        sessionFile: null,
+      }
+    );
+    const systemPrompt = ["base", "context"];
+    const start = (handlers = worker.handlers, of = context) =>
+      hook(handlers, "before_agent_start")({ prompt: "Work.", systemPrompt }, of);
+    const onTrial = { systemPrompt: ["VENDOR", "context"], replaceSystemPromptPrefix: true };
+    const started = start();
+    await until("the read of the issue to go out", () => reads === 1);
+    const hostEndsHandlerAfterMs = 30_000;
+    for (const { ms, end } of limits) {
+      if (ms < hostEndsHandlerAfterMs) end.abort(new Error("the limit has passed"));
+    }
+    expect(await started).toEqual(onTrial);
+    await hook(child.handlers, "session_start")({}, childContext);
+    expect(await start(child.handlers, childContext)).toEqual(onTrial);
+    const request = await hook(worker.handlers, "before_provider_request")(
+      { payload: { system: "base", messages: [] } },
+      context
+    );
+    expect(request).toEqual({ system: "VENDOR", messages: [] });
+    expect(reads).toBe(1);
+    answer = async () => Response.json({ key: "REPO-54", assignee: "other@example.com" });
+    setSystemTime(Date.now() + 11 * 60_000);
+    expect(await start()).toEqual({ systemPrompt, replaceSystemPromptPrefix: true });
+    expect(await start(child.handlers, childContext)).toBeUndefined();
+  });
+
+  test("what a request decides is recorded once, so the end of a trial applied only there gives the host's prompt back", async () => {
+    const trialPath = path.join(await trialDir(), "trial.json");
+    process.env.LEGION_VENDOR_BASE_TRIAL = trialPath;
+    const { registry } = trialRegistry("ses_vendor_late");
+    onTestFinished(() => {
+      setSystemTime();
+    });
+    const worker = await claimPane({
+      role: "implementer",
+      issue: "REPO-55",
+      sessionId: "ses_vendor_late",
+    });
+    await worker.start();
+    let branchReads = 0;
+    const getBranch = () => {
+      branchReads += 1;
+      return worker.entries;
+    };
+    const context: SessionContext = {
+      ...worker.context,
+      sessionManager: { ...worker.context.sessionManager, getBranch },
+    };
+    const systemPrompt = ["base", "context"];
+    const request = () =>
+      hook(worker.handlers, "before_provider_request")(
+        { payload: { system: "base", messages: [] } },
+        context
+      );
+    const start = () =>
+      hook(worker.handlers, "before_agent_start")({ prompt: "Work.", systemPrompt }, context);
+    expect(await start()).toBeUndefined();
+    trialLineageFor(registry).registerAssignee("REPO-55", "person@example.com");
+    expect(await request()).toEqual({ system: "VENDOR", messages: [] });
+    expect(vendorRecords(worker.entries).at(-1)).toMatchObject({ status: "applied" });
+
+    trialLineageFor(registry).registerAssignee("REPO-55", "other@example.com");
+    setSystemTime(Date.now() + 11 * 60_000);
+    expect(await request()).toBeUndefined();
+    expect(vendorRecords(worker.entries).at(-1)).toMatchObject({ detail: "another assignee" });
+    const reads = branchReads;
+    expect(await request()).toBeUndefined();
+    expect(branchReads).toBe(reads);
+
+    const config = await readFile(trialPath, "utf8");
+    await writeFile(trialPath, config.replace("2099-01-01", "2026-01-02"));
+    expect(await start()).toEqual({ systemPrompt, replaceSystemPromptPrefix: true });
+  });
+
+  test.each(["control", "excluded", "inactive", "not_applicable", "failed"])(
+    "a session whose only vendor base record is %s keeps the host's prompt as it is",
+    async (status) => {
+      const fixture = await createPi({ bindEnvoy: false });
+      legionExtension(fixture.pi);
+      const ordinary = sessionContext("ses_vendor_never");
+      const live = {
+        experiment: "vendor-base-hook-4",
+        arm: "current",
+        issueKey: "REPO-43",
+        status,
+        surface: "system_prompt",
+        transform: "vendor-base",
+      };
+      const context: SessionContext = {
+        ...ordinary,
+        sessionManager: {
+          ...ordinary.sessionManager,
+          getBranch: () => [{ type: "custom", customType: "experiments", data: { v: 1, live } }],
+        },
+      };
+      const event = { prompt: "Work.", systemPrompt: ["base", "context"] };
+      expect(await hook(fixture.handlers, "before_agent_start")(event, context)).toBeUndefined();
+    }
+  );
 
   test("two lookups completing in reverse order: the older failure does not erase the newer answer", async () => {
     const dir = await trialDir();

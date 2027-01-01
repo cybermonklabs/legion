@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "codex.go",
         "conversation.go",
+        "jobs.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentrun/codex",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -15,6 +16,7 @@ go_library(
         "//packages/daemon/internal/rolefile",
         "//packages/envoy/acpclient",
         "//packages/envoy/launcherwire",
+        "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@org_golang_x_sys//unix",
     ],
@@ -23,12 +25,19 @@ go_library(
 go_test(
     name = "codex_test",
     size = "small",
-    srcs = ["codex_test.go"],
+    srcs = [
+        "codex_test.go",
+        "disk_test.go",
+        "jobs_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":codex"],
     deps = [
-        ":codex",
         "//packages/daemon/internal/agentrun",
         "//packages/daemon/internal/agentrun/agentruntest",
         "//packages/daemon/internal/agentrun/journal",
+        "//packages/daemon/internal/agentrun/rows",
+        "//packages/envoy/acpclient",
         "//packages/envoy/launcherwire",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
     ],

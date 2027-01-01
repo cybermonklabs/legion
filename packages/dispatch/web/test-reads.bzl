@@ -5,6 +5,7 @@ _API = "../envoy/internal/dispatch/api/testdata/"
 _STYLES = ["web/src/styles.css"]
 
 WEB_WIDE_READS = {
+    "web/src/__tests__/v2-write-keys.test.ts": ["web/src/", "../contracts/schemas/dispatch-openapi-v2/paths/"],
     "web/src/features/shell/keymap.test.ts": ["web/src/", "../proof-editor/src/"],
     "web/src/theme/no-raw-colors.test.ts": ["web/src/"],
     "web/src/theme/text-on-background.test.ts": ["web/src/"],
@@ -45,6 +46,7 @@ WEB_READS = WEB_WIDE_READS | {
     "web/src/features/issue/useIssueDrafts.exploration.test.ts": [],
     "web/src/features/push/browser-push.ts": ["web/public/push-label.js"],
     "web/src/features/refs/code-highlighting-engines.test.ts": ["web/src/features/refs/__fixtures__/code/"],
+    "web/src/features/refs/dashboard-pages-file.test.ts": ["../contracts/src/dashboard-pages.json"],
     "web/src/features/refs/head-refs.test.ts": ["../envoy/internal/dispatch/text/testdata/head-refs.json"],
     "web/src/features/refs/referenced-by-source-keys.test.ts": [
         "../envoy/internal/dispatch/refs/testdata/referenced-by-source-shapes.json",

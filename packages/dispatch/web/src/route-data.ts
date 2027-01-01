@@ -86,9 +86,10 @@ export const ROUTES = [
   {
     id: "machines",
     paths: ["/machines"],
-    module: "features/machines/MachinesPage.tsx",
-    component: "MachinesPage",
-    load: "lazy",
+    module: "route-redirect.tsx",
+    component: "RouteRedirect",
+    load: "eager",
+    redirectTo: "/agents?by=machine",
   },
   {
     id: "machine",
@@ -128,6 +129,7 @@ export const ROUTES = [
       "/projects/:key/architecture",
       "/projects/:key/issues",
       "/projects/:key/documents",
+      "/projects/:key/finished",
       "/projects/:key/access",
       "/projects/:key/delivery",
       "/projects/:key/pipeline",

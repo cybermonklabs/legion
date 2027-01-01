@@ -35,7 +35,7 @@ func TestGraphCopiesDeletesOnlyWhenAsked(t *testing.T) {
 		return left
 	}
 
-	execV1(t, database, "write a document, two of its blocks and one of no document", `
+	migrateSQL(t, database, `
 		with node as (
 			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
 			select kind, id, kind, 'project', 'live', '{}', '2026-12-01 12:00:00+00', '{"kind":"user","id":"alice"}', 0, 'COP'
@@ -66,19 +66,19 @@ func TestGraphCopiesDeletesOnlyWhenAsked(t *testing.T) {
 	if left := copies(); left != 6 {
 		t.Fatalf("after the deletion that the key fill held back, %d copies are left, want all 6", left)
 	}
-	execV1(t, database, "pause the key fill", `update key_fill_control set paused = true`)
+	migrateSQL(t, database, `update key_fill_control set paused = true`)
 	require("the deletion", databaseURL, []string{"--delete"}, 0, readAgain(0)+"graph-copies: the store is as the first start kept it", "")
 	if left := copies(); left != 2 {
 		t.Fatalf("after the deletion, %d copies are left, want the 2 of no document", left)
 	}
 	require("a report after the deletion", databaseURL, nil, 0, " alone\ngraph-copies: 0 project rows and 0 visibility rows would be deleted, batches: 1\ngraph-copies: "+kept, "")
-	execV1(t, database, "let another person read the project", `
+	migrateSQL(t, database, `
 		insert into projects (key, name, default_assignee) values ('COP', 'Copies', 'alice');
 		insert into project_access (project_key, principal_kind, principal, added_by) values ('COP', 'person', 'bob', '{"kind":"user","id":"alice"}')`)
 	require("a comparison that must leave out the one document", databaseURL, []string{"--delete"}, 1, readAgain(1), "graph-copies: the run compared no document: each of the 1 documents of its sample has changed")
-	execV1(t, database, "lose a row that the run kept", `delete from graph_tuples where from_id = 'COP-1/gone#c' and kind = 'project'`)
+	migrateSQL(t, database, `delete from graph_tuples where from_id = 'COP-1/gone#c' and kind = 'project'`)
 	require("a later comparison", databaseURL, []string{"--delete"}, 1, readAgain(1), "graph-copies: the run found a difference after its last batch: ")
-	execV1(t, database, "take the run's record out", `drop table graph_copies_run`)
+	migrateSQL(t, database, `drop table graph_copies_run`)
 	for _, args := range [][]string{nil, {"--delete"}} {
 		require("a database without this build's migrations", databaseURL, args, 2, "", "apply this build's migrations first")
 		if _, stdout, _ := run(databaseURL, args...); stdout != "" {

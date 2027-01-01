@@ -4,31 +4,16 @@ import { type CommandContext, type DispatchToolResult, stringArg } from "./conte
 export async function nextIssueCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client } = context;
   const project = stringArg(args, "project");
-  const issues = await client.listAllIssues({ project, status: "todo" });
+  const issues = await client.projectIssues(project, "todo");
   const asks = await client.openAsksForProject(project);
   const waitingOnAsk = new Set<string>();
   for (const ask of asks.asks ?? []) {
     const key = ask.owner.issue?.key;
     if (key !== undefined) waitingOnAsk.add(key);
   }
-  const statuses = new Map(issues.map((issue) => [issue.key, issue.status]));
-  const candidates: string[] = [];
-  for (const issue of issues) {
-    if (waitingOnAsk.has(issue.key)) continue;
-    let blocked = false;
-    for (const blocker of issue.blocked_by ?? []) {
-      let status = statuses.get(blocker);
-      if (status === undefined) {
-        status = (await client.getIssue(blocker)).status;
-        statuses.set(blocker, status);
-      }
-      if (status !== "done") {
-        blocked = true;
-        break;
-      }
-    }
-    if (!blocked) candidates.push(issue.key);
-  }
+  const candidates = issues
+    .filter((issue) => issue.eligible && !waitingOnAsk.has(issue.key))
+    .map((issue) => issue.key);
   if (candidates.length === 0) {
     const notice = `No todo issue in ${project} is free of open asks and unfinished blockers.`;
     return printsJson(args)

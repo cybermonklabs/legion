@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -25,6 +26,7 @@ type observedBucketWrite struct {
 
 type bucketWriteProbe struct {
 	nats.KeyValue
+	leader       bus.KeyValue
 	writes       atomic.Int64
 	conflicts    atomic.Int64
 	beforeUpdate func(string)
@@ -32,6 +34,7 @@ type bucketWriteProbe struct {
 	beforeSend   func(kind, key string) error
 	answer       func(observedBucketWrite) error
 	read         func(key string) error
+	readLeader   func(key string) error
 	mu           sync.Mutex
 	attempts     []bucketWriteAttempt
 }
@@ -96,6 +99,15 @@ func (p *bucketWriteProbe) Get(key string) (nats.KeyValueEntry, error) {
 	return p.KeyValue.Get(key)
 }
 
+func (p *bucketWriteProbe) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	if p.readLeader != nil {
+		if err := p.readLeader(key); err != nil {
+			return nil, err
+		}
+	}
+	return p.leader.NewestFromLeader(ctx, key)
+}
+
 func (p *bucketWriteProbe) Put(key string, value []byte) (uint64, error) {
 	return p.write("Put", key, value, func() (uint64, error) { return p.KeyValue.Put(key, value) })
 }
@@ -111,7 +123,7 @@ func (p *bucketWriteProbe) Delete(key string, opts ...nats.DeleteOpt) error {
 }
 
 func (p *bucketWriteProbe) wrap(kv bus.KeyValue) bus.KeyValue {
-	p.KeyValue = kv.Legacy()
+	p.KeyValue, p.leader = kv.Legacy(), kv
 	return bus.NewKeyValue(p, watchHandleFor(p, kv.WatchHandle()), kv.Streams())
 }
 

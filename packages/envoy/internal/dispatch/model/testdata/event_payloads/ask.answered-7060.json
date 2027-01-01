@@ -16,9 +16,7 @@
     "answer": {
       "at": "2026-10-20T16:42:00.223555875Z",
       "id": "b5",
-      "selected": [
-        "lorem ipsum dolor si"
-      ],
+      "selected": ["lorem ipsum dolor si"],
       "text": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum",
       "user": "alice@example.com"
     },
@@ -63,9 +61,7 @@
     ],
     "previous_answer": {
       "at": "2026-10-20T16:41:31.184862288Z",
-      "selected": [
-        "lorem ipsum dolor si"
-      ],
+      "selected": ["lorem ipsum dolor si"],
       "text": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit ame",
       "user": "alice@example.com"
     },

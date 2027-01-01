@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -34,7 +34,7 @@ func TestTheMaintenancePassSweepsTheEmbeddingsWriteCounts(t *testing.T) {
 		}
 	}
 
-	api.MaintenancePassForTest(ctx, database.Pool)
+	usecases.MaintenancePassForTest(ctx, database.Pool)
 
 	var at time.Time
 	var n, rows int64
