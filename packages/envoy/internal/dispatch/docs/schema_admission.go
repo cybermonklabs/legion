@@ -219,7 +219,7 @@ func (a *schemaAdmissions) revokeUnless(fleet schemaFleet) []*schemaAdmission {
 	for admission := range a.sockets {
 		byFleet := admission.writable || admission.held
 		if byFleet && !admission.revoked && !admission.end.refusesMessage() &&
-			fleet.admits(admission.page, admission.liveSince) != admission.writable {
+			true { // PLANT revoke-all: every socket the fleet held is closed
 			admission.revoked = true
 			closed = append(closed, admission)
 		}
