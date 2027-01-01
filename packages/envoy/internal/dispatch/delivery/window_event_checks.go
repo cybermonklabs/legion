@@ -193,11 +193,47 @@ func windowEventStatuses(view cievents.WindowChecks) []mergewindow.CommitStatus 
 
 var errWindowPageEvidenceStale = errors.New("the page's CI evidence stopped being current")
 
-func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cievents.WindowChecks, then func(pgx.Tx) error) (bool, error) {
-	return writeWindowObservation(ctx, pool, repo, number, head, in, true, then)
+type windowObservationMode struct {
+	existing    bool
+	keepDelayed bool
 }
 
-func writeWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cievents.WindowChecks, keepDelayed bool, then func(pgx.Tx) error) (bool, error) {
+type lockedWindowObservation struct {
+	found, replace, unread, current bool
+}
+
+func lockWindowObservation(ctx context.Context, tx pgx.Tx, repo string, number int, head string, encoded []byte) (lockedWindowObservation, error) {
+	var batch pgx.Batch
+	batch.Queue(`select settlement is distinct from $4::jsonb, unread from pull_request_event_window_checks
+		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head, encoded)
+	// A second statement takes its snapshot after the first gets the row lock.
+	batch.Queue(`select ci_window_evidence_current($1, $3, $4)
+		from pull_request_event_window_checks where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, encoded)
+	results := tx.SendBatch(ctx, &batch)
+	var held lockedWindowObservation
+	if err := results.QueryRow().Scan(&held.replace, &held.unread); err != nil {
+		closeErr := results.Close()
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return held, err
+		}
+		if closeErr != nil {
+			return held, fmt.Errorf("check freshness of %s#%d at %s: %w", repo, number, head, closeErr)
+		}
+		return held, nil
+	}
+	held.found = true
+	if err := results.QueryRow().Scan(&held.current); err != nil {
+		_ = results.Close()
+		return held, fmt.Errorf("check freshness of %s#%d at %s: %w", repo, number, head, err)
+	}
+	return held, results.Close()
+}
+
+func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cievents.WindowChecks, then func(pgx.Tx) error) (bool, error) {
+	return writeWindowObservation(ctx, pool, repo, number, head, in, windowObservationMode{keepDelayed: true}, then)
+}
+
+func writeWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cievents.WindowChecks, mode windowObservationMode, then func(pgx.Tx) error) (bool, error) {
 	if head == "" {
 		return false, errors.New("window checks observation names no head")
 	}
@@ -213,7 +249,7 @@ func writeWindowObservation(ctx context.Context, pool *store.Pool, repo string, 
 	defer rollbackOnItsOwnContext(ctx, tx)
 	stamp := mergewindow.CheckReads{}.Add(windowPullRequestCheckRuns(in), windowEventStatuses(in), windowObservedAt(ctx))
 	keepDelayedRead := func() (bool, error) {
-		if !keepDelayed {
+		if !mode.keepDelayed {
 			return false, errWindowPageEvidenceStale
 		}
 		if _, observed := ctx.Value(windowReadAtKey{}).(time.Time); !observed {
@@ -225,33 +261,33 @@ func writeWindowObservation(ctx context.Context, pool *store.Pool, repo string, 
 		}
 		return advanced, tx.Commit(ctx)
 	}
-	tag, err := tx.Exec(ctx, `
-		insert into pull_request_event_window_checks (repo, number, head_sha, settlement, failed_checks)
-		select $1, $2, $3, $4, $5 where ci_window_evidence_current($1, $3, $4)
-		on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, failed)
-	if err != nil {
-		return false, err
-	}
-	if tag.RowsAffected() == 1 {
-		if _, err := recordWindowFirstCheckRead(ctx, tx, repo, number, head, stamp); err != nil {
+	var held lockedWindowObservation
+	if mode.existing {
+		held, err = lockWindowObservation(ctx, tx, repo, number, head, encoded)
+		if err != nil {
 			return false, err
 		}
-		return true, commitWindowObservation(ctx, tx, then)
 	}
-	var replace, unread bool
-	if err := tx.QueryRow(ctx, `
-		select settlement is distinct from $4::jsonb, unread from pull_request_event_window_checks
-		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head, encoded).Scan(&replace, &unread); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return keepDelayedRead()
+	if !held.found {
+		tag, err := tx.Exec(ctx, `
+			insert into pull_request_event_window_checks (repo, number, head_sha, settlement, failed_checks)
+			select $1, $2, $3, $4, $5 where ci_window_evidence_current($1, $3, $4)
+			on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, failed)
+		if err != nil {
+			return false, err
 		}
-		return false, err
+		if tag.RowsAffected() == 1 {
+			if _, err := recordWindowFirstCheckRead(ctx, tx, repo, number, head, stamp); err != nil {
+				return false, err
+			}
+			return true, commitWindowObservation(ctx, tx, then)
+		}
+		held, err = lockWindowObservation(ctx, tx, repo, number, head, encoded)
+		if err != nil {
+			return false, err
+		}
 	}
-	var current bool
-	if err := tx.QueryRow(ctx, `select ci_window_evidence_current($1, $2, $3)`, repo, head, encoded).Scan(&current); err != nil {
-		return false, fmt.Errorf("check freshness of %s#%d at %s: %w", repo, number, head, err)
-	}
-	if !current {
+	if !held.found || !held.current {
 		return keepDelayedRead()
 	}
 	advanced, err := recordWindowFirstCheckRead(ctx, tx, repo, number, head, stamp)
@@ -259,11 +295,11 @@ func writeWindowObservation(ctx context.Context, pool *store.Pool, repo string, 
 		return false, err
 	}
 	switch {
-	case replace:
+	case held.replace:
 		_, err = tx.Exec(ctx, `
 			update pull_request_event_window_checks set settlement = $4, failed_checks = $5, unread = false, updated_at = now()
 			where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, encoded, failed)
-	case unread:
+	case held.unread:
 		_, err = tx.Exec(ctx, `
 			update pull_request_event_window_checks set unread = false, updated_at = now()
 			where repo = $1 and number = $2 and head_sha = $3`, repo, number, head)
@@ -271,5 +307,5 @@ func writeWindowObservation(ctx context.Context, pool *store.Pool, repo string, 
 	if err != nil {
 		return false, err
 	}
-	return replace || unread || advanced, commitWindowObservation(ctx, tx, then)
+	return held.replace || held.unread || advanced, commitWindowObservation(ctx, tx, then)
 }

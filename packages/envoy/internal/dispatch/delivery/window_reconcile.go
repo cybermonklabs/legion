@@ -2207,14 +2207,16 @@ func (r *WindowReconcile) readChecksWithPage(ctx context.Context, repo windowRep
 	}
 	clear := func(tx pgx.Tx) error { return clearChecksReasons(ctx, tx, repo, number, false) }
 	if usePage {
-		_, err := writeWindowObservation(withWindowReadAt(ctx, r.clock.Now()), r.pool, repo.full, number, head, fromPage.view, false, clear)
+		mode := windowObservationMode{existing: held.found}
+		_, err := writeWindowObservation(withWindowReadAt(ctx, r.clock.Now()), r.pool, repo.full, number, head, fromPage.view, mode, clear)
 		if !errors.Is(err, errWindowPageEvidenceStale) {
 			return err
 		}
 	}
 	record, view, err := readWindowRecord(ctx, r.pool, r.ci, repo.full, head, r.verdictAppID)
 	if err == nil && record.Known {
-		_, err = recordWindowObservation(withWindowReadAt(ctx, r.clock.Now()), r.pool, repo.full, number, head, view, clear)
+		mode := windowObservationMode{existing: held.found, keepDelayed: true}
+		_, err = writeWindowObservation(withWindowReadAt(ctx, r.clock.Now()), r.pool, repo.full, number, head, view, mode, clear)
 		return err
 	}
 	cause := "no CI record of the head"

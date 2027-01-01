@@ -436,15 +436,23 @@ func recordWindowFirstCheckRead(ctx context.Context, tx pgx.Tx, repo string, num
 	if at, started := mergewindow.RequiredCheckStartedAt(repo, read, required, apps); known && started {
 		start = &at
 	}
-	tag, err := tx.Exec(ctx, `insert into pull_request_window_check_first_reads (repo, number, head_sha, records, required_check_started_at)
-		values ($1, $2, $3, $4, $5) on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, start)
-	if err != nil || tag.RowsAffected() == 1 {
-		return tag.RowsAffected() == 1, err
-	}
 	var raw []byte
 	var heldStart *time.Time
-	if err := tx.QueryRow(ctx, `select records, required_check_started_at from pull_request_window_check_first_reads
-		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head).Scan(&raw, &heldStart); err != nil {
+	lock := func() error {
+		return tx.QueryRow(ctx, `select records, required_check_started_at from pull_request_window_check_first_reads
+			where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head).Scan(&raw, &heldStart)
+	}
+	switch err := lock(); {
+	case errors.Is(err, pgx.ErrNoRows):
+		tag, err := tx.Exec(ctx, `insert into pull_request_window_check_first_reads (repo, number, head_sha, records, required_check_started_at)
+			values ($1, $2, $3, $4, $5) on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, start)
+		if err != nil || tag.RowsAffected() == 1 {
+			return tag.RowsAffected() == 1, err
+		}
+		if err := lock(); err != nil {
+			return false, err
+		}
+	case err != nil:
 		return false, err
 	}
 	var held mergewindow.CheckReads
@@ -461,7 +469,7 @@ func recordWindowFirstCheckRead(ctx context.Context, tx pgx.Tx, repo string, num
 	if err != nil {
 		return false, err
 	}
-	tag, err = tx.Exec(ctx, `update pull_request_window_check_first_reads
+	tag, err := tx.Exec(ctx, `update pull_request_window_check_first_reads
 		set records = $4, updated_at = now(), required_check_started_at = least(required_check_started_at, $5::timestamptz)
 		where repo = $1 and number = $2 and head_sha = $3
 		and (records is distinct from $4::jsonb or $5::timestamptz is not null and (required_check_started_at is null or $5 < required_check_started_at))`,
