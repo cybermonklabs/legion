@@ -18,8 +18,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"updated_since, and keywords_only here. A build before those parameters returns 404 NOT_FOUND for " +
 		"this path. On the older search path it may ignore the parameter and return unfiltered rows. The " +
 		"server retrieves candidates only for the requested kinds, including at an as_of cut.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).search(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).search(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/search-results"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: asOfSearchAtACut, WriteNote: searchRecordWriteNote},
