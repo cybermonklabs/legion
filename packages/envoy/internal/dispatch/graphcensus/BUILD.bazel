@@ -78,6 +78,7 @@ go_test(
         "backfill_sessions_test.go",
         "backfill_walk_plan_test.go",
         "block_text_reads_test.go",
+        "bounded_walk_test.go",
         "census_decisions_test.go",
         "census_document_blocks_test.go",
         "census_node_side_plan_test.go",
