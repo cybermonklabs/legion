@@ -28,22 +28,20 @@ func (s *Service) placeBeforeFirstEdit(info websocket.PeerUpdateInfo, instance *
 	if instance.placed.Load() {
 		return
 	}
-	defer instance.placed.Store(true)
 	ctx := context.WithValue(withSettlementLoad(context.Background()), peerReadLoopKey{}, true)
 	owes, err := s.roomOwesPlaces(ctx, info.Room, info.Doc)
 	if err != nil {
 		s.log().Warn("dispatch: leave the places of a document's marks to its next settlement", "room", info.Room, "error", LoggedError(err))
-		return
 	}
-	if !owes {
-		return
+	if owes {
+		state := s.lockState(info.Room)
+		if state.liveWriter != nil || (!s.takeSettleTimer(state.settle) && !s.admit(&s.settles)) {
+			s.unlockState(info.Room, state)
+			return
+		}
+		s.settleAdmittedLocked(ctx, info.Room, state)
 	}
-	state := s.lockState(info.Room)
-	if state.liveWriter != nil || (!s.takeSettleTimer(state.settle) && !s.admit(&s.settles)) {
-		s.unlockState(info.Room, state)
-		return
-	}
-	s.settleAdmittedLocked(ctx, info.Room, state)
+	instance.placed.Store(true)
 }
 
 func (s *Service) roomOwesPlaces(ctx context.Context, room string, live *crdt.Doc) (bool, error) {

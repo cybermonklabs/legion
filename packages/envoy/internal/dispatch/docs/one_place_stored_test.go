@@ -504,6 +504,32 @@ func TestAPageTypesInAStoredDocumentWhileAnAgentsWriteIsOpen(t *testing.T) {
 	stored.require(t, onePlaceWant{drawn: "A blue sky. | Intro. | A [blue] sky. | Other, by an agent. | Tail, typed.", quote: "blue"})
 }
 
+func TestAPagesNextEditIsSettledFirstWhereAnAgentsOpenWriteKeptTheFirstFromIt(t *testing.T) {
+	t.Parallel()
+	stored, url := serveStored(t, storeTwoPlaces(t, newOnePlaceService(t)))
+	page := connectWithScope(t, url, stored.artifactID, "alice", "read-write", twoPlacesText)
+	writes := func(write *liveWrite) {
+		state := stored.service.lockState(stored.artifactID)
+		state.liveWriter = write
+		stored.service.unlockState(stored.artifactID, state)
+	}
+	writes(&liveWrite{})
+	editOnPage(t, page, changeWords(4, "Tail.", "Tail, typed."))
+	reaches := func(text string) {
+		waitFor(t, time.Minute, "the page's edit to reach the room", func() bool {
+			return drawPlaces(liveTree(t, stored.service, stored.artifactID), "", "") == text
+		})
+	}
+	reaches("A blue sky. | Intro. | A blue sky. | Other. | Tail, typed.")
+	writes(nil)
+
+	editOnPage(t, page, func(_ *testing.T, tree *pmdoc.Node) { tree.Children = slices.Delete(tree.Children, 2, 3) })
+	reaches("A blue sky. | Intro. | Other. | Tail, typed.")
+
+	stored.settle(t)
+	stored.require(t, onePlaceWant{drawn: "A blue sky. | Intro. | Other. | Tail, typed.", quote: "blue"})
+}
+
 func TestAPagesFirstEditDoesNotWaitForTheCloseOfItsOwnRoom(t *testing.T) {
 	t.Parallel()
 	d := storeTwoPlaces(t, newOnePlaceService(t))
