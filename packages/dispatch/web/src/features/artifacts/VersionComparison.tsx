@@ -87,16 +87,17 @@ function ComparedVersion({
   return (
     <div className={`flex min-w-0 items-center gap-2 text-sm font-medium ${textSecondaryOnCanvas}`}>
       <span aria-hidden="true">{label}</span>
-      <VersionMenu
-        hasCurrent={hasCurrent}
-        label={`Compare ${name} ${label.toLowerCase()}`}
-        onOpenChange={setOpen}
-        onPick={onPick}
-        open={open}
-        triggerClassName="max-w-72"
-        value={value}
-        versions={versions}
-      />
+      <div className="flex min-w-0 max-w-72">
+        <VersionMenu
+          hasCurrent={hasCurrent}
+          label={`Compare ${name} ${label.toLowerCase()}`}
+          onOpenChange={setOpen}
+          onPick={onPick}
+          open={open}
+          value={value}
+          versions={versions}
+        />
+      </div>
     </div>
   );
 }

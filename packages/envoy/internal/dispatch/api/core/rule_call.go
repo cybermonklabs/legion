@@ -8,17 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type PathValues interface {
-	PathValue(name string) string
-}
-
-type StepPath map[string]string
-
-// PathValue is the value of the wildcard name, "" for one the path does not fill.
-func (path StepPath) PathValue(name string) string {
-	return path[name]
-}
-
 type RuleCaller struct {
 	Actor      model.Actor       `json:"-" dispatch:"private"`
 	Human      bool              `json:"-" dispatch:"private"`
