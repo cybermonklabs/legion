@@ -74,8 +74,9 @@ type Payload struct {
 	Quiet            bool
 	Pending          bool
 	// Mentions is whether mentions names any mention.
-	Mentions       bool
-	Under, AskedOf string
+	Mentions        bool
+	Under, AskedOf  string
+	WithdrawsAnswer bool
 	// NodeAuthors are the sessions that wrote the nodes a node.changed names, in the order of nodes
 	// and each once: model.Actor.ActingSession of each node's author. The author of a question or a
 	// post that the write moved is none of them (model.ChangedNode.MovesPost).
@@ -107,6 +108,7 @@ func DecodePayload(raw []byte) (Payload, error) {
 		Mentions:          len(listOf(fields["mentions"])) > 0,
 		Under:             stringOf(fields["under"]),
 		AskedOf:           stringOf(fields["asked_of"]),
+		WithdrawsAnswer:   len(objectOf(fields["withdrawn_answer"])) != 0,
 	}
 	for _, target := range listOf(fields["named_targets"]) {
 		if value, ok := stringValue(target); ok {
@@ -228,7 +230,7 @@ func MayAdmitArm(eventType string, notify bool) bool {
 		return true
 	}
 	switch eventType {
-	case "ask.edited", "ask.resolved", "ask.answered", "ask.handed_back",
+	case "ask.edited", "ask.resolved", "ask.answered", "ask.handed_back", "ask.opened",
 		"comment.created", "comment.resolved", "comment.reopened", "comment.edited", "comment.deleted",
 		"issue.claimed", "issue.released", unsubscribeRequest, controllerFeed, "check_in.changed":
 		return true
@@ -313,14 +315,17 @@ func TellsClaimant(event Event) bool {
 		"comment.created", "comment.edited", "comment.deleted", "comment.resolved", "comment.reopened",
 		"message.created", "message.answered", "message.edited", "message.deleted":
 		return true
+	case "ask.opened":
+		return event.Payload.WithdrawsAnswer || asksAgents(event)
 	case nodeChanged:
 		return event.Notify
 	}
-	return asksAgents(event)
+	return false
 }
 
 func asksAgents(event Event) bool {
-	return event.Type == "ask.opened" && event.ActorKind == "user" && event.Payload.Under != "" && event.Payload.AskedOf == ""
+	return event.Type == "ask.opened" && !event.Payload.WithdrawsAnswer && event.ActorKind == "user" &&
+		event.Payload.Under != "" && event.Payload.AskedOf == ""
 }
 
 func (a *armBuilder) claims() bool {
@@ -552,6 +557,10 @@ func (a *armBuilder) followers() {
 		}
 	case "ask.answered", "ask.handed_back":
 		ask = p.ID
+	case "ask.opened":
+		if p.WithdrawsAnswer {
+			ask = p.ID
+		}
 	case "comment.created", "comment.resolved", "comment.reopened", "comment.edited", "comment.deleted":
 		ask = p.AskID
 	}

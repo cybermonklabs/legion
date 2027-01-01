@@ -3,6 +3,7 @@ import { z } from "zod";
 import baseAnswersSchema from "../fixtures/my-answers-v1-f0f64168.schema.json";
 import recordedAnswers from "../fixtures/my-answers-v1-head.json";
 import apiDocument from "../schemas/dispatch-openapi.json";
+import apiV2Document from "../schemas/dispatch-openapi-v2.json";
 import {
   type Actor,
   ActorSchema,
@@ -536,6 +537,36 @@ test("a recorded answers page preserves the v1 contract while adding optional is
   Reflect.set(row, "prompt", row.question);
   Reflect.deleteProperty(row, "question");
   expect(baseSchema.safeParse(renamed).success).toBe(false);
+});
+
+test("the open state write requires the timestamp of the answer it withdraws", () => {
+  const { schema } =
+    apiV2Document.paths["/api/v2/asks/{id}/state"].put.requestBody.content["application/json"];
+  const path = Reflect.get(schema.discriminator.mapping, "open");
+  expect(path).toBe("#/components/schemas/WithdrawAskAnswerStateInput");
+  const arm = Reflect.get(apiV2Document.components.schemas, "WithdrawAskAnswerStateInput");
+  expect(arm).toMatchObject({
+    required: expect.arrayContaining(["expected_answer_at"]),
+    properties: { expected_answer_at: { type: "string" } },
+  });
+});
+
+test("answer history and both personal ledger routes expose the optional withdrawal time", () => {
+  for (const [document, component] of [
+    [apiDocument, "AskAnswerWithTrees"],
+    [apiDocument, "MyAnswerRow"],
+    [apiV2Document, "MyAnswerRow"],
+  ] as const) {
+    const schema = Reflect.get(document.components.schemas, component);
+    expect(schema.properties).toHaveProperty("withdrawn_at");
+    expect(schema.required).not.toContain("withdrawn_at");
+  }
+});
+
+test("the session answers response exposes the optional withdrawal time", () => {
+  const schema = apiDocument.components.schemas.SessionAnswer;
+  expect(schema.properties).toHaveProperty("withdrawn_at");
+  expect(schema.required).not.toContain("withdrawn_at");
 });
 
 test("a credential row is a Dispatch sign-in exactly where its dispatch_scopes is a list", () => {

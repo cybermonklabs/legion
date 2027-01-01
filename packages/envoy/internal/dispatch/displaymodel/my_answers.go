@@ -29,6 +29,7 @@ type MyAnswerItem struct {
 	Owner        model.OpenAskOwner `json:"owner"`
 	Answer       *AskAnswerWithTree `json:"answer,omitempty"`
 	Current      bool               `json:"current"`
+	WithdrawnAt  *time.Time         `json:"withdrawn_at,omitempty"`
 	Reply        *MyAnswerReply     `json:"reply,omitempty"`
 	model.NamedDocument
 }

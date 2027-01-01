@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  A person can take back their answer to an ask. Dispatch reopens the ask, tells the asking session,
+  and marks the answer as withdrawn in the ask's history and answer ledgers.
+time: 2027-01-01T16:09:29Z
+custom:
+  Issue: INFRA-10545

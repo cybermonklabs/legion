@@ -98,10 +98,29 @@ func itemRows(viewer string, atCut bool, bound string) string {
 	if bound != "" {
 		failedCommand = failedCommandAt("m.id::text", "accepted.attempt::text", "accepted.command_outcome_at", bound)
 	}
+	var withdrawalJoin string
+	answer := "a.answer"
+	if bound != "" {
+		answer = `case when not (x.event_answer ? 'withdrawn_at') and a.answer->>'at' = x.answer_at
+		               then a.answer else x.event_answer end`
+	} else {
+		cut := ""
+		if atCut {
+			cut = ` and withdrawal.created_at <= $3::timestamptz`
+		}
+		withdrawalJoin = `
+	left join lateral (
+		select (array_agg(` + withdrawnAnswerWithTime("withdrawal") + ` order by withdrawal.id desc))[1] as answer
+		from events withdrawal
+		where a.state = 'open' and a.answer is null and withdrawal.type = 'ask.opened'
+		  and withdrawal.payload->>'id' = x.id and withdrawal.payload ? 'withdrawn_answer'` + cut + `
+	) withdrawn on true`
+		answer = `coalesce(a.answer, withdrawn.answer)`
+	}
 	return `
-	select 'answer' as kind, a.id::text as id, (a.answer->>'at')::timestamptz as at,
+	select 'answer' as kind, a.id::text as id, (shown.answer->>'at')::timestamptz as at,
 	       null::timestamptz as edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
-	       null::jsonb as author, null::text as body, null::text as dispatch_words, a.answer, a.row_answer,
+	       null::jsonb as author, null::text as body, null::text as dispatch_words, shown.answer, a.row_answer,
 	       (select count(distinct ae.answer->>'at') from answer_events ae
 	         where ae.id = x.id and ae.actor->>'kind' = 'user' and ae.actor->>'id' = ae.answer->>'user') > 1 as replaced,
 	       a.id::text as ask_id, a.question as ask_question,
@@ -112,8 +131,9 @@ func itemRows(viewer string, atCut bool, bound string) string {
 	       ''::text as command_outcome,
 	       false as targeted
 	from answer_ids x
-	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.Question, askrows.Answer, askrows.RowAnswer) + ` a on a.id::text = x.id` + postOwnerJoins("a", viewer, atCut) + `
-	where a.answer is not null and (a.answer->>'at')::timestamptz >= $2
+	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.Question, askrows.State, askrows.Answer, askrows.RowAnswer) + ` a on a.id::text = x.id` + postOwnerJoins("a", viewer, atCut) + withdrawalJoin + `
+	cross join lateral (select ` + answer + ` as answer) shown
+	where shown.answer is not null and (shown.answer->>'at')::timestamptz >= $2
 	  and ` + readablePost(viewer, atCut) + `
 	union all
 	select 'comment', c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, null, false,

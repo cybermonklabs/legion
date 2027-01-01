@@ -33,6 +33,30 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestSearchShowsAnAskOpenAfterItsAnswerIsWithdrawn(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Orrery restoration", "Gear notes.")
+	id := apitest.CreateSearchAsk(t, handler, issue.Key, "Which orrery gear metal?", "Brass", "Copper")
+	answer := apitest.AnswerSearchAsk(t, handler, id, map[string]any{
+		"selected": []string{"Brass"}, "text": "Brass resists wear.",
+	})
+	read := func() map[string]json.RawMessage {
+		t.Helper()
+		results := apitest.RawSearchResults(t, apitest.SearchRequest(t, handler, "q=orrery&limit=50"))
+		return apitest.RawHitAsk(t, apitest.RawSearchHit(t, results, "ask", id))
+	}
+	if before := read(); apitest.RawString(t, before["state"]) != "answered" || !rawAnswer(t, before).At.Equal(answer.At) {
+		t.Fatalf("search hit before withdrawal = %v, want the current answer", before)
+	}
+	apitest.RequireTaken(t, "withdraw the answer", apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+id+"/state", map[string]any{
+		"state": "open", "expected_answer_at": apiform.Timestamp(answer.At),
+	}, "alice"), http.StatusOK)
+	if after := read(); apitest.RawString(t, after["state"]) != "open" || after["answer"] != nil {
+		t.Fatalf("search hit after withdrawal = %v, want open with no answer", after)
+	}
+}
+
 func rawAnswer(t *testing.T, ask map[string]json.RawMessage) model.AskAnswer {
 	t.Helper()
 	raw, ok := ask["answer"]

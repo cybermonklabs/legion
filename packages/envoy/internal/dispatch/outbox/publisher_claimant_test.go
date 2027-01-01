@@ -100,6 +100,32 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			want: []string{issueTopic + "ask.answered", claimantTopic, askerTopic},
 		},
 		{
+			name:  "a withdrawal reaches the asker and claimant",
+			claim: &claimant,
+			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
+				id := seedAsk(t, database, "T-1", asker, "Ship it?")
+				event := treeQuestion(alice, "", nil)
+				payload := event.Payload.(model.AskEventPayload)
+				payload.ID, payload.Author = id, asker
+				payload.WithdrawnAnswer = &model.AskAnswer{User: alice.ID, Selected: []string{"Ship"}}
+				event.Payload = payload
+				return event, ""
+			},
+			want: []string{issueTopic + "ask.opened", claimantTopic, askerTopic},
+		},
+		{
+			name: "a withdrawal never reaches people credited on the spec as a new question",
+			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
+				makePrimary(t, database, seedDocument(t, database, issue, "spec", writer, []model.Actor{writer}))
+				event := treeQuestion(alice, "dispatch://T-1", nil)
+				payload := event.Payload.(model.AskEventPayload)
+				payload.WithdrawnAnswer = &model.AskAnswer{User: alice.ID, Selected: []string{"Ship"}}
+				event.Payload = payload
+				return event, ""
+			},
+			want: []string{issueTopic + "ask.opened"},
+		},
+		{
 			name:  "a person's reply in a person's thread on the issue's spec reaches the claimant",
 			claim: &claimant,
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {

@@ -173,13 +173,14 @@ type AskEventPayload struct {
 	Ask
 	NoQuestion bool `json:"-"`
 	ReferenceChangesPayload
-	Restored        bool     `json:"restored,omitempty"`
-	Quiet           bool     `json:"quiet,omitempty"`
-	ThreadLogins    []string `json:"thread_logins,omitzero"`
-	ScopeArtifactID string   `json:"scope_artifact_id,omitempty"`
-	ClearedBlockID  string   `json:"cleared_block_id,omitempty"`
-	OrphanedBefore  *bool    `json:"orphaned_before,omitempty"`
-	Under           string   `json:"under,omitempty"`
+	Restored        bool       `json:"restored,omitempty"`
+	Quiet           bool       `json:"quiet,omitempty"`
+	ThreadLogins    []string   `json:"thread_logins,omitzero"`
+	ScopeArtifactID string     `json:"scope_artifact_id,omitempty"`
+	ClearedBlockID  string     `json:"cleared_block_id,omitempty"`
+	OrphanedBefore  *bool      `json:"orphaned_before,omitempty"`
+	Under           string     `json:"under,omitempty"`
+	WithdrawnAnswer *AskAnswer `json:"withdrawn_answer,omitempty"`
 }
 
 // NewAskEventPayload builds the payload of an `ask.*` event. A transition that writes no text
@@ -274,12 +275,13 @@ type AskOption struct {
 // on. The asks row's answer is jsonb, so an answer stored before this field existed simply
 // carries no act.
 type AskAnswer struct {
-	ID       string    `json:"id,omitempty"`
-	User     string    `json:"user"`
-	Selected []string  `json:"selected"`
-	Text     *string   `json:"text"`
-	At       time.Time `json:"at"`
-	Act      *ActorAct `json:"act,omitempty"`
+	ID          string     `json:"id,omitempty"`
+	User        string     `json:"user"`
+	Selected    []string   `json:"selected"`
+	Text        *string    `json:"text"`
+	At          time.Time  `json:"at"`
+	Act         *ActorAct  `json:"act,omitempty"`
+	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
 }
 
 // UnmarshalJSON decodes an answer and reads a null or absent selected as an empty list: an answer

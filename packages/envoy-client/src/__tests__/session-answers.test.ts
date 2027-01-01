@@ -438,6 +438,12 @@ describe("sessionAnswersWords and sessionAnswersChanged", () => {
     expect(changed([ran], [unmarked])).toBe(true);
   });
 
+  test("withdrawing the same answer refreshes the session's context", () => {
+    const withdrawn = { ...answer, withdrawn_at: "2026-10-27T11:30:00Z" };
+    expect(changed([answer], [withdrawn])).toBe(true);
+    expect(changed([withdrawn], [{ ...withdrawn }])).toBe(false);
+  });
+
   test("a new item, a changed answer or an edited comment is a change", () => {
     expect(changed([comment, direct], [answer, comment, direct])).toBe(true);
     const edited = {

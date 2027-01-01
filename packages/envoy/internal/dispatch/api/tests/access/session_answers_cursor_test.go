@@ -180,6 +180,48 @@ func TestAnAfterReadAnswersWhatAPersonWroteSinceTheCursor(t *testing.T) {
 	}
 }
 
+func TestWithdrawAnswerIsMarkedAfterTheSessionCursorAndAtACut(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewAsOfRig(t)
+	issue := apitest.CreateInteractionIssue(t, rig.Handler, "ANS", "Withdraw an answer after a cursor", "The issue's spec.")
+	f := &testserver.AnswersFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps, Served: rig.Served, Issue: issue.Key}
+	askID := f.Ask(t, apitest.AnswersSession, "Which database backs the queue?")
+	answer := f.Answer(t, askID, []string{"Postgres"}, "Postgres 18.", nil).Answer
+	f.PublishOutboxItself(t)
+	rig.Settle(t)
+	before := apitest.DatabaseCut(t, f.Database)
+	full := f.List(t, apitest.AnswersSession, "")
+	if full.Cursor == "" || len(full.Items) != 1 || full.Items[0].WithdrawnAt != nil {
+		t.Fatalf("the full read before withdrawal returned %+v, want one answer and a cursor", full)
+	}
+
+	response := apitest.DispatchRequest(t, f.Handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", map[string]any{
+		"state": "open", "expected_answer_at": answer.At,
+	}, "alice")
+	apitest.RequireTaken(t, "withdraw the answer", response, http.StatusOK)
+	f.PublishOutboxItself(t)
+	rig.Settle(t)
+	after := apitest.DatabaseCut(t, f.Database)
+
+	changes := f.ChangesAfter(t, apitest.AnswersSession, full.Cursor)
+	if len(changes.Changed) != 1 || len(changes.Removed) != 0 || changes.Changed[0].ID != askID || changes.Changed[0].WithdrawnAt == nil {
+		t.Fatalf("the after read returned %+v, want the same answer marked withdrawn", changes)
+	}
+
+	for _, entry := range []struct {
+		cut  string
+		want bool
+	}{{before.String(), false}, {after.String(), true}} {
+		path := testserver.WithAsOfValue(t, "/api/v1/agents/"+apitest.AnswersSession+"/answers", entry.cut)
+		read := apitest.DispatchRequest(t, f.Handler, http.MethodGet, path, nil, "alice")
+		apitest.RequireTaken(t, "read the answer at "+entry.cut, read, http.StatusOK)
+		got := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, read).Items
+		if len(got) != 1 || got[0].ID != askID || (got[0].WithdrawnAt != nil) != entry.want {
+			t.Errorf("the answer at %s reads %+v, want the original answer with withdrawn_at present = %t", entry.cut, got, entry.want)
+		}
+	}
+}
+
 func TestAnAfterReadAnswersItemsWhoseEventsCommitLateOnceInListOrder(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())

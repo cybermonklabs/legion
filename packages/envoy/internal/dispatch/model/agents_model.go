@@ -99,6 +99,7 @@ type SessionAnswer struct {
 	DispatchWords  string                      `json:"dispatch_words,omitempty"`
 	Selected       []string                    `json:"selected,omitempty"`
 	Replaced       bool                        `json:"replaced,omitempty"`
+	WithdrawnAt    *time.Time                  `json:"withdrawn_at,omitempty"`
 	Ask            *SessionAnswerAsk           `json:"ask,omitempty"`
 	Owner          *OpenAskOwner               `json:"owner"`
 	Ref            *string                     `json:"ref"`

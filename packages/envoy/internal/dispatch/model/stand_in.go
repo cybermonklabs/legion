@@ -19,7 +19,7 @@ const StandInWholeFieldBytes = 32 << 10
 
 var standInWholeFields = map[string]bool{
 	"ask_sessions": true, "project_key": true, "artifact_slug": true, "named_targets": true,
-	"author": true, "target": true, "artifact_name": true,
+	"author": true, "target": true, "artifact_name": true, "withdrawn_answer": true,
 }
 
 var standInNamedParts = map[string]bool{"anchor": true, "suggestion": true}

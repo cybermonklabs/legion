@@ -92,6 +92,7 @@ export const askAnswerFields = /* @__PURE__ */ lazySchema("askAnswerFields", () 
   text: z.string().nullable(),
   at: z.string(),
   act: ActorActSchema.optional(),
+  withdrawn_at: z.string().optional(),
 }));
 
 export const AskAnswerSchema = /* @__PURE__ */ lazySchema("AskAnswerSchema", () =>
@@ -272,6 +273,7 @@ export const askEventPayloadFields = /* @__PURE__ */ lazySchema("askEventPayload
   cleared_block_id: z.string().optional(),
   orphaned_before: z.boolean().optional(),
   under: z.string().optional(),
+  withdrawn_answer: AskAnswerSchema.optional(),
 }));
 
 export const WrittenAskEventPayloadSchema = /* @__PURE__ */ lazySchema(
@@ -385,6 +387,7 @@ const inboundAskEventPayloadFields = /* @__PURE__ */ lazySchema(
         at: askAnswerFields.at.optional(),
       })
       .nullish(),
+    withdrawn_answer: askEventPayloadFields.withdrawn_answer,
     named_targets: z.array(z.string()).optional(),
     restored: askEventPayloadFields.restored,
     anchor: z

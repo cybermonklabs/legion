@@ -333,10 +333,15 @@ type (
 		ExpectedEditedAt json.RawMessage `json:"expected_edited_at"`
 		Actor            *model.Actor    `json:"actor"`
 	}
+	// WithdrawAskAnswerStateInput takes back the answer at ExpectedAnswerAt.
+	WithdrawAskAnswerStateInput struct {
+		State            string `json:"state"`
+		ExpectedAnswerAt string `json:"expected_answer_at" required:"true"`
+	}
 )
 
-// PutStateV2 answers, closes or declines an ask on /api/v2, by the type of body. A body that says
-// again what the ask holds already changes nothing.
+// PutStateV2 answers an ask, takes back its answer, or closes it, by the type of body.
+// Repeating a change the ask already holds writes nothing.
 func (h *Routes) PutStateV2(w http.ResponseWriter, r *http.Request, body any) {
 	id, ok := h.readableAsk(w, r)
 	if !ok {
@@ -356,6 +361,8 @@ func (h *Routes) PutStateV2(w http.ResponseWriter, r *http.Request, body any) {
 		unchanged, ok = h.putResolution(w, r, ask, body, written)
 	case DeclineAskStateInput:
 		unchanged, ok = h.putDecline(w, r, ask, body, written)
+	case WithdrawAskAnswerStateInput:
+		ok = h.withdrawAnswer(w, r, id, body, written.ReadBack)
 	default:
 		h.Kit.Refuse(w, r, fmt.Errorf("PUT %s: the state body was decoded as %T, which no state of an ask is", r.URL.Path, body))
 		return
@@ -370,6 +377,31 @@ func (h *Routes) PutStateV2(w http.ResponseWriter, r *http.Request, body any) {
 		}
 	}
 	h.answerWritten(w, r, written)
+}
+
+func (h *Routes) withdrawAnswer(w http.ResponseWriter, r *http.Request, id string, body WithdrawAskAnswerStateInput, read asking.ReadBack) bool {
+	person, ok := h.person(w, r)
+	if !ok || h.refusePersonPod(w, r, "taking back an answer") {
+		return false
+	}
+	if body.ExpectedAnswerAt == "" {
+		h.Kit.Refuse(w, r, apicode.RefuseInput("expected_answer_at", apicode.AskRevisionRequired, "expected_answer_at is required"))
+		return false
+	}
+	at, err := time.Parse(time.RFC3339Nano, body.ExpectedAnswerAt)
+	if err != nil {
+		h.Kit.Refuse(w, r, apicode.RefuseInput("expected_answer_at", apicode.InvalidAnswer, "expected_answer_at must be an RFC3339 timestamp"))
+		return false
+	}
+	written, err := h.Asks.WithdrawAnswer(r.Context(), id, at, person, read)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return false
+	}
+	if len(written.Events) > 0 {
+		h.Kit.Wrote(r.Context(), id, nil, written.Events...)
+	}
+	return true
 }
 
 func (h *Routes) putAnswer(w http.ResponseWriter, r *http.Request, ask asks.Ask, body AnswerAskStateInput, written *Written) (unchanged, ok bool) {

@@ -28,6 +28,10 @@
     },
     "user": {
       "type": "string"
+    },
+    "withdrawn_at": {
+      "format": "date-time",
+      "type": "string"
     }
   },
   "required": [

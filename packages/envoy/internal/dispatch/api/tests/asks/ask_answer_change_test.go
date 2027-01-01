@@ -282,3 +282,210 @@ func TestAnAnswersTimeIsItsEventsCreatedAtAndTheTimeItsRowStores(t *testing.T) {
 			changed.Answer.At.Format(time.RFC3339Nano), stored.Format(time.RFC3339Nano))
 	}
 }
+
+func TestWithdrawAnswerReopensTheAskAndRecordsOneEvent(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Withdraw an answer", "A spec.")
+	ask := apitest.CreateChangeableAsk(t, handler, issue.Key)
+	answer := apitest.AnswerAskForChange(t, handler, ask.ID, "alice", "Ship", nil).Answer
+	path := "/api/v2/asks/" + ask.ID + "/state"
+	body := map[string]any{"state": "open", "expected_answer_at": apiform.Timestamp(answer.At)}
+	events := func() []answerEventRead {
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+		apitest.RequireTaken(t, "read issue events", read, http.StatusOK)
+		return apitest.DecodeBody[[]answerEventRead](t, read)
+	}
+	before := len(events())
+	for _, name := range []string{"withdraw", "repeat"} {
+		response := apitest.DispatchRequest(t, handler, http.MethodPut, path, body, "alice")
+		apitest.RequireTaken(t, name, response, http.StatusOK)
+		got := apitest.DecodeBody[displaymodel.AskWriteV2](t, response)
+		if got.ID != ask.ID || got.State != "open" || got.Answer != nil {
+			t.Fatalf("%s: ask %s is %s with answer %+v", name, got.ID, got.State, got.Answer)
+		}
+	}
+	after := events()
+	if len(after) != before+1 || after[before].Type != "ask.opened" {
+		t.Fatalf("last events = %+v, want exactly one new ask.opened", after)
+	}
+	var payload model.AskEventPayload
+	if err := json.Unmarshal(after[before].Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.OpenedEventID == nil || ask.OpenedEventID == nil || *payload.OpenedEventID != *ask.OpenedEventID {
+		t.Errorf("withdrawal opened_event_id = %v, want the ask's original opening %v", payload.OpenedEventID, ask.OpenedEventID)
+	}
+	if got := payload.WithdrawnAnswer; got == nil || !got.At.Equal(answer.At) || got.User != "alice" || len(got.Selected) != 1 || got.Selected[0] != "Ship" {
+		t.Fatalf("withdrawn_answer = %+v, want %+v", got, answer)
+	}
+	other := apitest.DispatchRequest(t, handler, http.MethodPut, path, body, "bob")
+	if other.Code != http.StatusConflict || apitest.DecodeBody[apitest.ApiErrorBody](t, other).Code != "ASK_ANSWER_CHANGED" {
+		t.Errorf("another person's retry: got %d %s, want 409 ASK_ANSWER_CHANGED", other.Code, other.Body)
+	}
+}
+
+func TestWithdrawAnswerRefusesOtherAnswerersAndInvalidState(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Withdrawal refusals", "A spec.")
+	ask := apitest.CreateChangeableAsk(t, handler, issue.Key)
+	original := apitest.AnswerAskForChange(t, handler, ask.ID, "alice", "Ship", nil).Answer
+	oldAt := apiform.Timestamp(original.At)
+	current := apitest.AnswerAskForChange(t, handler, ask.ID, "alice", "Hold", &oldAt).Answer
+	currentAt := apiform.Timestamp(current.At)
+	open := apitest.CreateChangeableAsk(t, handler, issue.Key)
+	resolved := apitest.CreateChangeableAsk(t, handler, issue.Key)
+	apitest.RequireTaken(t, "resolve the ask", apitest.SessionRequest(t, handler, http.MethodPut, "/api/v2/asks/"+resolved.ID+"/state", map[string]any{
+		"state": "resolved", "reason": "No longer needed", "actor": apitest.SessionActor(),
+	}), http.StatusOK)
+	requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
+	apitest.RequireTaken(t, "request approval", requested, http.StatusCreated)
+	approval := apitest.DecodeBody[struct {
+		Ask model.Ask `json:"ask"`
+	}](t, requested).Ask
+	for _, c := range []struct {
+		name, ask, login, at, code string
+		status                     int
+	}{
+		{"other answerer", ask.ID, "bob", currentAt, "NOT_ANSWERER", http.StatusForbidden},
+		{"missing revision", ask.ID, "alice", "", "ASK_REVISION_REQUIRED", http.StatusBadRequest},
+		{"stale revision", ask.ID, "alice", oldAt, "ASK_ANSWER_CHANGED", http.StatusConflict},
+		{"already open", open.ID, "alice", currentAt, "ASK_ANSWER_CHANGED", http.StatusConflict},
+		{"resolved", resolved.ID, "alice", currentAt, "ASK_RESOLVED", http.StatusConflict},
+		{"approval", approval.ID, "alice", currentAt, "ASK_APPROVAL_REVIEW", http.StatusConflict},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			body := map[string]any{"state": "open"}
+			if c.at != "" {
+				body["expected_answer_at"] = c.at
+			}
+			response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+c.ask+"/state", body, c.login)
+			if response.Code != c.status || apitest.DecodeBody[apitest.ApiErrorBody](t, response).Code != c.code {
+				t.Errorf("got %d %s, want %d %s", response.Code, response.Body, c.status, c.code)
+			}
+		})
+	}
+	apitest.CloseIssue(t, handler, issue.Key)
+	response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state", map[string]any{
+		"state": "open", "expected_answer_at": currentAt,
+	}, "alice")
+	apitest.AssertRefusedOnClosedIssue(t, "withdraw the answer", response)
+}
+
+func TestWithdrawAnswerMarksHistoryAndLedgersAndReturnsTheAskToInbox(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAnswersFixture(t)
+	askID := f.Ask(t, apitest.AnswersSession, "Which database should we use?")
+	first := f.Answer(t, askID, []string{"Postgres"}, "Use this.", nil).Answer
+	answer := f.Answer(t, askID, []string{"SQLite"}, "My last answer.", &first.At).Answer
+	path := "/api/v2/asks/" + askID + "/state"
+	body := map[string]any{"state": "open", "expected_answer_at": apiform.Timestamp(answer.At)}
+	apitest.RequireTaken(t, "withdraw the answer", apitest.DispatchRequest(t, f.Handler, http.MethodPut, path, body, "alice"), http.StatusOK)
+
+	for _, path := range []string{"/api/v1/asks/" + askID, "/api/v2/asks/" + askID + "?include=thread", "/api/v2/issues/" + f.Issue + "/ask-threads"} {
+		response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, path, nil, "alice")
+		apitest.RequireTaken(t, path, response, http.StatusOK)
+		var got []model.AskAnswer
+		switch {
+		case strings.HasPrefix(path, "/api/v1/"):
+			got = apitest.DecodeBody[apitest.AnswerHistoryRead](t, response).Answers
+		case strings.Contains(path, "/ask-threads"):
+			rows := apitest.DecodeBody[struct {
+				Items []displaymodel.AskV2 `json:"items"`
+			}](t, response).Items
+			if len(rows) == 1 && rows[0].Thread != nil {
+				for _, item := range rows[0].Thread.Answers {
+					got = append(got, item.AskAnswer)
+				}
+			}
+		default:
+			thread := apitest.DecodeBody[displaymodel.AskV2](t, response).Thread
+			if thread != nil {
+				for _, item := range thread.Answers {
+					got = append(got, item.AskAnswer)
+				}
+			}
+		}
+		if len(got) != 2 || !got[0].At.Equal(first.At) || got[0].WithdrawnAt != nil ||
+			!got[1].At.Equal(answer.At) || got[1].WithdrawnAt == nil {
+			t.Errorf("%s: history = %+v, want only the second answer marked withdrawn", path, got)
+		}
+	}
+	for _, path := range []string{"/api/v1/me/answers", "/api/v2/me/answers"} {
+		response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, path, nil, "alice")
+		apitest.RequireTaken(t, path, response, http.StatusOK)
+		got := apitest.DecodeBody[struct {
+			Rows  []displaymodel.MyAnswerRow `json:"rows"`
+			Items []displaymodel.MyAnswerRow `json:"items"`
+		}](t, response)
+		items := append(got.Rows, got.Items...)
+		if len(items) != 2 || items[0].WithdrawnAt == nil || items[0].Current || items[1].WithdrawnAt != nil || items[1].Current {
+			t.Errorf("%s: ledger = %+v, want the withdrawn answer ahead of its unmarked predecessor", path, items)
+		}
+	}
+	f.PublishOutbox(t)
+	session := f.List(t, apitest.AnswersSession, "")
+	if len(session.Items) != 1 || session.Items[0].ID != askID || session.Items[0].WithdrawnAt == nil || session.Items[0].Text != "My last answer." {
+		t.Errorf("session answers = %+v, want one withdrawn answer", session.Items)
+	}
+	for _, ask := range inboxAsks[model.Ask](t, f.Handler, "alice") {
+		if ask.ID == askID && ask.State == "open" && ask.Answer == nil {
+			return
+		}
+	}
+	t.Errorf("ask %s was absent from the answerer's Inbox after withdrawal", askID)
+}
+
+func TestWithdrawAnswerReopensItsDocumentBlock(t *testing.T) {
+	t.Parallel()
+	handler, _ := testserver.BlockAskHandler(t)
+	issue, askID := apitest.SeedBlockAsk(t, handler, "Withdraw on a document", "decision", apitest.TransportAsk, "Which transport?")
+	before := testserver.ReadBlockAsk(t, handler, askID)
+	path := "/api/v2/asks/" + askID + "/state"
+	answered := apitest.DispatchRequest(t, handler, http.MethodPut, path, map[string]any{
+		"state": "answered", "selected": []string{"REST"}, "expected_edited_at": before.EditedAt,
+	}, "alice")
+	apitest.RequireTaken(t, "answer the document ask", answered, http.StatusOK)
+	if text := apitest.AgentText(t, handler, issue.PrimaryArtifactID); !strings.Contains(text, `#decision state="answered"`) || !strings.Contains(text, `selected=["REST"]`) {
+		t.Fatalf("the answered document block does not name the selected answer:\n%s", text)
+	}
+	answer := apitest.DecodeBody[displaymodel.AskWriteV2](t, answered).Answer
+	apitest.RequireTaken(t, "withdraw the document answer", apitest.DispatchRequest(t, handler, http.MethodPut, path, map[string]any{
+		"state": "open", "expected_answer_at": apiform.Timestamp(answer.At),
+	}, "alice"), http.StatusOK)
+	if got := testserver.ReadBlockAsk(t, handler, askID); got.State != "open" || got.Answer != nil {
+		t.Errorf("block ask = %+v, want open with no answer", got)
+	}
+	if text := apitest.AgentText(t, handler, issue.PrimaryArtifactID); !strings.Contains(text, `#decision state="open"`) || strings.Contains(text, `selected=`) || strings.Contains(text, `answered_at=`) {
+		t.Errorf("the withdrawn document block does not show an open ask with no answer:\n%s", text)
+	}
+}
+
+func TestWithdrawAnswerRefusesPersonPodAndApproveOnlyTokens(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{})
+	version := testserver.ApproveV2
+	asks := testserver.OpenApproveOnlyAsks(t, rig, version)
+	answered := rig.Serve(version.Answering(t, rig, rig.Person, asks.Question, []string{"Yes"}, ""))
+	apitest.RequireTaken(t, "answer with person scope", answered, http.StatusOK)
+	answer := apitest.DecodeBody[displaymodel.AskWriteV2](t, answered).Answer
+	pod := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
+	pod.PersonPod = true
+	rig.Broker.Says("a-person-pod-token", pod)
+	project := apitest.LiveNamedToken(rig.Caller.Jkt)
+	project.Projects = []string{version.Project}
+	rig.Broker.Says("a-project-scoped-token", project)
+	for _, token := range []struct{ value, code string }{
+		{rig.ApproveOnly, "APPROVE_ONLY_TOKEN"},
+		{"a-person-pod-token", "PERSON_POD_TOKEN"},
+		{"a-project-scoped-token", "OAUTH_SCOPE_REQUIRED"},
+	} {
+		t.Run(token.code, func(t *testing.T) {
+			response := rig.Send(t, token.value, http.MethodPut, "/api/v2/asks/"+asks.Question+"/state", map[string]any{
+				"state": "open", "expected_answer_at": apiform.Timestamp(answer.At),
+			})
+			apitest.RequireRefused(t, response, http.StatusForbidden, token.code)
+		})
+	}
+}

@@ -3815,6 +3815,46 @@ describe("executeDispatchTool", () => {
     expect(result.details).toEqual({ session: "session-1", since, total: 10 });
   });
 
+  test("dispatch_answers shows when an answer was withdrawn", async () => {
+    const at = new Date(Date.now() - 60_000).toISOString();
+    const withdrawnAt = new Date().toISOString();
+    const fetchImpl = async (_url: RequestInfo | URL): Promise<Response> =>
+      response({
+        session_id: "session-1",
+        since: at,
+        total: 1,
+        items: [
+          {
+            kind: "answer",
+            relation: "answered_your_ask",
+            id: "ask-1",
+            at,
+            author: { kind: "user", id: "ana@example.com" },
+            ask: { id: "ask-1", question: "Which format?" },
+            text: "Use JSON lines.",
+            selected: ["JSON"],
+            owner: { issue: { key: "DSP-42", title: "Native workspace" } },
+            ref: "dispatch://DSP-42/ask/ask-1",
+            href: "/issues/DSP-42/asks/ask-1",
+            withdrawn_at: withdrawnAt,
+          },
+        ],
+      });
+    const result = await executeDispatchTool({
+      tool: "dispatch_answers",
+      args: {},
+      cwd: "/workspace",
+      host: "omp",
+      sessionId: "session-1",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+    expect(result.text).toContain(`Withdrawn at ${withdrawnAt}`);
+    expect(result.text).toContain("Use JSON lines.");
+  });
+
   test("dispatch_answers against a Dispatch without the route says its build is older than the answers route", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> =>
       response(

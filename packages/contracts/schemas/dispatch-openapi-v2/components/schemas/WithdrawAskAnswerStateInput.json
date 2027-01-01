@@ -1,0 +1,14 @@
+{
+  "properties": {
+    "expected_answer_at": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "expected_answer_at"
+  ],
+  "type": "object"
+}

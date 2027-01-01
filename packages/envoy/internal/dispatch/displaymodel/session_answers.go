@@ -21,6 +21,7 @@ type SessionAnswerWithTrees struct {
 	Selected       []string                          `json:"selected,omitempty"`
 	SelectedTrees  []DisplayTree                     `json:"selected_trees,omitempty"`
 	Replaced       bool                              `json:"replaced,omitempty"`
+	WithdrawnAt    *time.Time                        `json:"withdrawn_at,omitempty"`
 	Ask            *SessionAnswerAskWithTree         `json:"ask,omitempty"`
 	Owner          *model.OpenAskOwner               `json:"owner"`
 	Ref            *string                           `json:"ref"`
@@ -44,7 +45,8 @@ func SessionAnswersWithTrees(items []model.SessionAnswer) []SessionAnswerWithTre
 			Kind: item.Kind, Relation: item.Relation, ID: item.ID, At: item.At, EditedAt: item.EditedAt,
 			DeletedAt: item.DeletedAt, DeletedBy: item.DeletedBy, Author: item.Author, Text: item.Text,
 			DispatchWords: item.DispatchWords, Selected: item.Selected, Replaced: item.Replaced,
-			Owner: item.Owner, Ref: item.Ref, Href: item.Href, CommandOutcome: item.CommandOutcome,
+			WithdrawnAt: item.WithdrawnAt,
+			Owner:       item.Owner, Ref: item.Ref, Href: item.Href, CommandOutcome: item.CommandOutcome,
 			Targeted: item.Targeted,
 		}
 		if item.Ask != nil {

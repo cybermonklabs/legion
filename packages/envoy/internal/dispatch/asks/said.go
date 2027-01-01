@@ -24,11 +24,12 @@ type Said struct {
 
 	// Answer is the answer of Event, and Current whether the ask still holds it. Token is the
 	// token that the person's agent gave it through, or nil.
-	Answer  *model.AskAnswer
-	Event   *int64
-	Current bool
-	Token   *model.MyAnswerToken
-	Reply   *SaidReply
+	Answer      *model.AskAnswer
+	Event       *int64
+	Current     bool
+	WithdrawnAt *time.Time
+	Token       *model.MyAnswerToken
+	Reply       *SaidReply
 
 	tokenWithoutScopes string
 
@@ -103,6 +104,11 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 			select m.at, case when m.event_id is null then 'reply' else 'answer' end as kind, a.id::text as ask_id,
 			       e.payload->'answer' as answer, m.reply_id, c.body, m.event_id, c.edited_at as reply_edited_at,
 			       c.deleted_at, c.deleted_by,
+			       (select min(withdrawal.created_at) from events withdrawal
+			        where withdrawal.type = 'ask.opened' and withdrawal.payload ? 'withdrawn_answer'
+			          and withdrawal.created_at is not null and withdrawal.payload->>'id' = e.payload->>'id'
+			          and withdrawal.payload->'withdrawn_answer'->>'at' = e.payload->'answer'->>'at'
+			          and withdrawal.payload->'withdrawn_answer'->>'user' = e.payload->'answer'->>'user'),
 			       case when m.event_id is null then c.author->'act'
 			            else coalesce(nullif(e.actor->'act', 'null'::jsonb), e.payload->'answer'->'act') end as act,
 			       `+saidItem(topIssue)+`
@@ -138,7 +144,7 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 		var replyID, body, issueKey, issueTitle, issueProject, project, slug, name, person, root, scope, replyScope *string
 		var deletedAt *time.Time
 		if err := found.Scan(
-			&total, &said.At, &said.Kind, &said.AskID, &answer, &replyID, &body, &said.Event, &reply.EditedAt, &deletedAt, &deletedBy, &act,
+			&total, &said.At, &said.Kind, &said.AskID, &answer, &replyID, &body, &said.Event, &reply.EditedAt, &deletedAt, &deletedBy, &said.WithdrawnAt, &act,
 			&said.Ref, &said.Question, &said.AskKind, &askState, &askAnswer, &nodeAnswer, &said.EditedAt,
 			&issueKey, &issueTitle, &project, &slug, &name, &person, &issueProject, &root, &scope, &replyScope,
 		); err != nil {
@@ -159,7 +165,10 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 			if err := json.Unmarshal(answer, &said.Answer); err != nil {
 				return nil, 0, fmt.Errorf("decode the answer of event %d: %w", *said.Event, err)
 			}
-			said.Current = said.Answer != nil && AnswerStands(ask, said.Answer.At)
+			said.Current = said.WithdrawnAt == nil && said.Answer != nil && AnswerStands(ask, said.Answer.At)
+			if said.WithdrawnAt != nil {
+				said.WithdrawnAt = new(said.WithdrawnAt.UTC())
+			}
 			var id string
 			if said.Token, id, err = answeredThrough(act); err != nil {
 				return nil, 0, fmt.Errorf("decode the act of answer event %d: %w", *said.Event, err)

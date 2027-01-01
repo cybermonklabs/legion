@@ -105,7 +105,7 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 		where md.session_id = $1 and md.state in ` + model.DeliveryTakenStatesSQL + `
 		  and md.created_at >= ` + deliveredSince + filter.deliveries
 	answers := `answer_ids as (
-		select distinct id, null::text as answer_at from reached_by_destination where type = 'ask.answered'
+		select distinct id from reached_by_destination where type = 'ask.answered'
 	)`
 	moved := ""
 	if !atCut && bound != "" {
@@ -120,17 +120,21 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 		// The ask's state events are aggregated rather than ordered and limited: with a limit the
 		// planner walks events_pkey down from the bound through every event until one of the ask's.
 		answers = `answer_ids as (
-		select x.id, latest.answer_at
+		select x.id, latest.answer->>'at' as answer_at, latest.answer as event_answer
 		from (select distinct id from reached_by_destination where type = 'ask.answered') x
 		cross join lateral (
-			select (array_agg(state_event.type order by state_event.id desc))[1] as type,
-			       (array_agg(state_event.payload->'answer'->>'at' order by state_event.id desc))[1] as answer_at
+			select (array_agg(case state_event.type
+				when 'ask.answered' then state_event.payload->'answer'
+				when 'ask.opened' then ` + withdrawnAnswerWithTime("state_event") + `
+			end order by state_event.id desc))[1] as answer
 			from events state_event
-			where state_event.type in ('ask.answered', 'ask.resolved') and state_event.payload->>'id' = x.id
+			where state_event.type in ('ask.opened', 'ask.answered', 'ask.resolved') and state_event.payload->>'id' = x.id
+			  and (state_event.type <> 'ask.opened' or state_event.payload ? 'withdrawn_answer')
 			  and state_event.id <= ` + bound + `
 		) latest
-		where latest.type = 'ask.answered'
+		where latest.answer is not null and latest.answer <> 'null'::jsonb
 	)`
+		answerEvents += ` and e.id <= ` + bound
 		moved = movedAttempts(filter.movedPosts, bound)
 	}
 	return moved + `mentioned as (` + mentionsTaken + `
@@ -173,6 +177,10 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 	), failed_receipt_ids as (
 		` + failedReceipts + `
 	)`
+}
+
+func withdrawnAnswerWithTime(event string) string {
+	return `(` + event + `.payload->'withdrawn_answer' || jsonb_build_object('withdrawn_at', ` + event + `.created_at))`
 }
 
 // failedReceiptIDs is the select of failed_receipt_ids: the messages that a failed receipt the
