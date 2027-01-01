@@ -175,7 +175,7 @@ func (k askKit) ReserveRewrite() (*duty.Reservation, error) {
 	return worker, nil
 }
 
-func (k askKit) RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, route string, requested asking.RunRequested, with reviewer.Model) {
+func (k askKit) RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, method, route string, requested asking.RunRequested, with reviewer.Model) {
 	if run := requested.Run; run != nil {
 		k.Publish(ctx, requested.Events...)
 		conversationkit.PartialWriteRecipients(ctx)
@@ -185,7 +185,7 @@ func (k askKit) RunRewrite(ctx context.Context, worker *duty.Reservation, person
 		}
 		worker.Go(func() { Of(k.server).runAskRewrite(conversationkit.Of(k.AskKit.Server).PostContext(), started) })
 	}
-	Of(k.server).recordRewriteRequest(person, requested.Project, route)
+	Of(k.server).recordRewriteRequest(person, requested.Project, method, route)
 }
 
 func (s *Server) openIssueAsk(w http.ResponseWriter, r *http.Request) {
@@ -242,6 +242,11 @@ func (s *Server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 	owner := s.askIssue(r)
 	owner.Held = func(b *pgx.Batch) error { return queueIssueHeldV2(r.Context(), b, r.PathValue("key")) }
 	s.AskRoutes().ListOfOwnerV2(w, r, owner, core.V2Query[askroutes.IssueAsksV2Query](r))
+}
+
+func (s *Server) putAskRewrite(w http.ResponseWriter, r *http.Request) {
+	input, body := core.V2Body[askroutes.AskRewriteInput](r), core.V2BodyBytes(r)
+	s.AskRoutes().PutRewrite(w, r, input, body, core.UndeclaredMembers(&input, body))
 }
 
 func (s *Server) rewriteAskWithInstructions(w http.ResponseWriter, r *http.Request) {

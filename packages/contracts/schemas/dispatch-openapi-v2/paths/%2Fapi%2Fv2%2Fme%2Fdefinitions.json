@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The caller's own definitions (POST /definitions), one page of them, the newest first: {items, total, limit, offset}, items limit definitions (1 to 200, default 50) from offset, and total how many the caller has; no other person's. It needs the person scope.",
+    "description": "GET /definitions takes the place of this route. The caller's own definitions (POST /definitions), one page of them, the newest first: {items, total, limit, offset}, items limit definitions (1 to 200, default 50) from offset, and total how many the caller has; no other person's. It needs the person scope.",
     "operationId": "getApiV2MeDefinitions",
     "parameters": [
       {
