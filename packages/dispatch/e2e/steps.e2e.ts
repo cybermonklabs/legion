@@ -445,6 +445,11 @@ test("a visible run loses its conversation link when the private grant is revoke
     const staleAnswer = Promise.withResolvers<unknown>();
     const releaseStale = Promise.withResolvers<void>();
     const stepsPath = `/api/v1/issues/${issue.key}/steps`;
+    await page.route(`**${stepsPath}`, async (route) => {
+      const response = await route.fetch();
+      await new Promise((done) => setTimeout(done, 1_500));
+      await route.fulfill({ response });
+    });
     await page.route(
       `**${stepsPath}`,
       async (route) => {
@@ -502,6 +507,7 @@ test("a visible run loses its conversation link when the private grant is revoke
     await (await stale).finished();
     await page.clock.runFor(MIN_REFETCH_INTERVAL_MS + 50);
     await refreshed;
+    await page.clock.resume();
     expect(feed).toEqual(["events_start", "ended", "events_start"]);
     await expect(table.getByText(name, { exact: true })).toBeVisible();
     await expect(table.getByRole("link", { name })).toHaveCount(0);
