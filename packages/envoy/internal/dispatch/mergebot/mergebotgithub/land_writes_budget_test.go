@@ -75,6 +75,10 @@ func TestLandCheckGuardCanRefuseAfterReservationWithoutSpendingIt(t *testing.T) 
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	const scope = "broker:" + brokertokens.GITHUB_DISPATCH_CHECKS
+	if _, err := pool.Exec(t.Context(), `insert into check_run_post_attempts(installation,attempted_at)
+		select $1,clock_timestamp()-interval '30 minutes' from generate_series(1,$2::int)`, scope, mergewindow.PostsPerHour-1); err != nil {
+		t.Fatal(err)
+	}
 	var calls atomic.Int32
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -83,24 +87,16 @@ func TestLandCheckGuardCanRefuseAfterReservationWithoutSpendingIt(t *testing.T) 
 	})
 	write := mergebotgithub.NewLandWrites(client, pool, &brokerGrants{})
 	post := githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Status: "completed", Conclusion: "success"}
-	reservations := func(ctx context.Context) int {
-		t.Helper()
-		var n int
-		if err := pool.QueryRow(ctx, `select count(*) from merge_window_post_attempts where installation=$1`, scope).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
 	wait := errors.New("the observed head changed")
 	if _, err := write.PostCheck(t.Context(), repo, post, func(ctx context.Context) error {
-		if n := reservations(ctx); n != 1 {
-			t.Fatalf("guard ran before its budget reservation: %d reservations", n)
+		if attempt, _, err := mergewindow.ReserveCheckWrite(ctx, pool, scope); attempt != 0 || err != nil {
+			t.Fatalf("while the guard runs, its write does not hold the hour's last place: attempt=%d err=%v", attempt, err)
 		}
 		return wait
-	}); !errors.Is(err, wait) || calls.Load() != 0 || reservations(t.Context()) != 0 {
-		t.Fatalf("refused guard sent %d writes or retained its budget reservation: %v", calls.Load(), err)
+	}); !errors.Is(err, wait) || calls.Load() != 0 {
+		t.Fatalf("refused guard sent %d writes: %v", calls.Load(), err)
 	}
 	if id, err := write.PostCheck(t.Context(), repo, post, func(context.Context) error { return nil }); err != nil || id != 501 || calls.Load() != 1 {
-		t.Fatalf("authorized guard: id=%d writes=%d err=%v", id, calls.Load(), err)
+		t.Fatalf("after a refused guard, the hour's last write: id=%d writes=%d err=%v", id, calls.Load(), err)
 	}
 }

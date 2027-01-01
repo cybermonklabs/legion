@@ -56,7 +56,7 @@ func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.C
 		if err := beforeSend(call.ctx); err != nil {
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 			defer cancel()
-			_, release := w.pool.Exec(cleanup, `delete from merge_window_post_attempts where id=$1`, attempt)
+			_, release := w.pool.Exec(cleanup, `delete from check_run_post_attempts where id=$1`, attempt)
 			if release != nil {
 				return 0, fmt.Errorf("release an unsent check reservation: %w", release)
 			}
