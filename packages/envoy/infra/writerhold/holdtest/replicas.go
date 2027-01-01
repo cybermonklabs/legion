@@ -30,8 +30,8 @@ type ReplicaConfig struct {
 	// NoHoldRead starts the replica with no HoldRead, a broker whose BROKER_NATS_HOLD_READ is
 	// false: it reads no row and answers every decision as if the row held released.
 	NoHoldRead bool
-	// Wrap, when set, is given the replica's own read of the row (natshold.Read on the replica's
-	// pool) and answers the read the replica decides on: a test's model of an older view.
+	// Wrap, when set, is given the replica's own read of the row (natshold.ReadTogether on the
+	// replica's pool) and answers the read the replica decides on: a test's model of an older view.
 	Wrap func(read HoldRead) HoldRead
 	// HoldKeys are the replica's BROKER_NATS_HOLD_SIGNING_KEYS; nil is the broker's one key.
 	HoldKeys []ed25519.PublicKey
@@ -88,9 +88,7 @@ func (s *Stack[B, I]) StartReplica(t testing.TB, cfg ReplicaConfig) *Replica {
 			t.Fatalf("holdtest: open the replica's pool: %v", err)
 		}
 		t.Cleanup(pool.Close)
-		read := HoldRead(func(ctx context.Context) (natshold.Reading, bool, error) {
-			return natshold.Read(ctx, pool, s.schema)
-		})
+		read := HoldRead(natshold.ReadTogether(pool, s.schema, 2))
 		if cfg.Wrap != nil {
 			read = cfg.Wrap(read)
 		}

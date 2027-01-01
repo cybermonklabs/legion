@@ -2,6 +2,7 @@ package advisorystore
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"fmt"
 	"io/fs"
@@ -316,6 +317,12 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &CILaneControls:
 		return LockCILaneControls()
 	case &CILoss:
+		switch statement.sql {
+		case ciLossesSQL:
+			return LockCILosses([]string{in["receipt"], in["receipt"]})
+		case ciLossesTry:
+			return TryCILosses([]string{in["receipt"]})
+		}
 		return LockCILoss(in["receipt"])
 	case &MergeWindowBase:
 		return LockMergeWindowBase(in["repo"])
@@ -492,10 +499,11 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		case take.answersGrants:
 			rows, err := take.Query(ctx, q)
 			must(t, err)
-			asks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			granted, err := pgx.CollectRows(rows, pgx.RowTo[string])
 			must(t, err)
-			if !slices.Equal(asks, []string{want.input["ask"]}) {
-				t.Fatalf("an uncontended try of an ask's key answered %q, want the ask %q", asks, want.input["ask"])
+			tried := cmp.Or(want.input["ask"], want.input["receipt"])
+			if !slices.Equal(granted, []string{tried}) {
+				t.Fatalf("an uncontended try answered %q, want what it tried, %q", granted, tried)
 			}
 		case take.firstRefused:
 			rows, err := take.Query(ctx, q)

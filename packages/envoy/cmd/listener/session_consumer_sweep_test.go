@@ -275,7 +275,7 @@ func watchConsumerLists(t *testing.T, conn *natsgo.Conn) *listWire {
 func (w *listWire) through(delivery *sessionDelivery, inbox string) consumerLists {
 	w.t.Helper()
 	mark := w.mark + "." + id.New()
-	if err := delivery.consumers.Publish(testwait.Context(w.t), &natsgo.Msg{Subject: mark}); err != nil {
+	if err := delivery.consumers.Publish(testwait.Context(w.t), &natsgo.Msg{Subject: mark}, nil); err != nil {
 		w.t.Fatalf("publish the wire's mark on the session-consumer connection: %v", err)
 	}
 	for {
@@ -374,7 +374,7 @@ func TestTheSweepListsNoConsumerWhileEverySessionLives(t *testing.T) {
 		rig.register(t, fmt.Sprintf("ses_sweep_lives_%d", i+1))
 		relays := rig.startRelays(t, machineID)
 		loop := rig.startLoop(t, clk)
-		relays.setOwned(true)
+		relays.setOwned(endlessTerm())
 		rig.awaitTermList(t)
 		listeners = append(listeners, listener{rig: rig, loop: loop})
 	}
@@ -415,7 +415,7 @@ func TestTheSweepsFirstPassUsesTheListOfTheDurableBinding(t *testing.T) {
 	loop := rig.startLoop(t, newSweepLoopClock())
 	before := wire.through(rig.deps.consumers, rig.inbox)
 
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	rig.awaitTermList(t)
 	loop.intervals(t, 1)
 
@@ -494,7 +494,7 @@ func TestTheSweepKeepsItsCauseAfterIncompleteStartupAndPassLists(t *testing.T) {
 		Offline: map[string]string{infos[1].Name: "consumer peers offline"},
 	})
 	relays := rig.startRelays(t, "test-machine")
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	testwait.Eventually(t, "the relays to hand over their partial startup list", func() bool {
 		rig.sweep.mu.Lock()
 		defer rig.sweep.mu.Unlock()
@@ -805,13 +805,13 @@ func TestTheHolderStopsObservingSessionEndsWhenItsTermEnds(t *testing.T) {
 		}
 	}
 	remove("ses_hook_active")
-	holder.deps.consumers.retryFailedDeletes(testwait.Context(t), holder.deps)
+	holder.deps.consumers.retryFailedDeletes(testwait.Context(t), holder.deps, nil)
 	holder.requireNoConsumer(t, "ses_hook_active")
 
 	stop()
 	stop()
 	remove("ses_hook_stopped")
-	holder.deps.consumers.retryFailedDeletes(testwait.Context(t), holder.deps)
+	holder.deps.consumers.retryFailedDeletes(testwait.Context(t), holder.deps, nil)
 	holder.requireConsumer(t, "ses_hook_stopped")
 }
 
@@ -853,7 +853,7 @@ func TestAFailedReceiveBeginRemovesItsSessionEndHooks(t *testing.T) {
 		t.Fatalf("delete the later registration: %v", err)
 	}
 	testwait.Receive(t, "the failed beginner's copy to read the later removal", ended)
-	holder.deps.consumers.retryFailedDeletes(testwait.Context(t), holder.deps)
+	holder.deps.consumers.retryFailedDeletes(testwait.Context(t), holder.deps, nil)
 	holder.requireConsumer(t, sessionID)
 }
 
