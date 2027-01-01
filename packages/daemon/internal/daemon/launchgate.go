@@ -28,6 +28,7 @@ type launchGatedStore struct {
 	supervise.Store
 	release     *projectRelease
 	check       func(context.Context, supervise.Claim) error
+	podTries    func(context.Context, supervise.Claim) error
 	codexIssues *codexIssuePolicy
 }
 
@@ -38,8 +39,11 @@ func (s launchGatedStore) CheckLaunch(ctx context.Context, c supervise.Claim) er
 	if _, err := s.codexIssues.checkClaim(ctx, c); err != nil {
 		return err
 	}
-	if s.check != nil {
-		if err := s.check(ctx, c); err != nil {
+	for _, check := range []func(context.Context, supervise.Claim) error{s.check, s.podTries} {
+		if check == nil {
+			continue
+		}
+		if err := check(ctx, c); err != nil {
 			return err
 		}
 	}

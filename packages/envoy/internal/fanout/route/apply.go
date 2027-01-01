@@ -47,7 +47,7 @@ func (s *State) route(m Message) (Verdict, error) {
 		if i == 0 && untold(asked) {
 			s.held.Untold++
 		}
-		answer, text, err := s.visible.Judge(asked)
+		answer, shown, err := s.visible.Judge(asked)
 		if err != nil && answer != Withheld {
 			return Verdict{}, fmt.Errorf("route: visible judged no copy of %s at %d for %s: %w", m.Subject, m.Seq, id, err)
 		}
@@ -59,7 +59,7 @@ func (s *State) route(m Message) (Verdict, error) {
 		case AnotherSession:
 			verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropAnotherSession})
 		case Whole, Cut:
-			c, err := msg.copyFor(id, r, answer == Cut, text)
+			c, err := msg.copyFor(id, r, answer == Cut, shown)
 			if err != nil {
 				verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropUnreadable, Err: err})
 				continue
