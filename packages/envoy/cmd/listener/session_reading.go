@@ -296,6 +296,9 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, records session.Kn
 		if hidden || errors.Is(candidate.unseen, errHidden) {
 			continue
 		}
+		if query.IDs == nil && errors.Is(candidate.unseen, errLegionEntryUnread) {
+			continue
+		}
 		if candidate.unseen != nil {
 			return nil, candidate.unseen
 		}

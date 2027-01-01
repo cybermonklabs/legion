@@ -821,9 +821,9 @@ the `503` of a rule that cannot judge it included.
 For a caller from whom a project can be hidden, the list judges each session that it lists from its record once more just before it adds the row, by the entry and the record that the listener's copies hold then (`privateHold.hidesSession`): a session that registered under a hidden project while the list was made gets no row, and the `503` of a probe that failed does not name it.
 The record that the row is made from is judged then too, since the session can have registered under another project in the meantime: where the record's own project turned private, the list shows no row, and the next list shows the session by its entry.
 So are the topics and roles of the row, so none of a project that turned private in the meantime is shown.
-So is the session's Legion agent, whose entry the list reads once more after its probes: an agent whose project turned private, or that was recorded for a private project in the meantime, hides its session, and an entry that cannot be read then ends the whole list with a `503` that names no session.
+So is the session's Legion agent, whose entry the list reads once more after its probes: an agent whose project turned private, or that was recorded for a private project in the meantime, hides its session.
 Where the rule cannot judge a session then, the whole list answers `503`.
-A session whose record the stream's leader cannot read is the one exception: a list without `ids` leaves that session out, also where the record turns unreadable while the list probes, and a list whose `ids` name it answers `503`.
+A session whose record the stream's leader cannot read, or whose agent entry cannot be read after the probes, is the exception: a list without `ids` leaves that session out, also where the record turns unreadable while the list probes, and a list whose `ids` name it answers `503`.
 The other selectors leave a session with no entry out before its probe only where the rule can judge its topics and roles: a selector turns no such `503` into a list without the session.
 A `404` for a session with no entry,
 in either view of `GET /v1/registry/<id>` and on the send route, names the session's last-seen
