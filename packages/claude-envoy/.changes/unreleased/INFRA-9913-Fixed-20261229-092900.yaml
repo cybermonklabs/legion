@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The inbox names a message's sender as its delivered card does: with the sender's title where it
-  has one, and by a daemon message's verified sender stamp where the message has no source session.
-  A stamped sender still enables no direct reply to a session.
-time: 2026-12-29T09:29:00Z
-custom:
-  Issue: INFRA-9913

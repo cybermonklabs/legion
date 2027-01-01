@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  `dispatch config` calls the `/api/v2` routes of Dispatch for every setting except `spec-sources`,
-  and finds a project's setting on every page of the projects list. After `set` or `unset` of
-  `default-assignee`, `default-repository` or `proven-sessions`, it prints the whole project as
-  Dispatch answers it.
-time: 2026-12-31T04:00:00Z
-custom:
-  Issue: INFRA-10470

@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  A plan task that checks other tasks (`attests`) and names no `role` goes to a reviewer. Before,
-  register_plan refused the plan. A role that the plan names stays as it is.
-time: 2027-01-01T04:28:00Z
-custom:
-    Issue: INFRA-3570

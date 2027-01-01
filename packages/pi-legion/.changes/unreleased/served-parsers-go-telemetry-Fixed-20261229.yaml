@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The served parser build turns Go telemetry off in its scratch home before it runs Go, and keeps
-  Go's configuration directory in that scratch home, so it neither reads nor changes the caller's.
-  Go's telemetry process outlived the build and wrote into the scratch directory after the build
-  removed it, so a fast refusal could leave that directory behind.
-custom:
-  Issue: INFRA-9191

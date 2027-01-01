@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The context frame after a run now carries the figure Oh My Pi holds once the run has ended. Before, a long reply could leave the frame at a passing figure from the moment the reply ended, one that counted the reply twice, until the next turn started. The plugin now reads the figure once more when the run ends; the interval and the held reading do not change.
-time: 2026-12-31T23:46:49Z
-custom:
-    Issue: INFRA-9191

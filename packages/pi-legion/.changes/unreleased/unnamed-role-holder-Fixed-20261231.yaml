@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The Envoy client in this plugin now reads a refused role claim as refused also
-  where the listener does not say which session holds the role. Until now it
-  counted as an error of the listener.
-time: 2026-12-31T22:31:00Z
-custom:
-    Issue: INFRA-8612

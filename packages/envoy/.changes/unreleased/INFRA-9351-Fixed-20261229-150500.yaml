@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The Go client of the broker refuses a token whose `envoy_path_place`, how often the session's mail path
-  was changed, is below 0, in an answer and in a token file, as the TypeScript client does. The broker
-  never sends one.
-time: 2026-12-29T15:05:00Z
-custom:
-    Issue: INFRA-9351

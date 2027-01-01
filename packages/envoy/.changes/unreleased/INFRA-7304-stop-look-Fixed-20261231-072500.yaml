@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A stop of Dispatch no longer waits for a slow health probe once every connection to Postgres is
-  back. Each such probe could hold the stop for about 2 seconds.
-time: 2026-12-31T07:25:00Z
-custom:
-  Issue: INFRA-7304

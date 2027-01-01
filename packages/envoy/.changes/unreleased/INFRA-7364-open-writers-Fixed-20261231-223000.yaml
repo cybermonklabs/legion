@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  The reads of which other sessions have a transaction open, or may still write a row, read PostgreSQL's lock list once, and no longer once for each open connection.
-  With 311 connections and 1,000 locks, the read of the open writers took 20 ms and takes 2 ms now.
-time: 2026-12-31T22:30:00Z
-custom:
-  Issue: INFRA-7364

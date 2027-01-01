@@ -1,5 +1,0 @@
-["TestForPutsEachDirectoryFirstAndOnceWhereverTheRcLeftIt"]	300
-["TestForResetsTheShellThenPutsTheDirectoriesFirst"]	300
-["TestThePrefixResolvesItsDirectoriesAheadOfAnRcsAndIsStable"]	300
-["TestThePrefixTurnsOffWhatAnEarlierCallSet"]	300
-["TestWord"]	300

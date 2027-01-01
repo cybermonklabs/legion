@@ -1,5 +1,0 @@
-kind: Added
-body: "`DISPATCH_TEST_ROOM_QUERY_DEADLINE` ends each document room query a test process asks at an RFC 3339 moment, or never with `none`, instead of 500 ms after its start. This test-only setting needs `DISPATCH_TEST_HOOKS=1`. A deployment keeps the 500 ms budget."
-time: 2026-12-21T00:31:13Z
-custom:
-    Issue: INFRA-8087

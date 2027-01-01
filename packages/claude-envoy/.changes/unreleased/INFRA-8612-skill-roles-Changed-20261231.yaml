@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  The `envoy` skill now says that a session which claims another role gives the older one back, and
-  that a role from Legion stays. It also says when Oh My Pi, Claude Code and Codex claim a refused
-  role again, and what `warnings`, `refused` and `registration_error` in a subscribe result are for.
-time: 2026-12-31T22:45:00Z
-custom:
-  Issue: INFRA-8612

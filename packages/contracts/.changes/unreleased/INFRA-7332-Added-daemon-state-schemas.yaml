@@ -1,8 +1,0 @@
-kind: Added
-custom:
-  Issue: INFRA-7332
-body: |-
-  Store the daemon's three canonical state JSON Schemas and generate Dispatch's
-  selected Go transport with pinned go-jsonschema. Generation refuses missing or
-  retyped selected producer fields. `gen:go` now needs Go; `gen:go:envoy-web` writes
-  every other output with Bun alone.

@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  The `legion` tool's text tells an agent to read an issue's `last_seq` with `dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts'`.
-  This needs a `dispatch` command whose `dispatch api` takes `/api/v2`.
-time: 2026-12-31T06:15:00Z
-custom:
-  Issue: INFRA-10463

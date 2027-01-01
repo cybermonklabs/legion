@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  The help text of the metric `envoy_dispatch_auth_duration_seconds` names three things that an
-  access gate does once the credential is resolved and that its time does not always hold: a read of
-  only whether the gate's target exists, the decoding of the request's body, and a check in memory.
-time: 2026-12-28T20:30:00.000000000Z

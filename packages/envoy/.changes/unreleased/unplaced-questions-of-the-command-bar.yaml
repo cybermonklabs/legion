@@ -1,8 +1,0 @@
-kind: Fixed
-body: >-
-  A question that was asked of the command bar outside any project shows, while a project is private, to its author at
-  the sign-in and to the session that asked it. Another agent or a personal token of the same person no longer finds it
-  in `GET /api/v2/nodes`, `GET /api/v1/people/{login}/nodes` and `GET /api/v2/reference-targets`, since the question can
-  name a private project. The sync of an architecture source and the list and save of a spec source show an agent of a
-  private project that the caller does not see as `dispatch` in `created_by`, as the list of architecture sources does.
-time: 2026-12-31T04:35:00Z

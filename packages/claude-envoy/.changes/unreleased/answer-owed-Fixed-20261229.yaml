@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  In a Codex session, send an answer that waits for Dispatch also when its process ends first. The next process that gets the message sends the same answer to the person's
-  side question, or the same outcome of their command. Before, it asked the side question again or let
-  it go unanswered, and it told the person that the command's result is not known, also where Dispatch
-  already had the result.
-time: 2026-12-29T00:30:00Z
-custom:
-  Issue: INFRA-8612

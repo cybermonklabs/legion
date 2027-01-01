@@ -1,4 +1,0 @@
-kind: Fixed
-body: >-
-  Stream current project artifact lists in batches while keeping every matching artifact and version in the reply.
-  Streamed issue and project artifact lists share one deadline for reading and writing.

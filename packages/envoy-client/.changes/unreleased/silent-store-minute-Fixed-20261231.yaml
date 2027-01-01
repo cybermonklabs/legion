@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The time that a session's records did not answer counts from the question on each host.
-time: 2026-12-31T04:00:00Z
-custom:
-  Issue: INFRA-8612

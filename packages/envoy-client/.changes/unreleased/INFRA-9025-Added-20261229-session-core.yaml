@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  Session mail's step handles a list of topics that stands under other rights than the program's own. It asks for a new token before it writes on such a list, and states its own rights at most every ten minutes for the same two rights, while mail, reads and receipts go on. A project that such a list left out is saved with the list as a loss, and the agent hears once from when to when mail of it can be missing. Two times in the step's status let a host say since when mail can be missing. Nothing uses session mail yet.
-time: 2026-12-29T20:30:00Z
-custom:
-  Issue: INFRA-9025

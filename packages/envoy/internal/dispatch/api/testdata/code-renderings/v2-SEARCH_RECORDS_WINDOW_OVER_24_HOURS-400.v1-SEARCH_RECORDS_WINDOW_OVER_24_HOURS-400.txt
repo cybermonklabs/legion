@@ -1,3 +1,0 @@
-v1 v2 SEARCH_RECORDS_WINDOW_OVER_24_HOURS 400, v1 SEARCH_RECORDS_WINDOW_OVER_24_HOURS 400	400	application/json	{}	{"code":"SEARCH_RECORDS_WINDOW_OVER_24_HOURS","error":"m"}
-v2 problem v2 SEARCH_RECORDS_WINDOW_OVER_24_HOURS 400, v1 SEARCH_RECORDS_WINDOW_OVER_24_HOURS 400	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#search_records_window_over_24_hours","title":"Bad Request","status":400,"detail":"m","code":"SEARCH_RECORDS_WINDOW_OVER_24_HOURS","error":"m"}
-v2 v2 SEARCH_RECORDS_WINDOW_OVER_24_HOURS 400, v1 SEARCH_RECORDS_WINDOW_OVER_24_HOURS 400	400	application/json	{}	{"code":"SEARCH_RECORDS_WINDOW_OVER_24_HOURS","error":"m"}

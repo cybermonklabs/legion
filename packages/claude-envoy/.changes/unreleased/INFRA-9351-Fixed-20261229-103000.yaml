@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A connection that changes its session three times within 5 seconds, and ends on the one it changed to
-  first, reconnects once, after what it published last has gone out. Before, the first change could cut
-  the connection while the last one still sent.
-time: 2026-12-29T10:30:00Z
-custom:
-  Issue: INFRA-9351

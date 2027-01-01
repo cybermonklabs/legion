@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  Decide a session's own mail in three parts that nothing loads yet: its mailbox (which copy comes next, when to read, up to which place all is handled), its list of topics, and what a stored copy becomes for the host.
-time: 2026-12-29T17:00:00Z
-custom:
-  Issue: INFRA-9025

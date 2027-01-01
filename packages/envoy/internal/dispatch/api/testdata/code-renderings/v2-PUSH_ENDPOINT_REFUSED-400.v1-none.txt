@@ -1,2 +1,0 @@
-v2 problem v2 PUSH_ENDPOINT_REFUSED 400, v1 none	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#push_endpoint_refused","title":"Bad Request","status":400,"detail":"m","code":"PUSH_ENDPOINT_REFUSED","error":"m"}
-v2 v2 PUSH_ENDPOINT_REFUSED 400, v1 none	400	application/json	{}	{"code":"PUSH_ENDPOINT_REFUSED","error":"m"}

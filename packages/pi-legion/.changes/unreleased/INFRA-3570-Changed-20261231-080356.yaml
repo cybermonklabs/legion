@@ -1,5 +1,0 @@
-kind: Changed
-body: The replace_pod help says that Legion tells the issue's architect once of a round blocked past its bound, and that the controller gets no notice of an automatic round that waits for a cache.
-time: 2026-12-31T08:03:56Z
-custom:
-  Issue: INFRA-3570

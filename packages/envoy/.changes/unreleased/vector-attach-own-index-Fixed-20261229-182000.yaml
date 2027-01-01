@@ -1,5 +1,0 @@
-kind: Fixed
-body: The move of a project's vectors back into its partition of `meaning_vectors` finds them by the primary key. With statistics from before the move PostgreSQL could read the vectors of every other project in the default partition, while writers waited for the step's locks.
-time: 2026-12-29T18:20:00Z
-custom:
-  Issue: vector-attach-own-index

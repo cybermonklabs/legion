@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  With no entry in `runtime.tmux.pi_config_files`, the boot checks under tmux no longer read an Oh My Pi settings overlay that `~/.env` names. No pane loads such a file, so a check could pass with a setting that the controller then does not have.
-time: 2026-12-31T23:00:00Z
-custom:
-  Issue: INFRA-7923

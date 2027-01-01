@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The listener's report of a refused delivery on a team topic is no longer lost when the notification
-  stream gives no answer. The listener sends the report up to three times under one message id, within
-  the time that one publish could take.
-time: 2026-12-28T19:00:00Z
-custom:
-  Issue: INFRA-7052

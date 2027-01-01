@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  `agent-secrets enroll --pod` says on stderr when another run holds `<out>/enroll.lock`, then waits for it as before, where it waited without a word; the holder may be waiting out a lost key's lease, a wait it gives up an hour after it made its key. A made time in `enrollment.wait` later than the run's clock, as after that clock was set back, counts as the run's own time and is written back to `enrollment.wait`, so the lost key's wait ends an hour from then at most, across every run on the directory.
-time: 2026-12-28T09:34:27Z
-custom:
-  Issue: INFRA-9191

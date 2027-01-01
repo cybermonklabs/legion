@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  While an Oh My Pi session moves to another one, a viewer that still watches the session being left
-  no longer gets the next session's to-do list in Dispatch's live agent view.
-time: 2026-12-29T01:30:28Z
-custom:
-    Issue: LINUX-2501

@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  A new Dispatch database holds no row for a search upkeep slot until a write takes that slot, so it is about 7 MB smaller. It held 65,536 such rows from the start, and each test that copies a database copied them. A database whose writes have taken slots keeps its rows.
-time: 2026-12-30T07:34:37Z
-custom:
-  Issue: INFRA-7301

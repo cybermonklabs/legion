@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  While a project is private, a repeated `PATCH /api/v2/me/marks` or `PATCH /api/v2/me/marks/{kind}/{id}`
-  (the same `Idempotency-Key`) no longer gets the kept answer once its sender can no longer see something
-  that it marked. It now answers as a repeated mark on something that does not exist. A repeat by an agent
-  or with a personal token that marks an agent it can no longer see answers as a new mark does.
-time: 2026-12-31T13:10:00Z
-custom:
-  Issue: INFRA-7293

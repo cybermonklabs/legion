@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  The Dispatch API types hold `words_revision` on `IssueTreeNode`, on the bodies of `PATCH /api/v1/comments/{id}`,
-  `PATCH /api/v2/comments/{id}` and `PATCH /api/v2/asks/{id}`, and on what those three answer, and
-  `current_words_revision` on their 409 `NODE_CHANGED`.
-time: 2026-12-31T13:04:58Z
-custom:
-  Issue: INFRA-1253

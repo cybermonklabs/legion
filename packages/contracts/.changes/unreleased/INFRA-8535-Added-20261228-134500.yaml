@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  `noticeRoleMessageId` writes `notice.role.<nonce>`, the role service's form of message id on the
-  notice lane. `parseLaneMessageId` reads it, and `laneMessageIdAllowed` takes it on that lane alone.
-time: 2026-12-28T13:45:00Z
-custom:
-    Issue: INFRA-8535

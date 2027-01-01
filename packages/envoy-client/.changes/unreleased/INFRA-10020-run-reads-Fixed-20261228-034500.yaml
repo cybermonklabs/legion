@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  `dispatch results --project <KEY> --commit <sha> --reads` prints `Dispatch shows you no read of a CI-results run ...` where the list is empty.
-  Before, it said that no read is recorded, which an empty answer does not show.
-time: 2026-12-28T03:45:00Z
-custom:
-    Issue: INFRA-10020

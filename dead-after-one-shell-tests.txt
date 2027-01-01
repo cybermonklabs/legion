@@ -1,0 +1,139 @@
+# Tests and fixtures of the files in dead-after-one-shell.txt.
+# Branch feat/INFRA-1253-one-shell: 68042c05ec29ab81852950106799a80635cd4812
+# Its merge base with main:         7c584a2d0de28e2abf4432777681ae1d5618044b
+
+# Parts 1 and 3, tests that read only files of these parts (47)
+packages/dispatch/web/src/features/issue-page/DecisionActions.test.tsx
+packages/dispatch/web/src/features/issue-page/IssueChildren.test.tsx
+packages/dispatch/web/src/features/issue-page/IssueComposer.test.tsx
+packages/dispatch/web/src/features/issue-page/IssueContents.test.ts
+packages/dispatch/web/src/features/issue-page/IssuePresets.test.tsx
+packages/dispatch/web/src/features/issue-page/IssueReadMark.test.tsx
+packages/dispatch/web/src/features/issue-page/IssueThreeThings.test.tsx
+packages/dispatch/web/src/features/issue-page/IssueTree.test.tsx
+packages/dispatch/web/src/features/issue-page/NodeRow.drawn.test.tsx
+packages/dispatch/web/src/features/issue-page/StagedDocument.test.tsx
+packages/dispatch/web/src/features/issue-page/TextMargin.test.tsx
+packages/dispatch/web/src/features/issue-page/agent-role.test.ts
+packages/dispatch/web/src/features/issue-page/contents-entries.test.ts
+packages/dispatch/web/src/features/issue-page/contents-frame.test.tsx
+packages/dispatch/web/src/features/issue-page/current-point.test.ts
+packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsFilterBody.drawn.test.tsx
+packages/dispatch/web/src/features/issue-page/decisions-filter/decisions-entries.test.tsx
+packages/dispatch/web/src/features/issue-page/decisions-filter/decisions-parts.test.ts
+packages/dispatch/web/src/features/issue-page/outline-thread-read.test.ts
+packages/dispatch/web/src/features/issue-page/plan-filter/PlanFilterBody.test.tsx
+packages/dispatch/web/src/features/issue-page/plan-filter/gantt-chart.test.ts
+packages/dispatch/web/src/features/issue-page/plan-filter/plan-order.test.ts
+packages/dispatch/web/src/features/issue-page/presets.test.ts
+packages/dispatch/web/src/features/issue-page/slots/failed-read-line.test.tsx
+packages/dispatch/web/src/features/issue-page/slots/stage.test.tsx
+packages/dispatch/web/src/features/issue-page/slots/view-row.test.tsx
+packages/dispatch/web/src/features/issue-page/slots/view-verification.test.tsx
+packages/dispatch/web/src/features/issue-page/spec-filter/SpecFilterBody.drawn.test.tsx
+packages/dispatch/web/src/features/issue-page/spec-filter/spec-decided-by.test.ts
+packages/dispatch/web/src/features/issue-page/text-comment-landing.test.tsx
+packages/dispatch/web/src/features/issue-page/threads/MessageBox.test.tsx
+packages/dispatch/web/src/features/issue-page/threads/NewThread.test.tsx
+packages/dispatch/web/src/features/issue-page/threads/ThreadRecord.test.tsx
+packages/dispatch/web/src/features/issue-page/threads/ThreadRow.test.tsx
+packages/dispatch/web/src/features/issue-page/threads/ThreadsView.addresses.test.tsx
+packages/dispatch/web/src/features/issue-page/threads/ThreadsView.live.test.tsx
+packages/dispatch/web/src/features/issue-page/threads/ThreadsView.test.tsx
+packages/dispatch/web/src/features/issue-page/threads/thread-lookup.test.ts
+packages/dispatch/web/src/features/issue-page/threads/thread-marks.test.ts
+packages/dispatch/web/src/features/issue-page/threads/thread-merge.test.ts
+packages/dispatch/web/src/features/issue-page/threads/thread-row.test.ts
+packages/dispatch/web/src/features/issue-page/tree-fold.test.ts
+packages/dispatch/web/src/features/issue-page/tree-keys.test.ts
+packages/dispatch/web/src/features/issue-page/useIssueKeymap.test.tsx
+packages/dispatch/web/src/features/issue-page/useNodeEditing.test.ts
+packages/dispatch/web/src/features/issue-page/verification-filter/VerificationFilterBody.drawn.test.tsx
+packages/dispatch/web/src/features/issue-page/verification-filter/statement-state.test.ts
+
+# Parts 1 and 3, fixtures that only those tests read (1)
+packages/dispatch/web/src/features/issue-page/threads/thread-fixtures.ts
+
+# Data that gantt-chart.test.ts alone reads (named in web/test-reads.bzl)
+packages/dispatch/web/src/features/issue-page/plan-filter/plan-chart-fixture.json
+packages/dispatch/web/src/features/issue-page/plan-filter/steps-fixtures/INFRA-3863.json
+packages/dispatch/web/src/features/issue-page/plan-filter/steps-fixtures/INFRA-4116.json
+packages/dispatch/web/src/features/issue-page/plan-filter/steps-fixtures/INFRA-5519.json
+packages/dispatch/web/src/features/issue-page/plan-filter/steps-fixtures/INFRA-6646.json
+
+# Parts 1 and 3, read before you decide: no source file has their name, and they read a dead file (21)
+packages/dispatch/web/src/__tests__/drawn-again-focus.test.tsx  # reads decisions-fixtures.ts, stage-fixtures.tsx, IssueOutlinePage.tsx
+packages/dispatch/web/src/__tests__/issue-page-drawn-again.test.tsx  # reads stage-fixtures.tsx, IssueOutlinePage.tsx
+packages/dispatch/web/src/__tests__/issue-page-m-claims.test.tsx  # reads stage-fixtures.tsx
+packages/dispatch/web/src/__tests__/responsive-shell.test.tsx  # reads stage-fixtures.tsx
+packages/dispatch/web/src/api/results-reads.property.test.ts  # reads verification-fixtures.ts
+packages/dispatch/web/src/api/unread-ci-reread.test.ts  # reads verification-fixtures.ts
+packages/dispatch/web/src/features/conversation/draft-matrix.issue-page-outline.test.tsx  # reads composer-fixture.tsx
+packages/dispatch/web/src/features/dashboard/draft-matrix.thread-item.test.tsx  # reads stage-fixtures.tsx
+packages/dispatch/web/src/features/dashboard/waiting-timing.test.tsx  # reads stage-fixtures.tsx
+packages/dispatch/web/src/features/inbox/inbox-number.test.tsx  # reads decisions-fixtures.ts
+packages/dispatch/web/src/features/issue-page/decisions-filter/view-decisions-slot.test.tsx  # reads stage-fixtures.tsx, decisions-fixtures.ts
+packages/dispatch/web/src/features/issue-page/outline-selection-keys.test.tsx  # reads decisions-fixtures.ts, document-admission.tsx, document-stage.tsx, IssueTree.tsx, stage-fixtures.tsx, ThreadsView.tsx, threads-view-fixture.tsx, useIssueKeymap.ts
+packages/dispatch/web/src/features/issue-page/row-tab-stops.test.tsx  # reads CutWords.tsx, NodeFacts.tsx
+packages/dispatch/web/src/features/issue-page/slots/results-on-open.test.tsx  # reads decisions-fixtures.ts, verification-fixtures.ts, stage-fixtures.tsx
+packages/dispatch/web/src/features/issue-page/slots/view-address.test.tsx  # reads decisions-fixtures.ts, verification-fixtures.ts, stage-fixtures.tsx
+packages/dispatch/web/src/features/issue-page/statement-target.test.tsx  # reads composer-fixture.tsx, IssueTree.tsx
+packages/dispatch/web/src/features/issue-page/threads/draft-matrix.threads.test.tsx  # reads threads-view-fixture.tsx
+packages/dispatch/web/src/features/issue-page/waiting-walk.test.tsx  # reads providers.tsx, stage.tsx, stage-fixtures.tsx
+packages/dispatch/web/src/features/issue/coverage-reader-orders.test.tsx  # reads composer-fixture.tsx, decisions-fixtures.ts, foot.tsx, providers.tsx, stage-fixtures.tsx, view-row.tsx, spec-fixtures.ts
+packages/dispatch/web/src/features/issue/unsubscribe-places.test.tsx  # reads decisions-fixtures.ts
+packages/dispatch/web/src/features/refs/reference-citation.test.tsx  # reads decisions-fixtures.ts
+
+# Parts 1 and 3, fixtures those tests read as well (6)
+packages/dispatch/web/src/features/issue-page/composer-fixture.tsx  # reads current-point.ts, IssueComposer.tsx, IssueTree.tsx
+packages/dispatch/web/src/features/issue-page/decisions-filter/decisions-fixtures.ts  # reads decisions-parts.ts
+packages/dispatch/web/src/features/issue-page/slots/stage-fixtures.tsx  # reads decisions-fixtures.ts, providers.tsx, stage.tsx, view-row.tsx
+packages/dispatch/web/src/features/issue-page/spec-filter/spec-fixtures.ts  # reads decisions-fixtures.ts
+packages/dispatch/web/src/features/issue-page/threads/threads-view-fixture.tsx  # reads decisions-fixtures.ts, stage-fixtures.tsx, ThreadsView.tsx
+packages/dispatch/web/src/features/issue-page/verification-filter/verification-fixtures.ts  # reads presets.ts
+
+# Parts 1 and 3, KEEP and cut the dead import: tests of a file that lives (24)
+packages/dispatch/web/src/app.test.tsx  # reads IssueOutlinePage.tsx, decisions-fixtures.ts, stage-fixtures.tsx
+packages/dispatch/web/src/components/focus-place.test.ts  # reads node-caret.ts
+packages/dispatch/web/src/features/dashboard/DashboardTab.test.tsx  # reads decisions-fixtures.ts, stage-fixtures.tsx
+packages/dispatch/web/src/features/dashboard/PhaseTrack.test.tsx  # reads stage-fixtures.tsx
+packages/dispatch/web/src/features/dashboard/ProgressTiles.test.tsx  # reads stage-fixtures.tsx
+packages/dispatch/web/src/features/dashboard/ThreadItem.test.tsx  # reads stage-fixtures.tsx
+packages/dispatch/web/src/features/dashboard/WaitingList.test.tsx  # reads decisions-fixtures.ts, stage-fixtures.tsx
+packages/dispatch/web/src/features/issue-page/ChoiceSwapRange.test.tsx  # reads NodeRow.tsx, stage.tsx
+packages/dispatch/web/src/features/issue-page/IssueHeader.test.tsx  # reads contents-entries.ts, IssueContents.tsx, stage-fixtures.tsx
+packages/dispatch/web/src/features/issue-page/IssueMargin.test.tsx  # reads stage-fixtures.tsx
+packages/dispatch/web/src/features/issue-page/RowText.drawn.test.tsx  # reads decisions-fixtures.ts, IssueTree.tsx, stage-fixtures.tsx
+packages/dispatch/web/src/features/issue-page/address-target.test.tsx  # reads providers.tsx, stage.tsx, stage-fixtures.tsx, threads-view-fixture.tsx
+packages/dispatch/web/src/features/issue-page/clamp-measurer.test.tsx  # reads CutWords.tsx
+packages/dispatch/web/src/features/issue-page/details-more.test.tsx  # reads decisions-fixtures.ts, stage-fixtures.tsx
+packages/dispatch/web/src/features/issue-page/issue-address.test.ts  # reads decisions-parts.ts, stage-fixtures.tsx, useIssueKeymap.ts
+packages/dispatch/web/src/features/issue-page/issue-tree.test.ts  # reads presets.ts, tree-fold.ts, tree-keys.ts, statement-state.ts
+packages/dispatch/web/src/features/issue-page/outline-reads.test.tsx  # reads composer-fixture.tsx, decisions-fixtures.ts, body.tsx, providers.tsx, stage-fixtures.tsx, spec-fixtures.ts, verification-fixtures.ts
+packages/dispatch/web/src/features/issue-page/statement-rules.test.ts  # reads verification-fixtures.ts
+packages/dispatch/web/src/features/issue-page/useIssueTree.test.tsx  # reads tree-keys.ts
+packages/dispatch/web/src/features/issue-page/waiting.test.ts  # reads tree-keys.ts
+packages/dispatch/web/src/features/issue/IssuePage.test.tsx  # reads decisions-fixtures.ts, verification-fixtures.ts
+packages/dispatch/web/src/features/refs/RefPreview.test.tsx  # reads decisions-fixtures.ts
+packages/dispatch/web/src/features/refs/reference-target.test.ts  # reads decisions-fixtures.ts
+packages/dispatch/web/src/features/search/recents.test.tsx  # reads decisions-fixtures.ts
+
+# Part 3, browser specs and their helpers that import its files (3)
+packages/dispatch/e2e/issue-page-dashboard.e2e.ts
+packages/dispatch/e2e/issue-page-i.e2e.ts
+packages/dispatch/e2e/issue-page-threads.ts
+
+# Part 2a, tests that read only its files (8)
+packages/dispatch/web/src/api/issue-map-refresh.test.ts
+packages/dispatch/web/src/api/issue-map.test.ts
+packages/dispatch/web/src/features/issue-map/IssueMap.test.tsx
+packages/dispatch/web/src/features/issue-map/issue-map-arrows.test.ts
+packages/dispatch/web/src/features/refs/dispatch-time.test.tsx
+packages/dispatch/web/src/features/search/blocks/ChartBlock.test.tsx
+packages/dispatch/web/src/features/search/blocks/TableBlock.test.tsx
+packages/dispatch/web/src/features/search/blocks/blocks.test.tsx
+
+# Part 2a, KEEP and cut the dead import (3)
+packages/dispatch/web/src/__tests__/event-feed.test.ts  # reads issue-map.ts
+packages/dispatch/web/src/features/going/card/AnswerPanel.test.tsx  # reads AnswerBlock.tsx
+packages/dispatch/web/src/features/issue/ChildrenTab.test.tsx  # reads IssueMap.tsx

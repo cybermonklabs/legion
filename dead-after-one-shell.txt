@@ -1,0 +1,128 @@
+# Files of packages/dispatch/web/src that no program reads, tests and fixtures left out.
+# Branch feat/INFRA-1253-one-shell: 68042c05ec29ab81852950106799a80635cd4812
+# Its merge base with main:         7c584a2d0de28e2abf4432777681ae1d5618044b
+# 106 files, 22029 lines.
+
+# Part 1: lost their last reader on this branch (84 files, 19343 lines)
+packages/dispatch/web/src/features/issue-page/CutWords.tsx
+packages/dispatch/web/src/features/issue-page/DecisionActions.tsx
+packages/dispatch/web/src/features/issue-page/IssueChildren.tsx
+packages/dispatch/web/src/features/issue-page/IssueContents.tsx
+packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
+packages/dispatch/web/src/features/issue-page/IssuePresetPanels.tsx
+packages/dispatch/web/src/features/issue-page/IssuePresets.tsx
+packages/dispatch/web/src/features/issue-page/IssueReadMark.tsx
+packages/dispatch/web/src/features/issue-page/IssueThreeThings.tsx
+packages/dispatch/web/src/features/issue-page/IssueTree.tsx
+packages/dispatch/web/src/features/issue-page/NodeFacts.tsx
+packages/dispatch/web/src/features/issue-page/NodeGlyph.tsx
+packages/dispatch/web/src/features/issue-page/NodeRow.tsx
+packages/dispatch/web/src/features/issue-page/StagedDocument.tsx
+packages/dispatch/web/src/features/issue-page/TextMargin.tsx
+packages/dispatch/web/src/features/issue-page/TreeRows.tsx
+packages/dispatch/web/src/features/issue-page/address-landing.ts
+packages/dispatch/web/src/features/issue-page/contents-chosen.ts
+packages/dispatch/web/src/features/issue-page/contents-entries.ts
+packages/dispatch/web/src/features/issue-page/contents-frame.tsx
+packages/dispatch/web/src/features/issue-page/current-point.ts
+packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsFilterBody.tsx
+packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsRow.tsx
+packages/dispatch/web/src/features/issue-page/decisions-filter/decisions-entries.ts
+packages/dispatch/web/src/features/issue-page/decisions-filter/decisions-parts.ts
+packages/dispatch/web/src/features/issue-page/decisions-filter/entry-standing.ts
+packages/dispatch/web/src/features/issue-page/document-admission.tsx
+packages/dispatch/web/src/features/issue-page/document-stage.tsx
+packages/dispatch/web/src/features/issue-page/node-caret.ts
+packages/dispatch/web/src/features/issue-page/outline-request.tsx
+packages/dispatch/web/src/features/issue-page/outline-thread-read.tsx
+packages/dispatch/web/src/features/issue-page/own-act.ts
+packages/dispatch/web/src/features/issue-page/plan-filter/GanttChart.tsx
+packages/dispatch/web/src/features/issue-page/plan-filter/GanttTimeMarks.tsx
+packages/dispatch/web/src/features/issue-page/plan-filter/PlanFilterBody.tsx
+packages/dispatch/web/src/features/issue-page/plan-filter/gantt-clock.ts
+packages/dispatch/web/src/features/issue-page/plan-filter/gantt-keys.ts
+packages/dispatch/web/src/features/issue-page/plan-filter/gantt-rows.ts
+packages/dispatch/web/src/features/issue-page/plan-filter/gantt-time.ts
+packages/dispatch/web/src/features/issue-page/plan-filter/plan-order.ts
+packages/dispatch/web/src/features/issue-page/presets.ts
+packages/dispatch/web/src/features/issue-page/press-focus.ts
+packages/dispatch/web/src/features/issue-page/row-depth-guides.tsx
+packages/dispatch/web/src/features/issue-page/slots/body.tsx
+packages/dispatch/web/src/features/issue-page/slots/contents.tsx
+packages/dispatch/web/src/features/issue-page/slots/failed-read-line.tsx
+packages/dispatch/web/src/features/issue-page/slots/foot.tsx
+packages/dispatch/web/src/features/issue-page/slots/providers.tsx
+packages/dispatch/web/src/features/issue-page/slots/refused-reads.ts
+packages/dispatch/web/src/features/issue-page/slots/stage.tsx
+packages/dispatch/web/src/features/issue-page/slots/view-dashboard.tsx
+packages/dispatch/web/src/features/issue-page/slots/view-decisions.tsx
+packages/dispatch/web/src/features/issue-page/slots/view-plan.tsx
+packages/dispatch/web/src/features/issue-page/slots/view-press.tsx
+packages/dispatch/web/src/features/issue-page/slots/view-row.tsx
+packages/dispatch/web/src/features/issue-page/slots/view-spec.tsx
+packages/dispatch/web/src/features/issue-page/slots/view-threads.tsx
+packages/dispatch/web/src/features/issue-page/slots/view-verification.tsx
+packages/dispatch/web/src/features/issue-page/spec-filter/SpecFilterBody.tsx
+packages/dispatch/web/src/features/issue-page/spec-filter/hold-where-it-stands.ts
+packages/dispatch/web/src/features/issue-page/spec-filter/pressed-words.ts
+packages/dispatch/web/src/features/issue-page/spec-filter/spec-decided-by.ts
+packages/dispatch/web/src/features/issue-page/spec-filter/tree-read.ts
+packages/dispatch/web/src/features/issue-page/spec-summary.ts
+packages/dispatch/web/src/features/issue-page/text-comment-landing.ts
+packages/dispatch/web/src/features/issue-page/threads/CommentBox.tsx
+packages/dispatch/web/src/features/issue-page/threads/MessageBox.tsx
+packages/dispatch/web/src/features/issue-page/threads/NewThread.tsx
+packages/dispatch/web/src/features/issue-page/threads/RecordEntry.tsx
+packages/dispatch/web/src/features/issue-page/threads/ThreadList.tsx
+packages/dispatch/web/src/features/issue-page/threads/ThreadRecord.tsx
+packages/dispatch/web/src/features/issue-page/threads/ThreadRow.tsx
+packages/dispatch/web/src/features/issue-page/threads/ThreadsView.tsx
+packages/dispatch/web/src/features/issue-page/threads/thread-lookup.ts
+packages/dispatch/web/src/features/issue-page/threads/thread-marks.ts
+packages/dispatch/web/src/features/issue-page/threads/thread-merge.ts
+packages/dispatch/web/src/features/issue-page/threads/thread-reads.ts
+packages/dispatch/web/src/features/issue-page/threads/thread-row.ts
+packages/dispatch/web/src/features/issue-page/useDocumentToolbars.ts
+packages/dispatch/web/src/features/issue-page/useIssueKeymap.ts
+packages/dispatch/web/src/features/issue-page/useNodeEditing.ts
+packages/dispatch/web/src/features/issue-page/useTreeKeymap.ts
+packages/dispatch/web/src/features/issue-page/verification-filter/VerificationFilterBody.tsx
+packages/dispatch/web/src/features/issue-page/verification-filter/statement-state.ts
+
+# Part 1b: new on this branch, and only a dead file imports it (1)
+packages/dispatch/web/src/features/issue-page/FootReferences.tsx
+
+# Part 2: had no reader at the merge base either (21 files, 2632 lines)
+# Part 2a: code of the app (16)
+packages/dispatch/web/src/api/issue-map.ts
+packages/dispatch/web/src/features/going/PriorityValue.tsx
+packages/dispatch/web/src/features/issue-map/IssueMap.tsx
+packages/dispatch/web/src/features/issue-map/issue-map-arrows.ts
+packages/dispatch/web/src/features/issue-map/issue-map-words.ts
+packages/dispatch/web/src/features/refs/dispatch-time.tsx
+packages/dispatch/web/src/features/search/blocks/AgentStatusBlock.tsx
+packages/dispatch/web/src/features/search/blocks/AnswerBlock.tsx
+packages/dispatch/web/src/features/search/blocks/ChartBlock.tsx
+packages/dispatch/web/src/features/search/blocks/IssueListBlock.tsx
+packages/dispatch/web/src/features/search/blocks/MetricBlock.tsx
+packages/dispatch/web/src/features/search/blocks/ProgressBlock.tsx
+packages/dispatch/web/src/features/search/blocks/TableBlock.tsx
+packages/dispatch/web/src/features/search/blocks/TimelineBlock.tsx
+packages/dispatch/web/src/features/search/blocks/block-cells.ts
+packages/dispatch/web/src/theme/classes-in-build-css.ts
+# Part 2b: a generator run by its path and tools of the tests, so KEEP them (5)
+packages/dispatch/web/src/features/issue-page/chromium-focus-fixup.ts
+packages/dispatch/web/src/features/issue-page/sentence-table.ts
+packages/dispatch/web/src/features/refs/dashboard-pages-file.ts
+packages/dispatch/web/src/theme/class-strings.ts
+packages/dispatch/web/src/theme/read-app-styles.ts
+
+# Not in the count above, and the app lost their code here too:
+# Part 3: read by browser specs alone (4 files, 738 lines)
+packages/dispatch/web/src/features/issue-page/IssueComposer.tsx
+packages/dispatch/web/src/features/issue-page/agent-role.ts
+packages/dispatch/web/src/features/issue-page/tree-fold.ts
+packages/dispatch/web/src/features/issue-page/tree-keys.ts
+
+# Part 4: the app reads a type of theirs and no code (1 files, 37 lines)
+packages/dispatch/web/src/features/issue-page/threads/ThreadChoices.tsx

@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  A Claude Code subagent's entry names the Agent or Task call that started it, and that
-  call's result names the subagent with its state, also for a subagent that ended while
-  the host read its transcript.
-time: 2026-12-30T09:55:08.000000000Z
-custom:
-  Issue: LINUX-2501

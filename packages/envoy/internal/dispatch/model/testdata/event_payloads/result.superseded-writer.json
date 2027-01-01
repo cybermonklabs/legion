@@ -1,8 +1,0 @@
-{
-  "type": "result.superseded",
-  "payload": {
-    "result_id": "60000000-0000-4000-8000-000000000003",
-    "supersedes": "60000000-0000-4000-8000-000000000001",
-    "check_block_id": "b-unit"
-  }
-}

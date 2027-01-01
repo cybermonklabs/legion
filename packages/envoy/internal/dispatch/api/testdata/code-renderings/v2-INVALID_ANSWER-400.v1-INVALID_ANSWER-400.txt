@@ -1,3 +1,0 @@
-v1 v2 INVALID_ANSWER 400, v1 INVALID_ANSWER 400	400	application/json	{}	{"code":"INVALID_ANSWER","error":"m"}
-v2 problem v2 INVALID_ANSWER 400, v1 INVALID_ANSWER 400	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_answer","title":"Bad Request","status":400,"detail":"m","code":"INVALID_ANSWER","error":"m"}
-v2 v2 INVALID_ANSWER 400, v1 INVALID_ANSWER 400	400	application/json	{}	{"code":"INVALID_ANSWER","error":"m"}

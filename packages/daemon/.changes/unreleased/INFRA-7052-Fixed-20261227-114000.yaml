@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  Test builds that link the module's nats-server use the shared commit-stamp flags.
-  A test against a checkout that predates the stamp helper still builds that checkout without requiring the newer file.
-time: 2026-12-27T11:40:00Z
-custom:
-  Issue: INFRA-7052

@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A test NATS readiness wait (AwaitConsumerCopies, AwaitStreamCopies, AwaitStreamLeader and
-  AwaitSettledStream) no longer stops for ten seconds when the server leaves one INFO read
-  unanswered. While a read is open the wait sends another every half second, and the first
-  answer that shows the awaited state ends it.
-time: 2026-12-26T23:25:00Z
-custom:
-  Issue: INFRA-8286

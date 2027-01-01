@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch lets authorized writers remove labels from Done issues without reopening them.
-time: 2026-12-30T22:58:15Z
-custom:
-  Issue: INFRA-9221

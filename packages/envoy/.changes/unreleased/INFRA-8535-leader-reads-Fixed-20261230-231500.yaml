@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The role service writes Envoy's event log on its standard error: an `envoy.mark` line at its start
-  and every 60 seconds, and an `envoy.jetstream_api_error` line for each request that JetStream
-  refuses.
-time: 2026-12-30T23:15:00Z
-custom:
-  Issue: INFRA-8535

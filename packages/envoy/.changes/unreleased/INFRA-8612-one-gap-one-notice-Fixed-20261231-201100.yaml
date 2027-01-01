@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A session that comes back after the oldest messages left the stream is told once that messages may
-  be missing. The answer to its registration and its first message told the same gap under two keys,
-  so its client showed two notices. Both now have one key. A client needs no change.
-  A session is also no longer told of such a gap after it has confirmed a later one that covers it.
-time: 2026-12-31T20:11:00Z
-custom:
-  Issue: INFRA-8612

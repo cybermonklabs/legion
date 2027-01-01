@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  In a Claude Code terminal, a Stop in the moment between the write of a person's message and its line
-  on disk now tells the person that the outcome is not known. Before, nobody told the person anything.
-time: 2026-12-31T04:30:00Z
-custom:
-  Issue: INFRA-8612

@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  `envoy-agent`, a small program that runs beside an agent of Legion's launcher and puts the agent's Envoy messages into its conversation over the Agent Client Protocol. It confirms a message to the listener only when the conversation has saved it, so a restart of the program, the launcher or the listener neither loses nor repeats one. A person's message counts as a person's only when Dispatch's own envelope says who wrote it, and what a program does with a person's login is shown as that. No image runs it yet.
-time: 2026-12-30T06:07:02Z
-custom:
-  Issue: INFRA-8609

@@ -1,5 +1,0 @@
-kind: Fixed
-body: The fetch of a review's recorded commits and the fetch of a commit that the working-copy start needs now retry a transient GitHub failure, such as a pack that git reports as an early EOF. They wait 5 s, 15 s, 30 s and 1 min between attempts, as the issue clone's fetch does, and they start no retry past their time bound. A permanent failure still fails at once.
-time: 2026-12-30T03:22:16Z
-custom:
-    Issue: INFRA-4651

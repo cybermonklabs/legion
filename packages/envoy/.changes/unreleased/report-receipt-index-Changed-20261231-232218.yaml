@@ -1,5 +1,0 @@
-kind: Changed
-body: Find a run report's acceptance event by its issue and receipt without scanning the issue's event history.
-time: 2026-12-31T23:22:18Z
-custom:
-    Issue: report-receipt-index

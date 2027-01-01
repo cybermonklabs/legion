@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  The Claude Envoy architecture guide describes session relay registration and the placement of Legion role hooks.
-time: 2026-12-28T01:55:08Z
-custom:
-  Issue: INFRA-6331

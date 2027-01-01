@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The outbox counts a mention or a message that it sent ahead of its turn and then held behind one
-  that failed: its event is in the `sent` count and the `first_id` to `last_id` range of the pass's
-  log line, and goes one publish at a time in the next pass, as each event that may have been sent.
-time: 2026-12-31T08:50:00Z
-custom:
-    Issue: INFRA-9586

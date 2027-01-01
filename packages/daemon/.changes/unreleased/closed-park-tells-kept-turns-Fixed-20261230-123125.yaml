@@ -1,9 +1,0 @@
-kind: Fixed
-body: >-
-  A move of an issue closed here to backlog, icebox or triage again tells each agent that the
-  issue's open retro keeps, and whose turn of phase work still runs, that the phase work of that
-  turn stops, as a move to done does. Since the move to Dispatch tasks such a move kept the issue
-  closed and told no one, so the turn could go on with the work of a phase of a closed issue.
-time: 2026-12-30T12:31:25Z
-custom:
-    Issue: INFRA-10405

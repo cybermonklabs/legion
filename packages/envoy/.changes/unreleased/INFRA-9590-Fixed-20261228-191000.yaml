@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A publish, a keep or a hand-off that NATS denies when it is sent again after a lost connection answers 503 with code maybe_stored. It answered 403, or 404 for the keep of a role publish, and both say that nothing was stored. The stream may hold the first copy, so the sender keeps its key for the next try.
-time: 2026-12-28T19:10:00Z
-custom:
-    Issue: INFRA-9590

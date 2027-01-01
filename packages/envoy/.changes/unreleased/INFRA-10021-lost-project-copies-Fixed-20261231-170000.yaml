@@ -1,7 +1,0 @@
-kind: Fixed
-body: >-
-  While a project is private, Dispatch sends a session its own copy of an event, as a follower, an asker, an author, a claimant or by its own route, only while the session's person may see the item's project.
-  So such a copy no longer starts a stopped session whose person may not see the project.
-time: 2026-12-31T17:00:00Z
-custom:
-  Issue: INFRA-10021

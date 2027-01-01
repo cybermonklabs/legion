@@ -1,8 +1,0 @@
-kind: Removed
-body: |-
-  The `/api/v1` document (`schemas/dispatch-openapi/`) no longer describes `GET` and
-  `PUT /api/v1/projects/{key}/legion/fence`, nor the schemas `LegionFenceAnswer` and
-  `PutLegionFenceInput`, which only they used. The `/api/v2` document keeps the route and both schemas.
-time: 2026-12-31T04:05:00Z
-custom:
-  Issue: INFRA-10463

@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  While a project is private, Rewrite and Define give their model no word that the reader asked about in that project, unless the text is of that project itself.
-time: 2026-12-31T22:20:00Z
-custom:
-  Issue: INFRA-10021

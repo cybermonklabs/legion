@@ -1,5 +1,0 @@
-kind: Fixed
-body: Restore the controller notice for a quiet issue tree during the goal-check rollout.
-time: 2026-12-29T21:42:41Z
-custom:
-  Issue: INFRA-9487

@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  Package `acprelay` carries the Agent Client Protocol between Dispatch and the program beside an agent, over NATS, and the NATS grants of Dispatch and of a session allow it: Dispatch opens a viewer of any session, and a session answers only its own. No server uses it yet. The new grant changes Dispatch's rendered user, so upgrading a hub that runs on a VM and has that user replaces its VM once, with an outage; a clustered hub reloads (`packages/envoy/infra/docs/nats-hub.md`). Before you deploy a Dispatch that uses the relay, update each hub's configuration and the NATS auth service.
-time: 2026-12-30T08:21:37Z
-custom:
-  Issue: INFRA-8609

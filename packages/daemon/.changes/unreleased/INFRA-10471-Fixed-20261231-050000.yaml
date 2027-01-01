@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  An agent that answers a question while its own work is stopped is also refused a `dispatch comment`
-  that names the answered thread by the start of a comment id, by a reference through a document
-  with `#` in its name, or with `--under` or `--responds-to`. The daemon posts the answer there
-  itself, and it recognized only a whole id in `--reply-to`.
-time: 2026-12-31T05:00:00Z
-custom:
-  Issue: INFRA-10471

@@ -1,7 +1,0 @@
-kind: Fixed
-body: >-
-  Legion starts tmux tasks assigned separate working copies in their own directories at the
-  requested revisions. Reopening a task preserves its existing working copy and local changes.
-time: 2026-12-30T06:12:49Z
-custom:
-    Issue: INFRA-3570

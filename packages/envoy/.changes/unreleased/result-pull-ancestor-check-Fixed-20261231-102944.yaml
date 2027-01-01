@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A result for a check of an issue that runs as tasks no longer asks GitHub which pull request
-  holds its commit when the result is recorded on another issue, such as a child issue that does
-  not run as tasks. The pull request of the task issue comes only from GitHub's pull_request
-  webhook, as for a result recorded on the task issue itself.

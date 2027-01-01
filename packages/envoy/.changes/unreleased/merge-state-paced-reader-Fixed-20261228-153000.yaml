@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch's reads of whether a pull request conflicts with its base no longer grow with the pushes to that base. One Dispatch process reads at a time, one query holds up to 100 pull requests of an App installation, and an installation gets at most 901 of these queries in any hour and 35 seconds of query time in any 60. In a busy hour a session that follows a pull request also hears of a conflict sooner. The limits hold once every Dispatch process runs this version, and the sooner notices need the listener of this version too.
-time: 2026-12-28T15:30:00Z
-custom:
-  Issue: INFRA-7388

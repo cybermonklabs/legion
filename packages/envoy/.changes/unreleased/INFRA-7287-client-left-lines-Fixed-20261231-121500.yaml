@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A request under `/assets/` for a file that the server's own dashboard build does not have now writes an access line when Dispatch looks for the file among those of other builds, which the database keeps. The line is under the route `/assets/`, with the request's database time, and that time is charged to the client's address. Before, such a request could read the database, and nothing showed who sent it. `envoy_dispatch_http_request_duration_seconds` counts these requests under the same route. The build's own files still write no line. A client that closes only its own side while it waits for such a file gets a `502` or `503` with its code, in place of an empty `200`.
-  A client that leaves no longer makes Dispatch write an ERROR line for the read or write it left, while a mention is resolved, a document socket is admitted or checked, a live socket subscribes, a person signs in or links a GitHub account, or a delivery rank is read.
-  An issue create whose client leaves during its near-copy check no longer logs that the check did not answer within its bound.
-  The rollback of a read at a past time, a create's near-copy check, a read of the reference graph, a search coverage read, the writes of pull request and merge window records that share one rollback in `delivery`, and a request's failed statement under row security has 3 seconds to end, where it had 1 or 2, so a rollback that ends within 3 seconds no longer costs a healthy connection.
-time: 2026-12-31T12:15:00Z
-custom:
-  Issue: INFRA-7287

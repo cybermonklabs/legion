@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  The pod part of the role prompts no longer says that a read of the workspace can hold a pod for
-  its unpushed work and later end that hold. No work on a pod's disk holds the pod.
-time: 2026-12-31T05:53:00Z
-custom:
-  Issue: INFRA-7923

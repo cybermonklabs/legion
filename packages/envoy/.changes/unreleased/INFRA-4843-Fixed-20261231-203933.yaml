@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch reads a workflow import's `"attempts": null`, which the import route accepts, as an
-  empty list of attempts. Before, two reads of the import's attempts failed on the null with
-  `500`: the next launch of a task in a worktree after a launch that ended with
-  `checkout_mismatch`, and the daemon's report of a launch's work on another pull request.
-time: 2026-12-31T20:39:33Z
-custom:
-  Issue: INFRA-4843

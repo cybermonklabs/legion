@@ -1,7 +1,0 @@
-kind: Fixed
-custom:
-  Issue: INFRA-7332
-body: |-
-  An edge listener that removes the GitHub topics of a repository that left the projects of a session
-  now keeps a topic that a registration of the session allows again at the same moment. Before, the
-  topic was gone, and the session got no event of that repository until it registered again.

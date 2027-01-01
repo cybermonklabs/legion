@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  An operator's retry of a stopped or failed worker that holds a task launch now gives the worker the next launch of its task, also with `freshSession`, which starts it in a new session. Before, such a retry answered 202 and started nothing.
-  The retry lifts only the stop that it read: if the workflow stops the worker again while the retry runs, the retry answers 409 and the new stop holds. While the daemon stops, the retry answers 503 and changes nothing. A retried worker that asks for its task with `start-task` gets the task.
-  A project release now cuts short a claim that is launching into its task, also while the old process of a relaunch stops. The release's end then queues that claim and counts it as stopped by the release. Before, the claim stayed launching and the release waited for it.
-time: 2026-12-31T03:35:26Z
-custom:
-  Issue: INFRA-9768
