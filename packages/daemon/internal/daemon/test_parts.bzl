@@ -297,11 +297,16 @@ def daemon_test_parts(daemon_test_env):
             size = "small",
             timeout = "short",
             of = "daemon_test",
+            # A testwait wait here gives up 9 s before the binary's 53 s -test.timeout, not a quarter of
+            # it (13.25 s): twice the longest cleanup measured after such a give-up, 4.48 s in build Job
+            # run 20270101T022538Z-9b46de45019e-f294, where two admitted-tree tests gave up in cleanup
+            # at 39.75 s. A body and its cleanup get 44 s (docs/testing/bazel-test-deadlines.md).
             args = [
                 "-test.parallel",
                 "1",
                 "-test.run",
                 anchored([test]),
+                "-testwait.margin=9s",
             ],
             deadline = 60,
             shared = True,
