@@ -411,8 +411,8 @@ const LABELS_CLOSED = async (page: Page) => {
 };
 
 const OPENED_BY_DIGIT: Difference = {
-  threads: { focus: "open thread", search: "" },
-  why: "a digit on a question's row in the single list opens the question, and the tab then holds the focus in the open question and draws no search box over it, where the Inbox has the focus on nothing",
+  threads: { search: "" },
+  why: "a digit on a question's row in the single list opens the question, and the tab then draws no search box over it, where the Inbox keeps its search",
 };
 
 const BESIDE: readonly Step[] = [
@@ -509,7 +509,7 @@ const BESIDE: readonly Step[] = [
     act: press("j"),
     differs: {
       threads: { focus: "row message" },
-      why: "with the focus on nothing j in the tab puts the focus on the row it opens, where the Inbox leaves it on nothing",
+      why: "with the focus on nothing j in the tab puts the focus on the row it opens, where the Inbox leaves it on nothing, because on an issue page the same letters also belong to the page (l opens Edit labels), so the keys after j must go to the thread",
     },
     inbox: at("message", "nothing", { reply: TYPED, search: SEARCHED }),
     name: "j with the focus on nothing",
@@ -577,10 +577,6 @@ const BESIDE: readonly Step[] = [
   },
   {
     act: press("1"),
-    differs: {
-      threads: { picked: "Other", priority: 1 },
-      why: "1 on an ordinary row that is not open sets the issue's priority in the tab and keeps the open question's pick, where the Inbox picks option 1 of the open question",
-    },
     inbox: at("question", "row message", { picked: "Ship", search: SEARCHED }),
     name: "1 on the message's row with the question open and Other picked",
   },
@@ -641,10 +637,6 @@ const SINGLE: readonly Step[] = [
   { act: press("Escape"), inbox: at("none", "row question"), name: "Escape from the Snooze" },
   {
     act: press("y"),
-    differs: {
-      threads: { focus: "open thread" },
-      why: "y on a question's row in the single list opens the question, and the tab then holds the focus in the open question, where the Inbox has the focus on nothing",
-    },
     inbox: at("none", "nothing", { copied: COPIED, shows: "question" }),
     name: "y on the question's row",
   },
@@ -842,7 +834,7 @@ async function compareWalks(
 }
 
 // SLOW(>=2s): it seeds 52 threads and walks the Inbox and the Threads tab through 47 presses and clicks each at 1440 px.
-test("beside the list the Threads tab answers the Inbox's keys press for press: j, k, the arrows, l, h, n, Escape, r, Enter, f, a search that hides the open thread, a caret in a box that types the letters, 3 picks Other, and in the single list 2 opens the question and a digit picks; the differences are j with the focus on nothing, 1 on another row while a question is open, where a digit leaves the focus, and o on a question in no document, which moves nothing in the tab", async ({
+test("beside the list the Threads tab answers the Inbox's keys press for press: j, k, the arrows, l, h, n, Escape, r, Enter, f, a search that hides the open thread, a caret in a box that types the letters, 3 picks Other, 1 on another row picks in the open question, and in the single list 2 opens the question and a digit picks; the differences are j with the focus on nothing, no search box over the question a digit opens, and o on a question in no document, which moves nothing in the tab", async ({
   browser,
 }, testInfo) => {
   await compareWalks(browser, testInfo, BESIDE, 1440);

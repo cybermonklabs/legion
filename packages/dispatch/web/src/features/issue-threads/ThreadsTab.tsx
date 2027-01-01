@@ -57,12 +57,7 @@ import {
   useListSendHold,
   useOpenAskClosed,
 } from "../inbox/Inbox";
-import {
-  type InboxListRow,
-  rowDocumentAddress,
-  rowId,
-  rowLastActivityAt,
-} from "../inbox/list-row";
+import { type InboxListRow, rowDocumentAddress, rowId, rowLastActivityAt } from "../inbox/list-row";
 import { ROW_SNOOZE_SELECTOR } from "../inbox/SnoozeControl";
 import { SAME_SPOT_PX, SAME_TOUCH_PX, SECOND_PRESS_MS } from "../inbox/second-press";
 import { type InboxSection, sectionOf } from "../inbox/sections";
@@ -405,6 +400,24 @@ function threadsRowFacts(row: ThreadsRow): RowFacts {
   return row.kind === "ask" && row.ask.state !== "open"
     ? { ...facts, answers: false, options: 0 }
     : facts;
+}
+
+function tabKeys(listPane: ListPaneState<ThreadsRow>): readonly KeyBinding[] {
+  const { keys } = listPane;
+  const onList = () => listPane.focusInList() || listPane.focusInPane();
+  const opensBeside = () => {
+    const id = listPane.focusedRow()?.dataset.inboxRow;
+    return listPane.mode === "columns" && id !== undefined && id !== listPane.selectedNow.current;
+  };
+  return keys.all.map((binding) => {
+    if (binding === keys.openRow) {
+      return { ...binding, when: () => binding.when?.() === true || opensBeside() };
+    }
+    if (binding === keys.readPane) {
+      return { ...binding, when: () => onList() && binding.when?.() !== false };
+    }
+    return binding;
+  });
 }
 
 function threadsAddress({
@@ -991,7 +1004,7 @@ function ThreadsOfIssue({
           }
           idOf={threadsRowId}
           keymapScope="threads"
-          keys={(listPane) => [...listPane.keys.all, snoozeOf(listPane)]}
+          keys={(listPane) => [...tabKeys(listPane), snoozeOf(listPane)]}
           label="Issue threads"
           list={(listPane, placed) => (
             <div
@@ -1014,6 +1027,7 @@ function ThreadsOfIssue({
           refs={{ list: paneList, listScroller }}
           search={{ field: searchField, label: "Search threads" }}
           sendHold={sendHold}
+          stepFocusesRow
           stillListed={(id) => entryOf.has(id)}
           subject={() => readingRow}
           withdrawn={(id) => withdrawn(id) || id === refusedOpen}

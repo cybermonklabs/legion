@@ -3338,9 +3338,7 @@ test("beside the list, the Inbox's keys walk the threads, enter the open one and
     await waitFor(() => expect(page.opened()).toEqual(openThread("c-5")));
     await user.keyboard("jk");
     expect(page.opened()).toEqual(openThread("c-5"));
-    expect(page.focused(), "j and k with the focus on nothing").toBe("BODY");
-    const first = await rowDrawn("reply:c-5");
-    act(() => first.focus());
+    expect(page.focused()).toBe("reply:c-5");
     await user.keyboard("jj");
     expect(page.opened()).toEqual(openThread("c-3"));
     await user.keyboard("j");
@@ -3361,10 +3359,7 @@ test("beside the list, the Inbox's keys walk the threads, enter the open one and
     await user.keyboard("{Escape}");
     expect(page.focused()).toBe("BODY");
     await user.keyboard("l");
-    expect(page.focused(), "l with the focus on the page's body").toBe("inbox-pane-scroller");
-    expect(page.editLabels).not.toHaveBeenCalled();
-    await user.keyboard("{Escape}");
-    expect(page.focused()).toBe("reply:c-4");
+    expect(page.editLabels, "l with the focus outside the threads").toHaveBeenCalledTimes(1);
 
     await user.keyboard("r");
     const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
@@ -3896,9 +3891,7 @@ test("with the focus in the list, the open question's own keys act on it", async
     await rowDrawn("ask-1");
     await waitFor(() => expect(page.opened()).toEqual(openThread("ask-1")));
     await page.user.keyboard("jk");
-    expect(page.focused(), "j and k with the focus on nothing").toBe("BODY");
-    const row = await rowDrawn("ask-1");
-    act(() => row.focus());
+    expect(page.focused()).toBe("ask-1");
     expect(screen.queryByRole("dialog")).toBeNull();
     await page.user.keyboard("n");
     expect(await screen.findByRole("dialog", { name: /declin/i })).not.toBeNull();
