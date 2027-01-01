@@ -34,6 +34,7 @@ go_test(
         "keyed_test.go",
         "listener_test.go",
         "literals_test.go",
+        "replay_test.go",
         "results_test.go",
         "rows_test.go",
         "runner_test.go",
