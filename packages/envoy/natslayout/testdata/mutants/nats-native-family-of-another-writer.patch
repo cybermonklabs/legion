@@ -1,0 +1,14 @@
+# nats-native-family-of-another-writer: the reviewed list says that fan-out writes the leases.
+# package: ./natslayout/reviewed/
+# must fail: TestTheFamiliesAtNativeFollowItsStoresAndPlaces
+--- a/packages/envoy/natslayout/reviewed/native.json
++++ b/packages/envoy/natslayout/reviewed/native.json
+@@ -794,7 +794,7 @@
+     },
+     {
+       "pattern": "$KV.envoy_role_leases.>",
+-      "writer_accounts": ["ROLE", "ROLELEASES"],
++      "writer_accounts": ["FANOUT", "ROLELEASES"],
+       "capture_account": "ROLELEASES"
+     },
+     {

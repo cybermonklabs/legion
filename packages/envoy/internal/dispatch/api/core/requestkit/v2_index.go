@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type RouteIndexV2Query struct {
@@ -24,8 +25,8 @@ func RouteIndexV2Entries(routes []core.ApiRoute) []core.RouteIndexV2Entry {
 		entries[index] = core.RouteIndexV2Entry{
 			Method:       route.Method,
 			Path:         route.Pattern,
-			Auth:         CallerRuleAuth(route.Caller),
-			Scopes:       append([]string{}, CallerRuleScopes(route.Caller)...),
+			Auth:         route.AuthForAPI(),
+			Scopes:       route.ScopesForAPI(),
 			Description:  route.Description,
 			Resource:     route.Resource,
 			Kind:         string(route.Kind),
@@ -49,5 +50,5 @@ func RouteIndexV2Body(entries []core.RouteIndexV2Entry, query core.PageQuery) Ro
 }
 
 func (s *Server) GetRouteIndexV2(w http.ResponseWriter, r *http.Request) {
-	core.WriteJSON(w, http.StatusOK, RouteIndexV2Body(s.RouteIndexV2, core.V2Query[RouteIndexV2Query](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, RouteIndexV2Body(s.RouteIndexV2, core.V2Query[RouteIndexV2Query](r).PageQuery))
 }
