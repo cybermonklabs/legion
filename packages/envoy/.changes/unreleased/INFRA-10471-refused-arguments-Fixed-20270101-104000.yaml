@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `POST /api/v2/me/capability-checks` no longer answers `allowed` for a call that the `dispatch`
+  command refuses before it sends anything. It now answers `at-call`, with no step and with the
+  command's own words in the gap. Two calls change: a `dispatch_comment` whose `reply_to` is a link
+  on another issue or project than the call names, and a `dispatch_comment` or a `dispatch_ask` that
+  names a document alone and quotes nothing in it. A reply whose link and call spell the document
+  differently is `at-call` too, because the command looks both up to compare them.
+time: 2027-01-01T10:40:00Z
+custom:
+  Issue: INFRA-10471

@@ -36,14 +36,15 @@ import (
 //
 // linked is the owner that the link in the call's path names. The command looks for the link's
 // short id on that owner alone. closing is the answer of a close that the call's own route cannot
-// judge, since the command sends more than the call gives.
+// judge, since the command sends more than the call gives. unsent is why the command sends no request
+// on a route of the call's own tool, in the command's words where it refuses the arguments.
 type CommandCall struct {
 	Arguments goingtools.Arguments       `json:"-" dispatch:"private"`
 	Ignored   []string                   `json:"-" dispatch:"private"`
 	StandIns  []core.StandIn             `json:"-" dispatch:"private"`
 	Linked    refs.Scope                 `json:"-" dispatch:"private"`
 	Closing   *core.CapabilityStepAnswer `json:"-" dispatch:"private"`
-	Elsewhere string                     `json:"-" dispatch:"private"`
+	Unsent    string                     `json:"-" dispatch:"private"`
 	File      bool                       `json:"-" dispatch:"private"`
 }
 
@@ -93,7 +94,7 @@ func bareReply(command string, given goingtools.Arguments) (string, bool) {
 }
 
 func commandCallOf(command string, given goingtools.Arguments) CommandCall {
-	call := CommandCall{Arguments: maps.Clone(given)}
+	call := CommandCall{Arguments: maps.Clone(given), Unsent: refusedArguments(command, given)}
 	call.addLines(command)
 	call.takeOwner(command)
 	call.nameTargets(command)
@@ -137,10 +138,15 @@ func commandCallOf(command string, given goingtools.Arguments) CommandCall {
 		if targets, named := goingtools.ArgumentList[json.RawMessage](call.Arguments["mentions"]); named {
 			call.Arguments["mentions"] = eachAs("target", targets)
 		}
+		link, linked := itemLink(call.text("reply_to"), "comment")
 		call.splitReply("reply_to", "comment", "reply_to_block")
+		if document := given.Text("artifact"); linked && link.Document != "" && document != "" && document != link.Document {
+			call.send("reply_to", call.unresolved("reply_to",
+				"the command looks up the document of the link and the document of the call to compare them: give the comment's id, or name the document as the link does"))
+		}
 		call.splitReply("reply_to_ask", "ask", "reply_to_block")
 		if message, named := messageAddress(call.text("under")); named {
-			call.Elsewhere = "the command sends a comment under a message as a reply to that message, on POST /api/v2/issues/{key}/messages: ask about dispatch_message with in_reply_to " + message
+			call.Unsent = "the command sends a comment under a message as a reply to that message, on POST /api/v2/issues/{key}/messages: ask about dispatch_message with in_reply_to " + message
 		}
 		call.holdShortID("reply_to",
 			"the command looks for a short id among the comments of the issue or document: give the comment's whole id")
@@ -159,6 +165,44 @@ func commandCallOf(command string, given goingtools.Arguments) CommandCall {
 		}
 	}
 	return call
+}
+
+var nativeIssueKey = regexp.MustCompile(`^` + keyshape.ProjectNumberShape + `$`)
+
+func refusedArguments(command string, given goingtools.Arguments) string {
+	issue, project, document := given.Text("issue"), given.Text("project"), given.Text("artifact")
+	documentAlone := document != "" && issue == "" && project == "" && given.Text("ref") == ""
+	switch command {
+	case "dispatch_comment":
+		reply := given.Text("reply_to")
+		link, linked := itemLink(reply, "comment")
+		if linked && (project != "" && project != link.Project ||
+			project == "" && issue != "" && issue != link.IssueKey && (link.IssueKey == "" || nativeIssueKey.MatchString(issue))) {
+			var selectors []string
+			for _, selector := range []string{"issue", "project", "artifact", "ref"} {
+				if value := given.Text(selector); value != "" {
+					selectors = append(selectors, selector+" "+value)
+				}
+			}
+			owner := link.IssueKey
+			if owner == "" {
+				owner = link.Project + "/" + link.Document
+			}
+			return strings.Join(selectors, ", ") + " and reply_to " + reply + " name two owners; --reply-to " + reply + " alone writes on " + owner
+		}
+		if documentAlone && given.Text("quote") == "" && !(linked && link.Document != "") {
+			return "dispatch comment posts on the issue unless quote anchors it in a document, so document " + document +
+				" would be dropped: add --quote to comment on a passage of it, or name only the issue"
+		}
+	case "dispatch_ask":
+		if _, anchored := goingtools.ArgumentObject(given["anchor"]); documentAlone && !anchored {
+			quoted, _ := jsontext.AppendQuote(nil, document)
+			return "dispatch ask opens the ask on the issue unless anchor quotes a document, so artifact " + document +
+				` would be dropped: add --anchor-json '{"artifact":` + string(quoted) +
+				`,"quote":"<exact text>"}' to ask about a passage of it, or drop --artifact`
+		}
+	}
+	return ""
 }
 
 func (call *CommandCall) nameTargets(command string) {

@@ -209,6 +209,18 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 			want:   apitest.WantAllowed(),
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/artifacts/" + projectDocument + "/comments",
 				body: map[string]any{"body": "By a file name.", "reply_to": matrixDocumentComment}}},
+		{name: "a reply by a link that names the call's own document", command: "dispatch_comment", class: person,
+			targets: map[string]string{"project": matrixComments, "artifact": "matrix-notes"},
+			policy:  map[string]any{"body": "By one name.", "reply_to": "dispatch://" + matrixComments + "/artifact/matrix-notes/comment/" + matrixDocumentComment},
+			want:    apitest.WantAllowed(),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/artifacts/" + projectDocument + "/comments",
+				body: map[string]any{"body": "By one name.", "reply_to": matrixDocumentComment}}},
+		{name: "a reply by a link that names the document another way than the call", command: "dispatch_comment", class: person,
+			targets: map[string]string{"project": matrixComments, "artifact": projectDocument},
+			policy:  map[string]any{"body": "By two names.", "reply_to": "dispatch://" + matrixComments + "/artifact/matrix-notes/comment/" + matrixDocumentComment},
+			want:    wantInputNotResolved("reply_to"),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/artifacts/" + projectDocument + "/comments",
+				body: map[string]any{"body": "By two names.", "reply_to": matrixDocumentComment}}},
 		{name: "a reply that names only a passage of a comment", command: "dispatch_comment", class: person,
 			policy: map[string]any{"body": "On that passage.", "reply_to": "dispatch://" + anchors + "/comment/" + anchored + "#b-b1"},
 			want:   apitest.WantRuleAtCall("REQUEST_TOO_LARGE").Created(),
@@ -525,6 +537,54 @@ func TestACloseBesideNewLinksUnderADoneParentIsDecidedAtTheCall(t *testing.T) {
 	apitest.RequireStepAsCall(t, name, step, call, want)
 }
 
+// The words are those of replyOwnerProblem and ownerConflictProblems in packages/envoy-client.
+func TestACheckOfArgumentsThatTheCommandRefusesHasItsWordsAndNoStep(t *testing.T) {
+	fixture := fillCapabilityMatrixAlone(t, "comments")
+	t.Parallel()
+	rig, person := newHiddenPairRig(t, fixture, "person-broker")
+	commented, anchors, document := matrixCommentsIssue(matrixCommentedIssue), matrixCommentsIssue(matrixAnchorIssue), rig.RowID(t, matrixProjectDocumentID)
+	onIssue, onDocument := "dispatch://"+anchors+"/comment/", "dispatch://"+matrixComments+"/artifact/matrix-notes/comment/"
+	for _, row := range []struct {
+		name, command string
+		targets       map[string]string
+		policy        map[string]any
+		says          string
+	}{
+		{name: "a reply on an issue by another issue's link", command: "dispatch_comment",
+			targets: map[string]string{"issue": commented}, policy: map[string]any{"body": "On which?", "reply_to": onIssue + matrixPersonsComment},
+			says: "issue " + commented + " and reply_to " + onIssue + matrixPersonsComment + " name two owners; --reply-to " + onIssue + matrixPersonsComment + " alone writes on " + anchors},
+		{name: "a reply on an issue by a document's link to a passage", command: "dispatch_comment",
+			targets: map[string]string{"issue": commented}, policy: map[string]any{"body": "On which?", "reply_to": onDocument + matrixPersonsComment + "#b-b1"},
+			says: "issue " + commented + " and reply_to " + onDocument + matrixPersonsComment + "#b-b1 name two owners; --reply-to " + onDocument + matrixPersonsComment + "#b-b1 alone writes on " + matrixComments + "/matrix-notes"},
+		{name: "a reply on a GitHub reference by a document's link", command: "dispatch_comment",
+			targets: map[string]string{"issue": "acme/matrix#9"}, policy: map[string]any{"body": "On which?", "reply_to": onDocument + matrixDocumentComment},
+			says: "issue acme/matrix#9 and reply_to " + onDocument + matrixDocumentComment + " name two owners; --reply-to " + onDocument + matrixDocumentComment + " alone writes on " + matrixComments + "/matrix-notes"},
+		{name: "a reply on a document by an issue's link", command: "dispatch_comment",
+			targets: map[string]string{"project": matrixComments, "artifact": "matrix-notes"}, policy: map[string]any{"body": "On which?", "reply_to": onIssue + matrixDocumentComment},
+			says: "project " + matrixComments + ", artifact matrix-notes and reply_to " + onIssue + matrixDocumentComment + " name two owners; --reply-to " + onIssue + matrixDocumentComment + " alone writes on " + anchors},
+		{name: "a reply on a document by a link of another project", command: "dispatch_comment",
+			targets: map[string]string{"project": matrixComments, "artifact": "matrix-notes"}, policy: map[string]any{"body": "On which?", "reply_to": "dispatch://CORE/artifact/matrix-notes/comment/" + matrixDocumentComment},
+			says: "project " + matrixComments + ", artifact matrix-notes and reply_to dispatch://CORE/artifact/matrix-notes/comment/" + matrixDocumentComment +
+				" name two owners; --reply-to dispatch://CORE/artifact/matrix-notes/comment/" + matrixDocumentComment + " alone writes on CORE/matrix-notes"},
+		{name: "a comment on a document by its id alone", command: "dispatch_comment",
+			targets: map[string]string{"artifact": document}, policy: map[string]any{"body": "On the document."},
+			says: "dispatch comment posts on the issue unless quote anchors it in a document, so document " + document +
+				" would be dropped: add --quote to comment on a passage of it, or name only the issue"},
+		{name: "an ask on a document by its id alone", command: "dispatch_ask",
+			targets: map[string]string{"artifact": document}, policy: map[string]any{"question": "Does the document hold?"},
+			says: "dispatch ask opens the ask on the issue unless anchor quotes a document, so artifact " + document +
+				` would be dropped: add --anchor-json '{"artifact":"` + document + `","quote":"<exact text>"}' to ask about a passage of it, or drop --artifact`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			answer := rig.Ask(t, person, row.command, row.targets, row.policy).Answer
+			if answer.Decision != "at-call" || len(answer.Steps) != 0 || len(answer.Gaps) != 1 ||
+				answer.Gaps[0].Reason != "ROUTE_NOT_CHOSEN" || answer.Gaps[0].Input != "" || answer.Gaps[0].Message != row.says {
+				t.Errorf("the check answered %+v, want at-call, no step and one ROUTE_NOT_CHOSEN gap that says %s", answer, row.says)
+			}
+		})
+	}
+}
+
 func TestALinkWithAnEscapeAnywhereInItsIDStaysAsGiven(t *testing.T) {
 	t.Parallel()
 	const id = "5b8e4a10-7c3d-4e2f-9a61-0d2c4b6e8f13"
@@ -591,6 +651,23 @@ func TestAReplyToAnAskNamesAPartOfIt(t *testing.T) {
 			if ask, block := sent(refused); ask != refused || block != "" {
 				t.Errorf("a reply to %s, which the command refuses, is sent to the ask %q and its block %q", refused, ask, block)
 			}
+		}
+	}
+}
+
+func TestAMessageAnswersByTheLinkOfAMessageAlone(t *testing.T) {
+	t.Parallel()
+	const id = "5b8e4a10-7c3d-4e2f-9a61-0d2c4b6e8f13"
+	sent := func(reply string) string {
+		call := requestkit.CommandCallOfForTest("dispatch_message", goingtools.Arguments{"in_reply_to": goingtools.ArgumentString(reply)})
+		return requestkit.CommandCallTextForTest(&call, "in_reply_to")
+	}
+	if message := sent("dispatch://CORE-1/message/" + id); message != id {
+		t.Errorf("an answer to the link of the message %s is sent to %q", id, message)
+	}
+	for _, refused := range []string{"dispatch://CORE/artifact/notes/comment/" + id, "dispatch://CORE/artifact/notes/ask/" + id, "dispatch://CORE-1/comment/" + id} {
+		if message := sent(refused); message != refused {
+			t.Errorf("an answer to %s, which the command refuses, is sent to the message %q", refused, message)
 		}
 	}
 }

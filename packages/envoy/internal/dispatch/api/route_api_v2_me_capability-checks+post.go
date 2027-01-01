@@ -40,7 +40,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"step covers: NO_DECLARATION for a command no declaration " +
 			"holds, or a step's route no judge covers, INPUT_NOT_DECLARED for an argument no step declares, and " +
 			"ROUTE_NOT_CHOSEN where the arguments fill no route, or where the command makes the call on a route of " +
-			"another tool, which the message names, as it does for a comment under a message. decision is denied if a " +
+			"another tool, which the message names, as it does for a comment under a message, or where the command " +
+			"refuses the arguments itself, in whose words the message says why. decision is denied if a " +
 			"step is denied, else at-call if a step is at-call or a gap exists, else allowed. " +
 			"A body that names no command, a value the tool spec refuses, a call naming more or fewer than one of a set of arguments it takes one of, a name in " +
 			"both targets and policy, and an actor in targets are 400 INVALID_BODY, with no verdict. The body of a " +

@@ -230,7 +230,7 @@ func (rig treePlaceRig) requirePlace(t *testing.T, command, class string, place 
 	targets := map[string]string{"issue": treeIssue}
 	switch {
 	case place.onDocument:
-		targets = map[string]string{"artifact": rig.document}
+		targets = map[string]string{"project": apitest.BrokerTestProject, "artifact": rig.document}
 	case place.onClosed:
 		targets["issue"] = treeClosedIssue
 	}

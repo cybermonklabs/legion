@@ -431,7 +431,7 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 		},
 		"POST /api/v2/artifacts/{id}/asks": {
 			tool:     "dispatch_ask",
-			pathArgs: map[string]any{"question": "Which direction?"},
+			pathArgs: map[string]any{"project": apitest.PrivateTestProject, "question": "Which direction?"},
 			refused:  map[string]any{"question": longQuestion},
 		},
 		"PATCH /api/v2/asks/{id}": {
@@ -493,7 +493,7 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 		},
 		"POST /api/v2/artifacts/{id}/comments": {
 			tool:     "dispatch_comment",
-			pathArgs: map[string]any{"body": "A document comment."},
+			pathArgs: map[string]any{"body": "A comment on a document's passage.", "quote": "A passage"},
 			refused:  map[string]any{"body": apitest.TheDecisionBlock},
 			bodyTargets: []judgedBodyTarget{
 				{
@@ -501,7 +501,7 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 					argument: "reply_to",
 					pair:     commentPair,
 					valueOf:  asString,
-					base:     map[string]any{"artifact": targets.projectDocumentID, "body": "A reply."},
+					base:     map[string]any{"project": matrixComments, "artifact": targets.projectDocumentID, "body": "A reply."},
 					refused:  map[string]any{"body": apitest.TheDecisionBlock},
 				},
 			},

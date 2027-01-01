@@ -492,16 +492,16 @@ func TestACommentDocumentPathInputIsDeclared(t *testing.T) {
 	}{
 		{name: "a document comment without a quote", route: "/api/v2/artifacts/{id}/comments",
 			path: "/api/v2/artifacts/" + document + "/comments", decision: "allowed",
-			targets: map[string]string{"artifact": document}},
+			targets: map[string]string{"project": matrixComments, "artifact": document}},
 		{name: "a document reply without a quote", route: "/api/v2/artifacts/{id}/comments",
 			path: "/api/v2/artifacts/" + document + "/comments", decision: "allowed",
-			targets: map[string]string{"artifact": document}, policy: map[string]any{"reply_to": matrixDocumentComment}},
+			targets: map[string]string{"project": matrixComments, "artifact": document}, policy: map[string]any{"reply_to": matrixDocumentComment}},
 		{name: "an issue comment with an unused document", route: "/api/v2/issues/{key}/comments",
 			path: "/api/v2/issues/" + issue + "/comments", decision: "at-call", gap: "artifact",
 			targets: map[string]string{"issue": issue, "artifact": document}},
 		{name: "a document comment with an unused occurrence", route: "/api/v2/artifacts/{id}/comments",
 			path: "/api/v2/artifacts/" + document + "/comments", decision: "at-call", gap: "occurrence",
-			targets: map[string]string{"artifact": document}, policy: map[string]any{"occurrence": 1}},
+			targets: map[string]string{"project": matrixComments, "artifact": document}, policy: map[string]any{"occurrence": 1}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			answer := rig.Ask(t, writer, "dispatch_comment", row.targets, row.policy).Answer

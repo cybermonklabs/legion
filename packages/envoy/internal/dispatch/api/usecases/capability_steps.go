@@ -135,8 +135,8 @@ func goingStep(routes []core.ApiRoute, entry core.GoingAction, call requestkit.C
 	for _, name := range call.Ignored {
 		gaps = append(gaps, requestkit.InputNotDeclaredGap(name))
 	}
-	if call.Elsewhere != "" {
-		return nil, append(gaps, requestkit.RouteNotChosenGap(call.Elsewhere))
+	if call.Unsent != "" {
+		return nil, append(gaps, requestkit.RouteNotChosenGap(call.Unsent))
 	}
 	route, path, chosen := apigoing.ChooseGoingRoute(entry, called, session)
 	if !chosen {
