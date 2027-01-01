@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -186,7 +188,7 @@ func TestAWorkflowSnapshotRecoversTheDaemonsMissedApprovalTodo(t *testing.T) {
 			queue := rig.w.taskIssues
 			if !tc.oldDispatch {
 				rig.w.dispatch = events
-				lifecycle := report.TaskLifecycle{Last: park(heldAt), Holding: park(stop.Seq), HoldSeq: heldAt}
+				lifecycle := report.TaskLifecycle{Last: park(heldAt), Holding: park(stop.Seq), HoldSeq: heldAt, Readmission: &report.TaskReadmission{}}
 				if tc.laterStatus != "backlog" {
 					lifecycle.UnattributedTodo = &report.TaskLifecycleEventRef{ID: events.todoID, Seq: todo.Seq}
 				}
@@ -272,12 +274,16 @@ func TestTheDaemonsTodoOfARootAtItsVerifiedCloseLeavesTheStopAndWaits(t *testing
 		issueEvent(root, 4, "issue.updated", person, payload("todo", []string{"title"})),
 	}
 	for _, tc := range []struct {
-		name string
-		hint intake.IssueHint
+		name     string
+		hint     intake.IssueHint
+		withFact bool
 	}{
 		{name: "the daemon's todo, its notification delivered", hint: intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1003, Revision: 3, Lifecycle: true}},
 		{name: "the daemon's todo, its notification dropped, the retitle's delivered", hint: intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1004, Revision: 4, Lifecycle: true}},
 		{name: "a reload of the root at the daemon's todo", hint: intake.IssueHint{Issue: root, Revision: 3, Reload: true}},
+		{name: "the daemon's todo, its notification delivered, with both snapshot facts", hint: intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1003, Revision: 3, Lifecycle: true}, withFact: true},
+		{name: "the daemon's todo, its notification dropped, with both snapshot facts", hint: intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1004, Revision: 4, Lifecycle: true}, withFact: true},
+		{name: "a reload of the root at the daemon's todo with both snapshot facts", hint: intake.IssueHint{Issue: root, Revision: 3, Reload: true}, withFact: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -304,6 +310,16 @@ func TestTheDaemonsTodoOfARootAtItsVerifiedCloseLeavesTheStopAndWaits(t *testing
 			}
 			board := &nativeRecoveryBoard{nativeStopBoard: &nativeStopBoard{events: stored},
 				log: map[string][]json.RawMessage{root: log[:tc.hint.Revision]}, snapshot: &snapshot}
+			if tc.withFact {
+				board.pageErr = errors.New("issue event ranges unavailable")
+				park := &report.TaskLifecycleEvent{ID: 1002, Seq: 2, Status: "backlog", Labeled: true,
+					Cause: "backlog", By: root, BySeq: 2, Actor: report.TaskLifecycleActor{Kind: person.Kind, ID: person.ID}}
+				snapshot.Lifecycle = &report.TaskLifecycle{Last: park, Holding: park, HoldSeq: 2, CloseSeq: 1,
+					UnattributedTodo: &report.TaskLifecycleEventRef{ID: 1003, Seq: 3},
+					Readmission: &report.TaskReadmission{CloseWasRoot: true, RootStartFenceSeq: 3,
+						Close: &report.TaskLifecycleEventRef{ID: 1001, Seq: 1}, CloseClear: &report.TaskLifecycleEventRef{ID: 1002, Seq: 2}},
+				}
+			}
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 			queue := nativeStopQueue(t, pool, records, board, engine)
 			queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
@@ -314,6 +330,113 @@ func TestTheDaemonsTodoOfARootAtItsVerifiedCloseLeavesTheStopAndWaits(t *testing
 				t.Fatalf("%s after the daemon's todo at 3 stands at %s/%s, generation %d, stopped by %q; want it held by itself at generation %d",
 					root, got.Phase, got.Status, got.Generation, got.StoppedBy, held.Generation)
 			}
+		})
+	}
+}
+
+func TestSnapshotPersonTodoSupersedesAnApprovalTodo(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                string
+		asked, refuseRanges bool
+		refuseAdmission     bool
+	}{
+		{name: "without an earlier asker", refuseRanges: true},
+		{name: "ranged reads available", asked: true},
+		{name: "ranged reads refused", asked: true, refuseRanges: true},
+		{name: "a refused admission preserves the hold and receipts", asked: true, refuseRanges: true, refuseAdmission: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			rig := newBacklogStopRig(t, false)
+			rig.w.handlers = admit.Handlers(rig.w.records, rig.w.dispatchProject, rig.w.engine, rig.w.admission)
+			stop := rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog"))
+			rig.receive(t, stop)
+			if _, err := rig.w.pool.Exec(ctx, `update issues set handout_seq = 1 where key = $1`, backlogStopRoot); err != nil {
+				t.Fatal(err)
+			}
+			stopped := readIssue(t, rig.w.pool, backlogStopRoot)
+			if stopped.StoppedBy != backlogStopRoot || stopped.StopSeq != stop.Seq || !stopped.TaskRootNeedsHistory(stop.Seq+1) {
+				t.Fatalf("premise: root does not hold the stop of a begun generation: %+v", stopped)
+			}
+			daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(backlogStopRoot)}
+			approvalTodo := rig.client.move(t, backlogStopRoot, "status", daemon, backlogStopTo("todo"))
+			if tc.asked {
+				if _, err := rig.w.pool.Exec(ctx, `insert into own_write_askers (issue, reading_seq, status, requester, person, operation, landed_seq)
+					values ($1, $2, 'todo', 'person', $3, 'legion:outbox:1', $4)`, backlogStopRoot, approvalTodo.Seq-1, backlogStopPerson.ID, approvalTodo.Seq); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("in_progress"))
+			todo := rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("todo"))
+			title := rig.client.move(t, backlogStopRoot, "title", backlogStopPerson, func(i *dispatch.IssueSummary) {
+				i.Title = "retitled after the person's Todo"
+			})
+			actor := report.TaskLifecycleActor{Kind: backlogStopPerson.Kind, ID: backlogStopPerson.ID}
+			lifecycle := report.TaskLifecycle{
+				Last: &report.TaskLifecycleEvent{ID: 1000 + stop.Seq, Seq: stop.Seq, Status: "backlog", Labeled: true,
+					Cause: "backlog", By: backlogStopRoot, BySeq: stop.Seq, Actor: actor},
+				Resumed: &report.TaskLifecycleEvent{ID: 1000 + todo.Seq, Seq: todo.Seq, Status: "todo", Labeled: true,
+					By: backlogStopRoot, BySeq: stop.Seq, ClearsSeq: stop.Seq, Actor: actor},
+			}
+			if tc.refuseRanges {
+				rig.w.dispatch = &approvalTodoEvents{backlogStopDispatch: rig.client, todoID: 1000 + approvalTodo.Seq}
+			}
+			rig.w.taskIssues.client = approvalTodoSnapshot{backlogStopTasks: backlogStopTasks{client: rig.client}, lifecycle: lifecycle}
+			reconcile := func(event intake.DispatchIssue, lifecycle bool) error {
+				hint := intake.IssueHint{Issue: event.Key, Event: 1000 + event.Seq, Revision: event.Seq, Kind: "issue.updated", Lifecycle: lifecycle}
+				return rig.w.taskIssues.reconcile(ctx, hint)
+			}
+			deliver := func(event intake.DispatchIssue, lifecycle bool) {
+				t.Helper()
+				if err := reconcile(event, lifecycle); err != nil {
+					t.Fatalf("reconcile revision %d: %v", event.Seq, err)
+				}
+			}
+			check := func() {
+				t.Helper()
+				got := readIssue(t, rig.w.pool, backlogStopRoot)
+				t.Logf("approval Todo %d, person Todo %d: hold %q, generation %d, readmitted %d, cursor %d",
+					approvalTodo.Seq, todo.Seq, got.StoppedBy, got.Generation, got.ReadmittedSeq, got.LastDispatchSeq)
+				if got.StoppedBy != "" || got.Generation != stopped.Generation+1 || got.ReadmittedSeq != todo.Seq {
+					t.Fatal("the later person's Todo did not exclusively cause readmission")
+				}
+			}
+			_, _, before, _ := rig.client.reads()
+			if tc.refuseAdmission {
+				queue := rig.w.taskIssues
+				handlers := queue.lifecycleHandlers
+				queue.lifecycleHandlers = []intake.Handler{rig.w.engine}
+				err := reconcile(title, false)
+				queue.lifecycleHandlers = handlers
+				if err == nil || !strings.Contains(err.Error(), "the Todo did not readmit generation") {
+					t.Fatalf("want the hold release to fail with readmission, got %v", err)
+				}
+				got := readIssue(t, rig.w.pool, backlogStopRoot)
+				if got.StoppedBy != stopped.StoppedBy || got.StopSeq != stopped.StopSeq ||
+					got.Generation != stopped.Generation || got.LastDispatchSeq != stopped.LastDispatchSeq {
+					t.Fatalf("a refused admission changed the held root: %+v", got)
+				}
+				id := intake.DispatchEventID(1000 + todo.Seq)
+				applied, err := intake.Applied(ctx, rig.w.pool, "dispatch", []string{id})
+				if err != nil || applied[id] {
+					t.Fatalf("the refused Todo was marked applied: %v (%v)", applied, err)
+				}
+				var askerStillHeld bool
+				if err := rig.w.pool.QueryRow(ctx, `select exists (select from own_write_askers where issue = $1 and landed_seq = $2)`,
+					backlogStopRoot, approvalTodo.Seq).Scan(&askerStillHeld); err != nil || !askerStillHeld {
+					t.Fatalf("the refused Todo consumed the earlier approval's asker: %v (%v)", askerStillHeld, err)
+				}
+			}
+			deliver(title, false)
+			check()
+			if _, _, after, _ := rig.client.reads(); after[backlogStopRoot] != before[backlogStopRoot] {
+				t.Fatalf("recovering the person's Todo read the event range %d times", after[backlogStopRoot]-before[backlogStopRoot])
+			}
+			deliver(approvalTodo, true)
+			deliver(todo, true)
+			check()
 		})
 	}
 }

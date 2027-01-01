@@ -59,6 +59,7 @@ type taskIssueQueue struct {
 	prepare           func(context.Context, string) error
 	lifecycleHandlers []intake.Handler
 	beforeSnapshot    func(context.Context, string)
+	dropConsumedHint  func(intake.IssueHint) bool
 	ready             <-chan struct{}
 	life              context.Context
 	retained          func(context.Context, string) ([]string, error)
@@ -340,6 +341,13 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 		before := snapshot.Revision
 		if hint.Revision > 0 && hint.Revision <= snapshot.Revision && (hint.Event > 0 || snapshot.Lifecycle == nil) {
 			before = hint.Revision - 1
+			if lifecycle := snapshot.Lifecycle; hint.Lifecycle && hint.Event > 0 && snapshot.Open &&
+				snapshot.Parent == nil && lifecycle != nil && lifecycle.HoldSeq == hint.Revision {
+				if park := lifecycle.Holding; park != nil && park.Cause == "backlog" && park.By == hint.Issue &&
+					park.ID == hint.Event && park.Seq == hint.Revision && park.Actor.Kind == "user" && park.Actor.ID != "" {
+					before = hint.Revision
+				}
+			}
 		}
 		scan := missedStopScan{parentNotice: hint, readEvent: readEvent}
 		defer func() {
@@ -947,6 +955,15 @@ func (q *taskIssueQueue) recordedBeneath(ctx context.Context, key string) ([]str
 func (q *taskIssueQueue) configureIntake(spec *intake.ConsumerSpec) {
 	spec.OutsideIssue = q.tracksOutsideIssue
 	spec.HandoffIssue = q.offer
+	if q.dropConsumedHint != nil {
+		spec.HandoffIssue = func(ctx context.Context, hint intake.IssueHint, complete func(error)) bool {
+			if q.dropConsumedHint(hint) {
+				complete(nil)
+				return true
+			}
+			return q.offer(ctx, hint, complete)
+		}
+	}
 	spec.ReplayIssue = q.offerIssue
 	spec.DispatchGap = func() {
 		q.requestRoster()
@@ -2287,9 +2304,12 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 	records := q.work.records
 	var changed []string
 	var stoppedBeforeBind []store.SavedTaskLaunch
+	snapshotRootHistory := options.fromSnapshot && !recovered && fact.TaskRootHistory != nil && snapshot.Parent == nil
+	var readmitGeneration uint64
 	askedResumed := false
 	write := taskLifecycleFactWrite(func(ctx context.Context, tx pgx.Tx, settled intake.Fact) (err error) {
 		changed, stoppedBeforeBind, askedResumed = nil, nil, false
+		readmitGeneration = 0
 		// Recovery takes admission before changing the issue or its Dispatch copy.
 		if err := store.LockAdmission(ctx, tx); err != nil {
 			return err
@@ -2379,6 +2399,14 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 				})
 				return nil
 			}
+			if snapshotRootHistory && current.Parent == nil && claim.IsTreeRoot(current.Key, current.Tree) {
+				if q.work.engine.NeedsTaskRootReopen(*current) || q.work.engine.TaskRootStatusWaitsForHistory(*current, issue) {
+					return fmt.Errorf("resume %s at Dispatch sequence %d: the root history must be read again", hint.Issue, issue.Seq)
+				}
+				if issue.HandedOver && (current.Readmittable() || admit.NativeOrdinaryRootAdmission(*current, issue)) {
+					readmitGeneration = current.Generation + 1
+				}
+			}
 			changed, err = records.ResumeStopped(ctx, tx, hint.Issue)
 			askedResumed = asked && len(changed) != 0
 		}
@@ -2419,7 +2447,25 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		// issue revision it read.
 		source, event = taskStopReadSource, fmt.Sprintf("stop:%s:%d", hint.Issue, hint.Revision)
 	}
-	_, err = intake.ApplyFactThen(applyCtx, q.work.pool, source, event, fact, options.after, handlers...)
+	after := options.after
+	if snapshotRootHistory {
+		after = func(ctx context.Context, tx pgx.Tx) error {
+			if readmitGeneration != 0 && len(changed) != 0 {
+				current, err := records.Issue(ctx, tx, hint.Issue)
+				if err != nil {
+					return err
+				}
+				if current == nil || current.StoppedBy != "" || current.Generation != readmitGeneration || current.ReadmittedSeq != fact.Seq {
+					return fmt.Errorf("resume %s at Dispatch sequence %d: the Todo did not readmit generation %d", hint.Issue, fact.Seq, readmitGeneration)
+				}
+			}
+			if options.after != nil {
+				return options.after(ctx, tx)
+			}
+			return nil
+		}
+	}
+	_, err = intake.ApplyFactThen(applyCtx, q.work.pool, source, event, fact, after, handlers...)
 	if err != nil {
 		if errors.Is(err, errTaskStopOutdated) {
 			q.work.log.Info("issue worker: a stop older than the issue's current run leaves that run", "issue", hint.Issue,

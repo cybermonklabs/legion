@@ -185,6 +185,11 @@ func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapsh
 			return stop, err
 		}
 		fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: local.LastDispatchSeq, Through: event.Seq}
+		if event == snapshot.Lifecycle.Resumed && event.Seq > snapshot.Lifecycle.Last.Seq &&
+			snapshot.Open && snapshot.Labeled && snapshot.Status == "todo" && fact.PersonActor != "" &&
+			local.Parent == nil && claim.IsTreeRoot(local.Key, local.Tree) && !local.VerifiedClosedRoot() {
+			ctx = intake.WithSnapshotPersonTodo(ctx, fact.Key, fact.Seq)
+		}
 	}
 	options := taskLifecycleApply{fromSnapshot: true}
 	if event.ClearsSeq > 0 {
@@ -228,7 +233,9 @@ func (q *taskIssueQueue) recoverSnapshotRootReopen(ctx context.Context, snapshot
 	if err != nil {
 		return nil, false, err
 	}
-	if recovered.Hint.Event == 0 || recovered.Issue.DispatchUser() == "" || !recovered.Issue.HandedOver ||
+	controllerReopened := recovered.Issue.ControllerStatusMove && !recovered.Issue.DaemonActor &&
+		recovered.Change.Reopened && recovered.Hint.Event == recovered.Reopen.Event
+	if recovered.Hint.Event == 0 || recovered.Issue.DispatchUser() == "" && !controllerReopened || !recovered.Issue.HandedOver ||
 		knownClose && !recovered.ClosedAt.Equal(*local.ClosedOnChecksAt) {
 		return nil, false, errTaskRootAdmissionMoved
 	}
