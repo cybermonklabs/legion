@@ -126,7 +126,6 @@ var writingSQLFunctions = map[string]struct{}{
 	"embeddings_write_counts_append":                       {},
 	"event_delivery_changed":                               {},
 	"event_delivery_from_legacy":                           {},
-	"event_delivery_lock":                                  {},
 	"event_delivery_record":                                {},
 	"event_delivery_removed":                               {},
 	"event_delivery_schedule":                              {},

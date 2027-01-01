@@ -4,7 +4,7 @@
   "tests": [
     {
       "id": "web/src/__tests__/table-controls-claims.test.tsx › Agents draws exactly its shared controls after a machine pick",
-      "assertion": "Agents page draws no chip"
+      "assertion": "Agents page draws no search-box"
     }
   ]
 }

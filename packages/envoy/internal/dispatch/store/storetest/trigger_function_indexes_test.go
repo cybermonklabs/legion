@@ -1,10 +1,15 @@
 package storetest
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"sync"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/functionplantest"
 )
@@ -90,6 +95,60 @@ const triggerSearchedRows = `
 		insert into artifact_versions (artifact_id, number, markdown) select id, 1, 'Plan' from document returning id
 	) insert into artifact_version_forms (version_id) select id from version on conflict do nothing`
 
+const triggerPlanConnections = 3
+
+func triggerFunctionPlans(t *testing.T) functionplantest.Report {
+	t.Helper()
+	ctx := t.Context()
+	var connections [triggerPlanConnections]*pgx.Conn
+	for part := range connections {
+		tx, err := Open(t).Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := tx.Rollback(context.Background()); err != nil {
+				t.Error(err)
+			}
+		})
+		if _, err := tx.Exec(ctx, triggerSearchedRows); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, "set constraints all immediate"); err != nil {
+			t.Fatal(err)
+		}
+		connections[part] = ConnOf(tx)
+	}
+	roots, err := functionplantest.TriggerFunctions(ctx, connections[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shares [triggerPlanConnections][]string
+	for place, root := range roots {
+		shares[place%triggerPlanConnections] = append(shares[place%triggerPlanConnections], root)
+	}
+	var reports [triggerPlanConnections]functionplantest.Report
+	var failures [triggerPlanConnections]error
+	var planning sync.WaitGroup
+	for part, conn := range connections {
+		planning.Go(func() { reports[part], failures[part] = functionplantest.Check(ctx, conn, shares[part]) })
+	}
+	planning.Wait()
+	if err := errors.Join(failures[:]...); err != nil {
+		t.Fatal(err)
+	}
+	whole := functionplantest.Report{Functions: map[string]int{}}
+	for _, report := range reports {
+		maps.Copy(whole.Functions, report.Functions)
+		for _, fault := range report.Faults {
+			if !slices.ContainsFunc(whole.Faults, func(held functionplantest.Fault) bool { return held.String() == fault.String() }) {
+				whole.Faults = append(whole.Faults, fault)
+			}
+		}
+	}
+	return whole
+}
+
 func TestEveryTriggerFunctionFindsItsRowsByIndex(t *testing.T) {
 	t.Parallel()
 	const parts = 4
@@ -103,37 +162,7 @@ func TestEveryTriggerFunctionFindsItsRowsByIndex(t *testing.T) {
 
 func checkTriggerFunctions(t *testing.T, part, parts int) {
 	t.Helper()
-	ctx := t.Context()
-	tx, err := Open(t).Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := tx.Rollback(ctx); err != nil {
-			t.Error(err)
-		}
-	}()
-	if _, err := tx.Exec(ctx, triggerSearchedRows); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, "set constraints all immediate"); err != nil {
-		t.Fatal(err)
-	}
-	functions, err := functionplantest.TriggerFunctions(ctx, ConnOf(tx))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var roots []string
-	for place := part; place < len(functions); place += parts {
-		roots = append(roots, functions[place])
-	}
-	if len(roots) == 0 {
-		t.Fatalf("the database has %d trigger functions, too few for part %d", len(functions), part+1)
-	}
-	report, err := functionplantest.Check(ctx, ConnOf(tx), roots)
-	if err != nil {
-		t.Fatal(err)
-	}
+	report := triggerFunctionPlans(t)
 	t.Logf("planned %d statements in %d functions", report.Statements(), len(report.Functions))
 	excused := map[int]bool{}
 	for function := range triggerTextsMadeAtRunTime {
