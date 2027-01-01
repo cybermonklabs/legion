@@ -4,6 +4,7 @@ import {
   answerTo,
   comes,
   copy,
+  currentReceipt,
   idle,
   known,
   list,
@@ -92,6 +93,79 @@ describe("FO18: the end of a session waits for a sign-in that is out, and names 
     answerTo(rig, rig.last("list"), noList);
     expect([presences(rig), ends(rig)]).toEqual([1, ["list1"]]);
     nothingMore(rig);
+  });
+
+  const underNewRights = (isHandled = true): Rig => {
+    const rig = comes(idle(), copy(1));
+    rig.event({ kind: "rights" }).event({ kind: "up" }).run();
+    if (isHandled) rig.word("m1", "handled");
+    else rig.word("m1", "not-now");
+    expect(rig.last("list").request).toMatchObject({ request: { start: false, whole: false } });
+    expect(rig.state.attempts.map(({ kind }) => kind)).toEqual(["list"]);
+    return rig;
+  };
+
+  for (const word of ["changed", "nothing", "a wait of a minute"] as const)
+    test(`a sign-in for another log that hears ${word} holds back no further page that the receipt waits for`, () => {
+      const rig = beforeAPage();
+      const mail = { ...known(1n), log_id: "l2", list_seq: null };
+      rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
+      end(rig.answer("mail", page([], 0n, { more: true })));
+      const standing = { ...list, log_id: "l2", list_seq: 2n };
+      if (word === "changed")
+        rig.answer("list", { status: "changed", context_id: "c", list: standing });
+      if (word === "a wait of a minute")
+        answerTo(rig, rig.last("list"), {
+          refusal: { code: "unavailable", retry_after_ms: 60_000 },
+        });
+      const reads = rig.calls("mail").length;
+      ack(rig).answer("mail", page([copy(1)]));
+      expect([currentReceipt(rig).places.get(session)?.seq, presences(rig)]).toEqual([1n, 0]);
+      expect(rig.calls("mail")).toHaveLength(reads);
+    });
+
+  test("a list for new rights that is out while a receipt waits for the first page: one read, the receipt and the end", () => {
+    const rig = underNewRights();
+    const reads = rig.calls("mail").length;
+    const receipts = rig.calls("receipt").length;
+    expect([presences(end(rig)), ends(rig)]).toEqual([0, []]);
+    rig.answer("list", named("new"));
+    expect(rig.calls("mail")).toHaveLength(reads + 1);
+    rig.answer("mail", page([copy(1)]));
+    expect(rig.calls("receipt")).toHaveLength(receipts + 1);
+    expect(currentReceipt(rig).places.get(session)?.seq).toBe(1n);
+    expect([presences(rig), ends(rig)]).toEqual([0, []]);
+    ack(rig);
+    expect([presences(rig), ends(rig)]).toEqual([1, ["new"]]);
+    expect(rig.calls("mail")).toHaveLength(reads + 1);
+    nothingMore(rig);
+  });
+
+  test.each([
+    { status: "changed", context_id: "c", list: { ...list, list_id: "new", list_seq: 2n } },
+    { status: "no_list", last_write: null },
+  ])("the end goes with another answer to that list, without a receipt: $status", (result) => {
+    const rig = end(underNewRights());
+    const receipts = rig.calls("receipt").length;
+    rig.answer("list", result);
+    expect([presences(rig), ends(rig)]).toEqual([1, [result.list?.list_id ?? "list1"]]);
+    expect(rig.calls("receipt")).toHaveLength(receipts);
+    nothingMore(rig);
+  });
+
+  test("the end goes near the end of the bound where that list has no answer", () => {
+    const rig = end(underNewRights()).advance(BOUND - SHARE - 1);
+    expect([presences(rig), ends(rig)]).toEqual([0, []]);
+    rig.advance(BOUND - SHARE);
+    expect([presences(rig), ends(rig)]).toEqual([1, ["list1"]]);
+  });
+
+  test("the end waits for no list for new rights where no receipt waits, nor for one that has not gone out", () => {
+    expect(presences(end(underNewRights(false)))).toBe(1);
+    const rig = comes(idle(), copy(1)).event({ kind: "rights" });
+    const count = lists(rig.word("m1", "handled"));
+    end(rig).event({ kind: "up" }).run();
+    expect([presences(rig), ends(rig), lists(rig)]).toEqual([1, ["list1"], count]);
   });
 
   test("the first list of a program", () => {

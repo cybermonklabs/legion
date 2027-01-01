@@ -60,7 +60,10 @@ type Query struct {
 	// one of its current blocks, and no block: a citing document is listed by its own edges,
 	// and an ask that cites it from a part by its ask row (asksCitingTheDocument).
 	WholeDocuments bool
-	list           listRead
+	// Within, on an issue's "in" read, reads the edges that end inside the issue beside those that
+	// end at it (EdgesWithin).
+	Within bool
+	list   listRead
 }
 
 type inEdgeKey struct {
@@ -82,9 +85,11 @@ type resolvedEdge struct {
 // Edge carries a graph edge and the source its excerpt was cut from. The unexported source stays
 // off the wire; JSON has exactly model.GraphEdge's fields. ReplaceExcerpt changes the excerpt
 // and its source together, and the source names the excerpt it was recorded for, so an excerpt
-// written to the embedded field any other way carries no source.
+// written to the embedded field any other way carries no source. At is the node within an issue
+// that the edge ends at, which EdgesWithin alone sets.
 type Edge struct {
 	model.GraphEdge
+	At       *model.GraphNode `json:"-"`
 	source   ExcerptSource
 	sourceOf *model.GraphExcerpt
 }
@@ -508,19 +513,7 @@ func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 		if !found {
 			continue
 		}
-		edge := resolvedEdge{
-			Edge: Edge{GraphEdge: model.GraphEdge{
-				Kind:      row.kind,
-				Direction: query.Direction,
-				Node:      node.GraphNode,
-				CreatedAt: row.createdAt,
-				SourceSeq: row.sourceSeq,
-			}},
-			refKey: node.refKey,
-		}
-		if row.dependencyKind != nil {
-			edge.DependencyKind = *row.dependencyKind
-		}
+		edge := edgeOf(row, node, query)
 		if row.atBlock != nil {
 			block, found := nodes[[2]string{atKind, *row.atBlock}]
 			if !found {
@@ -528,12 +521,29 @@ func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 			}
 			edge.Block = &block.GraphNode
 		}
-		if excerpt := excerptOf(node, query.Origins); excerpt != nil {
-			edge.ReplaceExcerpt(excerpt, excerptSourceOf(node))
-		}
 		edges = append(edges, edge)
 	}
 	return edges, nil
+}
+
+func edgeOf(row edgeRow, node resolvedNode, query Query) resolvedEdge {
+	edge := resolvedEdge{
+		Edge: Edge{GraphEdge: model.GraphEdge{
+			Kind:      row.kind,
+			Direction: query.Direction,
+			Node:      node.GraphNode,
+			CreatedAt: row.createdAt,
+			SourceSeq: row.sourceSeq,
+		}},
+		refKey: node.refKey,
+	}
+	if row.dependencyKind != nil {
+		edge.DependencyKind = *row.dependencyKind
+	}
+	if excerpt := excerptOf(node, query.Origins); excerpt != nil {
+		edge.ReplaceExcerpt(excerpt, excerptSourceOf(node))
+	}
+	return edge
 }
 
 // excerptOf is the excerpt an edge at node shows: its name under origins, the server's
@@ -716,7 +726,7 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 		from := edgeFrom("g")
 		source += ` and ` + gatedEnd("g.from_kind", from, false, seen)
 		own := source
-		if itemBlocks {
+		if itemBlocks && !readsAnswersAlone(query) {
 			own += ` and not ` + repliesToABlockOf(repliesFrom(item), item, "g", blocks)
 		}
 		if len(query.list.keys) > 0 {
@@ -779,6 +789,7 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 	default:
 		return "", nil, fmt.Errorf("reference direction %q must be in or out", query.Direction)
 	}
+	arms = edgesByOldNames(query, arms, &args)
 	var sql strings.Builder
 	sql.WriteString(`select ` + EdgesTag + ` kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind from (` + arms + `)
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind) where true`)
@@ -848,9 +859,7 @@ func plannedWithValues(args []any) []any {
 const edgesStatementTimeout = 120 * time.Second
 
 func foldsAnswers(query Query) bool {
-	return query.Kind == "comment" &&
-		(len(query.Kinds) == 0 || slices.Contains(query.Kinds, "replies_to")) &&
-		!slices.Contains(query.ExcludeKinds, "replies_to")
+	return query.Kind == "comment" && listsEdges(query, edgeRepliesTo)
 }
 
 // Node resolves the node a query addresses, for the person or session who the read acts for.

@@ -518,15 +518,14 @@ func (s *Server) recordResultUnderOwnerLocks(
 	ctx context.Context, issueKey string, callerProject core.ProjectTie, check CheckBlockRef, resolved checkResolution,
 	input checkkit.ResultWrite, actor model.Actor,
 ) (recordedCheckResult, error) {
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := issuekit.LockIssueOwners(ctx, tx, issueKey, check.IssueKey)
+		return err
+	})
 	if err != nil {
 		return recordedCheckResult{}, err
 	}
 	defer tx.Rollback(ctx)
-
-	if _, err := issuekit.LockIssueOwners(ctx, tx, issueKey, check.IssueKey); err != nil {
-		return recordedCheckResult{}, err
-	}
 	recordingOpen, checkOpen, err := IssuesOpenForResult(ctx, tx, issueKey, check.IssueKey)
 	if err != nil {
 		return recordedCheckResult{}, err
@@ -641,7 +640,7 @@ func checkResultAttempt(ctx context.Context, tx pgx.Tx, check CheckBlockRef, req
 }
 
 func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
-	httpanswer.DeclareReadBound(w, checkResultsReadBound)
+	httpanswer.DeclareReadBound(w, CheckResultsReadBound)
 	credential, ok := s.AdmittedCredential(w, r)
 	if !ok {
 		return

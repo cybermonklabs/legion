@@ -714,6 +714,37 @@ func TestClaimSettlementRefusesWhenHashMoved(t *testing.T) {
 	}
 }
 
+func TestClaimSettlementRefusesAClaimThatAnotherListenerHolds(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	fake := standingFake()
+	first, second := openStore(t, conn, WithClock(fake)), openStore(t, conn, WithClock(fake))
+	const (
+		owner = "example-org"
+		repo  = "example-repo"
+		pr    = "42"
+		sha   = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	)
+	if err := recordCheck(first, owner, repo, pr, sha, "build", "801", "https://example.test/801", "completed", "success", "2026-09-07T03:00:00Z"); err != nil {
+		t.Fatalf("record check: %v", err)
+	}
+	ready := getState(t, first, owner, repo, pr, sha)
+	key, hash := Key(owner, repo, pr, sha), ready.Hash()
+	held, claimed, err := first.ClaimSettlement(key, hash, ready.Generation, fake.Now().UnixMilli(), 0)
+	if err != nil || !claimed {
+		t.Fatalf("the first listener's claim = %v, %v; want it taken", claimed, err)
+	}
+
+	fake.Advance(time.Second)
+	if _, claimed, err = second.ClaimSettlement(key, hash, ready.Generation, fake.Now().UnixMilli(), 0); err != nil || claimed {
+		t.Fatalf("the second listener's claim of the same snapshot and generation = %v, %v; want it refused", claimed, err)
+	}
+	if now := getState(t, second, owner, repo, pr, sha); now.Claim == nil || *now.Claim != *held.Claim {
+		t.Fatalf("the claim on record = %+v, want the first listener's, %+v", now.Claim, held.Claim)
+	}
+}
+
 func TestClaimSettlementRechecksDurableDebounce(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)

@@ -210,28 +210,33 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
-			turnProject(t, process.handler, "TEST")
-			turnProject(t, process.handler, "FREE")
-			scene := test.scene(t, process)
-			free := turnIssue(t, process.handler, "FREE", "Free", "alpha\n").Key
-			requireTurnsSucceed(t, process.send(t, turnComment(free, "alice's first comment, which stores her node of the graph")))
-			scene.free = turnComment(free, "the comment on a free issue")
-
-			holder := process.sendHeld(t, scene.holds)
-			waiting := process.sendAll(t, scene.wait)
-			count := process.awaitPlaces(t, "each writer of the busy owner to wait somewhere", waiting...)
-			if count.AtLock != 0 || count.ForConnection != 0 || count.InMemory != len(waiting) {
-				t.Errorf("of %d writers behind %s, %s; want all of them in memory", len(waiting), holder.name, count)
-			}
-			if used := process.store.Pool.Stat().AcquiredConns(); used != 1 {
-				t.Errorf("%d of the pool's %d connections are in use while one writer works, want 1", used, turnPoolSize)
-			}
-			process.requireAnswered(t, process.send(t, scene.free), "while another owner is busy")
-			holder.holds.release()
-			requireTurnsSucceed(t, append(waiting, holder)...)
+			requireTurnScene(t, test.scene)
 		})
 	}
+}
+
+func requireTurnScene(t *testing.T, build func(t *testing.T, process *turnProcess) turnScene) {
+	t.Helper()
+	process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
+	turnProject(t, process.handler, "TEST")
+	turnProject(t, process.handler, "FREE")
+	scene := build(t, process)
+	free := turnIssue(t, process.handler, "FREE", "Free", "alpha\n").Key
+	requireTurnsSucceed(t, process.send(t, turnComment(free, "alice's first comment, which stores her node of the graph")))
+	scene.free = turnComment(free, "the comment on a free issue")
+
+	holder := process.sendHeld(t, scene.holds)
+	waiting := process.sendAll(t, scene.wait)
+	count := process.awaitPlaces(t, "each writer of the busy owner to wait somewhere", waiting...)
+	if count.AtLock != 0 || count.ForConnection != 0 || count.InMemory != len(waiting) {
+		t.Errorf("of %d writers behind %s, %s; want all of them in memory", len(waiting), holder.name, count)
+	}
+	if used := process.store.Pool.Stat().AcquiredConns(); used != 1 {
+		t.Errorf("%d of the pool's %d connections are in use while one writer works, want 1", used, turnPoolSize)
+	}
+	process.requireAnswered(t, process.send(t, scene.free), "while another owner is busy")
+	holder.holds.release()
+	requireTurnsSucceed(t, append(waiting, holder)...)
 }
 
 // The writers wait past the longest wait and the longest queue that a request may be refused for
