@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/serverwait"
 )
 
@@ -52,6 +53,10 @@ func (*currentMoveQueryer) Query(context.Context, string, ...any) (pgx.Rows, err
 }
 
 func (*currentMoveQueryer) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults { return nil }
+
+func (q *currentMoveQueryer) WithOwnerReads(_ context.Context, _ store.OwnerRule, read func(store.Queryer) error) error {
+	return read(q)
+}
 
 func TestBrokerSessionAssignmentHoldsAnInstanceToTheCurrentMove(t *testing.T) {
 	t.Parallel()

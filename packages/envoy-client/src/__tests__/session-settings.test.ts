@@ -207,7 +207,7 @@ test.each([
       throw new Error("expected a credential");
     expect(result.credential.scheme).toBe("DPoP");
     const headers = await result.credential.headers("GET", result.url);
-    expect(headers.Authorization).toStartWith("DPoP ");
+    expect(headers["Authorization"]).toStartWith("DPoP ");
   }
   if (
     !envoy.enabled ||
@@ -375,7 +375,7 @@ describe("sessionSettings", () => {
     });
     const settings = await sessionSettings(
       { path: file, error: null },
-      { HOME: home, PATH: process.env.PATH },
+      { HOME: home, PATH: process.env["PATH"] },
       { cwd: tempDir() }
     );
     expect(withToken(settings.dispatch)).toMatchObject({ enabled: true, token: dispatchToken });
@@ -762,7 +762,7 @@ describe("sessionDispatchSettings", () => {
       dispatch: { ...dispatchOn, token: `!echo run >> ${shellQuote(runs)}; echo ${keptToken}` },
     });
     const chosen = { path: file, error: null } as const;
-    const env = { HOME: home, PATH: process.env.PATH };
+    const env = { HOME: home, PATH: process.env["PATH"] };
     expect(
       (await sessionDispatchSettings(chosen, env, { cwd: tempDir(), commands: "kept" })).dispatch
     ).toEqual({

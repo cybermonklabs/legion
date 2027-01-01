@@ -36,6 +36,7 @@ type mailSave struct {
 
 func newMailCore(list *follows, box *inbox, lost *coverage) *mailCore {
 	c := &mailCore{list: list, box: box, lost: lost}
+	box.isReplaced = list.names.has
 	c.settles()
 	return c
 }
@@ -72,7 +73,7 @@ func (c *mailCore) isBusy() bool {
 	switch {
 	case c.box.count(open) > 0, m.awaitsList:
 		return true
-	case m.hasEnded, m.cannotRead && c.box.reading == noReading:
+	case m.hasEnded, m.cannotRead && !c.box.isAnyRead():
 		return false
 	}
 	return c.box.owes() || !m.cannotRead && c.box.awaitsPage()
@@ -102,6 +103,9 @@ func (c *mailCore) listed(number uint64, a *native.SessionCallAnswer[native.Sess
 		switch r := a.Result; r.Status {
 		case native.SessionListStatusStored:
 			c.lost.isStored(c.list.answers, r.List.SessionListBase, c.projects, now)
+			if anyIsTaken(r.Replaced) {
+				c.box.awaitsOthers()
+			}
 		case native.SessionListStatusChanged:
 			c.lost.isChanged(c.list.answers, r.List.SessionListBase, r.Lacks, c.projects, r.ContextID == c.context, now)
 		case native.SessionListStatusNoList:
