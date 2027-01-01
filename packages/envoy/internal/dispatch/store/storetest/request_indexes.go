@@ -230,12 +230,12 @@ func eventKeyExceptions() []indexException {
 // policies, with the tables that it loses it in. Only a test sends one as store.RequestRole: no server works under the
 // policies before these statements read as the owner. The change that moves one there takes it out of this list.
 var statementsBeforeTheOwnerReads = map[string][]string{
-	"internal/dispatch/api/issues.(*Server).ReadIssueParts": {"artifacts", "projects", "workflow_run_launches", "workflow_run_reports"},
-	"internal/dispatch/api/core.scanIssuePageV2":            {"workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/api/issues.(*Server).ReadIssueParts": {"artifacts", "events", "projects", "workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/api/core.scanIssuePageV2":            {"events", "workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/asks.(*Reads).SaidBy":                {"artifacts", "asks", "issues", "projects"},
 	"internal/dispatch/asks.FactsUnchecked":                 {"artifacts", "events"},
-	"internal/dispatch/deliveryrank.(*Loaded).readInputs":   {"workflow_run_launches", "workflow_run_reports"},
-	"internal/dispatch/deliveryrank.readClosure":            {"workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/deliveryrank.(*Loaded).readInputs":   {"events", "workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/deliveryrank.readClosure":            {"events", "workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/goingrun.Create":                     {"issues", "projects"},
 	"internal/dispatch/workflowstore.readTaskWorkflowFacts": {"artifact_reviews"},
 }
