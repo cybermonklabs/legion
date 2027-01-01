@@ -70,6 +70,10 @@ It builds the driver with cgo, since the test binary's SQL check parses statemen
 |:---|:---|
 |`no-controller-took-a-turn`|the project's controller sent no model request and the cluster lists no controller pod; a request without a system prompt, as Oh My Pi's thinking probe sends, is no role's turn|
 
+The script gives the driver container a route to the pods' addresses through the kind node and allows the Docker client 30 seconds to finish that command.
+
+It runs on an amd64 (x86_64) Linux host with `docker`, `go`, `git`, `bun`, `openssl`, `jq`, `kubectl`, `curl`, `zstd`, a tar with `--zstd`, `awk`, `sha256sum`, `sha512sum` and `python3`.
+
 ## `check-states.sh`
 
 The project and its issues are made through Dispatch's routes, and the daemon's record of each issue is seeded on its open pull request, with its spec's design gate opened: in testing, or, for the tester pane's issue, admitted, so that the daemon starts the tester from the issue's task plan.
@@ -97,6 +101,8 @@ The reports name the pull requests, because a plan can name one only in the issu
 
 The rig is scratch Postgres, NATS, Envoy listener and native Dispatch from `lib/rig.sh`, the workflow's vocabulary from `lib/workflow.sh`, the transcript checks from `lib/claude-transcript.sh` over the transcript's file on the devbox, `admission_cap: 1`, and the design gate off, so planning starts with no approval.
 
+`prerequisites` still asks once whether a Docker daemon answers (`choose_rig_backend`), only so that `refuse_leftovers` lists the containers an earlier run may have left.
+
 ## `composed-workflows.sh`
 
 The available cases are `readers`, `child-wait-defaults`, `needs`, `unplanned-takeover`, `handover`, `subset`, `outside-verified-close`, `outside-backlog`, `launch-identity`, `review-pass-first`, `review-pass-merge-only`, `review-pass-ci-ok`, `review-pass-ci-ok-after-merge`, `nested-join`, `pod-plan-to-close` and `upgrade`.
@@ -117,6 +123,163 @@ The script then prints `daemon-dispatch-skew: go test changed these sums files, 
 `//scripts:daemon_dispatch_skew_test` runs it with a fake go that adds `go.work.sum` to the Dispatch worktree, once hidden by `status.showUntrackedFiles=no` and once by `.git/info/exclude`.
 
 It exits 2 on invalid input, and 3 when it reports a setup or log-collection failure, a `.sum` file that go test changed, or a Job skip verdict.
+
+`--out <dir>` keeps the logs in a new or empty directory: `go-test.json`, `go-test.stderr.log`, `go-test.exit` and `verdict.tsv` for a local run (`test-binary.json`, `test-binary.stderr.log`, `test-binary.exit` and `verdict.tsv` in the prebuilt form), and the files of `daemon-go-job.sh` for a Job.
+
+### A local run
+
+It starts its own PostgreSQL from the pinned pgvector-textsearch image through [`skew-postgres`](docs/skew-postgres.md), a Go program that starts the container with Testcontainers: 2 CPUs, 2 GiB of memory, its data directory on tmpfs and a 1 GiB `/dev/shm`, as the overview gives every scratch Postgres.
+`SKEW_POSTGRES` names the program, and the script refuses, with exit status 2, a value that is not the absolute path of an executable file.
+Without `SKEW_POSTGRES`, the script builds the program with `go build` in the `packages/envoy` of the checkout that holds the script, within 600 s.
+It runs the image by the local tag that `SKEW_PG_TAG` names, or by its digest when `SKEW_PG_TAG` is unset, and passes the digest as `--pin`.
+
+Docker then records `MemorySwap` as twice the memory limit, 4294967296, where its daemon supports swap limits, so the server can use up to 2 GiB of swap on a host with swap; a Docker without swap limit support records -1.
+The server's password is 32 hexadecimal digits that the script generates and writes to an env file, `postgres.env`, under `umask 077`, which it gives `skew-postgres` with `--env-file`.
+`skew-postgres` gives the password to Docker in the body of its create request.
+
+So no command line holds the password, where another user of the machine could read it in `/proc`.
+
+The script replaces that password with `[redacted]` in go test's JSON events, in go test's standard error and in the `psql` diagnostic of a server it cannot reach;
+`skew-postgres` redacts the database log it prints when the server does not accept connections within 300 s.
+Each call to `skew-postgres` and to `psql` has a deadline, through `timeout --foreground`, so the signal that the launcher sends to its process group still reaches the call:
+30 s for `docker context inspect` and each `psql` query,
+600 s for `skew-postgres start`, which checks the started container's limits before it returns, after up to 120 s for the start and 300 s for readiness,
+and 90 s for `skew-postgres remove` at exit.
+
+A start that exits other than 0 fails the run by name with exit status 3; `skew-postgres` has then removed the container itself, and the script still calls `remove`.
+The start prints one `id=<64 hexadecimal digits>` line and one `address=<IP address>` line, and any other output fails the run by name with exit status 3.
+The script sets `TESTCONTAINERS_RYUK_DISABLED=true` for both calls, whatever its caller's environment holds, so Testcontainers starts no reaper container.
+It passes `--evidence`, which is the arm's `SKEW_ARM_EVIDENCE` or else `postgres` in the log directory, and `--private`, which is the arm's `SKEW_ARM_PRIVATE` or else `postgres-private` in its scratch directory.
+
+The script exports the endpoint it checked as `DOCKER_HOST`, and `skew-postgres` starts and removes the container only on that Docker: it refuses before any create or removal when Testcontainers would use another ([`skew-postgres.md`](docs/skew-postgres.md#command-line)).
+
+The WAL position covers every database of the server, so it also counts the writes of a test database that the test dropped before it ended.
+
+A reading of the wrong form shows in its reason on one line, with the password replaced by `[redacted]` and then cut to 80 characters.
+The script does not judge these readings itself:
+the pass arm of the Bazel test requires a positive count ([the launcher's pass decision](docs/daemon-dispatch-skew-live.md#the-pass-decision)).
+The container is named `$DAEMON_DISPATCH_SKEW_PG_PREFIX-<random>`, the script passes the prefix as `--prefix`, and the default prefix is `daemon-dispatch-skew-<8 hexadecimal digits>`, new for each run, so two runs on one Docker do not see each other's container under their prefix.
+
+When `CC` names a `zig-cc.sh`, as it does under a Bazel target with the `cc` tool, the script writes a `cc/zig-cc` in its scratch directory that sets `LEGION_ZIG` to the Zig binary and runs that `zig-cc.sh`, and gives go test that program as `CC`.
+The daemon test binary's `TestMain` runs `fixtureenv.Guard` (`packages/daemon/internal/fixtureenv/fixtureenv.go`), which unsets each `LEGION_` variable that is not `LEGION_TEST_*`, `LEGION_E2E*` or on its keep list, `LEGION_ZIG` among them.
+Without the program, `testbuild`'s own `go build` in the test process compiles `runtime/cgo` with a `zig-cc.sh` that cannot find its Zig binary.
+
+### The prebuilt form
+
+`--test-binary <file>` and `--prebuilt-envoy <directory>` go together, in a local run only; `--job` refuses them.
+`<file>` is the daemon's test binary, as `go test -c -race ./internal/daemon` builds it, and `<directory>` holds an executable `dispatch`, as the pinned `testbuild` package takes it from `LEGION_E2E_PREBUILT_ENVOY`.
+The script makes the same worktrees, the same Postgres and the same WAL readings as above, and compiles no test: it builds only `skew-postgres`, and only when `SKEW_POSTGRES` is unset, which the Bazel target sets.
+In the daemon worktree's `packages/daemon/internal/daemon`, with `LEGION_TEST_BUILD_BAZEL` unset, it runs `go tool test2json -t -p github.com/sjawhar/legion/daemon/internal/daemon` in command mode over a `bash -c` wrapper that runs the binary with `-test.v=test2json -test.paniconexit0 -test.timeout=<60 × count>m -test.count=<count> -test.run <pattern>` and writes the binary's exact exit status to `test-binary.exit` in the `--out` directory.
+The binary's environment is that of go test above, with `GOROOT/bin` first on `PATH`, `PWD` the package directory, `LEGION_E2E_PREBUILT_ENVOY=<directory>`, `GOPROXY=off`, `GOTOOLCHAIN=local` and `GOFLAGS=-mod=readonly`.
+In command mode the converter marks the package `fail` when the process fails, also after a framed `PASS`, as `go test -json` does.
+The script reads the status back from that file, writes `UNKNOWN` there in its place when the wrapper wrote no whole number, and prints `test binary exited <status>; go tool test2json exited <n>`.
+`--test2json <file>` goes with `--test-binary`: the script then runs `<file>`, an executable build of the SDK's `cmd/test2json`, in place of `go tool test2json`, and the line ends `test2json exited <n>`.
+The SDK ships no prebuilt test2json, so `go tool test2json` builds one into the go command's build cache before it runs it.
+The converter exits 1 for any failed child, so the script requires it to exit 0 exactly when the status is 0, and exits 3 otherwise.
+The verdict takes the status that the wrapper wrote to `test-binary.exit`, never the converter's.
+This is the test binary's result under test2json, not a go test verdict.
+
+`--prebuilt-trees <directory>` goes with `--test-binary` and `--prebuilt-envoy`.
+`<directory>` holds a directory `<commit>` for the daemon commit and for the Dispatch commit, each a checkout of that commit without its `.git` file, as [`make-daemon-dispatch-skew-repo.sh`](docs/make-daemon-dispatch-skew-repo.md) writes it; the script refuses a directory that lacks either.
+The script makes no worktree and writes nothing into either checkout: it runs the test binary in the daemon checkout and gives the Dispatch checkout as `LEGION_E2E_REPO_ROOT`, each in place, so each checkout can be read-only.
+To find each checkout, the script takes the first regular file that `git ls-tree -r` lists for the commit, resolves that file under `<directory>/<commit>` with `realpath`, and requires its `git hash-object` to be the commit's blob.
+The directory that holds the resolved file is the checkout, so a checkout that is a link, or a tree of links to each file as a Bazel sandbox gives it, runs from the directory that holds the files.
+Then the script compares the checkout with its commit at each path where the daemon commit and the Dispatch commit differ, as `git diff-tree` lists them, with the `git status` comparison that the check of the `.sum` files below makes: the checkout must hold each such file of its commit with the commit's contents, and no such file that its commit lacks.
+So the checkout of the other commit fails, also when the two commits share their first file, as the two pinned commits do.
+A first file that cannot be read or is not its commit's, or a difference at one of those paths, makes the script exit 3 before it starts Oh My Pi or a container.
+The script compares no other file of the checkout: the build action that wrote it checks each commit out from that commit's tree and counts its files and links ([`make-daemon-dispatch-skew-repo.sh`](docs/make-daemon-dispatch-skew-repo.md)), and these checks only tell the two checkouts apart and find their files.
+The check of the `.sum` files below reads each commit's tree into a scratch index with `git read-tree`, and compares the checkout with that index alone, with `core.fileMode=false`: the check compares the contents of each `.sum` file, not its mode, since a Bazel output is mode 0555.
+It drops the column of `git status` that compares the index with `HEAD`, since the scratch repository's `HEAD` names no commit of either tree.
+
+### The Bazel test
+
+`//scripts/skew-live:daemon_dispatch_skew_live_test` and `//scripts/skew-live:daemon_dispatch_skew_live_failure_test` are small tests tagged `requires-docker`, each with a short timeout and a deadline of 60 s, which main's full run runs with the rest of `//...`.
+Each runs this script once against a PostgreSQL in the isolated test Docker, with the daemon commit `a8d1243215896292303a83ca01ebe3213e20485f` and the Dispatch commit `05cdb479489f0cb6fca2362c549173e3d85161d2`:
+the first with one named database test, which must pass, and the second with a selector that matches no test, which the script must reject.
+The two commits are the build targets `//scripts/skew-live:daemon-pack` and `//scripts/skew-live:dispatch-pack`, which fetch each commit by its ID from GitHub, and `//scripts/skew-live:skew-repo` checks each out into a directory for `--prebuilt-trees`.
+The launcher records the memory and CPU limits of its container's cgroup with no verdict.
+
+- [`daemon-dispatch-skew-live.sh`](docs/daemon-dispatch-skew-live.md), the target's launcher, which checks the two prebuilt binaries against their build records, runs the arm that `SKEW_LIVE_ARM` names, checks what the arm leaves behind and keeps the evidence.
+
+- [`daemon-dispatch-skew-build.sh`](docs/daemon-dispatch-skew-build.md), which builds one pack's binary, the daemon's test binary or Dispatch, offline in a `SkewGoBuild` action and writes its build record.
+
+- [`skew-postgres`](docs/skew-postgres.md), the Go program that starts the script's Postgres through Testcontainers, checks its limits, reads the server without `docker exec`, and takes the final evidence before it removes the container.
+
+- [`fetch-daemon-dispatch-skew-pack.sh`](docs/fetch-daemon-dispatch-skew-pack.md), which fetches one pinned commit and the Go modules it pins.
+
+- [`import-daemon-dispatch-skew-pack.sh`](docs/import-daemon-dispatch-skew-pack.md), which checks such a pack and imports its commit into a scratch repository.
+
+- [`make-daemon-dispatch-skew-repo.sh`](docs/make-daemon-dispatch-skew-repo.md), which imports both packs and checks out each commit in a build action.
+
+- [`daemon-dispatch-skew-event.jq`](docs/daemon-dispatch-skew-event.md), which selects the named test's passing event from the test binary's events under test2json.
+
+- [`daemon-dispatch-skew-pack-module-files.sh`](docs/daemon-dispatch-skew-pack-module-files.md), which takes the module files of a pack's commit, from which the fetch script downloads the Go modules that the commit pins.
+
+### Output and exit status
+
+In a local run, once go test has ended, the script writes go test's own exit status, a whole number and a newline, to `go-test.exit` in `--out`, before its verdict, and prints `go test exited <n>` for people;
+a program that judges the run reads the file, since the log also holds whatever the tests printed.
+In the prebuilt form the file is `test-binary.exit`, with the test binary's own exit status or `UNKNOWN`, and the line is `test binary exited <status>; go tool test2json exited <n>`, or `test2json exited <n>` with `--test2json`.
+In a local run, after go test, the script lists each `.sum` file that go test changed or added in either tree, with `git status --untracked-files=all --ignored=matching`, so neither the repository's settings nor a `.gitignore` hides one.
+
+At exit, also after a failure or a signal, it removes the container by its name with `skew-postgres remove`, then each worktree that it made, by its exact path; in the prebuilt form it made none, and it removes no checkout of `--prebuilt-trees`.
+
+### Step times
+
+When a step ends, the script prints `daemon-dispatch-skew: step <label> <UTC time to the millisecond>`, or `UNKNOWN (date exited <n>)` in place of a time that `date` cannot give.
+The labels, in order, are `local-start`, once the arguments are checked;
+`worktrees-start` and `worktrees-done`, around the two worktrees, or in the prebuilt form around the check of the two checkouts;
+`omp-done`, once Oh My Pi is found or downloaded;
+`pg-started`, once `skew-postgres start` has returned;
+`wal-before-done`, after the connection check and the first WAL reading;
+`tests-done`, once the tests have ended;
+`cleanup-start` and `cleanup-done`, around the cleanup at exit, before its last `SKEW FAIL (exit <n>)` line;
+and inside the cleanup, `pg-removed`, once `skew-postgres remove` has returned, when the run started a container, and `worktrees-removed`, once the worktrees that git lists are removed, when it lists any.
+The prebuilt form makes no worktree, so it prints no `worktrees-removed`.
+A run in a build Job, and a run that refuses its arguments, prints only `cleanup-start` and `cleanup-done`.
+[The launcher](docs/daemon-dispatch-skew-live.md#step-times) passes each of these lines on to its test log and its `timing.txt` as the script prints it.
+`//scripts:daemon_dispatch_skew_test` checks that a passing group run prints the eleven lines in that order, with times in order, and that the prebuilt form with `--prebuilt-trees` prints the ten lines without `worktrees-removed`.
+
+### Selector regression fixture
+
+It checks exact group selection, current-ref refusals, a remote `DOCKER_HOST`, that `skew-postgres` gets the current Docker context's endpoint as `DOCKER_HOST` for the start and the removal when none is set, explicit regex selection and missing, skipped, failed and incomplete results.
+It checks that `go-test.exit` holds go test's exit status: 0 for a passing run and for a run with no test, 1 for a go that exits 1 after passing test events, and 1 for a go that prints the text line `go test exited 0` and then exits 1 with no event.
+It runs `failure_arm_rejected` of [`daemon-dispatch-skew-live-go.sh`](docs/daemon-dispatch-skew-live.md#the-pass-decision) on the files of three runs whose selector matches no test: it accepts the run in which go reported no test and exited 0, and refuses the go that printed `go test exited 0` and exited 1, and a go whose one test skipped, whose package output printed `SUMMARY UNKNOWN: no test reported a result` and `SKEW FAIL`, and which exited 0.
+It runs the prebuilt form with a stand-in test binary that writes test2json's framing and its own environment, under the real `go tool test2json`.
+For a binary whose named test passes, it checks `SKEW PASS`, a `test-binary.exit` of 0, the line `test binary exited 0; go tool test2json exited 0`, the verdict row, the daemon package directory, the prebuilt Dispatch, no `LEGION_TEST_BUILD_BAZEL`, `GOPROXY=off`, and the `-test.` flags with the selector.
+For a binary that matches no test, it checks `SUMMARY UNKNOWN`, `SKEW FAIL`, a `test-binary.exit` of 0, and that `failure_arm_rejected` with the name `test-binary` accepts the run.
+For a binary that prints a passing test and `PASS` and then exits 7, it checks a `test-binary.exit` of 7, the line `test binary exited 7; go tool test2json exited 1`, `SKEW FAIL`, a package `fail` event, a `FAILED package` line from the failure recorder, and a refusal that names `the test binary exited 7, not 0`.
+As a control, a copy of the script that takes the status from the converter writes 1 for that binary, not 7.
+It also checks that `--job` refuses the prebuilt form and that `--test-binary` needs `--prebuilt-envoy`.
+With `--prebuilt-trees`, it runs the prebuilt form on two checkouts of the fixture's two commits, each with a file that the commit lacks, made read-only as Bazel makes its outputs.
+A binary whose named test passes gets `SKEW PASS`, runs in the package directory of the daemon checkout, and finds the file of the Dispatch checkout in `LEGION_E2E_REPO_ROOT`; the script runs no `git worktree` and no `tar`, and both checkouts keep their names, modes and contents.
+With a tree of links to each file of the two checkouts, the binary runs in the directory that holds the files.
+In a repository whose `HEAD` names no commit, as the launcher's scratch repository, the passing binary still gets `SKEW PASS` and the script names no `.sum` file; as a control, a copy that keeps the lines of `git status` that compare the index with `HEAD` fails it with exit status 3 and names the `go.sum` of both checkouts.
+A binary that changes the tracked `packages/envoy/go.sum` of a writable Dispatch checkout fails with exit status 3, and the script names that file alone as `dispatch:  M packages/envoy/go.sum`, and so does a Dispatch checkout whose `go.sum` differs from its commit.
+As controls, the passing binary fails with exit status 3 under a copy of the script that reads no tree into the scratch index, which names the Dispatch `go.sum` as untracked;
+under a copy without `core.fileMode=false`, which names the read-only Dispatch `go.sum` as changed;
+and under a copy whose cleanup takes the two checkouts for worktrees, which names each as a path where git lists no worktree.
+A daemon checkout that holds the Dispatch commit's files fails with exit status 3 and names the file that is not the daemon commit's, and a Dispatch checkout that cannot be read fails with exit status 3 and stays in place; neither runs the test binary.
+The test also checks that `--prebuilt-trees` needs `--test-binary`, that a path that is no directory is refused, and that a directory that lacks the Dispatch commit's checkout is refused before any external command.
+With `--test2json` naming a wrapper that records its arguments and runs the build of `//bazel/go:test2json`, the passing binary gets `SKEW PASS`, the line `test binary exited 0; test2json exited 0` and its verdict row, and the wrapper records `-t -p github.com/sjawhar/legion/daemon/internal/daemon`;
+the binary that exits 7 gets a `test-binary.exit` of 7 and the line `test binary exited 7; test2json exited 1`.
+`--test2json` without `--test-binary`, and a path that is no executable file, are refused before any external command.
+A stand-in `skew-postgres` records its arguments and environment.
+The test requires the pinned image by its digest, or the local tag of `SKEW_PG_TAG` with the digest as `--pin`, a container name under the prefix, exactly the six server settings with `max_connections=1039`, the env file `postgres.env` with mode 0600 and the one key `POSTGRES_PASSWORD`, the evidence and private directories, and `TESTCONTAINERS_RYUK_DISABLED=true` for the start and the removal although the caller set `false`.
+A copy of the script that starts its Postgres with `max_connections=100` fails the check of the server settings.
+It checks that a relative `SKEW_POSTGRES` is refused before any external command, and that without `SKEW_POSTGRES` the script builds the program in `packages/envoy` and runs the program it built.
+
+It checks that `psql` gets the password through `PGPASSWORD`, that the four test database URLs carry it, and that two runs use different passwords.
+
+The test checks the order `psql`, `psql`, go, `psql`, both readings and the byte count, and the lines for a count of 0, a reading that fails, a reading that is no LSN, a reading after go test that fails, one that is not an LSN and a byte count, and a reading before and one after go test that hold the password, which the lines show as `[redacted]`.
+A successful reply that begins with `UNKNOWN` and holds the password is data too: before and after go test, the lines show it as not an LSN, with the password as `[redacted]`.
+A stand-in `timeout` records each deadline, so the test checks the bound of each `skew-postgres` and `psql` call and that every one of them runs under `timeout --foreground -k`.
+With each call made to hang in turn, `skew-postgres start`, `psql`, `docker context inspect` and `skew-postgres remove`, the stand-in shortens the bound to 1 s, and each hung call fails the run by name.
+A start that fails its checks and a start that prints no address fail the run by name, and the container is still removed;
+a removal that fails makes the run exit 3 with `SKEW FAIL (exit 3)`.
+
+In the mode `term-burst`, the stand-in `skew-postgres start` starts a process that, once the script has reaped the call's `timeout`, sends 200 TERMs to the script alone;
+the run must exit 143 and end with `SKEW FAIL (exit 143)`, and the cleanup must remove the container, both worktrees and the scratch files.
 
 ## `dispatch-compose-credential.sh`
 
@@ -164,6 +327,24 @@ Teardown removes only the run's Compose services, helper containers, volumes and
 Teardown removes the staging path, then every container with one command, then the volumes, and last reads which containers with the run's ownership label are left.
 Each of its Docker calls can use the time that is left, less two seconds for each later call of an ordinary teardown.
 The confirmed staging helper attempts marker-checked path removal before the containers are removed, including when its running state is unknown.
+
+### Sealed Bazel route
+
+The bounded Docker runner gives Docker and pinned Compose commands what is left of the proof's budget.
+
+### Manual VM route
+
+The proof requires a successful, complete Docker server-version reply containing a non-whitespace character before it checks Compose, starts the stack or builds the image.
+The bounded Docker runner gives the image build 20 minutes and other Docker and Compose commands 30 seconds each.
+
+If Docker does not confirm removal of the Compose project or Envoy image, the proof names the unconfirmed resource and finishes the other cleanup.
+The proof keeps an earlier failure status.
+If it had succeeded, it exits with the failed Docker removal's status.
+The evidence directory retains the stack and image-build logs, renders, Compose startup and teardown logs, the image removal log, each start's health and process-setting records, and the connection and refusal evidence.
+
+### Focused safety checks
+
+The preflight label also checks that a whitespace-only Docker server version prevents the manual entry from checking Compose or starting setup.
 
 ## `dispatch-delivery-intents.ts`
 
@@ -295,6 +476,18 @@ After the high control stops gracefully and its unchanged-frozen-XID control pas
 
 - `no-lock-timeout` makes the freeze's lock timeout value zero, so its VACUUM waits for the lock without limit; case d must reject it, because no `lock_not_taken` line arrives inside the window the case allows for its server's wait.
 
+## `lib/install-key-file-model-route.sh`
+
+Before it writes the profile, the installer runs `<key-dir>/anthropic-key --preflight`, the file the profile runs, and refuses unless it prints a key.
+A `--key-dir` where that file cannot run, on a `noexec` mount for example, is refused there and not at a pane's first model call.
+
+## `lib/leftovers.sh`
+
+It lists containers only where the run chose Docker (`rig_backend`, set by `choose_rig_backend`).
+On the host route the daemon was unavailable to the probe, so the rig does not claim the container listing was read.
+A failed or incomplete listing refuses with status 2 rather than counting as empty.
+A listed container whose inspect fails also refuses unless the client exited normally with status 1, delivered all output, and reported that the container no longer exists.
+
 ## `lib/live-daemon-proof.sh`
 
 the Dispatch board stand-in (`liveDispatch`, in `internal/daemon/dispatch_board_test.go` beside it, which holds each issue's status, parent and labels and 404s an issue it does not hold), which the drivers of `handoff-records.sh`, `late-completion.sh`, `plan-guidance.sh`, `plan-task-size.sh`, `owner-steps-client.sh`, `role-holders-real-sessions.sh`, `task-copies.sh`, `issue-branch-after-merge.sh` and `approved-version-news.sh` replace with the real Dispatch server;
@@ -304,6 +497,90 @@ the Dispatch board stand-in (`liveDispatch`, in `internal/daemon/dispatch_board_
 A script that names that copy as `LEGION_E2E_REPO_ROOT` (`task-copies.sh`) names the test's own tree, which testbuild takes beside the declared commands; it refuses any other checkout.
 
 Its `part`, as each part of `owner-steps-client.sh` has, is the script's first argument, before `args`.
+
+## `lib/rig-services.sh`
+
+- `rig_service_wait`, 300: the seconds `start_docker_postgres`'s container and `single-node-acceptance.sh`'s compose project are given to serve, since a loaded docker daemon takes minutes to start one.
+  Each `docker run` that starts one ends at this bound.
+
+- `rig_docker_wait`, 30: the seconds any other call to the Docker daemon may take, so a daemon that stops answering ends the call, not the run.
+
+- `rig_build_wait`, 3600: the seconds `docker build` of an image may take, since a cold build from source runs far longer than a call the daemon answers at once.
+
+- `rig_docker [--within SECONDS] ARG...` is every Docker call of the rigs, the container starts included.
+  It runs `docker ARG...` only where the run chose Docker (`rig_backend`); otherwise it runs nothing, prints a line naming `choose_rig_backend` on stderr, and returns 2.
+  It ends the call at `SECONDS`, by default `rig_docker_wait`, and when that bound ends it, it prints `rig_docker: docker <command> did not end within <SECONDS> s` on stderr and returns 137.
+  The caller may use captured output only when `rig_docker_complete` is `yes`: the client exited normally and both streams were delivered in full.
+  The numeric status is separate from that result.
+  A completed not-found response needs status 1 and the expected diagnostic before a caller can conclude absence.
+  Each call in an `until_true` poll records its result in the wait's private file, even if the poll captured the call in a command substitution.
+  The runner closes the caller's output writers at the bound, whatever survives the call.
+  A process that leaves the Docker client's group is not killed and has only a private output pipe.
+  Docker inherits the caller's stdin unchanged.
+  The runner isolates only stdout and stderr.
+  It reports lost output and returns nonzero if delivery fails, even when the Docker client exits successfully.
+  A stream the caller closed (`2>&-`) is not lost: the runner writes that stream to `/dev/null`, as the caller asked, and the call keeps the client's status.
+  It relays HUP, INT and TERM to the client group before the calling shell runs its own signal trap.
+  A signal to the outer shell alone can wait for a short command substitution.
+  It reports a client it could not reap without waiting past the bound.
+  It passes an inherited terminal descriptor, but does not give Docker a controlling terminal for `/dev/tty`.
+  The synchronous Docker-backed Dispatch dump in `visible-world.ts` uses only the status, since it reports unknown on any failure and never treats failed output as a result.
+
+- `docker-path/docker` and `docker-path/docker-compose` are refusal programs that the rigs put first on `PATH`.
+  A call that looks up `docker` on this `PATH` fails, even through another shell or a wrapper.
+  Use `rig_docker` for a rig that chose Docker, or `docker_call` in the skill rig to run under the same deadline and output checks.
+  The bounded runner skips the refusal program when it looks up the client to launch it.
+  An unexercised code path that calls Docker directly is invisible until it runs.
+  A call outside the guarded `PATH` is not checked: it can name an absolute executable, replace `PATH`, or enter a mount namespace that cannot read the refusal program.
+  The skill rig mounts read-only copies after the other mounts in both its Bubblewrap pane and Bubblewrap judge.
+  Both copies lead their respective search paths.
+  The skill rig also puts the refusal first in the base environment and in the path it reads from a remote procedure call pane's launch answer.
+  The pane launcher restores that order when it hands the environment to Bubblewrap and after `mise x` changes the path.
+  This checks which client starts; it does not check access to a daemon.
+  The `rig-docker` suite exercises the four drivers' startup and the search path passed to their scratch Dispatch child.
+  The `rig-services`, `rig-containers`, `leftovers`, and `single-node-docker` suites cover service and cleanup paths with stand-in clients, not a real Compose project.
+  The skill-scenario `rig` and `docker-daemon` suites cover the skill batch and controller preflight.
+  If Docker does not confirm removal of a skill batch's containers, the batch names them, finishes its other cleanup, and exits nonzero.
+  The separate `judge_docker` target covers the judge's Docker routes with stand-ins; the shell adapter suites do not run the judge.
+
+- `rig_psql [-i] DATABASE PSQL_ARG...` runs `psql PSQL_ARG...` on the run's database `DATABASE`: in the Postgres container through `rig_docker`, with `-i` handing it stdin, or on `pg_dsn DATABASE` where the run chose host services.
+  It is the one place a rig's query branches on `rig_backend`; `single-node-acceptance.sh`'s `counter_db` reads the daemon's database through it.
+
+- `docker_daemon SECONDS` succeeds only when `docker version` exits successfully with a complete server-version reply containing a non-whitespace character within `SECONDS`.
+  A client on `PATH` alone does not qualify.
+  An incomplete or failed probe means Docker is unavailable to the run, not that the daemon is absent.
+  A version probe ends at its bound even when a wrapper leaves a child holding its output open.
+  The controller test preflight uses the same bounded adapter and refuses output whose writer is still open when the bound ends.
+
+- `choose_rig_backend` asks `docker_daemon` once, within `rig_docker_wait`, and sets `rig_backend` to `docker` or `host`.
+  Every later step reads `rig_backend`, never the daemon: a daemon that starts answering after the run chose `host` gets no call through `rig_docker`, and one that stops answering after the run chose `docker` ends each call at its bound.
+  `single-node-acceptance.sh` refuses to start on `host`, since its services are containers.
+  The tmux rigs (`lib/tmux-deployment.sh`) start no container, and run it only so that `refuse_leftovers` lists the containers an earlier run may have left.
+  `rig_on_docker` succeeds for `docker`, fails for `host`, and stops the run through `fail` when no backend was chosen.
+  A rig runs `choose_rig_backend` in its prerequisites, never `command -v docker`.
+
+## `lib/rig.sh`
+
+The rigs' Docker check sees only commands that execute with the refusal program first on their search path and visible in their mount namespace.
+Run the rig branch you change.
+Use `rig_docker` to run a Docker command after choosing that backend.
+
+- `until_true SECONDS WHAT CMD…`
+
+  runs CMD every half second until it succeeds.
+  After SECONDS of wall time, each poll's own run included, it runs `timeout_hook` and fails naming WHAT.
+  It says what it waits for on entry and every 60 s.
+  A poll that never returns would hold the wait, so callers bound their remote calls.
+  A poll that knows waiting cannot help can set `until_true_stop` to the reason in the wait's shell.
+  Each Docker wait keeps a private journal.
+  Before a bounded call starts, it registers an identifier that belongs to its poll.
+  The wait closes registration before it checks the results.
+  A poll's context survives an ordinary child shell that sources the same adapter.
+  A caller that deliberately clears its environment, for example with `env -i`, is outside what the wait can see.
+  The wait accepts success or retries only if each registered call has exactly one valid, complete result and there are no other results.
+  A poll with no registered calls and no results can still retry.
+  The wait removes its journal before it returns or reports failure.
+  A guard that writes `$evidence/pane-endpoint-violation.txt` makes the next wait abort, naming the violation
 
 ## `lib/run-verdict.sh`
 
@@ -418,6 +695,11 @@ The driver containers of `automatic-upgrade-kind.sh` and `role-profile-kind.sh` 
 The scheduler places a pod only where its memory request fits in the node's remaining allocatable memory, which the kubelet derives from the node's capacity.
 A memory cap on the kind node container can make the kernel kill pod processes before those pods reach their own memory limits.
 
+## `plan-pointer-drive.sh`
+
+Both prompts are composed by the daemon's own composer, `workerPane` in [`packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts`](../../packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts), with `systemPrompt: true`, the project token in lower case, and the real `gh` the shell itself resolved as `ghPath`;
+the driver copies its `systemPromptPath` file to `prompt.txt`.
+
 ## `role-holders-real-sessions.sh`
 
 One issue can hold two live claims of one role at once, the phase claim and the task claim the task workflow starts for the role's step, and the one-session-per-role `GET /api/v2/issues/<key>/role-holder-set` answers the fold of the set, so the fold cannot name such a live set.
@@ -518,6 +800,13 @@ A run that must show the review App acting as itself takes the broker route.
 On the proxy route a run whose airlock guard fired also holds `pane-endpoint-violation.txt`, which says why.
 
 It stops the airlock guard of the proxy route, then what can write to the test repository: the relay, the daemon, and every pane by its process group, so an agent's `git push` in flight ends before the GitHub read-back.
+
+### What is the run's own
+
+The run asks once whether a Docker daemon answers (`choose_rig_backend`) and refuses to start where none does within `rig_docker_wait`, since its Postgres, NATS and listener are containers.
+Each later Docker call goes through `rig_docker` and ends at its bound: the Postgres container's start at `rig_service_wait`, the compose project's `up` at `rig_service_wait` plus `rig_docker_wait`, its `down` at `rig_service_wait`, the listener image's build at `rig_build_wait`, and every other call at `rig_docker_wait`.
+A compose `up` that its bound ends leaves whether docker still makes its containers unknown, and the teardown says so.
+The listener image is built only when docker answers that it has no such image; any other failure to read the image refuses the run.
 
 ## `staging-run.ts`
 
