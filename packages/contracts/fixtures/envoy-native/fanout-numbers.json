@@ -295,6 +295,24 @@
     },
     {
       "form": "FanoutPlace",
+      "path": ["look_seq"],
+      "go": ["LookSeq"],
+      "kind": "uint",
+      "zero": true,
+      "most": "9007199254740991",
+      "past": "9007199254740992"
+    },
+    {
+      "form": "FanoutPlace",
+      "path": ["look_at"],
+      "go": ["LookAt"],
+      "kind": "time",
+      "zero": true,
+      "most": "9223372036854775807",
+      "past": "9223372036854775808"
+    },
+    {
+      "form": "FanoutPlace",
       "path": ["began", "log_seq"],
       "go": ["Began", "LogSeq"],
       "kind": "uint",
@@ -416,6 +434,15 @@
       "path": ["new_session", "log_first"],
       "go": ["NewSession", "LogFirst"],
       "kind": "uint",
+      "zero": false,
+      "most": "9007199254740991",
+      "past": "9007199254740992"
+    },
+    {
+      "form": "FanoutBehind",
+      "path": ["owes_since"],
+      "go": ["OwesSince"],
+      "kind": "ms",
       "zero": false,
       "most": "9007199254740991",
       "past": "9007199254740992"

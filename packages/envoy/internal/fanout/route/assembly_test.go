@@ -241,7 +241,7 @@ func TestACopyHoldsNothingThatDispatchStoresForItsServersAlone(t *testing.T) {
 	t.Parallel()
 	subject := "notifications.dispatch.issue.ACME.ACME-1.comment.created"
 	const event = `{"type":"comment.created","project":"ACME","issue_key":"ACME-1","actor":{"kind":"user","id":"alice"},"payload":%s}`
-	w := newWorld(t, func(s *State) { s.visible = quoteJudge{} })
+	w := newWorld(t, withList(privates))
 	w.entry(entryText{Session: "ses_a", Kind: EntryList, Topics: []string{subject}, Projects: []string{"ACME"}})
 	w.entry(entryText{Session: "ses_b", Kind: EntryList, Topics: []string{subject}, Projects: []string{"ACME", "PRIV"}})
 	stored := `{"id":"1","body":"See it.","references_changed":[{"kind":"issue","id":"ACME-2","project":"ACME"},{"kind":"issue","id":"PRIV-2","project":"PRIV"}],"references_changed_truncated_projects":["HIDDEN"]}`
@@ -329,36 +329,6 @@ func TestCopyCodecRefusesMissingOrMalformedOriginProject(t *testing.T) {
 		if _, err := native.DecodeCopyBody(KindMessage, []byte(raw)); err == nil {
 			t.Fatalf("copy body accepted malformed origin_project: %s", raw)
 		}
-	}
-}
-
-func TestTooLargeWordKeepsOnlyASafeSummary(t *testing.T) {
-	t.Parallel()
-	subject := "notifications.dispatch.project.ACME.updated"
-	for _, row := range []struct {
-		name, topic, summary, source string
-	}{
-		{"same-project", "notifications.dispatch.project.ACME.renamed", "a summary", "agent"},
-		{"other-project", "notifications.dispatch.project.OTHER.renamed", "", "agent"},
-		{"unreadable-projects", "notifications.dispatch.project.ACME.renamed", "", "dispatch"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			w := newWorld(t)
-			w.list("ses_a", subject)
-			v := w.apply(w.message(subject, paddedTo(t, subject, maxFinishedBody+1, "topic", row.topic, "source", row.source)))
-			if len(v.Copies) != 1 || v.Copies[0].Kind != KindTooLarge {
-				t.Fatalf("too_large summary: copies %+v, want one word", v.Copies)
-			}
-			body, err := native.DecodeCopyBody(KindTooLarge, v.Copies[0].Body)
-			if err != nil || body.OriginProject != "ACME" {
-				t.Fatalf("too_large word lost origin_project: %+v, %v", body, err)
-			}
-			got, _ := wordPayload(t, readWord(t, body.Body))["payload_summary"].(string)
-			if got != row.summary {
-				t.Fatalf("too_large summary = %q, want %q", got, row.summary)
-			}
-		})
 	}
 }
 

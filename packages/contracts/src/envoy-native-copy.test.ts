@@ -23,12 +23,36 @@ const body = {
   body: '{ "event_id" : "message" }',
 };
 
+const { log_seq: _, list_seq: __, log_time: ___, ...rest } = header;
+const gap = { ...rest, kind: "gap" as const };
+
 test("copy headers reject every missing or doubled known value", () => {
   const lines = copy.copyHeaderLines(header);
   for (const [name, value] of lines) {
     expect(() => copy.parseCopyHeader(lines.filter(([key]) => key !== name))).toThrow();
     expect(() => copy.parseCopyHeader([...lines, [name.toLowerCase(), value]])).toThrow();
   }
+});
+
+test("a copy header names the first subject where the log has another one", () => {
+  const named = { ...header, first_subject: "notifications.agent.ses_a" };
+  const lines = copy.copyHeaderLines(named);
+  expect(lines).toEqual([
+    ...copy.copyHeaderLines(header),
+    ["Envoy-First-Subject", "notifications.agent.ses_a"],
+  ]);
+  expect(copy.parseCopyHeader(lines)).toEqual(named);
+  expect(copy.parseCopyHeader(copy.copyHeaderLines(header))).toEqual(header);
+  const unknown = { ...header, first_subject: copy.FIRST_SUBJECT_UNKNOWN };
+  expect(copy.parseCopyHeader(copy.copyHeaderLines(unknown))).toEqual(unknown);
+  expect(() => copy.copyHeaderLines({ ...header, first_subject: "" })).toThrow();
+  // @ts-expect-error
+  expect(() => copy.copyHeaderLines({ ...gap, first_subject: "a" })).toThrow("is not held here");
+});
+
+test("a copy header passes over a header that it does not know", () => {
+  const lines = copy.copyHeaderLines(header);
+  expect(copy.parseCopyHeader([...lines, ["Envoy-Later-Header", ""]])).toEqual(header);
 });
 
 test("a gap entry's header names no source message", () => {
