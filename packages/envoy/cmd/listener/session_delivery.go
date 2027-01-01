@@ -646,6 +646,9 @@ func (m *sessionDelivery) publishRelayFrame(ctx context.Context, msg *nats.Msg) 
 	if m.relayPublish != nil {
 		return m.relayPublish(ctx, msg)
 	}
+	if err := m.consumers.Publish(ctx, msg); err != nil {
+		return err
+	}
 	return m.consumers.Publish(ctx, msg)
 }
 
