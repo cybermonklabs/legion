@@ -1,0 +1,99 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+)
+
+// natsSets are the auth services of this process, one for each set of servers: today's, and the new ones where
+// config.NativeNATSURLsVariable names them. A request belongs to the set over whose connection it came.
+// Today's alone decide whether the process is ready and whether it may take over from others, since it gives
+// out every secret and answers every session: a fault of the new servers must not keep out a release of it.
+type natsSets struct {
+	today, native atomic.Pointer[natscallout.Service]
+}
+
+// loginReady is an error until today's servers have taken the auth service, or have been silent for too long
+// to wait for.
+func (s *natsSets) loginReady() error {
+	service := s.today.Load()
+	if service == nil {
+		return natscallout.ErrLoginPending
+	}
+	err := service.LoginReady()
+	if errors.Is(err, natscallout.ErrLoginRefused) {
+		return api.ErrLoginRefused
+	}
+	return err
+}
+
+// holds is true while a process that has yet to make its policy generation current must not: until it
+// is healthy, and while today's servers refuse a process that an earlier silence of theirs had let pass.
+func (s *natsSets) holds() bool {
+	return s.loginReady() != nil || s.today.Load().LoginState().Refused
+}
+
+func (s *natsSets) running() []*natscallout.Service {
+	var services []*natscallout.Service
+	for _, set := range []*atomic.Pointer[natscallout.Service]{&s.today, &s.native} {
+		if service := set.Load(); service != nil {
+			services = append(services, service)
+		}
+	}
+	return services
+}
+
+// close ends both at the same time, since one can take as long as the whole stop has for it.
+func (s *natsSets) close() {
+	var closing sync.WaitGroup
+	for _, service := range s.running() {
+		closing.Go(service.Close)
+	}
+	closing.Wait()
+}
+
+// onNewServers is deps for the new servers: no session gets in there, each server names its layout step, and
+// no program but the topology Job makes a store. hold makes the view of these servers' own stop with their
+// metrics, and answers nil where nobody looks for a stop there.
+func onNewServers(deps natscallout.Deps, hold func(*natscallout.Metrics) *natscallout.HoldView) natscallout.Deps {
+	deps.Log, deps.Metrics = deps.Log.With("hub", "native"), deps.Metrics.On("native")
+	deps.Hold = hold(deps.Metrics)
+	deps.LetsIn, deps.NeedsLayout, deps.StreamsOperatorMade = []sessionpath.Path{}, true, true
+	return deps
+}
+
+func calloutSettings(nats config.NATSCallout) natscallout.Settings {
+	return natscallout.Settings{
+		URLs: nats.URLs, URLsSetting: "BROKER_NATS_URLS", SeedFile: nats.SeedFile, IssuerSeedFile: nats.IssuerSeedFile,
+		XKeySeedFile: nats.XKeySeedFile, Services: nats.Services, Account: nats.Account, Protected: nats.Protected,
+	}
+}
+
+// answerNewServers starts the auth service of the new servers and returns once it answers there. An error of
+// it ends nothing else: today's set goes on, and the gauges of the new one say that it does not answer.
+func (s *natsSets) answerNewServers(ctx context.Context, nats config.NATSCallout, deps natscallout.Deps) {
+	settings := calloutSettings(nats)
+	settings.URLs, settings.URLsSetting = nats.NativeURLs, config.NativeNATSURLsVariable
+	service, err := natscallout.Start(ctx, settings, deps)
+	if err == nil {
+		s.native.Store(service)
+		var level int
+		if level, err = service.Answering(ctx); err == nil {
+			deps.Log.Info("broker: the NATS auth service is answering", "servers", strings.Join(nats.NativeURLs, ","), "services", len(nats.Services), "login_level", level)
+			return
+		}
+	}
+	if ctx.Err() == nil {
+		deps.Log.Error("broker: the NATS auth service does not answer the new servers, and no program gets in there; today's servers go on",
+			slog.Any("error", err))
+	}
+}

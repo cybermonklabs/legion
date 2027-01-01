@@ -1,0 +1,16 @@
+# nats-sets-todays-lines-name-their-set: the signed lines of today's stop name their set, as those of the new servers do.
+# package: ./internal/bus/signedrecord/
+# must fail: TestTodaysRecordStaysAsItIs
+# must fail: TestEachKindOpensWithItsTag
+--- a/packages/envoy/internal/bus/signedrecord/signedrecord.go
++++ b/packages/envoy/internal/bus/signedrecord/signedrecord.go
+@@ -64,6 +64,9 @@
+ 	if s != "" {
+ 		name += "-" + string(s)
+ 	}
++	if s == "" {
++		name += "-today"
++	}
+ 	return name + "-v1"
+ }
+ 

@@ -1,0 +1,103 @@
+# the first row
+begin read write
+set local search_path = pg_catalog, pg_temp
+select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig, now() from SCHEMA."nats_hold" where id = 1
+select gen, phase, hold_id, signed_at, sig from SCHEMA."nats_hold_log" order by gen
+select hold_id, key, value::text, gen, written_at, sig from SCHEMA."nats_hold_records" where kind = $1 and key = $2 order by hold_id
+with restored as ( insert into SCHEMA."nats_hold" (id, gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig) values (1, $1, $2, $3, $4, now(), $5, $6, $7) on conflict (id) do nothing returning gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig ), logged as ( insert into SCHEMA."nats_hold_log" (gen, phase, hold_id, reason, written_at, written_by, signed_at, sig) select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig from restored ) select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig from restored
+commit
+# a move
+begin read write
+set local search_path = pg_catalog, pg_temp
+select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig, now() from SCHEMA."nats_hold" where id = 1 for update
+select gen, phase, hold_id, signed_at, sig from SCHEMA."nats_hold_log" order by gen
+select exists (select 1 from SCHEMA."nats_hold_log" where hold_id = $1)
+with moved as ( update SCHEMA."nats_hold" set gen = gen + 1, phase = $2, hold_id = $3, reason = $4, updated_at = now(), updated_by = $5, signed_at = $6, sig = $7 where id = 1 and gen = $1 returning gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig ), logged as ( insert into SCHEMA."nats_hold_log" (gen, phase, hold_id, reason, written_at, written_by, signed_at, sig) select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig from moved ) select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig from moved
+commit
+# a new record
+begin read write
+set local search_path = pg_catalog, pg_temp
+select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig, now() from SCHEMA."nats_hold" where id = 1 for share
+select gen, deleted_at, sig from SCHEMA."nats_hold_record_deletes" where hold_id = $1 and kind = $2 and key = $3
+insert into SCHEMA."nats_hold_records" (hold_id, kind, key, value, gen, written_at, sig) values ($1, $2, $3, $4::jsonb, 1, now(), $5) on conflict (hold_id, kind, key) do nothing returning key, value::text, gen, written_at, sig
+commit
+# a record once more
+begin read write
+set local search_path = pg_catalog, pg_temp
+select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig, now() from SCHEMA."nats_hold" where id = 1 for share
+select gen, deleted_at, sig from SCHEMA."nats_hold_record_deletes" where hold_id = $1 and kind = $2 and key = $3
+insert into SCHEMA."nats_hold_records" (hold_id, kind, key, value, gen, written_at, sig) values ($1, $2, $3, $4::jsonb, 1, now(), $5) on conflict (hold_id, kind, key) do nothing returning key, value::text, gen, written_at, sig
+commit
+# a record's next value
+begin read write
+set local search_path = pg_catalog, pg_temp
+select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig, now() from SCHEMA."nats_hold" where id = 1 for share
+update SCHEMA."nats_hold_records" set value = $4::jsonb, gen = gen + 1, written_at = now(), sig = $5 where hold_id = $1 and kind = $2 and key = $3 and gen = $6 returning key, value::text, gen, written_at, sig
+commit
+# a cohort's delete
+begin read write
+set local search_path = pg_catalog, pg_temp
+select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig, now() from SCHEMA."nats_hold" where id = 1 for share
+with deleted as ( delete from SCHEMA."nats_hold_records" where hold_id = $1 and kind = $2 and key = $3 and gen = $4 returning hold_id, kind, key, gen ) insert into SCHEMA."nats_hold_record_deletes" (hold_id, kind, key, gen, deleted_at, sig) select hold_id, kind, key, gen, now(), $5 from deleted on conflict (hold_id, kind, key) do update set gen = excluded.gen, deleted_at = excluded.deleted_at, sig = excluded.sig
+commit
+# the records
+begin isolation level repeatable read read only
+set local search_path = pg_catalog, pg_temp
+select key, value::text, gen, written_at, sig from SCHEMA."nats_hold_records" where hold_id = $1 and kind = $2 order by key
+select key, gen, deleted_at, sig from SCHEMA."nats_hold_record_deletes" where hold_id = $1 and kind = $2 order by key
+commit
+# held
+begin read write
+set local search_path = pg_catalog, pg_temp
+select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig, now() from SCHEMA."nats_hold" where id = 1 for update
+select gen, phase, hold_id, signed_at, sig from SCHEMA."nats_hold_log" order by gen
+with moved as ( update SCHEMA."nats_hold" set gen = gen + 1, phase = $2, hold_id = $3, reason = $4, updated_at = now(), updated_by = $5, signed_at = $6, sig = $7 where id = 1 and gen = $1 returning gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig ), logged as ( insert into SCHEMA."nats_hold_log" (gen, phase, hold_id, reason, written_at, written_by, signed_at, sig) select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig from moved ) select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig from moved
+commit
+# a cutover
+begin read write
+set local search_path = pg_catalog, pg_temp
+select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig, now() from SCHEMA."nats_hold" where id = 1 for share
+insert into SCHEMA."nats_cutover" (family, state, hold_id, hold_gen, written_at, written_by, sig) values ($1, $2, $3, $4, now(), $5, $6) on conflict (family) do update set state = excluded.state, hold_id = excluded.hold_id, hold_gen = excluded.hold_gen, written_at = excluded.written_at, written_by = excluded.written_by, sig = excluded.sig returning family, state, hold_id, hold_gen, written_at, written_by, sig
+commit
+# the cutovers
+begin read only
+set local search_path = pg_catalog, pg_temp
+select family, state, hold_id, hold_gen, written_at, written_by, sig from SCHEMA."nats_cutover" order by family
+commit
+# the row and its phase
+begin read only
+set local search_path = pg_catalog, pg_temp
+select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig, now() from SCHEMA."nats_hold" where id = 1
+commit
+# the row at a sign-in
+select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig from SCHEMA."nats_hold" where id OPERATOR(pg_catalog.=) 1
+# a second cohort
+begin read write
+set local search_path = pg_catalog, pg_temp
+select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig, now() from SCHEMA."nats_hold" where id = 1 for share
+select gen, deleted_at, sig from SCHEMA."nats_hold_record_deletes" where hold_id = $1 and kind = $2 and key = $3
+insert into SCHEMA."nats_hold_records" (hold_id, kind, key, value, gen, written_at, sig) values ($1, $2, $3, $4::jsonb, 1, now(), $5) on conflict (hold_id, kind, key) do nothing returning key, value::text, gen, written_at, sig
+commit
+# released
+begin read write
+set local search_path = pg_catalog, pg_temp
+select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig, now() from SCHEMA."nats_hold" where id = 1 for update
+select gen, phase, hold_id, signed_at, sig from SCHEMA."nats_hold_log" order by gen
+with moved as ( update SCHEMA."nats_hold" set gen = gen + 1, phase = $2, hold_id = $3, reason = $4, updated_at = now(), updated_by = $5, signed_at = $6, sig = $7 where id = 1 and gen = $1 returning gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig ), logged as ( insert into SCHEMA."nats_hold_log" (gen, phase, hold_id, reason, written_at, written_by, signed_at, sig) select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig from moved ) select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig from moved
+commit
+# a cohort's delete once released
+begin read write
+set local search_path = pg_catalog, pg_temp
+select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig, now() from SCHEMA."nats_hold" where id = 1 for share
+select key, value::text, gen, written_at, sig from SCHEMA."nats_hold_records" where hold_id = $1 and kind = $2 and key = $3
+with deleted as ( delete from SCHEMA."nats_hold_records" where hold_id = $1 and kind = $2 and key = $3 and gen = $4 returning hold_id, kind, key, gen ) insert into SCHEMA."nats_hold_record_deletes" (hold_id, kind, key, gen, deleted_at, sig) select hold_id, kind, key, gen, now(), $5 from deleted on conflict (hold_id, kind, key) do update set gen = excluded.gen, deleted_at = excluded.deleted_at, sig = excluded.sig
+commit
+# no row
+# a lost row
+begin read write
+set local search_path = pg_catalog, pg_temp
+select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig, now() from SCHEMA."nats_hold" where id = 1
+select gen, phase, hold_id, signed_at, sig from SCHEMA."nats_hold_log" order by gen
+select hold_id, key, value::text, gen, written_at, sig from SCHEMA."nats_hold_records" where kind = $1 and key = $2 order by hold_id
+with restored as ( insert into SCHEMA."nats_hold" (id, gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig) values (1, $1, $2, $3, $4, now(), $5, $6, $7) on conflict (id) do nothing returning gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig ), logged as ( insert into SCHEMA."nats_hold_log" (gen, phase, hold_id, reason, written_at, written_by, signed_at, sig) select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig from restored ) select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig from restored
+commit
