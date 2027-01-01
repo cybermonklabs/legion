@@ -25,6 +25,11 @@ func whole(private ...string) visible.PrivateList {
 	return visible.PrivateList{State: visible.ListWhole, Projects: private}
 }
 
+func withWord(scope native.CanonicalScope, member string) native.CanonicalScope {
+	scope.Member = member
+	return scope
+}
+
 func judged(t *testing.T, allowed []string, private visible.PrivateList, topic string) mailrules.TopicVerdict {
 	t.Helper()
 	verdicts := Judge(own, ofACME, allowed, private, []string{topic})
@@ -107,6 +112,31 @@ func TestEachReasonOfATopic(t *testing.T) {
 		require.Equal(t, "no_right", outcome(judged(t, issues, whole(), "notifications.dispatch.document.ACME.>")))
 		require.Equal(t, "no_right", outcome(judged(t, issues, whole(), EveryTopic)))
 	})
+}
+
+func TestALimitedSessionFollowsOnlyWhatIsItsOwn(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, topic, full string
+	}{
+		{"repository", "notifications.github.owner.repo.>", "followed"},
+		{"ci_of_a_repository", "notifications.github.owner.repo.ci.>", "ci_not_yet"},
+		{"own_merge_states", native.GithubMergeStatePrefix + own + ".>", "omitted"},
+		{"team", "notifications.team.standup", "followed"},
+		{"meeting", "notifications.ghostwispr.m1.*", "followed"},
+		{"slack_channel", "notifications.slack.t1.c1.>", "followed"},
+		{"every_slack_channel", "notifications.slack.>", "followed"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			for member, want := range map[string]string{"": "limited_member", native.TokenMemberLimited: "limited_member", native.TokenMemberFull: row.full} {
+				for _, private := range []visible.PrivateList{whole("ACME", "PRIV"), unread, partial} {
+					got := Judge(own, withWord(ofACME, member), every, private, []string{row.topic})[0]
+					require.Equal(t, want, outcome(got), "member %q with the list %+v", member, private)
+				}
+			}
+		})
+	}
 }
 
 func TestATextThatIsNoTopicNeverWaits(t *testing.T) {
@@ -194,9 +224,8 @@ func TestWhatAFollowedTopicLeavesOut(t *testing.T) {
 func TestAFullMemberHearsWhatTheRateLaneLeavesOut(t *testing.T) {
 	t.Parallel()
 	for _, topic := range []string{contracts.GithubRateTopicPrefix + ">", contracts.GithubRateTopicPrefix + "acme._"} {
-		facts := factsOf(topic, own, ofACME, every, whole("PRIV"))
-		facts.Member = "full"
-		require.Equal(t, mailrules.TopicVerdict{Topic: topic, LeavesOut: []string{"private_projects"}}, mailrules.JudgeTopic(topic, facts))
+		got := Judge(own, withWord(ofACME, native.TokenMemberFull), every, whole("PRIV"), []string{topic})[0]
+		require.Equal(t, mailrules.TopicVerdict{Topic: topic, LeavesOut: []string{"private_projects"}}, got)
 	}
 }
 
@@ -248,6 +277,16 @@ func TestRightsThatOpenNoMailHaveNoProjects(t *testing.T) {
 			}
 			require.Equal(t, want, Rights(own, row.scope))
 		})
+	}
+}
+
+func TestTheRightsOfAListFollowTheWord(t *testing.T) {
+	t.Parallel()
+	for member, others := range map[string]uint8{"": 1, native.TokenMemberLimited: 1, native.TokenMemberFull: 2} {
+		scope := withWord(ofACME, member)
+		require.Equal(t, mailrules.ListRights{Projects: []string{"ACME"}, Others: others}, Rights(own, scope), "member %q", member)
+		scope.ReadOnly = true
+		require.Zero(t, Rights(own, scope), "member %q", member)
 	}
 }
 

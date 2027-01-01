@@ -168,7 +168,7 @@ func (p *paged) reads() native.SessionMailPage {
 		p.mu.Unlock()
 		return one(ctx, session, seq)
 	}
-	reader := visible.ReaderOf(replacer, fullScope, memberOf(fullScope))
+	reader := visible.ReaderOf(replacer, fullScope)
 	for _, box := range p.boxes {
 		if !box.own {
 			reader.Addressed, reader.Replaced = append(reader.Addressed, box.at.Session), append(reader.Replaced, box.at.Session)

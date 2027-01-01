@@ -206,7 +206,8 @@ The four share one module, which pins their dependency versions, and one image; 
   The word that a project is gone tells of the rights of the session whose mailbox holds it, so every other reader gets a gap in its place, and it never counts as a copy that the rights hide.
   The rights are judged after all reads, and a page goes out only on the connection on which it was judged, and only while the service knows when that connection ends.
   The word `member` of a session's rights says whether its person sees every public project, and without that word the session counts as one of a person who sees only some.
-  What a session may follow is judged as for such a person, whatever the word says.
+  What a session may follow goes by the same word: only the session of a person who sees every public project follows topics of GitHub, a team, a meeting or Slack.
+  Each heartbeat judges the session's topics again by the rights of its last `list`, so a session whose person now sees only some projects loses those topics at the first heartbeat after that call.
   Whether a copy is mail to a session goes by the subject that its message has in the log, and its project by the subject under which the message was first stored: the listener stores some mail again under the name of the session that gets it.
   No project can name a Slack channel, so a message from Slack belongs to no project, and a session of a member who sees only some projects does not get it.
   Where fan-out could not tell the first subject, only a session that may see every project gets the copy.

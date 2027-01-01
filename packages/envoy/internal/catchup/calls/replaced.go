@@ -25,15 +25,8 @@ const (
 	takenMax    = 1000
 )
 
-func memberOf(rights native.CanonicalScope) visible.Member {
-	if rights.Member == native.TokenMemberFull {
-		return visible.FullMember
-	}
-	return visible.LimitedMember
-}
-
 func readerOf(at lists.State, scope native.CanonicalScope, known lists.Names, here []string) visible.Reader {
-	reader := visible.ReaderOf(at.Session, scope, memberOf(scope))
+	reader := visible.ReaderOf(at.Session, scope)
 	reader.Addressed, reader.Replaced = slices.Clone(at.Record.Unfinished), slices.Clone(here)
 	for _, name := range known.Sessions {
 		reader.Addressed = append(reader.Addressed, name.Session)
