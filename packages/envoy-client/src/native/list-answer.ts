@@ -18,6 +18,7 @@ import {
   withoutTopics,
 } from "./follows";
 import { isNamedByOther, newRemovals, stillTold, type ToldRemovals } from "./removals";
+import { namesAnswered, newLeftOut } from "./replaced-names";
 import { chain, ownFollow, type PendingChange, withWhole, wordsOnceSaved } from "./session-changes";
 import { isOwnName } from "./session-names";
 import {
@@ -272,12 +273,20 @@ function takeStored(
   const stored = { call, answer };
   const heard = differences(state, list, { told, removals, stored });
   const news = listNews(state, { told, removals, stored, ...heard }, list);
-  return queueList(
+  const { names, news: replaced } = namesAnswered(
+    adopted.names,
+    call,
+    answer.replaced,
+    now,
+    random
+  );
+  const isPaid = paysSignIn(state, call);
+  const next = queueList(
     projectsBack(
       {
         ...adopted,
         under: holdOwnList(state.under, list, call),
-        debts: paysSignIn(state, call) ? {} : { start: state.debts.start },
+        debts: isPaid ? {} : { start: state.debts.start },
         changes,
         saved: new Map(
           [...adopted.saved].filter(
@@ -290,6 +299,7 @@ function takeStored(
           ...withoutTopics(adopted.refusals, [...added, ...(answer.later?.topics ?? [])]),
           ...answer.refused.map((refusal) => [refusal.topic, refusal] as const),
         ]),
+        names,
         isNew: false,
       },
       state.under.own,
@@ -301,12 +311,14 @@ function takeStored(
       refused: newRefusals(state, call, answer, answered),
       ...heard,
       ...news,
+      ...(replaced.length === 0 ? {} : { replaced }),
       ...(answer.path_change_saved === undefined
         ? {}
         : { pathChangeSaved: answer.path_change_saved }),
     },
     { gap: lossOf(state, answer), holds: "host" }
   );
+  return isPaid && names.isAllWanted ? signIn(next, "start") : next;
 }
 
 function adopt(state: Follows, list: SessionList, isStored: boolean): Follows {
@@ -314,8 +326,10 @@ function adopt(state: Follows, list: SessionList, isStored: boolean): Follows {
   const base = listBase(listAt(list));
   const { firstList, lostList, ...rest } = state;
   const isFirst = isStored && firstList?.log_id !== log_id;
+  const leftOut = newLeftOut(state.names, list);
   return {
     ...rest,
+    ...(leftOut === undefined ? {} : { names: { ...state.names, leftOut } }),
     wordsOut: new Map(),
     askedLogs: new Set([...state.askedLogs].filter((log) => log !== log_id)),
     refusals: withoutTopics(state.refusals, list.topics),
@@ -477,12 +491,20 @@ function untoldTopics(
   return untold.length === 0 ? {} : { untold };
 }
 
-function listNews(state: Follows, heard: Heard, list: SessionList): Pick<SessionNews, "list"> {
+function listNews(
+  state: Follows,
+  heard: Heard,
+  list: SessionList
+): Pick<SessionNews, "list" | "leftOut"> {
   const { topics, leaves_out: leavesOut } = list;
+  const leftOut = newLeftOut(state.names, list);
   const off = new Set([...heard.told.keys(), ...heard.removals.map(({ topic }) => topic)]);
   const at = { ...listAt(list), ...untoldTopics(state, heard, list) };
   const next = withTopics({ topics, leavesOut, at }, (topic) => !off.has(topic));
-  return isSameList(listOnceSaved(state), next) ? {} : { list: next };
+  return {
+    ...(isSameList(listOnceSaved(state), next) ? {} : { list: next }),
+    ...(leftOut === undefined ? {} : { leftOut }),
+  };
 }
 
 const isLeft = (state: Follows, { topic, id }: Pick<TopicChange, "topic" | "id">): boolean =>
