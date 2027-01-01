@@ -116,12 +116,6 @@ left join lateral (select to_id as sum from graph_tuples
   where from_kind = 'block' and from_id = a.ref_key || '#' || k.block_id and kind = 'kept_text_sum' and to_kind = 'value' and asserted and at <= link.at order by seq desc limit 1) words on true
 left join events e on e.id = link.source_event and e.type = 'decision.kept'
 where link.asserted and link.to_id <> k.kept_by;
-create constraint trigger agreements_state_old_decision_written after insert or update of login, artifact_id, block_id, text_sha256, changed_version, agreed_at, token_id, session
-  on agreements deferrable initially deferred for each row when (new.artifact_id is not null) execute function agreements_state_old_decision();
-create constraint trigger agreements_state_old_decision_removed after delete
-  on agreements deferrable initially deferred for each row when (old.artifact_id is not null) execute function agreements_state_old_decision();
-create constraint trigger decision_keeps_make_agreement after insert or update of text_sha256, changed_version, kept_by, kept_at
-  on decision_keeps deferrable initially deferred for each row when (current_setting('dispatch.agreements_states', true) is distinct from 'on') execute function decision_keeps_make_agreement();
 update decision_keeps set kept_at = kept_at;
 set constraints all immediate;
 do $$
