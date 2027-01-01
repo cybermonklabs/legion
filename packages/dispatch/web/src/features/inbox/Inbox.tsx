@@ -3118,6 +3118,7 @@ function InboxBody({
       search={header.kind === "page" ? pageSearch : undefined}
       searchGivesWay={header.kind === "page"}
       switch={tightHead ? undefined : inboxSwitch}
+      wrap
     >
       {(place) =>
         place === "bar" ? (
