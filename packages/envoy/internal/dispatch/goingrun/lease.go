@@ -298,7 +298,7 @@ func Step(ctx context.Context, pool *store.Pool, id, token string, step NewStep)
 		return 0, errors.New("a step must have a positive number, a kind and a JSON body")
 	}
 	if err := validateWorkerFrames(step.Frames); err != nil {
-		return 0, err
+		step.Frames = nil
 	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {

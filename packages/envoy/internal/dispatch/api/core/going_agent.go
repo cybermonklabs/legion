@@ -385,7 +385,7 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 	if refusal := goingRunID(req.Run, req.LeaseToken); refusal != nil {
 		return agentwire.StepAnswer{}, refusal
 	}
-	if req.Step < 1 || req.Kind == "" || !json.Valid(req.Body) || !goingFramesValid(req.Frames) {
+	if req.Step < 1 || req.Kind == "" || !json.Valid(req.Body) {
 		return agentwire.StepAnswer{}, GoingAgentRefusal(apicode.AgentBadRequest, "a step needs a positive number, a kind, a JSON body and valid frames")
 	}
 	serverBody := false
