@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -167,7 +168,38 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 			t.Errorf("announcement %d, of %s, lists the emits_fields %#v; want %v, model.RecordEventFields, the list main wires into its announcer",
 				i, row.commit, row.fields, fields)
 		}
+		for _, kind := range row.emits {
+			if !model.DeclaresEventPayload(kind) {
+				t.Errorf("announcement %d, of %s, lists the emit %q, an event type that this build declares no payload for", i, row.commit, kind)
+			}
+		}
+		for _, field := range row.fields {
+			if err := eventPayloadCarries(field); err != nil {
+				t.Errorf("announcement %d, of %s, lists the emits_field %q: %v", i, row.commit, field, err)
+			}
+		}
 	}
+}
+
+func eventPayloadCarries(emitsField string) error {
+	kind, member, ok := strings.Cut(emitsField, ":")
+	if !ok {
+		return fmt.Errorf("%q is not <event type>:<field>", emitsField)
+	}
+	payload, err := model.DecodeEventPayload(kind, []byte("{}"))
+	if err != nil {
+		return err
+	}
+	declared := reflect.TypeOf(model.DecodedEventPayload(model.Event{Type: kind, Payload: payload}))
+	if declared.Kind() != reflect.Struct {
+		return fmt.Errorf("the payload declared for %s is a %s, not a struct", kind, declared)
+	}
+	for i := range declared.NumField() {
+		if name, _, _ := strings.Cut(declared.Field(i).Tag.Get("json"), ","); name == member {
+			return nil
+		}
+	}
+	return fmt.Errorf("the payload declared for %s, %s, has no member %q", kind, declared, member)
 }
 
 func requireFleetAnnounced(t *testing.T, database *store.Store, announced func() []contracts.Envelope, commits ...string) {

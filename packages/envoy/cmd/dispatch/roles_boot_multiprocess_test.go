@@ -115,7 +115,7 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 			t.Errorf("DISPATCH_ROLES=%q ran the recipients' catch-up pass before serving: %t, want %t", setting.value, ran, want)
 		}
 		id := roleProcessID(t, p)
-		for _, name := range rolePoolNames(setting.set, tags[i], id) {
+		for _, name := range rolePoolNames(t, setting.set, tags[i], id) {
 			allowed[sessionName(t, p, name)] = true
 		}
 		needed := []string{tags[i], store.ListenerApplicationPrefix + id}
@@ -219,10 +219,17 @@ func rolesBootJobs(set roles.Set) []string {
 	return want
 }
 
-func rolePoolNames(set roles.Set, tag, id string) []string {
+var rolePoolsOpenedOnFirstUse = []string{"githubGraphQLBulk", "githubGraphQLTargeted"}
+
+func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
+	t.Helper()
+	var onFirstUse []string
+	for _, field := range rolePoolsOpenedOnFirstUse {
+		onFirstUse = append(onFirstUse, poolRow(t, field).Name)
+	}
 	var names []string
 	for _, row := range store.PoolTable() {
-		if row.Roles&set != 0 && row.DefaultFor(set) != 0 {
+		if row.Roles&set != 0 && row.DefaultFor(set) != 0 && !slices.Contains(onFirstUse, row.Name) {
 			names = append(names, rolePoolName(row, tag, id))
 		}
 	}
