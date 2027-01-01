@@ -504,7 +504,7 @@ func TestMergeBotReadsOnlyTheFailedJobsBehindItsListedChecks(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			r := newStagingRig(t)
 			r.b.StagingChecks = mergebot.StagingCheckLists{stagingRepo: row.list}
-			r.atStagingCommit([]mergebot.StagingCheck{check(11, "build", otherCheckApp, "failure"), check(12, "lint", otherCheckApp, "failure")})
+			r.atStagingCommit([]mergebot.StagingCheck{check(11, "build", actionsApp, "failure"), check(12, "lint", actionsApp, "failure")})
 			r.g.actionsRuns = func([]int64) []mergebot.GroupRun { return []mergebot.GroupRun{{ID: 100, Attempt: 1}} }
 			r.g.failures[100] = row.failures
 			s := r.steps(t, 4)

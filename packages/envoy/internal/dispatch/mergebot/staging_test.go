@@ -142,15 +142,15 @@ func (g *stagingReads) ChecksAt(ctx context.Context, _ string, sha string, names
 }
 
 // suiteOf is the check suite of GitHub Actions' check run id at sha where the test names none: the
-// rig's suite of a run is the run's id, a check run id of a job of run is run*1000 and more
-// (jobCheckRun), and a check run of no run is the newest push run's.
+// rig's suite of a run is the run's id, a check run id of a job of a listed run is run*1000 and
+// more (jobCheckRun), and any other check run is the newest push run's.
 func (g *stagingReads) suiteOf(ctx context.Context, sha string, id int64) int64 {
-	if id >= 100000 {
-		return id / 1000
-	}
 	runs, _ := g.EventRuns(ctx, stagingRepo, sha, mergebot.StagingRunEvent)
 	var newest int64
 	for _, run := range runs {
+		if id >= 100000 && run.ID == id/1000 {
+			return run.ID
+		}
 		newest = max(newest, run.ID)
 	}
 	return newest

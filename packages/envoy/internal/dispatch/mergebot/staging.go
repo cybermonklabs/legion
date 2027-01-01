@@ -27,9 +27,12 @@ const (
 // once all the same, toward the third loss of that work.
 const CancelledInFailedTargetsWork = "cancelled job (failed targets)"
 
+// StagingRun is a push run of a staging commit: its branch, and its check suite, which holds the
+// check runs of its jobs at each of its attempts (zero where GitHub did not say).
 type StagingRun struct {
 	GroupRun
 	Branch string
+	Suite  int64
 }
 type RunJob struct {
 	CheckRunID                        int64

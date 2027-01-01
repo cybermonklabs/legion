@@ -41,6 +41,49 @@ func TestStagingAListedFailureOutsideThePushRunStandsBesideACancelledJob(t *test
 	}
 }
 
+// A failed check of a later attempt of the push's run, which someone ran again, is a job of that
+// run though the run's first attempt, whose jobs the bot reads, lists another check run for it: its
+// check suite is the run's, which holds the run's jobs at each attempt. The run's cancelled job
+// explains it, and the bot tests the commit again. A failed check of the same name in another run's
+// check suite is no job of the push's run, whatever its name, and the group fails on it (spec R3).
+func TestStagingAJobOfThePushRunIsKnownByItsCheckSuite(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		check, suite int64
+		recovers     bool
+	}{
+		{"a_later_attempt_of_the_push_run", 100051, 100, true},
+		{"the_same_name_in_another_run", 700001, 700, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			holdRecoveryPushes(r)
+			s := r.steps(t, 1)
+			failed := check(row.check, mergebot.CIOKCheck, actionsApp, "failure")
+			failed.Suite = row.suite
+			r.atStagingCommit([]mergebot.StagingCheck{failed, check(2, "pr-title", actionsApp, "success")}, verdictStatus)
+			r.g.mu.Lock()
+			r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "failure"}, Branch: s.Pushes[0].Ref, Suite: 100}}
+			r.g.jobs[100] = []mergebot.RunJob{
+				{CheckRunID: 100001, Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
+				{CheckRunID: 100002, Name: "shard", HeadSHA: "sha", Status: "completed", Conclusion: "cancelled"}}
+			r.g.actionsRuns = func([]int64) []mergebot.GroupRun {
+				return []mergebot.GroupRun{{ID: row.suite, Attempt: 1, Completed: true, Conclusion: "failure"}}
+			}
+			r.g.mu.Unlock()
+			if !row.recovers {
+				requireRed(t, r.steps(t, 4))
+				return
+			}
+			if s = r.steps(t, 1); len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushOutsideCancel || s.Cancels["shard"] != 1 || s.Verdict != "" {
+				t.Fatalf("staging = %+v; want the cancelled job to explain the later attempt's failure; %s", s, r.logs.String())
+			}
+		})
+	}
+}
+
 // A failed status, or a failed check run of another App, is a definite failure: a listed Actions
 // check whose run ended cancelled beside it has no result, and the group still fails (spec R3). A
 // failure of another App has no Actions run, so the bot does not wait to find one; where it cannot
@@ -109,8 +152,9 @@ func secondPush(t *testing.T) *stagingRig {
 // before the push. Each waits for the push's own, and the push's own passes it.
 func TestStagingALaterPushPassesOnlyOnItsOwnChecks(t *testing.T) {
 	t.Parallel()
+	// A time GitHub gives after the push: a subtest may start well after its parent.
+	later := func() time.Time { return time.Now().Add(time.Minute) }
 	earlier := time.Now().Add(-7 * time.Hour)
-	later := time.Now().Add(time.Minute)
 	own := check(200001, mergebot.CIOKCheck, actionsApp, "success")
 	t.Run("an_earlier_status", func(t *testing.T) {
 		t.Parallel()
@@ -121,7 +165,7 @@ func TestStagingALaterPushPassesOnlyOnItsOwnChecks(t *testing.T) {
 			t.Fatalf("staging = %+v; want the second push to wait for its own legion-verdict", s)
 		}
 		r.atStagingCommit([]mergebot.StagingCheck{own, check(2, "pr-title", actionsApp, "success")},
-			mergewindow.CommitStatus{Context: "legion-verdict", State: "success", At: later})
+			mergewindow.CommitStatus{Context: "legion-verdict", State: "success", At: later()})
 		if s := r.steps(t, 2); s.Verdict != mergebot.StagingPassed || len(s.Pushes) != 2 {
 			t.Fatalf("staging = %+v; want the second push passed on its own legion-verdict", s)
 		}
@@ -130,7 +174,7 @@ func TestStagingALaterPushPassesOnlyOnItsOwnChecks(t *testing.T) {
 		t.Parallel()
 		r := secondPush(t)
 		stale := check(100001, mergebot.CIOKCheck, actionsApp, "success")
-		stale.CompletedAt = later
+		stale.CompletedAt = later()
 		r.atStagingCommit([]mergebot.StagingCheck{stale, check(2, "pr-title", actionsApp, "success")}, verdictStatus)
 		if s := r.steps(t, 3); s.Verdict != "" || len(s.Pushes) != 2 {
 			t.Fatalf("staging = %+v; want the second push to wait for its own ci-ok", s)
@@ -144,13 +188,13 @@ func TestStagingALaterPushPassesOnlyOnItsOwnChecks(t *testing.T) {
 		t.Parallel()
 		r := secondPush(t)
 		stale := check(9, "legion-verdict", otherCheckApp, "success")
-		stale.StartedAt, stale.CompletedAt = earlier, later
+		stale.StartedAt, stale.CompletedAt = earlier, later()
 		r.atStagingCommit([]mergebot.StagingCheck{own, check(2, "pr-title", actionsApp, "success"), stale})
 		if s := r.steps(t, 3); s.Verdict != "" || len(s.Pushes) != 2 {
 			t.Fatalf("staging = %+v; want the second push to wait for its own legion-verdict", s)
 		}
 		fresh := check(10, "legion-verdict", otherCheckApp, "success")
-		fresh.StartedAt, fresh.CompletedAt = later, later
+		fresh.StartedAt, fresh.CompletedAt = later(), later()
 		r.atStagingCommit([]mergebot.StagingCheck{own, check(2, "pr-title", actionsApp, "success"), fresh})
 		if s := r.steps(t, 2); s.Verdict != mergebot.StagingPassed || len(s.Pushes) != 2 {
 			t.Fatalf("staging = %+v; want the second push passed on its own legion-verdict", s)
