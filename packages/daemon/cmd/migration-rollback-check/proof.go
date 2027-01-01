@@ -308,43 +308,50 @@ var countedCatalogs = []string{
 const countKind = "count"
 
 // catalogSchema reads, as rows of kind, name and definition, the schema of the database in every
-// namespace, pg_catalog, information_schema and pg_toast among them:
-//   - each schema, other than a session's temporary schema, with its owner and privileges;
-//   - each relation other than an index or TOAST table, with its kind, persistence, owner, privileges
-//     and options, its TOAST table's options, row security, replica identity, partition bound and
-//     key, view query, access method, tablespace, parents, sequence parameters, the column that owns
-//     a sequence, and foreign server and options;
-//   - each column with its type, NOT NULL, default, identity, generated expression, collation,
-//     privileges, options, statistics target, place, inheritance, storage and compression;
-//   - each index by pg_get_indexdef, with its state, tablespace and statistics targets;
-//   - each table and domain constraint, each trigger, internal or not, each policy and each rule;
-//   - each function by pg_get_functiondef, or an aggregate by its pg_aggregate row, with its owner
-//     and privileges;
-//   - each type other than a relation's row type or an array type, as its pg_type row with its
-//     owner, enum labels and range;
-//   - each event trigger and extension;
-//   - each comment on an object of the database, a role, a tablespace or this database;
-//   - this database with its owner, encoding, locale, template and connection settings, tablespace
-//     and privileges;
-//   - each setting of this database, for every role or one role, and each setting of a role in every
-//     database;
-//   - each role with its attributes and without its password, each role membership, each tablespace
-//     and each privilege on a parameter;
+// namespace, pg_catalog, information_schema and pg_toast among them. Each row kind reads the whole
+// catalog row of its object, as the MD5 of the row's jsonb less the columns named below, beside the
+// parts it reads by name:
+//   - each schema other than a session's temporary schema;
+//   - each relation other than an index or TOAST table, with its sequence parameters, partition key,
+//     parents, foreign table options, the column that owns a sequence, its system and dropped columns,
+//     its row type and that type's array type, and its TOAST table with the TOAST table's columns;
+//   - each column with its default;
+//   - each index with its pg_class row and its columns;
+//   - each table and domain constraint, each trigger, internal or not, each policy, and each rule as the
+//     MD5 of its row;
+//   - each function as the MD5 of its pg_proc row, with pg_get_functiondef where the database made it,
+//     and with its pg_aggregate row where it is an aggregate;
+//   - each type other than a relation's row type or an array type, with its enum labels, range and
+//     array type;
+//   - each event trigger and extension; each comment, security label and initial privilege; each text
+//     search mapping; and the owner and privileges of each large object;
+//   - each dependency, by the names of both objects, and each dependency of an object of this database
+//     on a role or tablespace;
+//   - this database, each of its settings, each role's setting in every database, each subscription of
+//     this database, and each comment and security label on a role, a tablespace or this database;
+//   - each role through pg_roles, which holds no password, and each role membership, tablespace and
+//     privilege on a parameter;
 //   - every row of schemaCatalogs.
 //
-// A function, view or rule that PostgreSQL made, with an OID below 16384, PostgreSQL's
-// FirstNormalObjectId, it reads as the MD5 of its catalog row, which changes with the function's
-// owner, privileges, settings, cost or body and with the rule's query; a view's owner and privileges
-// are its relation's.
+// The columns it leaves out change without a schema change: a relation's relfilenode, relpages,
+// reltuples, relallvisible, relallfrozen, relfrozenxid and relminmxid, which VACUUM, ANALYZE and a
+// rewrite of the rows change; relhasindex, relhasrules, relhastriggers and relhassubclass, which VACUUM
+// clears after the last such object goes; relnatts and relchecks, which its columns and constraints
+// give; a database's datfrozenxid and datminmxid, and dathasloginevt, which a connection clears after
+// the last login event trigger goes; and a subscription's subskiplsn, which its apply worker clears.
+// It reads no other database, and no setting, comment, security label or dependency of one; no
+// statistic; no row of data, of a table or a large object; and no replication state. Of the session's
+// settings it reads only the search path, in readCatalogSchema: the static check refuses a SET and a
+// DO block, which only a record finding with its reviewed reason can accept. catalogReads and catalogExclusions in
+// rollback_test.go say, for each table of pg_catalog, how this read takes its rows or why it does not,
+// and TestTheRecordProofReadsEachCatalogTableOrSaysWhyNot fails on a table in neither.
 //
 // Then it counts, as rows of countKind, the rows of each of countedCatalogs; the namespaces other than
-// temporary schemas; the rows of pg_class by relkind, pg_attribute's columns by dropped or not, and
-// the rows of pg_proc by prokind, pg_type by typtype, pg_constraint by contype and pg_depend by
-// deptype; this database's shared dependencies by deptype and its subscriptions; and the roles, the
-// settings and the comments on shared objects that it reads.
+// temporary schemas; the rows of pg_class by relkind, pg_attribute's columns by dropped or not, and the
+// rows of pg_proc by prokind, pg_type by typtype, pg_constraint by contype and pg_depend by deptype;
+// this database's shared dependencies by deptype and its subscriptions; the roles; the settings that
+// it reads; and the comments and security labels on shared objects that it reads.
 //
-// It reads no other database, no setting of another database, no statistic that VACUUM or ANALYZE
-// changes, such as a relation's pages and tuples or the frozen transaction IDs, and no row of data.
 // The proof runs READ COMMITTED while the replay's other tests make, alter and drop other databases on
 // the same server, so a read of them could differ between its two reads; a migration cannot make or
 // drop a database, because CREATE DATABASE and DROP DATABASE do not run in a transaction block.
@@ -354,7 +361,7 @@ with ns as (
 ), db as (
   select oid, datname from pg_database where datname = current_database()
 )
-select 'schema'::text, format('%I', ns.nspname), row(pg_get_userbyid(n.nspowner), n.nspacl)::text
+select 'schema'::text, format('%I', ns.nspname), row(pg_get_userbyid(n.nspowner), n.nspacl, md5(to_jsonb(n)::text))::text
   from ns join pg_namespace n on n.oid = ns.oid
  where ns.nspname !~ '^pg_(toast_)?temp_'
 union all
@@ -378,7 +385,18 @@ select 'relation', format('%I.%I', ns.nspname, c.relname),
         where c.relkind = 'S' and d.classid = 'pg_class'::regclass and d.objid = c.oid
           and d.refclassid = 'pg_class'::regclass and d.deptype in ('a', 'i')),
       (select row((select s.srvname from pg_foreign_server s where s.oid = f.ftserver), f.ftoptions)::text
-         from pg_foreign_table f where f.ftrelid = c.oid))::text
+         from pg_foreign_table f where f.ftrelid = c.oid),
+      md5((to_jsonb(c) - '{relfilenode,relpages,reltuples,relallvisible,relallfrozen,relfrozenxid,relminmxid,relhasindex,relhasrules,relhastriggers,relhassubclass,relnatts,relchecks}'::text[])::text),
+      (select pt::text from pg_partitioned_table pt where pt.partrelid = c.oid),
+      (select string_agg(i::text, ',' order by i.inhseqno) from pg_inherits i where i.inhrelid = c.oid),
+      (select f::text from pg_foreign_table f where f.ftrelid = c.oid),
+      md5((select string_agg(to_jsonb(a)::text, ',' order by a.attnum) from pg_attribute a
+        where a.attrelid = c.oid and (a.attnum < 0 or a.attisdropped))),
+      (select row(md5((to_jsonb(t) - '{relfilenode,relpages,reltuples,relallvisible,relallfrozen,relfrozenxid,relminmxid,relhasindex,relhasrules,relhastriggers,relhassubclass,relnatts,relchecks}'::text[])::text),
+                  md5((select string_agg(to_jsonb(a)::text, ',' order by a.attnum) from pg_attribute a where a.attrelid = t.oid)))::text
+         from pg_class t where t.oid = c.reltoastrelid),
+      (select row(rt::text, (select at::text from pg_type at where at.oid = rt.typarray))::text
+         from pg_type rt where rt.oid = c.reltype))::text
   from pg_class c join ns on ns.oid = c.relnamespace
  where c.relkind not in ('i', 'I', 't')
 union all
@@ -387,7 +405,7 @@ select 'column', format('%I.%I.%I', ns.nspname, c.relname, a.attname),
       a.attgenerated, (select format('%I.%I', cn.nspname, co.collname)
                          from pg_collation co join pg_namespace cn on cn.oid = co.collnamespace where co.oid = a.attcollation),
       a.attacl, a.attoptions, a.attfdwoptions, a.attstattarget, a.attnum, a.attislocal, a.attinhcount, a.attstorage,
-      a.attcompression)::text
+      a.attcompression, md5(to_jsonb(a)::text), md5(to_jsonb(d)::text))::text
   from pg_attribute a join pg_class c on c.oid = a.attrelid join ns on ns.oid = c.relnamespace
   left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
  where a.attnum > 0 and not a.attisdropped and c.relkind not in ('i', 'I', 't')
@@ -395,49 +413,53 @@ union all
 select 'index', format('%I.%I', ns.nspname, c.relname),
   row(pg_get_indexdef(x.indexrelid), x.indisvalid, x.indisready, x.indislive, x.indisclustered, x.indisreplident,
       (select ts.spcname from pg_tablespace ts where ts.oid = c.reltablespace),
-      (select array_agg(a.attstattarget order by a.attnum) from pg_attribute a where a.attrelid = c.oid and a.attnum > 0))::text
+      (select array_agg(a.attstattarget order by a.attnum) from pg_attribute a where a.attrelid = c.oid and a.attnum > 0),
+      md5(to_jsonb(x)::text),
+      md5((to_jsonb(c) - '{relfilenode,relpages,reltuples,relallvisible,relallfrozen,relfrozenxid,relminmxid,relhasindex,relhasrules,relhastriggers,relhassubclass,relnatts,relchecks}'::text[])::text),
+      md5((select string_agg(to_jsonb(a)::text, ',' order by a.attnum) from pg_attribute a where a.attrelid = c.oid)))::text
   from pg_index x join pg_class c on c.oid = x.indexrelid join ns on ns.oid = c.relnamespace
 union all
 select case when co.contypid <> 0 then 'domain constraint' else 'constraint' end,
   format('%I.%I.%I', ns.nspname, coalesce(r.relname, t.typname), co.conname),
   row(co.contype, case when co.contype = 'n' then co.conkey::text else pg_get_constraintdef(co.oid) end,
-      co.convalidated, co.conislocal, co.coninhcount, co.connoinherit)::text
+      co.convalidated, co.conislocal, co.coninhcount, co.connoinherit, md5(to_jsonb(co)::text))::text
   from pg_constraint co join ns on ns.oid = co.connamespace
   left join pg_class r on r.oid = co.conrelid left join pg_type t on t.oid = co.contypid
 union all
 select case when tg.tgisinternal then 'internal trigger' else 'trigger' end,
-  format('%I.%I.%I', ns.nspname, c.relname, tg.tgname), row(pg_get_triggerdef(tg.oid), tg.tgenabled)::text
+  format('%I.%I.%I', ns.nspname, c.relname, tg.tgname), row(pg_get_triggerdef(tg.oid), tg.tgenabled, md5(to_jsonb(tg)::text))::text
   from pg_trigger tg join pg_class c on c.oid = tg.tgrelid join ns on ns.oid = c.relnamespace
 union all
 select 'function', format('%I.%I(%s)', ns.nspname, p.proname, pg_get_function_identity_arguments(p.oid)),
-  case when p.oid < 16384 then md5(p::text)
-       else row(p.prokind, case when p.prokind = 'a' then (select g::text from pg_aggregate g where g.aggfnoid = p.oid)
-                                else pg_get_functiondef(p.oid) end,
-                pg_get_userbyid(p.proowner), p.proacl)::text end
+  row(md5(p::text), case when p.oid >= 16384 and p.prokind <> 'a' then pg_get_functiondef(p.oid) end,
+      pg_get_userbyid(p.proowner), p.proacl, (select g::text from pg_aggregate g where g.aggfnoid = p.oid))::text
   from pg_proc p join ns on ns.oid = p.pronamespace
 union all
 select 'type', format('%I.%I', ns.nspname, t.typname),
   row(t::text, pg_get_userbyid(t.typowner),
       (select string_agg(e.enumlabel, ',' order by e.enumsortorder) from pg_enum e where e.enumtypid = t.oid),
-      (select rg::text from pg_range rg where rg.rngtypid = t.oid))::text
+      (select rg::text from pg_range rg where rg.rngtypid = t.oid),
+      (select string_agg(e::text, ',' order by e.enumsortorder) from pg_enum e where e.enumtypid = t.oid),
+      (select at::text from pg_type at where at.oid = t.typarray))::text
   from pg_type t join ns on ns.oid = t.typnamespace
  where t.typtype <> 'c' and not exists (select from pg_type e where e.typarray = t.oid)
 union all
 select 'policy', format('%I.%I.%I', ns.nspname, c.relname, pol.polname),
   row(pol.polcmd, pol.polpermissive, pol.polroles, pg_get_expr(pol.polqual, pol.polrelid),
-      pg_get_expr(pol.polwithcheck, pol.polrelid))::text
+      pg_get_expr(pol.polwithcheck, pol.polrelid), md5(to_jsonb(pol)::text))::text
   from pg_policy pol join pg_class c on c.oid = pol.polrelid join ns on ns.oid = c.relnamespace
 union all
 select 'rule', format('%I.%I.%I', ns.nspname, c.relname, ru.rulename),
-  row(case when ru.oid >= 16384 then pg_get_ruledef(ru.oid) else md5(ru::text) end, ru.ev_enabled)::text
+  row(case when ru.oid >= 16384 then pg_get_ruledef(ru.oid) end, ru.ev_enabled, md5(ru::text))::text
   from pg_rewrite ru join pg_class c on c.oid = ru.ev_class join ns on ns.oid = c.relnamespace
 union all
 select 'event trigger', format('%I', et.evtname),
-  row(et.evtevent, et.evtfoid::regprocedure::text, et.evtenabled, et.evttags, pg_get_userbyid(et.evtowner))::text
+  row(et.evtevent, et.evtfoid::regprocedure::text, et.evtenabled, et.evttags, pg_get_userbyid(et.evtowner), md5(to_jsonb(et)::text))::text
   from pg_event_trigger et
 union all
 select 'extension', format('%I', x.extname),
-  row(x.extversion, x.extnamespace::regnamespace::text, pg_get_userbyid(x.extowner), x.extrelocatable, x.extconfig, x.extcondition)::text
+  row(x.extversion, x.extnamespace::regnamespace::text, pg_get_userbyid(x.extowner), x.extrelocatable, x.extconfig, x.extcondition,
+      md5(to_jsonb(x)::text))::text
   from pg_extension x
 union all
 select 'comment on', coalesce(pg_describe_object(d.classoid, d.objoid, d.objsubid), d.classoid || '/' || d.objoid || '/' || d.objsubid),
@@ -450,10 +472,36 @@ select 'comment on', coalesce(pg_describe_object(d.classoid, d.objoid, 0), d.cla
  where d.classoid in ('pg_authid'::regclass, 'pg_tablespace'::regclass)
     or d.classoid = 'pg_database'::regclass and d.objoid = (select oid from db)
 union all
+select 'security label on',
+  format('%s for provider %s', coalesce(pg_describe_object(l.classoid, l.objoid, l.objsubid), l.classoid || '/' || l.objoid || '/' || l.objsubid), l.provider),
+  l.label
+  from pg_seclabel l
+union all
+select 'security label on',
+  format('%s for provider %s', coalesce(pg_describe_object(l.classoid, l.objoid, 0), l.classoid || '/' || l.objoid), l.provider),
+  l.label
+  from pg_shseclabel l
+ where l.classoid in ('pg_authid'::regclass, 'pg_tablespace'::regclass)
+    or l.classoid = 'pg_database'::regclass and l.objoid = (select oid from db)
+union all
+select 'initial privileges on',
+  coalesce(pg_describe_object(ip.classoid, ip.objoid, ip.objsubid), ip.classoid || '/' || ip.objoid || '/' || ip.objsubid),
+  row(ip.privtype, ip.initprivs)::text
+  from pg_init_privs ip
+union all
+select 'text search mapping', format('%s token type %s entry %s', m.mapcfg::regconfig, m.maptokentype, m.mapseqno),
+  row(m.mapdict::regdictionary, md5(to_jsonb(m)::text))::text
+  from pg_ts_config_map m
+union all
+select '', coalesce(pg_describe_object('pg_largeobject'::regclass, l.oid, 0), 'large object ' || l.oid),
+  row(pg_get_userbyid(l.lomowner), l.lomacl, md5(to_jsonb(l)::text))::text
+  from pg_largeobject_metadata l
+union all
 select 'database', format('%I', d.datname),
   row(pg_get_userbyid(d.datdba), pg_encoding_to_char(d.encoding), d.datlocprovider, d.datistemplate, d.datallowconn,
       d.datconnlimit, d.datcollate, d.datctype, d.datlocale, d.daticurules, d.datcollversion,
-      (select ts.spcname from pg_tablespace ts where ts.oid = d.dattablespace), d.datacl)::text
+      (select ts.spcname from pg_tablespace ts where ts.oid = d.dattablespace), d.datacl,
+      md5((to_jsonb(d) - '{datfrozenxid,datminmxid,dathasloginevt}'::text[])::text))::text
   from pg_database d join db on db.oid = d.oid
 union all
 select 'database setting', case when s.setrole = 0 then 'for every role' else format('for role %I', pg_get_userbyid(s.setrole)) end,
@@ -463,20 +511,35 @@ union all
 select 'role setting', format('for role %I in every database', pg_get_userbyid(s.setrole)), s.setconfig::text
   from pg_db_role_setting s where s.setdatabase = 0
 union all
+select 'subscription', format('%I', s.subname), md5((to_jsonb(s) - '{subskiplsn}'::text[])::text)
+  from pg_subscription s join db on db.oid = s.subdbid
+union all
 select 'role', format('%I', r.rolname),
   row(r.rolsuper, r.rolinherit, r.rolcreaterole, r.rolcreatedb, r.rolcanlogin, r.rolreplication, r.rolbypassrls,
-      r.rolconnlimit, r.rolvaliduntil)::text
+      r.rolconnlimit, r.rolvaliduntil, md5(to_jsonb(r)::text))::text
   from pg_roles r
 union all
 select 'role membership', format('%I in %I granted by %I', pg_get_userbyid(m.member), pg_get_userbyid(m.roleid), pg_get_userbyid(m.grantor)),
-  row(m.admin_option, m.inherit_option, m.set_option)::text
+  row(m.admin_option, m.inherit_option, m.set_option, md5(to_jsonb(m)::text))::text
   from pg_auth_members m
 union all
-select 'tablespace', format('%I', ts.spcname), row(pg_get_userbyid(ts.spcowner), ts.spcacl, ts.spcoptions)::text
+select 'tablespace', format('%I', ts.spcname), row(pg_get_userbyid(ts.spcowner), ts.spcacl, ts.spcoptions, md5(to_jsonb(ts)::text))::text
   from pg_tablespace ts
 union all
-select 'parameter privilege', pa.parname, pa.paracl::text
+select 'parameter privilege', pa.parname, row(pa.paracl, md5(to_jsonb(pa)::text))::text
   from pg_parameter_acl pa
+union all
+select 'dependency',
+  format('%s depends on %s', coalesce(pg_describe_object(d.classid, d.objid, d.objsubid), d.classid || '/' || d.objid || '/' || d.objsubid),
+         coalesce(pg_describe_object(d.refclassid, d.refobjid, d.refobjsubid), d.refclassid || '/' || d.refobjid || '/' || d.refobjsubid)),
+  d.deptype::text
+  from pg_depend d
+union all
+select 'shared dependency',
+  format('%s depends on %s', coalesce(pg_describe_object(d.classid, d.objid, d.objsubid), d.classid || '/' || d.objid || '/' || d.objsubid),
+         coalesce(pg_describe_object(d.refclassid, d.refobjid, 0), d.refclassid || '/' || d.refobjid)),
+  d.deptype::text
+  from pg_shdepend d join db on db.oid = d.dbid
 ` + catalogRows() + catalogCounts() + `union all
 select 'count', 'pg_namespace', count(*)::text from pg_namespace where nspname !~ '^pg_(toast_)?temp_'
 union all
