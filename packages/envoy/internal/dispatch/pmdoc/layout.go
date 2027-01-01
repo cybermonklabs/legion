@@ -59,7 +59,7 @@ func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans int)
 	}
 	flags := renderedFlags(written, otherMarker)
 	if flags&blockHoldsFootnoteDefinition != 0 {
-		if labels := FootnoteDefinitionLabels(written); len(labels) > 0 {
+		if labels := definitionLabels(written); len(labels) > 0 {
 			l.labels = append(l.labels, blockLabels{block: int32(len(l.ends)), labels: labels})
 		}
 	}
