@@ -37,6 +37,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/contracts/keyshape",
         "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/acpview",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/apicode",

@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/acpview"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -128,6 +129,7 @@ type AppContextOptions struct {
 	PushEndpointOrigins      []string
 	InsecureCookie           bool
 	EnvoyURL                 string
+	AgentRelay               acpview.Dial
 	EnvoyToken               string
 	EnvoyAccountTokenFile    string
 	EnvoyGoogleAudience      string
@@ -233,6 +235,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		PushPublicKey:            opts.PushPublicKey,
 		PushEndpointOrigins:      opts.PushEndpointOrigins,
 		EnvoyURL:                 opts.EnvoyURL,
+		AgentRelay:               opts.AgentRelay,
 		EnvoyToken:               opts.EnvoyToken,
 		EnvoyAccountTokenFile:    opts.EnvoyAccountTokenFile,
 		EnvoyGoogleAudience:      opts.EnvoyGoogleAudience,
