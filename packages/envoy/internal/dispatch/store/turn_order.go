@@ -64,10 +64,10 @@ func (q *turnQueue) order() *turnOrder {
 				before[lock] = wait
 			}
 		case t.kept || len(locks) > 0:
-			for lock, mode := range t.known {
+			for lock := range t.known {
 				if !o.standsAside(t, lock) {
 					wait := before[lock]
-					wait.mode = max(wait.mode, mode)
+					wait.mode = max(wait.mode, t.stopsOthersAs(lock))
 					before[lock] = wait
 				}
 			}
@@ -101,7 +101,7 @@ func (t *turn) stops(lock turnLock, mode turnMode) bool {
 }
 
 func (o *turnOrder) wants(t *turn, lock turnLock, mode turnMode) bool {
-	return t.waiting() && t.known[lock].conflicts(mode) && !o.standsAside(t, lock)
+	return t.waiting() && t.stopsOthersAs(lock).conflicts(mode) && !o.standsAside(t, lock)
 }
 
 func (o *turnOrder) standsAside(t *turn, lock turnLock) bool {
@@ -161,7 +161,7 @@ func (o *turnOrder) stopsAt(t *turn, lock turnLock) bool {
 	return slices.ContainsFunc(o.queue.byLock[lock], func(other *turn) bool {
 		mode := t.known[lock]
 		return other != t && (other.stops(lock, mode) || o.holdsUp(other, t, lock) ||
-			(o.wants(other, lock, mode) || t.found[lock] && o.wants(other, lock, turnExclusive)) && other.goesBefore(t) && !o.isHeldUp(other))
+			(o.wants(other, lock, mode) || t.found[lock] && !other.yieldsAt(lock) && o.wants(other, lock, turnExclusive)) && other.goesBefore(t) && !o.isHeldUp(other))
 	})
 }
 

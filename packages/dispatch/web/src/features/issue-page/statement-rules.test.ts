@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { CheckBlock } from "../../api/types";
+import type { CheckBlock } from "@legion/contracts";
 import { type CheckState, NODE_STATE_WORDS, VERIFICATION_WORDS } from "./page-words";
 import {
   type CheckStateReads,
