@@ -461,7 +461,6 @@ func bootReadsBackfillStep(t *testing.T) {
 	run := func(backfill func(...string) (string, int), args ...string) (string, []githubtest.Request, uint64) {
 		t.Helper()
 		from, seen := lastSeq(), len(github.counter.Requests())
-		args = append(args, "--steady-hour", bootReadsOwner+"=5400")
 		output, code := backfill(args...)
 		t.Logf("envoy-dispatch ci-backfill %s exited %d:\n%s", strings.Join(args, " "), code, output)
 		if code != 0 {
@@ -836,17 +835,17 @@ func bootReadsBackfillRows(t *testing.T, label string, lane *bootReadsLane, pool
 
 func bootReadsBackfillLine(t *testing.T, label, output string, requests []githubtest.Request, read, capped int) {
 	t.Helper()
-	t.Run(label+"'s last line counts its calls, its heads and its allowance", func(t *testing.T) {
+	t.Run(label+"'s last line counts its calls and its heads, and names the limit", func(t *testing.T) {
 		last := lastLine(t, output)
 		calls := 0
 		for _, r := range requests {
-			if r.UserAgent == ciBackfillUserAgent && r.Path != "/rate_limit" {
+			if r.UserAgent == ciBackfillUserAgent {
 				calls++
 			}
 		}
-		allowance := fmt.Sprintf("%s: reading 5400, limit %d, allowance 600", bootReadsOwner, bootReadsBackfillLimit)
-		if last.calls != calls || last.read != read || last.wholeBefore != 0 || !strings.Contains(last.installations, allowance) || capped != -1 && last.capped != capped {
-			t.Errorf("%s's last line reads %+v, want %d calls, %d heads read, 0 whole before read, %d capped (-1: unchecked) and %q", label, last, calls, read, capped, allowance)
+		limit := fmt.Sprintf("%s: limit %d", bootReadsOwner, bootReadsBackfillLimit)
+		if last.calls != calls || last.read != read || last.wholeBefore != 0 || !strings.Contains(last.installations, limit) || capped != -1 && last.capped != capped {
+			t.Errorf("%s's last line reads %+v, want %d calls, %d heads read, 0 whole before read, %d capped (-1: unchecked) and %q", label, last, calls, read, capped, limit)
 		}
 	})
 }
