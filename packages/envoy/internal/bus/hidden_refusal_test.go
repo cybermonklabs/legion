@@ -673,15 +673,24 @@ func TestARoleSendIsNotAloneWhileAPublishLeftBehindCanStillGoOut(t *testing.T) {
 	if err, _ := stalled.Ended(t); err != nil {
 		t.Fatalf("the publishes that shrank the send buffer ended with %v", err)
 	}
+	watch, err := requester.awaitConfirmed(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("wait for the requester's confirmed connection: %v", err)
+	}
 	hold.Freeze()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if _, _, err := requester.Request(ctx, hiddenSubject, []byte(strings.Repeat("s", int(conn.MaxPayload()))), nil); err == nil {
+	request := &nats.Msg{Subject: hiddenSubject, Reply: "_INBOX_left.stalled", Data: []byte(strings.Repeat("s", int(conn.MaxPayload())))}
+	var doubt atomic.Pointer[error]
+	if _, err := requester.requestOnItsReply(ctx, watch, request, nil, &doubt); err == nil {
 		t.Fatal("the request whose write stalled answered, want it ended at its deadline")
 	}
-	testwait.Eventually(t, "the stalled request's path to end while its publish stays left behind", func() bool {
-		return len(goroutinetest.Running(".requestOnItsReply(")) == 0
-	})
+	requester.sends.mu.Lock()
+	begun := requester.sends.begun
+	requester.sends.mu.Unlock()
+	if begun != 1 {
+		t.Fatalf("the stalled request began %d sends, want 1: it ended before its publish, so the row held no publish left behind", begun)
+	}
 	testnats.RequireLockHeld(t, conn)
 	requester.sends.end(requester.sends.begin(), true)
 	if requester.sends.end(requester.sends.begin(), true) {
