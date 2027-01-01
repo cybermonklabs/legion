@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -55,7 +56,7 @@ func TestAPrerequisiteTesterRetriesItselfBeforeItsImplementationStarts(t *testin
 	// Dispatch publishes checks only at the head of a pull request of the issue, so the preflight's
 	// revision is also the head of one. The GitHub stand-in refuses a pull with no commit of its own, so
 	// this pull is only recorded, at a number the stand-in does not give.
-	recordAttestationPull(r, provider, 9001, 9001, r.key+" preflight", claim.IssueBranch(r.key)+".preflight", base, base)
+	recordAttestationPull(r, provider, 9001, 9001, r.key+" preflight", claim.IssueBranch(r.key)+".preflight", base, base, time.Now())
 	verification := r.document("verification.md", `:::check{#joined-proof when="before_merge" surface="cli" run="check joined inputs" negative_control="A missing prerequisite fails the check."}
 The revision passes the independent check.
 :::
