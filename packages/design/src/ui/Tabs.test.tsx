@@ -220,7 +220,7 @@ function OneLine({ names, value }: { names: readonly string[]; value: string }) 
   );
 }
 
-test("a one-line list brings its selected tab into sight again when a tab joins or the tabs grow, and not once the reader has scrolled it by hand", () => {
+test("a one-line list that overflows brings its selected tab into sight again when a tab joins or the tabs grow, and not once the reader has scrolled it by hand; a list with room is left alone", () => {
   const observed = new Set<Element>();
   let resized = () => {};
   const realObserver = globalThis.ResizeObserver;
@@ -237,6 +237,7 @@ test("a one-line list brings its selected tab into sight again when a tab joins 
     }
   };
   let width = 20;
+  let overflows = true;
   const realRect = HTMLElement.prototype.getBoundingClientRect;
   HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
     const list = this.closest<HTMLElement>('[role="tablist"]');
@@ -245,6 +246,20 @@ test("a one-line list brings its selected tab into sight again when a tab joins 
     const at = [...list.querySelectorAll('[role="tab"]')].indexOf(this);
     return new DOMRect(at * width - list.scrollLeft, 0, width, 44);
   };
+  const sizes = ["clientWidth", "scrollWidth"].map((name) => [
+    name,
+    Object.getOwnPropertyDescriptor(HTMLElement.prototype, name),
+  ]) as [string, PropertyDescriptor | undefined][];
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get: () => 100,
+  });
+  Object.defineProperty(HTMLElement.prototype, "scrollWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return overflows ? this.querySelectorAll('[role="tab"]').length * width : 100;
+    },
+  });
   try {
     const view = render(<OneLine names={["a", "b", "c"]} value="c" />);
     const row = screen.getByRole("tablist", { name: "Row" });
@@ -270,8 +285,21 @@ test("a one-line list brings its selected tab into sight again when a tab joins 
     width = 70;
     act(resized);
     expect(row.scrollLeft, "the tabs grew after the new selection").toBe(40);
+
+    overflows = false;
+    row.scrollLeft = 0;
+    fireEvent.scroll(row);
+    view.rerender(<OneLine names={["a", "b", "joined", "c"]} value="c" />);
+    expect(row.scrollLeft, "a list with room, selected past its right edge").toBe(0);
+    act(resized);
+    expect(row.scrollLeft, "a list with room, grown").toBe(0);
   } finally {
     globalThis.ResizeObserver = realObserver;
     HTMLElement.prototype.getBoundingClientRect = realRect;
+    for (const [name, size] of sizes) {
+      if (size === undefined)
+        delete (HTMLElement.prototype as unknown as Record<string, unknown>)[name];
+      else Object.defineProperty(HTMLElement.prototype, name, size);
+    }
   }
 });
