@@ -22,8 +22,7 @@ body: |-
     after which the store holds no write of the run, 2 on a usage error, 3 on a refusal, and 4 where
     the reply to the commit was lost and the server cannot say whether it committed: it then prints
     the transaction's ID, and `legiond ways-back --outcome <ID>` reads whether that transaction
-    committed (0), did not (1), or is still unknown (4). The release job's daemon rollback check
-    also takes a previous commit, in either case, in place of a version.
+    committed (0), did not (1), or is still unknown (4).
 time: 2026-12-30T19:38:14Z
 custom:
     Issue: INFRA-10310
