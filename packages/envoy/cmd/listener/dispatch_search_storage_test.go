@@ -282,7 +282,7 @@ func TestSearchIntakeHandoverChecksSuccessor(t *testing.T) {
 			}
 			handover := func(t *testing.T, successor string, frame roleframe.Frame, source bus.StoredMessage) ([]bus.StoredMessage, error) {
 				t.Helper()
-				err := handOverDirectFrame(ctx, cfg, previous, successor, frame, source)
+				err := handOverDirectFrame(ctx, cfg, previous, successor, checkedStoredFrame(t, source.Subject, source.Data), source)
 				copies, readErr := readStoredFrom(ctx, reader, contracts.LegacyAgentSubject(successor), source.Sequence+1)
 				require.NoError(t, readErr)
 				return copies, err
