@@ -78,7 +78,7 @@ func (startup *startupState) startGitHubLoops() func() {
 			slog.Error("dispatch: open webhook redelivery", "error", err)
 			startup.exitBoot()
 		}
-		redeliveryInterval := cmp.Or(boot.RedeliveryInterval, redeliver.Interval)
+		redeliveryInterval := cmp.Or(boot.RedeliveryInterval, redeliver.Interval/2) // PLANT redelivery-default-halved
 		if sweeper != nil {
 			sweeper.GitHubReads = recordGitHubRead
 			slog.Info("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", appCfg.ClientID, "interval", redeliveryInterval, "hook", sweeper.Hook)
