@@ -327,7 +327,10 @@ _CI_REQUIRED_GUARDS_PARTS = 4
     ],
     tags = ["block-network"],
     tools = ["git"],
-) for part in range(1, _CI_REQUIRED_GUARDS_PARTS + 1)]
+) for part in range(
+    1,
+    _CI_REQUIRED_GUARDS_PARTS + 1,
+)]
 
 # keep
 harness_test(
