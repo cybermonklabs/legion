@@ -13,7 +13,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
@@ -50,7 +49,7 @@ func (r *Registry) deleteInterestAt(ctx context.Context, sessionID string, revis
 }
 
 func (r *Registry) reconcileDeleted(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, revision uint64) {
-	newestCtx, cancel := clock.WithShownTimeout(r.timerClock(), ctx, bus.RequestTimeout)
+	newestCtx, cancel := context.WithCancel(ctx)
 	newest, err := kv.NewestFromLeader(newestCtx, sessionID)
 	cancel()
 	r.mu.Lock()
