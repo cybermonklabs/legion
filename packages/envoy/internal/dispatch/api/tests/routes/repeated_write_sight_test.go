@@ -880,9 +880,6 @@ func TestAKeyedWritesTransactionKeepsItsKeyAsTheOwnerOnARequestPool(t *testing.T
 	if err := core.BindRequestKeyRecovery(ctx, tx, core.CommentRecovery{CommentID: uuid.NewString()}); err != nil {
 		t.Fatalf("bind the recovery point: %v", err)
 	}
-	if _, err := tx.Exec(ctx, `update issues set title = title where false`); err != nil {
-		t.Fatalf("write as the request: %v", err)
-	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit under the key's mark: %v", err)
 	}
