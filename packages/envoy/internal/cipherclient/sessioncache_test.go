@@ -17,7 +17,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -265,7 +264,17 @@ func TestSessionCredentialCacheChild(t *testing.T) {
 
 func TestSessionCredentialCacheModesAndRoundTrip(t *testing.T) {
 	requireSessionCacheOS(t)
-	broker := newStubBroker(t, credentialAnswer)
+	const planted = "fixture-broker-extra-5d1c"
+	extras := map[string]any{
+		"credential_id": planted + "-credential", "credential_expires_at": "2049-05-06T07:08:09Z",
+		"envoy_path": planted + "-path", "envoy_path_problem": planted + "-path-problem", "envoy_list_differs": planted + "-list-differs",
+		"authority": map[string]any{"grant": planted + "-authority"},
+	}
+	broker := newStubBroker(t, func(n int, form url.Values) (int, map[string]any) {
+		status, answer := credentialAnswer(n, form)
+		maps.Copy(answer, extras)
+		return status, answer
+	})
 	dir := privateRuntimeFixture(t)
 	cfg := sessionCacheFixtureConfig(broker.URL(), dir)
 	first := cacheFixtureRequest(t, cfg)
@@ -286,15 +295,13 @@ func TestSessionCredentialCacheModesAndRoundTrip(t *testing.T) {
 			RenewsAt    time.Time `json:"renews_at"`
 		} `json:"token"`
 	}
-	var stored struct {
-		Token map[string]json.RawMessage `json:"token"`
-	}
-	if json.Unmarshal(data, &entry) != nil || json.Unmarshal(data, &stored) != nil {
+	if json.Unmarshal(data, &entry) != nil {
 		t.Fatal("entry did not hold valid JSON")
 	}
-	fields := slices.Sorted(maps.Keys(stored.Token))
-	if want := []string{"access_token", "expiry", "renews_at", "scope", "token_type"}; !slices.Equal(fields, want) {
-		t.Errorf("the cache entry stores the token fields %q; want only the fields a cache read uses, %q", fields, want)
+	for _, value := range []string{planted, "2049-05-06T07:08:09Z"} {
+		if strings.Contains(string(data), value) {
+			t.Errorf("the cache entry holds %q, which the broker answered beside the token; want only what a cache read presents", value)
+		}
 	}
 	parsed, err := x509.ParsePKCS8PrivateKey(entry.Key)
 	key, ok := parsed.(*ecdsa.PrivateKey)
