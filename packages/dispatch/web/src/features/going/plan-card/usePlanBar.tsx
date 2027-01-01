@@ -906,7 +906,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     setLevelOf(run.id);
     setLevel(run.level);
   }
-  const savedMode = useQuery(approvalModeQuery(input.login));
+  // Only a bar whose agent can change things offers a run, so only it reads the saved mode.
+  const savedMode = useQuery(approvalModeQuery(input.canChange ? input.login : undefined));
   // A run in the conversation, or a start on its way, shows the mode it went with until the person
   // chooses one.
   const mode = modeNow(chosenMode ?? run?.mode ?? shown?.ticket.mode, savedMode);
