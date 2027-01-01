@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -60,14 +61,15 @@ func (s *Server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		AdviceRoute: core.RouteName(r.Context()),
 	}
 	plan, err := s.planStatusChange(ctx, key, change, writer, resumed)
+	reads := store.WithBackgroundPass(ctx)
 	if err == nil && change.Status == "done" {
-		err = run.readClosingChecks(ctx, plan.Steps)
+		err = run.readClosingChecks(reads, plan.Steps)
 	}
 	if err == nil && plan.Conflict != nil {
 		err = plan.Conflict
 	}
 	if err == nil && !change.DryRun && len(run.CloseReads) != 0 {
-		err = run.settleClosingChecks(ctx, plan.Steps)
+		err = run.settleClosingChecks(reads, plan.Steps)
 	}
 	if err == nil && change.DryRun {
 		s.WriteStatusChangeAnswer(w, r, plan.DryRunAnswer())

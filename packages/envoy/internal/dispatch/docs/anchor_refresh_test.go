@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -535,7 +536,7 @@ func TestAnchorRefreshPublishesOnlyAfterCommitAndRollsBackTogether(t *testing.T)
 			if (err != nil) != fail {
 				t.Fatalf("commit error = %v, want failure %t", err, fail)
 			}
-			if fail && (!store.ReadSQLState(err).Is("22012") || prefixCallbacks != 1) {
+			if fail && (!store.ReadSQLState(err).Is(pgerrcode.DivisionByZero) || prefixCallbacks != 1) {
 				t.Fatalf("rollback error=%v pre-error event callbacks=%d, want division by zero after one callback", err, prefixCallbacks)
 			}
 			var orphaned bool

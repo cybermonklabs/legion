@@ -8,6 +8,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"maps"
+	"net/url"
 	"slices"
 )
 
@@ -41,7 +43,9 @@ func (s *Server) HoldJudgeToQueries(admission *routing.JudgeAdmission, decode fu
 		timed := core.AuthTimeOf(r.Context())
 		timed.Start()
 		decoded, err := decode(r)
-		admitted := err == nil && slices.Contains(admission.Queries, V2QueryValues(decoded).Encode())
+		admitted := err == nil && slices.ContainsFunc(admission.Queries, func(query url.Values) bool {
+			return maps.EqualFunc(query, V2QueryValues(decoded), slices.Equal)
+		})
 		timed.Stop()
 		if !admitted {
 			core.NoteLimitedCaller(r)

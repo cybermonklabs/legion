@@ -184,3 +184,8 @@ func (inputs cliOperationInputs) bodyType(body routing.RequestBody, fixed []rout
 	}
 	return nil
 }
+
+func multipartFieldDeclared(name string) bool {
+	_, declared := routing.MultipartSchema(false)["properties"].(map[string]any)[name]
+	return declared
+}

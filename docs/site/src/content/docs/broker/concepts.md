@@ -718,10 +718,9 @@ logins. Their revoke or dismissal of anything else, and their deny of a service'
 older broker opened, is refused `403 NOT_APPROVER`, saying why, and their revoke of a service's
 machine login `404 NOT_FOUND`. Their own machine logins and the grants of their own sessions stay
 theirs. The broker keeps the member kind Dispatch last answered for each person, so a person
-Dispatch last answered a full member is served as one while Dispatch does not answer, for at most
-an hour (`projectaccess.KeptAnswerTTL`), on every
-route of this section, and "cannot say" below means a person it last answered a restricted member,
-or of whom it keeps no kind ([Asking Dispatch](/legion/broker/operate/#what-it-depends-on)).
+Dispatch last answered a full member is served as one on every route of this section while Dispatch
+does not answer. Here, "cannot say" includes a person whose kept kind is restricted, missing or
+unreadable ([Asking Dispatch](/legion/broker/operate/#what-it-depends-on)).
 While Dispatch cannot say what kind of member a person is, those lists leave such rows
 out, the machine-login page and its revoke hold the person to their own logins, so a lost
 machine's login can still be ended there, while a service's login is out of reach there until
@@ -1426,7 +1425,11 @@ it decides a request, a release or an approval of a tagged secret, and never whi
 database lock. It keeps an answer for 30 seconds, and decides nothing on an answer older than that:
 it asks one question at a time, so when the later questions take long enough for an earlier answer
 to pass 30 seconds before the decision, it asks every question again, and a decision whose answers
-pass 30 seconds a second time is refused as though Dispatch could not be reached. A live grant of
+pass 30 seconds a second time is refused as though Dispatch could not be reached. Within the 30
+seconds, an answer that lets a person in no longer counts once Dispatch has told the broker that the
+person lost a project or became a limited member, or that the project turned private: every copy of
+the broker then asks Dispatch again. When that happens while the broker decides, it decides once more,
+and when it happens a second time, it refuses as though Dispatch could not be reached. A live grant of
 a tagged secret is checked again on every release: once the project turns private and the session
 does not name it, or its person leaves the access list, the grant ends for good, and making the
 project public again does not bring it back. The airlock is held to the same rule: a connection of
@@ -1481,7 +1484,7 @@ its page, and cannot decide it ([Approve a request](/legion/broker/guides/approv
 tell, a broker with `BROKER_PROJECT_ACCESS_URL` asks Dispatch, for the person reading, about each
 project a request touches, the project of each issue key its reason names included, even in a
 deployment that tags nothing: the reason `INFRA-12: rotate the deploy key` costs one read of
-`INFRA` for that person, kept 30 seconds, and `SHA-256` in a reason reads as a key too. Such a
+`INFRA` for that person, kept for up to 30 seconds, and `SHA-256` in a reason reads as a key too. Such a
 broker refuses a new request whose reason names the issue keys of more than 16 projects when it
 is made (`400 REQUEST_INVALID`, naming the bound), so the reads one request costs are bounded; a
 broker without `BROKER_PROJECT_ACCESS_URL` reads no reason's projects and takes any reason. A
@@ -3673,12 +3676,13 @@ bound, and the ask read has a 5-second bound of its own, both inside the run's 3
 slow Dispatch leaves the model call and the row's write their time. On a
 broker with `BROKER_PROJECT_ACCESS_URL` set, the policy check asks what kind of member the
 session's person is and reads the state of a tagged secret's
-project, and the project check asks with the broker's account token whether a project the request
+project, and the project check asks with the broker's account token, read again from its file once
+the copy it holds is 30 seconds old or 10 seconds from its expiry, whether a project the request
 names is private: each key's `dispatch-project` tag, the projects of the credential that asked,
 and the project of each issue key in the signed reason. The reads of what the reason points at are
-the issue it names and the text of its spec document, and the ask it cites, with the broker's own
-projected ServiceAccount token, read again from its file once the copy it holds is 30 seconds old
-or 10 seconds from its expiry.
+the issue it names and the text of its spec document, and the ask it cites, with a token that the
+broker's own exchange issues for the pod token that `BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE`
+names.
 A read its bound cuts short fails its check, and the request goes to its person. Another read,
 with the same token, is one GET of the issue a Legion worker pod's claim names, for its assignee
 alone ([Approvals](#approvals)); the reads of a person's project access and member kind at
