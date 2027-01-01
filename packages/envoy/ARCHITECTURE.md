@@ -1177,6 +1177,9 @@ The four share one module, which pins their dependency versions, and one image; 
   `internal/dispatch/api/testdata/internal-routes/` holds one empty file for each of these addresses, and `TestTheInternalCallsAreListedAndFew` holds their number down: a call that a public one can answer belongs there.
   The server does not start with such an address that names no program, or whose path values are not those of its row.
 
+- One thing has one table.
+  `internal/dispatch/store/table_statements.txt` says what each table holds, no two tables hold the same thing, and a table that is to go names its end and the issue that deletes it (`internal/dispatch/store/README.md`, "Rolling releases").
+
 - One list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), says of every table, partition and view of Dispatch whose rows it holds, and which row gives each of its rows a project or an owner.
   The triggers that stamp a row with these keys and pass its changed keys to the rows below it are made from that list, so a table states where its project comes from once.
   A migration that makes a relation adds its entry, and `TestEveryTableIsClassedForRowSecurity` fails on a relation of the migrated catalog that has none.
