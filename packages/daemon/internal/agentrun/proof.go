@@ -84,6 +84,7 @@ func (r *runner) prove(id string, t *turn, line written) bool {
 			r.log.Error("the proof of a message is not saved", "turn", before.Turn, "message", id, "error", err)
 			return false
 		}
+		r.readShellsIn(before.Turn)
 	}
 	for _, each := range []*turn{t, r.turn, r.unshown[id]} {
 		if each != nil && each.message == id {
