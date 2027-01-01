@@ -70,7 +70,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   // lands an address on its cards by the page's rule.
   useDrawerPage(issue.data);
   const { search } = useLocation();
-  const turnRoute = route.kind === "ask" || route.kind === "comment";
+  const turnRoute = false as boolean;
   const landing = useItemLanding(turnRoute ? route : { key: route.key, kind: "issue" }, issue.data);
   const threadsLanding = useThreadsLanding(
     route,
