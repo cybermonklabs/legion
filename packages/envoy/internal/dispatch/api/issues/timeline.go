@@ -3,6 +3,7 @@ package issues
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -18,7 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -104,12 +107,18 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 	if facts.selectedPlan != nil {
 		selected = *facts.selectedPlan
 	}
-	if err := answer.readPlan(ctx, q, selected, labels, title); err != nil {
+	planDocument, overtaken, err := answer.readPlan(ctx, q, selected, labels, title)
+	if err != nil {
 		return err
 	}
 	index := answer.addRuns(facts.steps.Tasks, labels)
-	for i := range answer.Tasks {
-		answer.Tasks[i].DoneAt = facts.doneAt[answer.Tasks[i].Key]
+	plannedRoles := make(map[string][]string, len(selected.Plan.Tasks))
+	for _, task := range selected.Plan.Tasks {
+		plannedRoles[task.ID] = task.Steps
+		if _, present := index[task.ID]; !present && overtaken[task.ID] && task.PullRequest > 0 && task.Repository != "" {
+			index[task.ID] = len(answer.Tasks)
+			answer.Tasks = append(answer.Tasks, newTimelineTask(task.ID, labels[task.ID], false))
+		}
 	}
 	pulls := make(map[delivery.PullRequestKey]map[int]bool)
 	for _, task := range selected.Plan.Tasks {
@@ -126,13 +135,26 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 			}
 		}
 	}
-	if err := answer.readPulls(ctx, q, viewer, pulls, reviewRepos); err != nil {
+	completion, err := answer.readPulls(ctx, q, viewer, pulls, reviewRepos)
+	if err != nil {
 		return err
 	}
-	return answer.readDocuments(ctx, q)
+	for _, records := range facts.steps.Tasks {
+		if i, ok := index[records.Task]; ok {
+			answer.Tasks[i].DoneAt = timelineDoneAt(facts.doneAt[records.Task], plannedRoles[records.Task],
+				selected.Plan.Generation, records.Steps, completion[i])
+		}
+	}
+	if err := answer.readDocuments(ctx, q, planDocument); err != nil {
+		return err
+	}
+	answer.Tasks = slices.DeleteFunc(answer.Tasks, func(task timelineTask) bool {
+		return overtaken[task.Key] && len(task.Runs) == 0 && len(task.Outputs) == 0
+	})
+	return nil
 }
 
-func (answer *issueTimeline) readPlan(ctx context.Context, q pgx.Tx, selected workflowstore.MadePlan, labels map[string]string, title string) error {
+func (answer *issueTimeline) readPlan(ctx context.Context, q pgx.Tx, selected workflowstore.MadePlan, labels map[string]string, title string) (string, map[string]bool, error) {
 	var selectedID string
 	var selectedVersion int
 	plan := selected.Plan
@@ -141,11 +163,18 @@ func (answer *issueTimeline) readPlan(ctx context.Context, q pgx.Tx, selected wo
 	}
 	doc, err := documentkit.ReadIssuePlanDocument(ctx, q, answer.IssueKey, selectedID)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
+	var overtaken map[string]bool
+	var documentID string
 	var unmarked map[string]bool
 	if doc != nil {
-		current := answer.addDocumentTasks(doc)
+		documentID = doc.ID
+		overtaken, err = timelineOvertakenTasks(ctx, q, doc)
+		if err != nil {
+			return "", nil, err
+		}
+		current := answer.addDocumentTasks(doc, labels, overtaken)
 		missing := make(map[string]bool)
 		for _, task := range plan.Tasks {
 			if task.BlockID == "" && !current[task.ID] {
@@ -154,7 +183,7 @@ func (answer *issueTimeline) readPlan(ctx context.Context, q pgx.Tx, selected wo
 		}
 		unmarked, err = docs.UnmarkedPlanTaskIDs(ctx, q, doc.ID, selectedVersion, selected.Made, missing)
 		if err != nil {
-			return err
+			return "", nil, err
 		}
 	} else {
 		unmarked = make(map[string]bool)
@@ -190,16 +219,52 @@ func (answer *issueTimeline) readPlan(ctx context.Context, q pgx.Tx, selected wo
 		}
 		answer.Tasks = append(answer.Tasks, entry)
 	}
-	return nil
+	return documentID, overtaken, nil
 }
 
-func (answer *issueTimeline) addDocumentTasks(doc *documentkit.IssuePlanDocument) map[string]bool {
+func timelineOvertakenTasks(ctx context.Context, q pgx.Tx, doc *documentkit.IssuePlanDocument) (map[string]bool, error) {
+	addresses := make(map[string]string)
+	for _, block := range doc.Blocks {
+		if block.Type == "plan_task" {
+			addresses[refs.BlockAddress(doc.RefKey, block.ID)] = block.ID
+		}
+	}
+	if len(addresses) == 0 {
+		return nil, nil
+	}
+	caller, _, ok := core.AdmittedCallerIn(ctx)
+	if !ok {
+		return nil, core.ErrNoAdmittedCaller
+	}
+	rows, err := q.Query(ctx, `
+		select n.id from graph_nodes n where n.kind = $1 and n.state = $2 and n.id = any($3)
+		and `+refs.VisibleKindRow(refs.BlockNodeKind, "n", "$4"),
+		refs.BlockNodeKind, graphstore.StateOvertaken, slices.Collect(maps.Keys(addresses)), refs.VisibilityArg(caller))
+	if err != nil {
+		return nil, fmt.Errorf("read overtaken timeline tasks: %w", err)
+	}
+	overtaken := make(map[string]bool)
+	var address string
+	_, err = pgx.ForEachRow(rows, []any{&address}, func() error {
+		overtaken[addresses[address]] = true
+		return nil
+	})
+	return overtaken, err
+}
+
+func (answer *issueTimeline) addDocumentTasks(doc *documentkit.IssuePlanDocument, labels map[string]string, overtaken map[string]bool) map[string]bool {
 	authored := make(map[string]bool)
 	for _, block := range doc.Blocks {
 		if block.Type != "plan_task" {
 			continue
 		}
-		task := newTimelineTask(block.ID, contracts.FirstNonEmptyLine(planBlockBody(doc.Markdown, block)), true)
+		authored[block.ID] = true
+		label := contracts.FirstNonEmptyLine(planBlockBody(doc.Markdown, block))
+		if overtaken[block.ID] {
+			labels[block.ID] = cmp.Or(label, labels[block.ID])
+			continue
+		}
+		task := newTimelineTask(block.ID, label, true)
 		for _, attr := range block.Attributes {
 			switch attr.Name {
 			case "size":
@@ -215,7 +280,6 @@ func (answer *issueTimeline) addDocumentTasks(doc *documentkit.IssuePlanDocument
 			}
 		}
 		answer.Tasks = append(answer.Tasks, task)
-		authored[block.ID] = true
 	}
 	return authored
 }

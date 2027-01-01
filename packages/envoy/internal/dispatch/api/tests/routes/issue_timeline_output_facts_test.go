@@ -122,6 +122,41 @@ Help with the document
 	wantDocuments("the issue", answer.Outputs, map[string]time.Time{outside: afterward})
 }
 
+func TestIssueTimelineKeepsIssueDocumentsOffTasks(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	issue := tour.Issue(t)
+	plan := tour.IssueDocument(t, issue.Key, "widget-work.md", ":::plan_task{#ready steps=\"planner\"}\nPrepare the work\n:::\n")
+	tour.WritePlan(t, issue, "83cad223-7243-460c-a6bb-fece93940316", map[string]any{
+		"source": "owner", "generation": 1, "artifact_id": plan.ID, "version": 1,
+		"tasks": []map[string]any{{"id": "ready", "steps": []string{"planner"}}},
+	})
+	verification := tour.IssueDocument(t, issue.Key, "verification.md", "# Verification\n")
+	notes := tour.IssueDocument(t, issue.Key, "widget-notes.md", "# Working notes\n")
+	start := apitest.DatabaseClock(t, tour.Database).Add(-time.Hour)
+	timelineRun(t, tour, issue, "ready", "widget-planner", start, map[string]any{"role": "planner", "type": "planning"})
+	apitest.SeedExec(t, tour.Database, "the task's planning session authored the issue documents and notes", `
+		update artifact_versions v set created_at = $3, authors = '[{"kind":"session","id":"widget-planner"}]'::jsonb
+		from artifacts a where a.id = v.artifact_id and a.issue_key = $1
+			and (a.is_primary or a.id::text = any($2))`, issue.Key, []string{plan.ID, verification.ID, notes.ID}, start.Add(time.Minute))
+
+	answer := timelineAnswer(t, tour, issue.Key, "alice")
+	task := timelineTaskByKey(t, answer, "ready")
+	if len(task.Outputs) != 1 || task.Outputs[0].Name != notes.Name {
+		t.Errorf("only working notes belong to the planning task, got %+v", task.Outputs)
+	}
+	documents := make([]string, 0, len(answer.Outputs))
+	for _, output := range answer.Outputs {
+		if output.Kind == "document" {
+			documents = append(documents, output.Name)
+		}
+	}
+	slices.Sort(documents)
+	if !slices.Equal(documents, []string{"spec.md", "verification.md", "widget-work.md"}) {
+		t.Errorf("issue documents = %v, want spec, verification and selected plan", documents)
+	}
+}
+
 const timelineReviewRepo = "Example/Timeline-Review"
 const timelineReviewHeadRepo = "EXAMPLE/timeline-review"
 

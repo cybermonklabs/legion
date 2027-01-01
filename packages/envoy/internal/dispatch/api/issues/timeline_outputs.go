@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -114,14 +115,20 @@ const timelinePulls = `
 	where h.repo is not null or d.repo is not null
 	order by w.repo, w.number`
 
-func (answer *issueTimeline) readPulls(ctx context.Context, q store.Queryer, viewer model.Viewer, tasks map[delivery.PullRequestKey]map[int]bool, reviewRepos []string) error {
+func (answer *issueTimeline) readPulls(ctx context.Context, q store.Queryer, viewer model.Viewer, tasks map[delivery.PullRequestKey]map[int]bool, reviewRepos []string) (map[int]timelineTaskPulls, error) {
+	completion := make(map[int]timelineTaskPulls)
 	repos, numbers := make([]string, 0, len(tasks)), make([]int, 0, len(tasks))
-	for pull := range tasks {
+	for pull, owners := range tasks {
 		repos, numbers = append(repos, pull.Repo), append(numbers, pull.Number)
+		for i := range owners {
+			facts := completion[i]
+			facts.associated++
+			completion[i] = facts
+		}
 	}
 	rows, err := q.Query(ctx, timelinePulls, answer.IssueKey, repos, numbers, reviewRepos)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	pulls, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (timelinePullRequest, error) {
 		var pull timelinePullRequest
@@ -130,7 +137,7 @@ func (answer *issueTimeline) readPulls(ctx context.Context, q store.Queryer, vie
 		return pull, err
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	keys := make([]delivery.PullRequestKey, len(pulls))
 	for i, pull := range pulls {
@@ -138,13 +145,19 @@ func (answer *issueTimeline) readPulls(ctx context.Context, q store.Queryer, vie
 	}
 	sights, err := core.PullRequestSightsByKey(ctx, q, viewer, keys)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for i, pull := range pulls {
-		if sights[keys[i]].Hidden {
+		owners := tasks[delivery.PullRequestKey{Repo: strings.ToLower(pull.Repo), Number: pull.Number}]
+		visible := !sights[keys[i]].Hidden
+		for i := range owners {
+			facts := completion[i]
+			facts.record(pull, visible)
+			completion[i] = facts
+		}
+		if !visible {
 			continue
 		}
-		owners := tasks[delivery.PullRequestKey{Repo: strings.ToLower(pull.Repo), Number: pull.Number}]
 		output := timelineOutput{Kind: "pull_request", timelinePullRequest: &pull}
 		if len(owners) == 0 {
 			answer.Outputs = append(answer.Outputs, output)
@@ -153,14 +166,18 @@ func (answer *issueTimeline) readPulls(ctx context.Context, q store.Queryer, vie
 			answer.Tasks[i].Outputs = append(answer.Tasks[i].Outputs, output)
 		}
 	}
-	return nil
+	return completion, nil
 }
 
-const timelineDocuments = `
+var timelineIssueDocument = `coalesce(artifacts.is_primary or artifacts.id = nullif($6, '')::uuid or ` +
+	inboxsql.DocumentRolePredicate("", model.ArtifactRolePlan) + ` or ` +
+	inboxsql.DocumentRolePredicate("", model.ArtifactRoleVerification) + `, false)`
+
+var timelineDocuments = `
 	with runs as (
 		select * from unnest($2::int[], $3::text[], $4::timestamptz[], $5::timestamptz[]) as r(task, session, started, ended)
 	), documents as materialized (
-		select artifacts.id, artifacts.name, artifacts.slug, artifacts.is_primary
+		select artifacts.id, artifacts.name, artifacts.slug, artifacts.is_primary, ` + timelineIssueDocument + ` as issue_document
 		` + documentkit.LiveIssueArtifactsWhere + ` and artifacts.kind = 'doc'
 	), assigned as materialized (
 		select distinct on (d.id, r.task) d.id, r.task, v.created_at as at
@@ -172,6 +189,7 @@ const timelineDocuments = `
 					or v.authors @> jsonb_build_array(jsonb_build_object('act', jsonb_build_object('session', r.session))))
 			order by r.session, r.started desc, r.task
 		) r on true
+		where not d.issue_document
 		order by d.id, r.task, v.number desc
 	)
 	select d.name, d.slug, d.is_primary, v.task, v.at
@@ -184,7 +202,7 @@ const timelineDocuments = `
 	where not exists (select 1 from assigned a where a.id = d.id)
 	order by 5, 2, 4`
 
-func (answer *issueTimeline) readDocuments(ctx context.Context, q store.Queryer) error {
+func (answer *issueTimeline) readDocuments(ctx context.Context, q store.Queryer, planDocument string) error {
 	var indexes []int
 	var sessions []string
 	var starts, ends []time.Time
@@ -201,7 +219,7 @@ func (answer *issueTimeline) readDocuments(ctx context.Context, q store.Queryer)
 			starts, ends = append(starts, *run.StartedAt), append(ends, end)
 		}
 	}
-	rows, err := q.Query(ctx, timelineDocuments, answer.IssueKey, indexes, sessions, starts, ends)
+	rows, err := q.Query(ctx, timelineDocuments, answer.IssueKey, indexes, sessions, starts, ends, planDocument)
 	if err != nil {
 		return fmt.Errorf("read timeline documents: %w", err)
 	}

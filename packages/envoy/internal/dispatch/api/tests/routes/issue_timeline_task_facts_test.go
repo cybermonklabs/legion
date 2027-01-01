@@ -95,7 +95,7 @@ func TestIssueTimelineDatesRecordedPositionalCompletion(t *testing.T) {
 	tour := testserver.NewRouteTour(t)
 	issue := tour.Issue(t)
 	tour.WritePlan(t, issue, uuid.NewString(), map[string]any{"source": "default", "generation": 1,
-		"tasks": []map[string]any{{"id": "work", "steps": []string{"implementer"}}}})
+		"tasks": []map[string]any{{"id": "work", "steps": []string{"implementer", "reviewer"}}}})
 	start := apitest.DatabaseClock(t, tour.Database).Add(-time.Hour)
 	ended := start.Add(2 * time.Minute)
 	id := timelineRun(t, tour, issue, "work", "positional-builder", start, nil)
@@ -119,6 +119,172 @@ func TestIssueTimelineDatesRecordedPositionalCompletion(t *testing.T) {
 	timelineRun(t, tour, issue, "work", "positional-replacement", ended.Add(time.Minute), nil)
 	if task := read(); len(task.Runs) != 3 || string(task.DoneAt) != "null" {
 		t.Fatalf("a step that begins after the merge puts the task back at work: %+v", task)
+	}
+}
+
+func TestIssueTimelineFinishesPositionalStepsWithoutTaskReports(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	issue := tour.Issue(t)
+	tour.WritePlan(t, issue, uuid.NewString(), map[string]any{"source": "default", "generation": 1,
+		"tasks": []map[string]any{{"id": "widget", "steps": []string{"implementer:open", "reviewer+reviewer"}}}})
+	const repo = "example/widgets"
+	start := apitest.DatabaseClock(t, tour.Database).Add(-time.Hour)
+	at := func(minutes int) time.Time { return start.Add(time.Duration(minutes) * time.Minute) }
+	merged := at(15)
+	apitest.WritePullRequestHeads(t, tour.Database, apitest.PullRequestHead{Repo: repo, Number: 21, State: "merged", MergedAt: &merged})
+	run := func(role string, place, minute int, result string) string {
+		t.Helper()
+		id := timelineRun(t, tour, issue, "widget", "", at(minute), map[string]any{
+			"role": role, "step": place, "repo": repo, "pull_request": 21,
+		})
+		if result != "" {
+			tour.WriteStep(t, issue, id, map[string]any{"result": result, "ended_at": at(minute + 1)})
+		}
+		return id
+	}
+	done := func(stage string, want *time.Time) timelineTestTask {
+		t.Helper()
+		task := timelineTaskByKey(t, timelineAnswer(t, tour, issue.Key, "alice"), "widget")
+		var got *time.Time
+		if err := json.Unmarshal(task.DoneAt, &got); err != nil || (got == nil) != (want == nil) ||
+			got != nil && want != nil && !got.Equal(*want) {
+			t.Errorf("%s: done_at = %s, want %v (decode %v)", stage, task.DoneAt, want, err)
+		}
+		return task
+	}
+
+	done("merge alone", nil)
+	run("implementer", 1, 1, "passed")
+	run("reviewer", 2, 3, "passed")
+	done("the second reviewer has not run", nil)
+	run("reviewer", 3, 5, "passed")
+	run("reviewer", 3, 7, "failed")
+	done("the newest attempt failed", nil)
+	run("reviewer", 3, 9, "passed")
+	workflow := apitest.DecodeBody[report.TaskWorkflow](t, apitest.WantStatus(t, "read the positional workflow",
+		apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", nil, "alice"), http.StatusOK))
+	if len(workflow.Attempts) != 5 || len(workflow.Tasks) != 0 {
+		t.Fatalf("fixture must project five positional attempts without native slots: %+v", workflow)
+	}
+	for _, attempt := range workflow.Attempts {
+		if attempt.TaskKey != "" || attempt.Report != nil || len(attempt.Launches) != 0 || attempt.PassStands || attempt.Step == nil {
+			t.Fatalf("fixture did not exercise the positional projection: %+v", attempt)
+		}
+	}
+	done("all three planned positions passed", &merged)
+	retry := run("reviewer", 3, 17, "")
+	task := done("an open retry reopens the task", nil)
+	last := task.Runs[len(task.Runs)-1]
+	if last.Session != "" || last.Agent != "widget-builder" || string(last.EndedAt) != "null" {
+		t.Errorf("open positional run should expose its agent without a session: %+v", last)
+	}
+	tour.WriteStep(t, issue, retry, map[string]any{"result": "passed", "ended_at": at(18)})
+	passedAgain := at(18)
+	done("the final passing end is later than the merge", &passedAgain)
+}
+
+func TestIssueTimelineCompletionUsesHiddenPullStateWithoutItsClock(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	issue, private := tour.Issue(t), tour.Issue(t)
+	testserver.MakeDependencyNoticeProjectPrivate(t, tour, tour.ProjectOf(t, private))
+	tour.WritePlan(t, issue, uuid.NewString(), map[string]any{"source": "default", "generation": 1,
+		"tasks": []map[string]any{{"id": "widget", "steps": []string{"implementer", "reviewer"}}}})
+	const repo = "example/widgets"
+	start := apitest.DatabaseClock(t, tour.Database).Add(-time.Hour)
+	passed, publicMerge, hiddenMerge := start.Add(5*time.Minute), start.Add(10*time.Minute), start.Add(20*time.Minute)
+	for i, role := range []string{"implementer", "reviewer"} {
+		run := timelineRun(t, tour, issue, "widget", "widget-worker", start.Add(time.Duration(i)*time.Minute), map[string]any{
+			"role": role, "step": i + 1, "repo": repo, "pull_request": 21 + i,
+		})
+		tour.WriteStep(t, issue, run, map[string]any{"result": "passed", "ended_at": passed})
+	}
+	apitest.WritePullRequestHeads(t, tour.Database, apitest.PullRequestHead{Repo: repo, Number: 21, State: "merged", MergedAt: &publicMerge})
+	check := func(stage, reader string, want *time.Time, outputs int) {
+		t.Helper()
+		task := timelineTaskByKey(t, timelineAnswer(t, tour, issue.Key, reader), "widget")
+		var got *time.Time
+		if err := json.Unmarshal(task.DoneAt, &got); err != nil || (got == nil) != (want == nil) ||
+			got != nil && want != nil && !got.Equal(*want) || len(task.Outputs) != outputs {
+			t.Errorf("%s as %s: done_at = %s, outputs = %+v, want date %v and %d outputs (decode %v)", stage, reader, task.DoneAt, task.Outputs, want, outputs, err)
+		}
+		if reader == "bob" && slices.ContainsFunc(task.Outputs, func(output timelineTestOutput) bool { return output.Number == 22 }) {
+			t.Errorf("hidden pull appeared in the outside reader's task: %+v", task.Outputs)
+		}
+	}
+	check("missing pull", "alice", nil, 1)
+	check("missing pull", "bob", nil, 1)
+	apitest.WritePullRequestHeads(t, tour.Database, apitest.PullRequestHead{Repo: repo, Number: 22, State: "open", Issue: private.Key})
+	check("hidden open pull", "alice", nil, 2)
+	check("hidden open pull", "bob", nil, 1)
+	apitest.SeedExec(t, tour.Database, "merge the hidden pull",
+		`update pull_request_heads set state = 'merged', merged_at = $2 where repo = $1 and number = 22`, repo, hiddenMerge)
+	check("hidden merged pull", "alice", &hiddenMerge, 2)
+	check("hidden merged pull", "bob", &publicMerge, 1)
+	apitest.SeedExec(t, tour.Database, "make the hidden pull the only merge",
+		`update pull_request_heads set state = 'closed', merged_at = null where repo = $1 and number = 21`, repo)
+	check("hidden pull is the only merge", "alice", &hiddenMerge, 2)
+	check("hidden pull is the only merge", "bob", &passed, 1)
+	apitest.SeedExec(t, tour.Database, "close the other pull without merging",
+		`update pull_request_heads set state = 'closed', merged_at = null where repo = $1 and number = 22`, repo)
+	check("every pull closed without a merge", "alice", nil, 2)
+	check("every pull closed without a merge", "bob", nil, 1)
+}
+
+func TestIssueTimelineReadsWhenWorkflowAsksFail(t *testing.T) {
+	t.Parallel()
+	fault := &apitest.FailingStatement{Marker: "a.options, a.multiple, a.row_answer, a.row_resolution"}
+	tour := testserver.NewRouteTourTracing(t, fault)
+	issue := tour.Issue(t)
+	tour.IssueDocument(t, issue.Key, "plan.md", fmt.Sprintf(timelinePlan, issue.Key))
+	at := apitest.DatabaseClock(t, tour.Database).Add(-time.Hour)
+	timelineRun(t, tour, issue, "work", "", at, nil)
+
+	apitest.WantStatus(t, "control: the workflow depends on its asks query", apitest.DispatchRequest(
+		t, tour.Handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", nil, "alice"), http.StatusInternalServerError)
+	if got := fault.Failed.Load(); got != 1 {
+		t.Fatalf("workflow asks failures = %d, want 1", got)
+	}
+	task := timelineTaskByKey(t, timelineAnswer(t, tour, issue.Key, "alice"), "work")
+	if got := fault.Failed.Load(); got != 1 || !task.InPlan || len(task.Runs) != 1 || task.Runs[0].Agent != "widget-builder" {
+		t.Fatalf("timeline must return plan and run facts without touching the failed query: task %+v, %d workflow asks failures", task, got)
+	}
+}
+
+func TestIssueTimelineTreatsOvertakenPlanTasksAsHistory(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	issue := tour.Issue(t)
+	plan := tour.IssueDocument(t, issue.Key, "plan.md", fmt.Sprintf(`:::plan_task{#unused size="60"}
+Unused work
+:::
+
+:::plan_task{#retired size="120"}
+Retired work
+:::
+
+:::plan_task{#active size="30" needs="dispatch://%s/artifact/plan-md#b-retired"}
+Active work
+:::
+`, issue.Key))
+	for _, task := range []string{"unused", "retired"} {
+		node := issue.Key + "/" + plan.Slug + "#" + task
+		tag, err := tour.Database.Pool.Exec(t.Context(), `update graph_nodes set state = 'overtaken' where kind = 'block' and id = $1`, node)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("mark plan task %s overtaken: %v (%d rows)", node, err, tag.RowsAffected())
+		}
+	}
+	timelineRun(t, tour, issue, "retired", "retired-worker", apitest.DatabaseClock(t, tour.Database).Add(-time.Hour), nil)
+
+	answer := timelineAnswer(t, tour, issue.Key, "alice")
+	if len(answer.Tasks) != 2 || answer.Tasks[0].Key != "active" || answer.Tasks[1].Key != "retired" {
+		t.Fatalf("want active then retired work with its run, and no unused row: %+v", answer.Tasks)
+	}
+	active, retired := answer.Tasks[0], answer.Tasks[1]
+	if !active.InPlan || len(active.Needs) != 0 || retired.InPlan || retired.Estimate != nil || retired.Label != "Retired work" ||
+		len(retired.Needs) != 0 || len(retired.Runs) != 1 {
+		t.Errorf("overtaken work should retain its label and run, without an estimate or dependencies: %+v", answer.Tasks)
 	}
 }
 

@@ -276,6 +276,7 @@ go_library(
         "task_text.go",
         "text_scopes.go",
         "timeline.go",
+        "timeline_done.go",
         "timeline_outputs.go",
         "v2_issues.go",
         "v2_lenses.go",
