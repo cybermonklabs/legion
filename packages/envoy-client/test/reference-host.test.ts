@@ -44,6 +44,20 @@ const ROWS: readonly {
     invariant: "acts-settle",
     topic: REFERENCE_TEAM,
   },
+  {
+    fault: "base-kept",
+    row: "a removal of the wide form ends its base topic, which nobody asked for by its own name",
+    steps: ["p1:dispatch-removal"],
+    invariant: "debt-applied",
+    topic: REFERENCE_BASE,
+  },
+  {
+    fault: "name-forgotten",
+    row: "a topic asked for by its own name stays followed after a removal of its wide form",
+    steps: ["p1:follow:base", "p1:dispatch-removal"],
+    invariant: "followed-survives",
+    topic: REFERENCE_BASE,
+  },
 ];
 
 async function failingRows(fault: ReferenceFault | undefined): Promise<Record<string, unknown>> {
@@ -76,6 +90,14 @@ describe("the invariants and the search over a reference host", () => {
       expect([shortest?.invariant, shortest?.topic]).toEqual(finding);
     }
   );
+
+  test("a follow that a crash cut off is reported as lost where the older listener carries the killed process's unfollow out after the restart", async () => {
+    const steps = ["p1:unfollow:team:hold", "p1:follow:team", "kill:p1", "start"];
+    const found = await playSteps(await openReference(undefined, 1, "older"), steps);
+    expect(found.map(({ invariant, topic }) => [invariant, topic])).toEqual([
+      ["followed-survives", REFERENCE_TEAM],
+    ]);
+  });
 
   test("with no fault planted every row passes, and the same search finds nothing", async () => {
     expect({ rows: await failingRows(undefined), search: await searched(undefined) }).toEqual({
