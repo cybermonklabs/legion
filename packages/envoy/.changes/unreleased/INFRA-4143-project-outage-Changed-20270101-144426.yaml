@@ -1,6 +1,0 @@
-kind: Changed
-body: |
-  Regression tests cover registered-session delegation refusals during a Dispatch outage and the one-hour limit for reading a project-tagged secret during the outage.
-time: 2027-01-01T14:44:26Z
-custom:
-  Issue: INFRA-4143
