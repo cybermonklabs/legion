@@ -66,8 +66,12 @@ func (plan *Plan) generatedTasks() []generatedTask {
 	return generated
 }
 
+// generatedSource returns the plan task and the attempt that duty serves. Only the current
+// generation's duties have a source, except a retro or production check of an earlier generation
+// whose own slot holds a run taken for the delivered merge: that run keeps serving the merge after
+// a reopen, so it can launch again and report (mergeDutyElsewhere).
 func (w *TaskWorkflow) generatedSource(duty generatedTask) (*PlanTask, *TaskAttempt) {
-	if w.Plan == nil || duty.generation != w.Plan.Generation {
+	if w.Plan == nil {
 		return nil, nil
 	}
 	slot := w.Slot(duty.serves)
@@ -75,8 +79,12 @@ func (w *TaskWorkflow) generatedSource(duty generatedTask) (*PlanTask, *TaskAtte
 		return nil, nil
 	}
 	attempt := w.TaskResultAttempt(slot)
-	if duty.role != generatedMerger && attempt != nil && attempt.Delivered {
+	if duty.role != generatedMerger && attempt != nil && attempt.Delivered &&
+		(duty.generation == w.Plan.Generation || w.heldFor(duty, attempt.ID)) {
 		return (*PlanTask)(&attempt.Definition), attempt
+	}
+	if duty.generation != w.Plan.Generation {
+		return nil, nil
 	}
 	index, authored := w.bySlug[slot.ID]
 	if !authored || slot.Cancelled {
@@ -96,7 +104,7 @@ func (w *TaskWorkflow) generatedPlanTask(id string) *PlanTask {
 		return nil
 	}
 	_, source := w.generatedSource(duty)
-	if source == nil {
+	if source == nil || duty.generation != w.Plan.Generation {
 		if attempt := w.Attempt(slot.Attempt); attempt != nil {
 			return (*PlanTask)(&attempt.Definition)
 		}
@@ -147,16 +155,80 @@ func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
 		return true
 	}
 	inputs, ready := w.generatedInputs(duty)
+	if ready && attempt == nil && w.mergeDutyElsewhere(slot.Key, inputs[0].Attempt) != nil {
+		return true
+	}
 	slot.Ready = ready && w.readyForTaskInputs(slot, inputs)
 	return true
 }
 
+// mergeDutyElsewhere returns the attempt of another slot of key's retro or production check, of any
+// generation of the plan, that does that work for the merge of the source attempt: an attempt that
+// reported on that merge, else one whose slot still holds it. A reopen selects a plan of a new
+// generation, and a generated slot's key names its generation, so the new plan holds a second slot
+// for a merge whose retro or production check an earlier generation ran or still runs. That merge
+// has its one retro and its one production check (R13), and the reopen starts only the requested
+// work (R22), so the second slot is not offered.
+func (w *TaskWorkflow) mergeDutyElsewhere(key, source string) *TaskAttempt {
+	duty, generated := generatedTaskOf(key)
+	if !generated || duty.role == generatedMerger {
+		return nil
+	}
+	var held *TaskAttempt
+	for i := range w.Tasks {
+		other := &w.Tasks[i]
+		task, generated := generatedTaskOf(other.Key)
+		if !generated || other.Key == key || task.role != duty.role || task.serves != duty.serves {
+			continue
+		}
+		attempt := w.TaskResultAttempt(other)
+		switch {
+		case !takenFor(attempt, source):
+		case attempt.Report != nil:
+			return attempt
+		case other.Attempt == attempt.ID:
+			held = attempt
+		}
+	}
+	return held
+}
+
+// heldFor reports whether duty's own slot holds an attempt taken for the merge of the source attempt.
+func (w *TaskWorkflow) heldFor(duty generatedTask, source string) bool {
+	slot := w.Slot(duty.key())
+	return slot != nil && takenFor(w.Attempt(slot.Attempt), source)
+}
+
+func takenFor(attempt *TaskAttempt, source string) bool {
+	return attempt != nil && slices.ContainsFunc(attempt.Inputs, func(input AttemptInput) bool { return input.Attempt == source })
+}
+
+// MergeProductionCheck returns the attempt that checks merge, the delivered attempt of a task, for
+// the generated production check key: the slot's own result where it checks that merge, else the
+// check of the merge that another generation's slot ran or runs (mergeDutyElsewhere), else the
+// slot's own result.
+func (w *TaskWorkflow) MergeProductionCheck(key, merge string) *TaskAttempt {
+	own := w.TaskResultAttempt(w.Slot(key))
+	if takenFor(own, merge) {
+		return own
+	}
+	if other := w.mergeDutyElsewhere(key, merge); other != nil {
+		return other
+	}
+	return own
+}
+
 // VisibleTaskSlots includes closed generated work so its release can be opened explicitly.
-func (w *TaskWorkflow) VisibleTaskSlots() []TaskSlot {
+func (w *TaskWorkflow) VisibleTaskSlots(includeTakeRepository bool) []TaskSlot {
 	slots := make([]TaskSlot, 0, len(w.Tasks))
 	for _, slot := range w.Tasks {
-		if _, generated := generatedTaskOf(slot.Key); generated && slot.Attempt == "" && !slot.Ready && slot.ClosedAt == nil {
-			continue
+		if _, generated := generatedTaskOf(slot.Key); generated {
+			if slot.Attempt == "" && !slot.Ready && slot.ClosedAt == nil {
+				continue
+			}
+			if includeTakeRepository && (slot.Ready || slot.Attempt != "") {
+				slot.TakeRepository = w.TaskSourceRepository(*w.generatedPlanTask(slot.ID))
+			}
 		}
 		slots = append(slots, slot)
 	}
@@ -232,6 +304,31 @@ func (w *TaskWorkflow) ProductionSource(attempt *TaskAttempt) (*TaskAttempt, boo
 	return nil, true
 }
 
+func (w *TaskWorkflow) retroMayLaunch(a *TaskAttempt) bool {
+	latest := a.LatestLaunch()
+	if a.Definition.PullRequest == 0 || latest != nil && !latest.Retired {
+		return true
+	}
+	duty, _ := generatedTaskOf(a.TaskKey)
+	for _, edge := range a.Inputs {
+		if source := w.Attempt(edge.Attempt); source != nil && source.TaskKey == duty.serves {
+			return source.Delivered || w.pullHoldsReport(w.Pull(a.Definition.Repository, a.Definition.PullRequest), source.Report)
+		}
+	}
+	return false
+}
+
+// ConvertedMergerHeadApproved reports whether the present head of the pull request at place holds
+// the report of the producer whose result binds that pull request (MergeProducer): the head is the
+// reported commit, or a merge of main that carries the report. The producer's pass must stand, as
+// MergeEvidence asks: a stale pass offers the producer's task again, and two writers must not work
+// on one branch. With no such producer, a producer whose pass does not stand, or a producer with
+// no report, no head is approved.
+func (w *TaskWorkflow) ConvertedMergerHeadApproved(place *report.Placement) bool {
+	producer := w.MergeProducer(place.Repository, place.PullRequest)
+	return producer != nil && producer.PassStands && w.pullHoldsReport(w.Pull(place.Repository, place.PullRequest), producer.Report)
+}
+
 func (w *TaskWorkflow) pullHoldsReport(pull *TaskPull, receipt *report.Receipt) bool {
 	return pull != nil && receipt != nil && receipt.Commit != "" &&
 		(pull.Head == receipt.Commit || slices.Contains(w.pullFacts(pull).carriedReceipts, receipt.ID))
@@ -254,7 +351,7 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 		pull != nil && (pull.State != "open" || !w.pullHoldsReport(pull, source.Report)) {
 		return nil, false
 	}
-	if duty.role == generatedMerger && pull != nil && !w.PullChecksAllowMerge(pull) && !w.forwardMergeKeepsChecks(source, pull) {
+	if duty.role == generatedMerger && pull != nil && !w.PullChecksAllowMerge(pull) && !w.forwardMergeAwaitsDecisions(source, pull) {
 		return nil, false
 	}
 	if !w.reviewReadyForSuccessor(source) || pull != nil && w.NeedsJoinedCarry(source, pull) {
@@ -320,18 +417,33 @@ func (w *TaskWorkflow) NeedsJoinedCarry(source *TaskAttempt, pull *TaskPull) boo
 	return false
 }
 
-// forwardMergeKeepsChecks applies R27 to the merger's check hold (PullChecksAllowMerge): a merge of
-// the protected base into the pull request keeps the valid passes of its checks that CI does not
-// run. The published state of such a check at the forward head has no result, because its pass is
-// at the head the source reported. The gate carries that pass (carryManualChecks) and records the
-// source's joined approval at this exact head and base only when every applicable check passed
-// there. The check settler runs the gate again on each owed mark and withdraws the approval when a
-// carried result is retracted or a check fails. So while the approval stands, a scoped check with
-// no CI case and no result at the forward head counts as passed. A recorded failure, a CI check that
-// did not pass, and a scope not yet published for this head still hold the merger.
-func (w *TaskWorkflow) forwardMergeKeepsChecks(source *TaskAttempt, pull *TaskPull) bool {
-	if source.Report == nil || pull.Head == source.Report.Commit || !w.HasJoinedApproval(pull, source.Report.ID) ||
-		!slices.Contains(w.pullFacts(pull).carriedReceipts, source.Report.ID) {
+// AwaitsJoinedApproval reports whether the joined delivery source holds pull's head only by the
+// carry of its receipt, with no joined approval there. The gate records such a carry at a merge of
+// the base while a check waits for its decider (R41), so the gate runs again on the next owed mark
+// and records the approval once every check passes there.
+func (w *TaskWorkflow) AwaitsJoinedApproval(source *TaskAttempt, pull *TaskPull) bool {
+	return source.Report != nil && pull.Head != source.Report.Commit && len(w.MergeContributors(source)) > 1 &&
+		slices.Contains(w.pullFacts(pull).carriedReceipts, source.Report.ID) && !w.HasJoinedApproval(pull, source.Report.ID)
+}
+
+// forwardMergeAwaitsDecisions applies R41 to the merger's check hold (PullChecksAllowMerge). With
+// DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, after a merge of the base into the pull request,
+// Dispatch counts no pass at an earlier head by itself: a check that CI does not run holds no
+// result at the new head until its decider records a new result or a carry (result-carries), and
+// the merger is that decider when it made the merge. So once the gate proved that the source's
+// receipt carries to this head (carriedReceipts) and either recorded the source's joined approval
+// there or kept its carry while such checks wait (keptReceipts), a scoped check with no CI case and
+// no result here does not hold the merger, also after a handoff or a restart: the merger gets its
+// task and can record the decision. The gate fails that check at this head and records no joined
+// approval until every check passed, so the protected write waits; with the setting on, the merge
+// bot's interim waiver of a check that names no branch and holds no result (NoBranchNoResult) no
+// longer lets such a check through either. The gate keeps a carry only with the setting on; with
+// it off, the rule needs the joined approval (R27). A recorded failure, a CI check that did not
+// pass, and a scope not yet published for this head still hold the merger.
+func (w *TaskWorkflow) forwardMergeAwaitsDecisions(source *TaskAttempt, pull *TaskPull) bool {
+	facts := w.pullFacts(pull)
+	if source.Report == nil || pull.Head == source.Report.Commit || !slices.Contains(facts.carriedReceipts, source.Report.ID) ||
+		!w.HasJoinedApproval(pull, source.Report.ID) && !slices.Contains(facts.keptReceipts, source.Report.ID) {
 		return false
 	}
 	set := w.checkSet(w.pullCheckRepository(pull), pull.Head)
@@ -351,7 +463,7 @@ func (w *TaskWorkflow) forwardMergeKeepsChecks(source *TaskAttempt, pull *TaskPu
 }
 
 func (w *TaskWorkflow) missingMergeCheckHead(attempt *TaskAttempt) bool {
-	if attempt.Report.Commit != "" || !PlanTask(attempt.Definition).Checking() {
+	if checkedCommit(attempt) != "" || !PlanTask(attempt.Definition).Checking() {
 		return false
 	}
 	for _, source := range w.Plan.Tasks {

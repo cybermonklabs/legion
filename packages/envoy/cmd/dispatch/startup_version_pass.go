@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"slices"
@@ -21,10 +22,11 @@ type versionPassWaits struct {
 }
 
 func versionPassWaitsOf(boot bootConfig) versionPassWaits {
-	if interval := boot.VersionPassInterval; interval > 0 {
-		return versionPassWaits{first: interval, busy: interval, idle: interval}
+	return versionPassWaits{
+		first: cmp.Or(boot.VersionPassInterval, 30*time.Second),
+		busy:  cmp.Or(boot.VersionPassInterval, 2*time.Second),
+		idle:  cmp.Or(boot.VersionPassInterval, 30*time.Second),
 	}
-	return versionPassWaits{first: 30 * time.Second, busy: 2 * time.Second, idle: 30 * time.Second}
 }
 
 func versionPassGate(ctx context.Context, q dispatchversions.Querier) ([]string, error) {

@@ -13,6 +13,7 @@ import (
 	"go/token"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -30,9 +31,12 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/credentialform"
+	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1037,21 +1041,97 @@ func TestCallerAnswersWhatTheAuthLayerNoted(t *testing.T) {
 	carries(t, line(t, logged), `caller_kind=session`, `caller=session-0123456789abcdef`)
 }
 
-func TestClipIsWhatTheRequestLineLogs(t *testing.T) {
-	sent := strings.Repeat("a", fieldBytes-1) + "€" + strings.Repeat("b", 300-fieldBytes-2)
-	if len(sent) != 300 {
-		t.Fatalf("the text sent is %d bytes, want 300", len(sent))
+func TestAFieldThatACallerWroteIsMaskedBeforeItIsCut(t *testing.T) {
+	t.Parallel()
+	upToTheMark := strings.Repeat("a", fieldBytes-len(" "+credentialform.Mark)) + " "
+	if got, want := ClipShown(upToTheMark+credentialformtest.Planteds(t)[0].Text), upToTheMark+credentialform.Mark; got != want {
+		t.Errorf("ClipShown of a credential across the cut = %q, want %q", got, want)
 	}
-	if got, want := Clip(sent), sent[:fieldBytes-1]; got != want {
-		t.Fatalf("Clip of 300 bytes with a character across byte %d = %q, want its first %d bytes %q", fieldBytes, got, fieldBytes-1, want)
+}
+
+func TestTwoCallersWhoseIDsHoldACredentialsFormStayTwo(t *testing.T) {
+	for _, id := range []string{"ts" + "key-alice@example.org", "ts" + "key-bob@example.org"} {
+		for _, sender := range []struct {
+			name   string
+			note   func(ctx context.Context)
+			proved string
+		}{
+			{"a broker token", func(ctx context.Context) { NoteBrokerToken(ctx, "ada@example.com", id, id) }, id},
+			{"the shared token", func(ctx context.Context) { Note(ctx, KindSharedToken, "") }, ""},
+		} {
+			var charged, proved, acting string
+			logged := capture(t)
+			Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				sender.note(r.Context())
+				NoteActingSession(r.Context(), id)
+				charged, proved, acting = ChargedSession(r.Context()), ProvedSession(r.Context()), ActingSession(r.Context())
+			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+			if charged != id || proved != sender.proved || acting != id {
+				t.Errorf("the request of the session %s by %s is charged to %q, proved by %q and acts for %q, want its own id", id, sender.name, charged, proved, acting)
+			}
+			carries(t, line(t, logged), `caller=`+credentialform.Mark+`@example.org`)
+		}
+		for name, caller := range map[string]callerFacts{
+			"a person": {kind: KindUser, id: id}, "a session": {kind: KindSession, id: id}, "a token": {kind: KindToken, tokenID: id},
+			"a session that a token acts for": {kind: KindToken, actingSession: id}, "an address": {},
+		} {
+			shares := NewShares(metrics.New(), clocktest.New(testMinute))
+			kind, charged := caller.charged(id)
+			shares.charge(kind, charged, time.Second)
+			if callers := shares.minutes[0].callers; callers[chargedCaller{kind, id}] == nil {
+				t.Errorf("%s, %s, is charged under the keys %v, want its own id", name, id, slices.Collect(maps.Keys(callers)))
+			}
+		}
+		shares := NewShares(metrics.New(), clocktest.New(testMinute))
+		refused := httptest.NewRequest(http.MethodGet, "/r", nil)
+		refused.RemoteAddr = id
+		Refused(httptest.NewRecorder(), refused, func(_ http.ResponseWriter, r *http.Request) {
+			TimingOf(r.Context()).AddDatabase(time.Second, 1)
+		}, shares)
+		if callers := shares.minutes[0].callers; callers[chargedCaller{chargeAddress, id}] == nil {
+			t.Errorf("a refused request from %s is charged under the keys %v, want its own address", id, slices.Collect(maps.Keys(callers)))
+		}
+	}
+}
+
+func TestAClipEndsAtACharacter(t *testing.T) {
+	t.Parallel()
+	split := strings.Repeat("a", fieldBytes-1) + "€" + strings.Repeat("b", 300)
+	for name, clip := range map[string]func(string) string{"ClipID": ClipID, "ClipShown": ClipShown} {
+		if got, want := clip(split), split[:fieldBytes-1]; got != want {
+			t.Errorf("%s of a text with a character across byte %d = %q, want its first %d bytes", name, fieldBytes, got, fieldBytes-1)
+		}
+	}
+}
+
+func TestEachFieldThatACallerWritesIsMaskedBeforeItsCut(t *testing.T) {
+	sent := acrossTheCut(t)
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.Method, request.URL.Path, request.Host, request.RemoteAddr = sent, "/"+sent, sent, sent
+	for _, header := range []string{"User-Agent", "X-Forwarded-For", contracts.DispatchWebBuildHeader} {
+		request.Header.Set(header, sent)
 	}
 	logged := capture(t)
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/search", nil)
-	request.Header.Set("User-Agent", sent)
-	Handler("/api/v1/search", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		Note(r.Context(), KindSession, sent)
+		NoteRefusal(w, sent)
+		Member(r, "/member", r.URL.EscapedPath(), http.StatusInternalServerError, 0, 0)
 	}), nil).ServeHTTP(httptest.NewRecorder(), request)
-	carries(t, line(t, logged), `user_agent=`+Clip(sent), `caller=`+Clip(sent))
+	lines := accesslogtest.Lines(logged.String())
+	if len(lines) != 2 {
+		t.Fatalf("want the member's line and the request's, got %d lines:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	both := []string{"caller", "host", "address", "peer", "user_agent"}
+	for i, fields := range [][]string{both, append(slices.Clone(both), "method", "web_build", "code")} {
+		carries(t, lines[i], "path="+ClipShown(request.URL.EscapedPath()))
+		for _, field := range fields {
+			carries(t, lines[i], field+"="+ClipShown(sent))
+		}
+	}
+}
+
+func acrossTheCut(t *testing.T) string {
+	return strings.Repeat("a", fieldBytes-len(" "+credentialform.Mark)) + " " + credentialformtest.Planteds(t)[0].Text + " tail"
 }
 
 func TestTheLineNamesThePagesBuild(t *testing.T) {
@@ -1923,10 +2003,16 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"stream_hold_start_ms", number}, member{"stream_hold_ms", number}, member{"stream_fetches", number},
 		member{"first_byte_ms", number}, member{"stream_end", text}, member{"aborted", truth},
 	)
+	edited := append(slices.Clip(every),
+		member{"edit_queue_wait_ms", number}, member{"edit_lock_wait_ms", number}, member{"edit_lock_held_ms", number},
+		member{"edit_load_ms", number}, member{"edit_servers_wait_ms", number},
+		member{"edit_document_open", truth}, member{"edit_history_bytes", number},
+		member{"edit_operations", number}, member{"edit_document_bytes", number},
+	)
 	continued := append(slices.Clip(every), member{"query_keys", text}, member{"continuation", text})
 	memberOf := append(slices.Clip(every[:12]), member{"commit", text}, member{"member_of", text}, member{"credential", text})
 	t.Run("no field of the line is missing from these lists", func(t *testing.T) {
-		listed := slices.Concat(every, aborted, answered, streamed, continued, memberOf)
+		listed := slices.Concat(every, aborted, answered, streamed, edited, continued, memberOf)
 		for _, field := range lineFields(t) {
 			if !slices.ContainsFunc(listed, func(row member) bool { return row.key == field }) {
 				t.Errorf("no request of this test writes the line's field %q", field)
@@ -2026,6 +2112,22 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 			})
 		})
 		check(t, got, streamed)
+	})
+	t.Run("a document edit that reached every step", func(t *testing.T) {
+		logged := capture(t)
+		Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			edit := StartEdit(r.Context())
+			edit.AskOperations(2)
+			edit.AwaitTurn()()
+			edit.ReadHistory(7)
+			edit.AwaitLock()(true)
+			edit.FoundDocument(true)
+			edit.Load()()
+			edit.AskServers()()
+			edit.WroteDocument(9)
+			edit.ReleaseLock()
+		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/r", nil))
+		check(t, line(t, logged), edited)
 	})
 	t.Run("a later page of a continued list", func(t *testing.T) {
 		logged := capture(t)

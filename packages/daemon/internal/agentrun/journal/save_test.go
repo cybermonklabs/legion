@@ -121,7 +121,7 @@ func TestAKillAtEachStepOfASaveLeavesTheStateBeforeOrAfterTheChange(t *testing.T
 	var turn, first string
 	begin := func(kind Kind, message string) func() error {
 		return func() error {
-			begun, err := j.BeginTurn(kind, message)
+			begun, err := j.BeginTurn(kind, message, "", "")
 			turn = begun.ID
 			return err
 		}
@@ -299,7 +299,7 @@ func TestAChangeCountsWhenOnlyTheSyncOfItsDirectoryFails(t *testing.T) {
 		}
 		r.must(restarted.Close())
 	}
-	turn, err := r.BeginTurn(KindWork, "message-1")
+	turn, err := r.BeginTurn(KindWork, "message-1", "", "")
 	check("BeginTurn", err)
 	if open, _ := r.OpenTurn(); turn.ID == "" || open.ID != turn.ID {
 		t.Errorf("BeginTurn gave the turn %q, and the open turn is %q", turn.ID, open.ID)
@@ -423,7 +423,7 @@ func TestOpenRefusesAFileThatItCannotRead(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), path) || errors.Is(err, ErrInUse) {
 					t.Errorf("Open = %v, want an error of the file that names %s", err, path)
 				}
-				if says := err != nil && strings.Contains(err.Error(), ForAPerson); says != (name != "another version") {
+				if says := err != nil && strings.Contains(err.Error(), forAPerson); says != (name != "another version") {
 					t.Errorf("Open = %v, which says what a person has to do: %t, want %t", err, says, !says)
 				}
 			}
@@ -448,7 +448,7 @@ func TestARefusalSaysWhatAPersonHasToDoOnlyWhenWhatLiesAtThePathIsTheCause(t *te
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			err := Refusal(tc.err)
-			if says := strings.Contains(err.Error(), ForAPerson); !errors.Is(err, tc.err) || says != tc.says {
+			if says := strings.Contains(err.Error(), forAPerson); !errors.Is(err, tc.err) || says != tc.says {
 				t.Errorf("Refusal = %v, which says what a person has to do: %t, want %t", err, says, tc.says)
 			}
 		})
@@ -456,7 +456,7 @@ func TestARefusalSaysWhatAPersonHasToDoOnlyWhenWhatLiesAtThePathIsTheCause(t *te
 	dir := t.TempDir()
 	full := &fs.PathError{Op: "sync", Path: dir, Err: syscall.ENOSPC}
 	_, err := open(dir, time.Now, syscall.Flock, func(*os.File) error { return full })
-	if !errors.Is(err, full) || strings.Contains(err.Error(), ForAPerson) {
+	if !errors.Is(err, full) || strings.Contains(err.Error(), forAPerson) {
 		t.Errorf("Open on a full disk = %v, want its error without what a person has to do", err)
 	}
 }
@@ -465,7 +465,7 @@ func TestAJournalIsOpenOnceUntilItIsClosed(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	for run := range 3 {
-		if _, err := Open(r.dir, time.Now); !errors.Is(err, ErrInUse) || strings.Contains(err.Error(), ForAPerson) {
+		if _, err := Open(r.dir, time.Now); !errors.Is(err, ErrInUse) || strings.Contains(err.Error(), forAPerson) {
 			t.Fatalf("run %d: Open of a journal that is open = %v, want ErrInUse, and nothing that a person has to do", run, err)
 		}
 		r.end(r.begin(""), launcherwire.EndReasonCompleted)

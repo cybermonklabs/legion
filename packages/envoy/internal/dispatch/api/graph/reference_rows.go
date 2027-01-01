@@ -18,6 +18,8 @@ import (
 
 var referencedByRowsList = core.ListBoundsForAPI{Default: 20, Max: 200}
 
+var referencedByIncompleteRefusal = apicode.Refusal{Condition: apicode.ReferencedByListingIncomplete, Code: apicode.InvalidQuery}
+
 type referencedByFilter struct {
 	To       string   `query:"to" required:"true"`
 	Surface  string   `query:"surface" enum:"header,details" required:"true"`
@@ -114,7 +116,7 @@ func (s *Server) inReferenceSnapshot(ctx context.Context, listing *refs.Referenc
 			return err
 		}
 		held, listing.Viewer = viewing, viewer
-		s.afterReferenceViewer()
+		s.Hooks.RunAfterReferencesViewer()
 		return read(held, tx)
 	})
 	return held, err

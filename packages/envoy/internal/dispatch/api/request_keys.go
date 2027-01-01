@@ -364,6 +364,12 @@ type keyedRequestInspector func(r *http.Request, discarded bool) (established bo
 func (s *server) prepareKeyedRequest(
 	w http.ResponseWriter, r *http.Request, mounted *core.ApiRoute, wildcards []string, route core.KeyedRoute, inspect keyedRequestInspector,
 ) (*http.Request, *preparedKeyedRequest, bool) {
+	invocation, err := parseInvocation(r)
+	if err != nil {
+		s.RefuseKeyed(w, r, route, err, nil)
+		return r, nil, false
+	}
+	r = withInvocation(r, invocation)
 	key, present, err := core.RequestKeyHeader(r)
 	switch {
 	case !present:
@@ -428,9 +434,7 @@ func (s *server) prepareKeyedBody(
 	}
 	r = r.WithContext(context.WithValue(r.Context(), preparedKeyedRequestKey{}, prepared))
 	if prepared.inFlight {
-		if s.RepeatFoundInFlight != nil {
-			s.RepeatFoundInFlight()
-		}
+		s.Hooks.RunAfterRepeatFoundInFlight()
 		if expectsContinue(r) && route.ReplayBeforeClaim == nil {
 			return r, prepared, true
 		}
@@ -557,12 +561,16 @@ func readKeyedBody(body io.Reader, digest io.Writer, contentType string, limit i
 }
 
 func bodyDigest(digest io.Writer, contentType string) (target io.Writer, flush func()) {
-	if mediaType, parameters, err := mime.ParseMediaType(contentType); err == nil &&
-		strings.HasPrefix(mediaType, "multipart/") && parameters["boundary"] != "" {
-		mask := &boundaryMask{w: digest, boundary: []byte(parameters["boundary"])}
-		return mask, mask.flush
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil || !strings.HasPrefix(mediaType, "multipart/") {
+		return digest, func() {}
 	}
-	return digest, func() {}
+	boundary, err := core.MultipartBoundary(contentType)
+	if err != nil || boundary == "" {
+		return digest, func() {}
+	}
+	mask := &boundaryMask{w: digest, boundary: []byte(boundary)}
+	return mask, mask.flush
 }
 
 type boundaryMask struct {
@@ -1039,6 +1047,10 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route core
 		s.RefuseKeyed(w, r, route, err, nil)
 		return
 	}
+	if held.Response, err = s.keptAnswerFor(r, held); err != nil {
+		s.RefuseKeyed(w, r, route, err, nil)
+		return
+	}
 	if route.Replay != nil && held.Recovery == nil && held.Kept && !held.Succeeded() && !ended {
 		route.Replay(w, r, held, nil)
 		return
@@ -1325,13 +1337,7 @@ func markRequestKeyCommitted(claim core.RequestKeyClaim, running *atomic.Bool, c
 		var wrote, marked bool
 		if err := tx.QueryRow(ctx, `
 			with wrote as (
-				select txid_current_if_assigned() is not null and exists (
-					select 1 from pg_locks l join pg_class c on c.oid = l.relation
-					where l.pid = pg_backend_pid() and l.locktype = 'relation' and l.mode = 'RowExclusiveLock'
-					  and c.relkind in ('r', 'p') and c.oid not in (
-					      'request_keys'::regclass, 'request_key_steps'::regclass,
-					      'request_invocations'::regclass, 'request_invocation_steps'::regclass)
-				) as yes
+				select txid_current_if_assigned() is not null as yes
 			), marked as (
 				update request_keys set committed_at = coalesce(committed_at, now()), charged_session = nullif($4, '')
 				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $5 and (select yes from wrote)

@@ -20,12 +20,17 @@ func TestAnEndedServiceIsRefusedAndAnUnreadEndRefusesAllButTheOperatorAndTheCut(
 	t.Parallel()
 	const pod = "0f7c1c0e-1111-4222-8333-444455556666"
 	cutAccount := inCluster("system:serviceaccount:example-ns:example-broker")
-	services := append([]config.NATSService{operatorEntry, {Kind: config.NATSConnectionCut, Account: cutAccount, AllProjects: true}}, exampleServices...)
+	moveAccount := inCluster("system:serviceaccount:example-ns:example-session-move")
+	services := append([]config.NATSService{
+		operatorEntry, {Kind: config.NATSConnectionCut, Account: cutAccount, AllProjects: true},
+		{Kind: config.NATSSessionMove, Account: moveAccount, AllProjects: true},
+	}, exampleServices...)
 	now := time.Now()
 	issued := now.Add(-time.Minute)
 	callers := map[string]identity.Caller{
 		"service": {Account: inCluster(jsreadAccount), Pod: pod}, "machine": {Account: exampleServices[4].Account},
 		"operator": {Account: operatorEntry.Account, Pod: pod}, "cut": {Account: cutAccount, Pod: pod},
+		"move": {Account: moveAccount, Pod: pod},
 	}
 	unread := errors.New("the login's database gives no answer")
 	for _, row := range []struct {
@@ -43,6 +48,9 @@ func TestAnEndedServiceIsRefusedAndAnUnreadEndRefusesAllButTheOperatorAndTheCut(
 		{"the_operators_ended_pod", "operator", true, nil, "service_ended", map[string]string{"end ok": "1"}},
 		{"the_login_that_cuts_while_nothing_answers", "cut", false, unread, "", map[string]string{"end no_answer": "1"}},
 		{"the_ended_pod_of_the_login_that_cuts", "cut", true, nil, "service_ended", map[string]string{"end ok": "1"}},
+		{"the_tool_that_moves_sessions", "move", false, nil, "", map[string]string{"end ok": "1"}},
+		{"the_ended_pod_of_the_tool_that_moves_sessions", "move", true, nil, "service_ended", map[string]string{"end ok": "1"}},
+		{"the_tool_that_moves_sessions_while_nothing_answers", "move", false, unread, "login_database_unread", map[string]string{"end no_answer": "1"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

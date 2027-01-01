@@ -38,9 +38,6 @@ const (
 	PrincipalGroup  = "group"
 )
 
-// PrincipalKinds are the kinds a project access row grants.
-var PrincipalKinds = []string{PrincipalPerson, PrincipalGroup}
-
 // groupName is the form of a group's name, which access_groups' own check repeats.
 var groupName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 
@@ -346,11 +343,11 @@ func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visib
 		state = switchCommitted
 	}
 	if event.ID == 0 {
-		says, err := newestSwitchSays(ctx, tx, key, state)
+		projects, err := readPrivacy(ctx, tx, map[string]int64{key: 0}, `named.key is not null`)
 		if err != nil {
 			return model.ProjectAccess{}, model.Event{}, err
 		}
-		if says {
+		if says := projects[key]; says.Explained() && says.NewestState != switchPreparing {
 			return access, event, nil
 		}
 	}
@@ -637,14 +634,18 @@ func SessionOfAnotherPerson(ctx context.Context, q store.Queryer, session, login
 	return another, nil
 }
 
+// SessionOfPersonSQL is SessionOfPerson as an SQL condition over two SQL expressions, session and login.
+func SessionOfPersonSQL(session, login string) string {
+	return `(select coalesce(bool_and(newest.login = ` + login + `), false) from (` + newestSessionOwners(session) + `) newest)`
+}
+
 // SessionOfPerson reports whether the newest ties of session all name login. An untied session
 // answers false, so this is not the opposite of SessionOfAnotherPerson. login is canonical
 // (model.CanonicalLogin).
 func SessionOfPerson(ctx context.Context, q store.Queryer, session, login string) (bool, error) {
 	defer Span(ctx)()
 	var own bool
-	if err := q.QueryRow(ctx, `select coalesce(bool_and(newest.login = $2), false) from (`+newestSessionOwners("$1")+`) newest`,
-		session, login).Scan(&own); err != nil {
+	if err := q.QueryRow(ctx, `select `+SessionOfPersonSQL("$1", "$2"), session, login).Scan(&own); err != nil {
 		return false, fmt.Errorf("read whether the session %q is a person's own: %w", session, err)
 	}
 	return own, nil

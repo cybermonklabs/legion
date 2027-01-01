@@ -52,7 +52,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -66,6 +65,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -76,6 +76,19 @@ import (
 	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
+
+const (
+	pairApplicationA = "dispatch-pair-a"
+	pairApplicationB = "dispatch-pair-b"
+)
+
+func (p *dispatchPair) startNamed(t *testing.T, env map[string]string, settleA, settleB time.Duration) {
+	t.Helper()
+	p.a = p.startProcessSettling(t, namedApplication(env, pairApplicationA), settleA)
+	p.b = p.startProcessSettling(t, namedApplication(env, pairApplicationB), settleB)
+	p.a.waitHealthy(t)
+	p.b.waitHealthy(t)
+}
 
 func (p *dispatchPair) startEach(t *testing.T, envA, envB map[string]string) {
 	t.Helper()
@@ -186,14 +199,13 @@ func (p *dispatchProcess) holdPersistence(t *testing.T, artifactID string, durat
 		fmt.Sprintf(`{"duration":%q}`, duration.String()), http.StatusNoContent)
 }
 
-func (p *dispatchProcess) holdPersistenceUntilFlush(t *testing.T, artifactID string) {
+func (p *dispatchProcess) holdPersistenceUntilRelease(t *testing.T, artifactID string) {
 	t.Helper()
 	bound := time.Duration(math.MaxInt64)
 	if end, bounded := testwait.GiveUpAt(t); bounded {
 		bound = time.Until(end)
 	}
-	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/_test/hold-persistence",
-		fmt.Sprintf(`{"duration":%q,"until_flush":true}`, bound.String()), http.StatusNoContent)
+	p.holdPersistence(t, artifactID, bound)
 }
 
 func (p *dispatchProcess) releasePersistenceHold(t *testing.T, artifactID string) {
@@ -2083,7 +2095,7 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 	}
 	scene.waitDelivered(t)
 
-	stopped := publisher.signal(t, syscall.SIGSTOP)
+	stopped, unfinished := scene.stopInsideAWrite(t, publisher, scene.issues[0])
 	stop := scene.writeAtRate(t, 4, standby)
 	defer stop()
 	scene.requireTakeOver(t, standby, stopped, "the publisher was stopped")
@@ -2093,6 +2105,9 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 	resumed := publisher.signal(t, syscall.SIGCONT)
 	lost := publisher.waitForOutboxLine(t, lostHold, resumed)
 	t.Logf("the resumed process logged that it lost the hold %v after it resumed", lost.at.Sub(resumed).Round(time.Millisecond))
+	if write := testwait.Receive(t, "the write that was open when the process stopped to answer", unfinished); write.err == nil {
+		t.Errorf("the write that was open when the process stopped stored comment %s after the resume, though the take-over ended its session", write.commentID)
+	}
 	testwait.Until(t, "the resumed process to try for the publisher hold again", func() (int, bool) {
 		made := tries(lost.instance)
 		return made, made > 0
@@ -2104,6 +2119,12 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 			t.Errorf("process %s's /healthz reads %v (%v), want outbox_publisher %v", pair.name(process), report, err, want)
 		}
 	}
+	// The resumed process still writes, on database sessions of its own that it opened after the take-over.
+	last := migrateRead[int64](t, pair.database, `select max(id) from events`)
+	if err := scene.write(publisher, scene.issues[0], "After the resume."); err != nil {
+		t.Fatalf("write a comment through the resumed process: %v", err)
+	}
+	scene.waitDelivered(t)
 	publisher.Terminate(t)
 	publisher.WaitExit(t, "its SIGTERM")
 	testwait.UntilPolling(t, 100*time.Millisecond, "NATS to finish the resumed process's outbox connection, which leaves one open, the standby's", func() (int, bool) {
@@ -2121,6 +2142,9 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 
 	for session, frames := range scene.framesSince(resumed) {
 		for _, frame := range frames {
+			if frame.eventRow(t) > last {
+				continue
+			}
 			t.Errorf("session %s received %s's event %s (%s) %v after the stopped publisher resumed, with nothing left to send but what the resumed process sent",
 				session.id, frame.owner, frame.event, frame.kind, frame.at.Sub(resumed).Round(time.Millisecond))
 		}
@@ -2134,6 +2158,47 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 		}
 	}
 	scene.requireOnceAndInOrder(t)
+}
+
+func (s *outboxScene) stopInsideAWrite(t *testing.T, p *dispatchProcess, issue string) (stopped time.Time, unfinished <-chan commentWrite) {
+	t.Helper()
+	ctx, database, process := context.Background(), s.pair.database, roleProcessID(t, p)
+	row, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the issue's row: %v", err)
+	}
+	defer func() { _ = row.Rollback(ctx) }()
+	if _, err := row.Exec(ctx, `select from issues where key = $1 for update`, issue); err != nil {
+		t.Fatalf("hold the row of %s: %v", issue, err)
+	}
+	answered := make(chan commentWrite, 1)
+	go func() { answered <- s.rig.postComment(p, issue, "Open when the process stops.") }()
+
+	awaitWriter := func(what, state string, arg int32) int32 {
+		t.Helper()
+		return testwait.Until(t, what, func() (int32, bool) {
+			var pid int32
+			if err := database.Pool.QueryRow(ctx, `
+				select coalesce(min(a.pid), 0) from pg_stat_activity a join pg_locks l on l.pid = a.pid
+				where a.datname = current_database() and right(a.application_name, 36) = $1
+				  and l.locktype = 'advisory' and l.granted and l.mode = 'ExclusiveLock'
+				  and l.classid::bigint = $2 and l.objid = (hashtext($3)::bigint & 4294967295)::oid
+				  and `+state, process, store.OwnerLockNamespace, store.IssueOwner(issue).LockKey(), arg).Scan(&pid); err != nil {
+				t.Fatalf("read the process's session that holds the lock of %s: %v", issue, err)
+			}
+			return pid, pid != 0
+		})
+	}
+	writer := awaitWriter("the process's write to hold the issue's lock and wait for its row",
+		`$4::integer = any(pg_blocking_pids(a.pid))`, int32(store.BackendPID(row)))
+	stopped = p.signal(t, syscall.SIGSTOP)
+	waitFrozen(t, p, 10*time.Second)
+	if err := row.Rollback(ctx); err != nil {
+		t.Fatalf("let the row of %s go: %v", issue, err)
+	}
+	awaitWriter("the stopped process's transaction to sit open with the issue's lock",
+		`a.pid = $4::integer and a.state = 'idle in transaction'`, writer)
+	return stopped, answered
 }
 
 func TestARoleHolderWhoseConnectionMovesGetsTheEventOnceAndInOrder(t *testing.T) {
@@ -2900,6 +2965,7 @@ func waitForTakeOver(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContex
 	untilWithin(t, within, 50*time.Millisecond, fmt.Sprintf("%s to take %s over from its frozen holder, which NATS had as %s. A frozen holder renews its hold no more, so the hold lapses within delivery.intakeHoldTTL and the standby's next poll of it takes the durable over",
 		pair.name(standby), durable, before), func() (withOutput[string], bool) {
 		binding = readDurableBinding(reading, pair, js, durable)
+		failOnAnswer(t, binding.err)
 		took := binding.bound() && binding.subject != before.subject && binding.hold.holder != before.hold.holder
 		binds := len(deliveryOutcomeFor(standby, durable).bound)
 		return readWith(fmt.Sprintf("NATS has it %s, and %s has logged %d binds of it against the %d it had logged by the freeze", binding, pair.name(standby), binds, bound), lazyText(pair.buffers)),
@@ -2951,9 +3017,10 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	testwait.Until(t, fmt.Sprintf("two renewals of the original delivery hold and %d tries of the standby to take it while NATS is down", standbyTriesWatched), func() (string, bool) {
 		hold, err := readDurableHold(reading, pair.database, durable)
 		if err != nil {
+			failOnAnswer(t, err)
 			return err.Error(), false
 		}
-		if !hold.found || !hold.live || hold.holder != binding.hold.holder || !hold.recordsSubject(binding.subject) {
+		if !hold.found || !hold.live || hold.holder != binding.hold.holder || hold.subject != binding.subject {
 			t.Fatalf("%s's hold is %s %v into %s's NATS outage, want the same holder and deliver subject %s:\n%s",
 				durable, hold, time.Since(cutAt).Round(time.Millisecond), pair.name(holder), binding.subject, pair.buffers())
 		}
@@ -2991,6 +3058,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 		durable, binding.subject, binding.hold.holder), func() (withOutput[durableBinding], bool) {
 		pair.requireNoneExited(t, fmt.Sprintf("while waiting for %s to return after the link came back", durable))
 		back := readDurableBinding(reading, pair, js, durable)
+		failOnAnswer(t, back.err)
 		return readWith(back, outputs{{"A", pair.a}, {"B", pair.b}}),
 			back.bound() && back.subject == binding.subject && back.hold.holder == binding.hold.holder
 	})
@@ -3111,7 +3179,7 @@ type durableBinding struct {
 
 func (b durableBinding) bound() bool {
 	return b.err == nil && b.exists && b.pushBound && len(b.subscribers) == 1 &&
-		b.hold.found && b.hold.live && b.hold.recordsSubject(b.subject)
+		b.hold.found && b.hold.live && b.hold.subject == b.subject
 }
 
 func (b durableBinding) sameBinderAs(other durableBinding) bool {
@@ -3135,6 +3203,8 @@ type durableHold struct {
 	found   bool
 	holder  string
 	token   string
+	subject string
+	start   uint64
 	live    bool
 	expires time.Time
 }
@@ -3179,7 +3249,7 @@ func requireOneBinderThroughout(t *testing.T, pair *dispatchPair, js natsgo.JetS
 					strings.Join(bound, "\n"), pair.buffers())
 			}
 			bindings[durable] = binding
-			advanced = advanced && binding.hold.savedStart() > first[durable].hold.savedStart()
+			advanced = advanced && binding.hold.start > first[durable].hold.start
 			tried = tried && standbyTries(standby, durable)-triesBefore[durable] >= standbyTriesWatched
 		}
 		return readWith(bindings, lazyText(pair.buffers)), advanced && tried
@@ -3191,7 +3261,7 @@ func requireOneBinderThroughout(t *testing.T, pair *dispatchPair, js natsgo.JetS
 				pair.name(standby), durable, pair.name(holders[durable]), pair.buffers())
 		}
 		t.Logf("%s's saved start went from %d to %d under one binder: %s", durable,
-			first[durable].hold.savedStart(), last[durable].hold.savedStart(), last[durable])
+			first[durable].hold.start, last[durable].hold.start, last[durable])
 	}
 }
 
@@ -3218,6 +3288,10 @@ func TestAnAdvancedSavedStartKeepsTheBinderButANewSubjectHolderOrSubscriberDoesN
 			binding := first
 			binding.hold.token = "_INBOX.held start=20"
 			row.change(&binding)
+			var err error
+			if binding.hold.subject, binding.hold.start, err = parseIntakeHoldToken(binding.hold.token); err != nil {
+				t.Fatal(err)
+			}
 			if !binding.bound() {
 				t.Fatalf("%s is not bound, so bound and not the comparison would refuse it", binding)
 			}
@@ -3304,17 +3378,6 @@ func natsSubscribers(ctx context.Context, server *testnats.Server, subject strin
 	return subscribers, nil
 }
 
-func (h durableHold) recordsSubject(subject string) bool {
-	recorded, _, _ := strings.Cut(h.token, " start=")
-	return recorded == subject
-}
-
-func (h durableHold) savedStart() uint64 {
-	_, start, _ := strings.Cut(h.token, " start=")
-	sequence, _ := strconv.ParseUint(start, 10, 64)
-	return sequence
-}
-
 func readDurableHold(ctx context.Context, database *store.Store, durable string) (durableHold, error) {
 	hold := durableHold{name: "delivery-intake-" + durable}
 	err := database.Pool.QueryRow(ctx,
@@ -3327,6 +3390,9 @@ func readDurableHold(ctx context.Context, database *store.Store, durable string)
 		return hold, fmt.Errorf("read the hold of %s: %w", durable, err)
 	}
 	hold.found = true
+	if hold.subject, hold.start, err = parseIntakeHoldToken(hold.token); err != nil {
+		return hold, answerError{fmt.Errorf("read the hold of %s: %w", durable, err)}
+	}
 	return hold, nil
 }
 
@@ -3374,6 +3440,7 @@ func waitForDurableBinder(t *testing.T, pair *dispatchPair, js natsgo.JetStreamC
 			}
 		}
 		read := readDurableBinding(reading, pair, js, durable)
+		failOnAnswer(t, read.err)
 		bound := boundBy(pair, durable)
 		if read.bound() && len(bound) == 1 {
 			binding, holder = read, bound[0]
@@ -3679,14 +3746,16 @@ func TestTheSuggestionOutcomeSweepSerialisesOnTheCursorAcrossBothProcesses(t *te
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
 	gate := lockTables(t, pair.database, "exclusive", "suggestion_outcome_cursor")
-	pair.start(t, map[string]string{"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD": "100ms"})
+	pair.startNamed(t, map[string]string{"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD": "100ms"}, 0, 0)
 
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("A's output:\n%s\nB's output:\n%s", pair.a.Output.String(), pair.b.Output.String())
 		}
 	})
-	storetest.WaitForLockWaiters(t, gate, 2)
+	sweepA := storetest.WaitForSessionBehind(t, pair.database, gate, pairApplicationA, suggestionOutcomeCursorLock)
+	sweepB := storetest.WaitForSessionBehind(t, pair.database, gate, pairApplicationB, suggestionOutcomeCursorLock)
+	storetest.WaitForEachQueuedBehind(t, gate, sweepA, sweepB)
 	if err := gate.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the cursor the passes are waiting on: %v", err)
 	}
@@ -3702,10 +3771,10 @@ func TestTheSuggestionOutcomeSweepSerialisesOnTheCursorAcrossBothProcesses(t *te
 		return cursor != nil && !passing
 	})
 	next := lockTables(t, pair.database, "exclusive", "suggestion_outcome_cursor")
-	if _, err := pair.database.Pool.Exec(testwait.Context(t), `select pg_notify($1, '')`, events.EventsChannel); err != nil {
-		t.Fatalf("wake each process's next suggestion-outcome pass: %v", err)
-	}
-	storetest.WaitForLockWaiters(t, next, 2)
+	commitUnownedEvent(testwait.Context(t), t, pair.database)
+	nextA := storetest.WaitForSessionBehind(t, pair.database, next, pairApplicationA, suggestionOutcomeCursorLock)
+	nextB := storetest.WaitForSessionBehind(t, pair.database, next, pairApplicationB, suggestionOutcomeCursorLock)
+	storetest.WaitForEachQueuedBehind(t, next, nextA, nextB)
 	pair.awaitLinesQueuedSoFar(t)
 	for name, process := range map[string]*dispatchProcess{"A": pair.a, "B": pair.b} {
 		if failed := strings.Count(process.Output.String(), "suggestion outcome sweep failed"); failed != 0 {
@@ -3713,6 +3782,8 @@ func TestTheSuggestionOutcomeSweepSerialisesOnTheCursorAcrossBothProcesses(t *te
 		}
 	}
 }
+
+const suggestionOutcomeCursorLock = "select event_id from suggestion_outcome_cursor for update"
 
 // If this test fails because it is brittle, delete it.
 func TestALeasedLoopRunsOnceAcrossAStaggeredStart(t *testing.T) {
@@ -4342,7 +4413,7 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 	}
 	want := refs.TupleKinds()
 	emits := []string{"step.recorded", "plan.recorded"}
-	fields := []string{"handoff.recorded:waits_for"}
+	fields := []string{"handoff.recorded:waits_for", "result.recorded:request_id", "result.recorded:attempt_id", "result.recorded:ran"}
 	for i, row := range read {
 		if row.commit != commits[i] {
 			t.Errorf("announcement %d names the commit %s, want %s", i, row.commit, commits[i])
@@ -4356,7 +4427,7 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 				i, row.commit, row.emits, emits)
 		}
 		if !slices.Equal(row.fields, fields) {
-			t.Errorf("announcement %d, of %s, lists the emits_fields %#v; want %v, the field this build adds to an existing event",
+			t.Errorf("announcement %d, of %s, lists the emits_fields %#v; want %v, the fields this build adds to existing events",
 				i, row.commit, row.fields, fields)
 		}
 	}
@@ -5112,7 +5183,7 @@ func TestTwoEditorsOnTwoProcessesSeeEachOthersEditsAndCursorsLive(t *testing.T) 
 		burst := time.Now()
 		reading := testwait.ReadingContext(t)
 		testwait.Until(t, "the burst to settle: no settlement owed and a version written since the keystrokes", func() (string, bool) {
-			owed, err := trySettlementOwed(reading, pair.database, artifactID)
+			owed, err := trySettlementOwed(reading, pair.database.Pool, artifactID)
 			if err != nil {
 				return err.Error(), false
 			}
@@ -5605,13 +5676,10 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 
 	t.Run("before the fork: an edit into a paragraph deleted on the other process is refused", func(t *testing.T) {
 		artifactID, bob, bobsOtherTab := open(t, "Deleted before the agent forks")
-		pair.b.holdPersistenceUntilFlush(t, artifactID)
+		pair.b.holdPersistenceUntilRelease(t, artifactID)
 		t.Cleanup(func() { pair.b.releasePersistenceHold(t, artifactID) })
 		deleteP(t, artifactID, bob, bobsOtherTab)
 		answer := pair.a.send(t, http.MethodPost, editPath(artifactID), editBody(t, "pear", "plum", "", true), asAgent())
-		if released := pair.b.roomCounters(t, artifactID).FlushReleasedHolds; released != 0 {
-			t.Fatalf("the write released B's held append %d times, want none", released)
-		}
 		if answer.status != http.StatusConflict || answer.code() != "EDIT_LOST_TO_CONCURRENT_CHANGE" {
 			t.Fatalf("the agent's edit of a paragraph bob deleted on B answered %v, want 409 EDIT_LOST_TO_CONCURRENT_CHANGE", answer)
 		}
@@ -5697,7 +5765,7 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 		})
 		write := pair.a.requestInBackground(http.MethodPost, editPath(artifactID), editBody(t, "pear", "pear tart", "", true), asAgent())
 		pair.a.awaitLiveWriteParked(t, artifactID, docs.PauseAfterCommit)
-		pair.b.holdPersistenceUntilFlush(t, artifactID)
+		pair.b.holdPersistenceUntilRelease(t, artifactID)
 		t.Cleanup(func() { pair.b.releasePersistenceHold(t, artifactID) })
 		deleteP(t, artifactID, bob, bobsOtherTab)
 		released = true
@@ -5710,9 +5778,6 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 		}
 		if lost := decodeLostEdit(t, answer).LostOps; lost == nil || len(*lost) != 0 && !slices.Equal(*lost, []int{0}) {
 			t.Fatalf("the agent's committed write into P, which bob deleted on B before A published it, answered %v; want lost_ops [], or [0] where A heard of the delete", answer)
-		}
-		if flushed := pair.b.roomCounters(t, artifactID).FlushReleasedHolds; flushed != 0 {
-			t.Fatalf("the write released B's held append %d times, want none", flushed)
 		}
 		held, err := tryStoredUpdates(testwait.Context(t), pair, artifactID)
 		if err != nil {
@@ -5877,7 +5942,7 @@ func TestRebuildResumptionQueueAndColdWritesHoldAcrossProcesses(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
-	pair.startSettling(t, fastSettlementResumption(), 10*time.Minute, 10*time.Minute)
+	pair.startNamed(t, fastSettlementResumption(), 10*time.Minute, 10*time.Minute)
 	project := uniqueProjectKey(t, "MAIN")
 	pair.a.createProject(t, project, "Maintenance across processes")
 
@@ -5905,7 +5970,9 @@ func TestRebuildResumptionQueueAndColdWritesHoldAcrossProcesses(t *testing.T) {
 				t.Logf("A's output:\n%s\nB's output:\n%s", pair.a.Output.String(), pair.b.Output.String())
 			}
 		})
-		storetest.WaitForLockWaiters(t, gate, 2)
+		rebuildA := storetest.WaitForSessionBehind(t, pair.database, gate, pairApplicationA, store.OwnerLockStatement)
+		rebuildB := storetest.WaitForSessionBehind(t, pair.database, gate, pairApplicationB, store.OwnerLockStatement)
+		storetest.WaitForEachQueuedBehind(t, gate, rebuildA, rebuildB)
 		if err := gate.Rollback(context.Background()); err != nil {
 			t.Fatalf("release the issue's row: %v", err)
 		}
@@ -5934,8 +6001,17 @@ func TestRebuildResumptionQueueAndColdWritesHoldAcrossProcesses(t *testing.T) {
 		period := multiprocessResumptionPeriod
 		start := time.Now().Truncate(period).Add(period)
 		end := start.Add(period)
-		testwait.Eventually(t, "one complete settlement lease period", func() bool {
-			return !time.Now().Before(end)
+		reading := testwait.ReadingContext(t)
+		testwait.Until(t, "a settlement resumption pass of a period after the measured one", func() (string, bool) {
+			var passes string
+			var later bool
+			if err := pair.database.Pool.QueryRow(reading, `
+				select coalesce(string_agg(boundary::text, ', '), 'no pass recorded'), coalesce(bool_or(boundary >= $3), false)
+				from duty_passes where lease = $1 and period_ns = $2`,
+				"settlement-resumption", period.Nanoseconds(), end).Scan(&passes, &later); err != nil {
+				t.Fatalf("read the settlement resumption's last pass: %v", err)
+			}
+			return passes, later
 		})
 		resumed := pair.resumedBetween(t, artifactID, start, end)
 		if len(resumed) != 1 {
@@ -6231,7 +6307,7 @@ func (f *fakeListener) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		session, ok := f.session(sessionID)
-		if !ok || phase == takeOverUnknown {
+		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": "no live session " + sessionID})
 			return
@@ -6245,7 +6321,7 @@ func (f *fakeListener) serve(w http.ResponseWriter, r *http.Request) {
 		f.sessionLists++
 		sessions := f.sessions
 		f.mu.Unlock()
-		if phase == takeOverUnknown || sessions == nil {
+		if sessions == nil {
 			sessions = []listenerSession{}
 		}
 		_ = json.NewEncoder(w).Encode(sessions)
@@ -6369,7 +6445,7 @@ func requireDeliveredOnce(t *testing.T, pair *dispatchPair, listener *fakeListen
 		})
 		waited := time.Since(began)
 		if !slices.Equal(states, []string{"1:sent"}) {
-			t.Errorf("%s reads %v %v after the row began waiting; want attempt 1 alone, sent", delivery.what, states, within)
+			t.Errorf("%s reads %v %v after the row began waiting; want attempt 1 alone, sent", delivery.what, states, waited.Round(time.Millisecond))
 			unsettled = true
 			continue
 		}
@@ -6400,8 +6476,8 @@ func recordChosenWaits(t *testing.T, database *store.Store) {
 		end $$;
 		create function record_event_wait() returns trigger language plpgsql as $$
 		begin
-			insert into chosen_waits select d.post_id, new.next_attempt_at - now()
-			from delivery_intents d where d.event_id = new.id;
+			insert into chosen_waits select d.post_id, greatest(new.next_attempt_at - now(), '0')
+			from delivery_intents d where d.event_id = new.id and d.state = 'pending';
 			return new;
 		end $$;
 		create trigger intent_wait after update of next_attempt_at on delivery_intents for each row
@@ -7298,6 +7374,17 @@ func (p *dispatchProcess) liveRoutesPage(t *testing.T, project string, limit, of
 	return keys, page.Total
 }
 
+func (p *dispatchPair) awaitStoredRoster(t *testing.T) {
+	t.Helper()
+	testwait.Eventually(t, "the listener's answer to be stored", func() bool {
+		var stored bool
+		if err := p.database.Pool.QueryRow(t.Context(), `select exists (select from route_roster where answered)`).Scan(&stored); err != nil {
+			t.Fatalf("read the stored listener answer: %v", err)
+		}
+		return stored
+	})
+}
+
 func TestBothProcessesJudgeARouteAgainstOneRoster(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -7314,6 +7401,7 @@ func TestBothProcessesJudgeARouteAgainstOneRoster(t *testing.T) {
 		if got := pair.a.issueReach(t, key); got != "live sre-holder" {
 			t.Fatalf("A reads %s while the listener lists the holder, want live sre-holder", got)
 		}
+		pair.awaitStoredRoster(t)
 		listener.setSessions()
 		for _, reader := range []*dispatchProcess{pair.b, pair.a} {
 			if got := reader.issueReach(t, key); got != "live sre-holder" {
@@ -7338,6 +7426,7 @@ func TestBothProcessesJudgeARouteAgainstOneRoster(t *testing.T) {
 		}
 
 		first, firstTotal := pair.a.liveRoutesPage(t, project, 3, 0)
+		pair.awaitStoredRoster(t)
 		listener.setSessions(reviewer)
 		second, secondTotal := pair.b.liveRoutesPage(t, project, 3, 3)
 		if firstTotal != 6 || secondTotal != 6 {
@@ -7352,6 +7441,60 @@ func TestBothProcessesJudgeARouteAgainstOneRoster(t *testing.T) {
 				first, second, routedToSRE)
 		}
 	})
+}
+
+func TestTheForgetHookReadsAgainOnBothProcessesAndKeepsTheirConnections(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	pair := &dispatchPair{database: storetest.Open(t)}
+	options := dispatchOptions{SigningKey: multiprocessSigningKey}
+	pair.a = startDispatchProcessWith(t, pair.databaseURL(t), options)
+	pair.b = startDispatchProcessWith(t, pair.databaseURL(t), options)
+	pair.a.waitHealthy(t)
+	pair.b.waitHealthy(t)
+	ctx := context.Background()
+	project := uniqueProjectKey(t, "FGT")
+	pair.a.createProject(t, project, "Forget")
+	key, _ := pair.a.createIssueIn(t, project, "Kept feed", "before")
+	feed := "/api/v1/issues/" + key + "/events"
+	kept := string(pair.b.call(t, http.MethodGet, feed, "", http.StatusOK))
+	if again := string(pair.b.call(t, http.MethodGet, feed, "", http.StatusOK)); again != kept {
+		t.Fatalf("B's feed of %s changed between two reads before any rewrite, so the kept answer cannot be told apart:\n%s\n%s", key, kept, again)
+	}
+	const rewritten = "2001-02-03T04:05:06"
+	if moved, err := pair.database.Pool.Exec(ctx, `update events set created_at = $2::timestamptz where issue_key = $1`, key, rewritten+"Z"); err != nil || moved.RowsAffected() == 0 {
+		t.Fatalf("rewrite the times of %s's events: %v (%d rows)", key, err, moved.RowsAffected())
+	}
+	if control := string(pair.b.call(t, http.MethodGet, feed, "", http.StatusOK)); control != kept {
+		t.Fatalf("before the hook, B answered %s from the database, not from the bytes it kept, so the hook's effect cannot show:\n%s", feed, control)
+	}
+	reader, err := pair.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Release()
+	backends := func(when string) string {
+		t.Helper()
+		var listed string
+		if err := reader.QueryRow(ctx, `select coalesce(string_agg(pid::text || '@' || backend_start::text, ',' order by pid), '')
+			from pg_stat_activity where datname = current_database() and backend_type = 'client backend' and pid <> pg_backend_pid()`).Scan(&listed); err != nil {
+			t.Fatalf("list the backends %s: %v", when, err)
+		}
+		if listed == "" {
+			t.Fatalf("no backend of either process is on the database %s, so a count of them shows nothing", when)
+		}
+		return listed
+	}
+	pair.a.call(t, http.MethodPost, "/api/v1/database/_test/forget", "", http.StatusOK)
+	kept = string(pair.b.call(t, http.MethodGet, feed, "", http.StatusOK))
+	if !strings.Contains(kept, rewritten) {
+		t.Fatalf("after the forget hook was called on A, B still answered %s without the rewritten times %s:\n%s", feed, rewritten, kept)
+	}
+	before := backends("before the hook")
+	pair.a.call(t, http.MethodPost, "/api/v1/database/_test/forget", "", http.StatusOK)
+	if after := backends("after the hook"); after != before {
+		t.Fatalf("the forget hook changed the processes' connections:\nbefore %s\nafter  %s", before, after)
+	}
 }
 
 type dashboardBuild struct {
@@ -7623,8 +7766,9 @@ func TestTheKeywordFillContinuesFromItsCursorInANewProcess(t *testing.T) {
 	last := ids[len(ids)-1]
 	url := databaseURLOf(t, database)
 
-	step := keywordFillStepper(t, database)
+	step := keywordFillStepper(t, database, keywordFillFirstApplication)
 	options := keywordFillFailoverOptions()
+	options.Env = namedApplication(options.Env, keywordFillFirstApplication)
 	first := startDispatchProcessWith(t, url, options)
 	firstHolder := keywordFillHolder(t, first)
 	left := step.through(t, ids[checkpoint-1])
@@ -7695,7 +7839,7 @@ func TestAFrozenKeywordFillHolderIsTakenOverAndWritesNothingOnceResumed(t *testi
 	frozen.waitForLoggedLine(t, 30*time.Second, keywordFillLostHoldLine)
 	frozen.waitForLoggedLine(t, 30*time.Second, keywordFillStandbyLine)
 	t.Logf("the resumed process reported its hold lost and stood by %v after it resumed", time.Since(resumedAt).Round(time.Millisecond))
-	const hold = "search-text-versions-fill"
+	const hold = textversions.HoldName
 	tries := recordHoldTries(t, database, hold)
 	var afterResume []int64
 	for range 6 {
@@ -7863,14 +8007,17 @@ func requireKeywordFillContinuedFrom(t *testing.T, database *store.Store, record
 }
 
 type keywordFillSteps struct {
-	database *store.Store
-	held     pgx.Tx
+	database    *store.Store
+	held        pgx.Tx
+	application string
 }
 
-func keywordFillStepper(t *testing.T, database *store.Store) *keywordFillSteps {
+func keywordFillStepper(t *testing.T, database *store.Store, application string) *keywordFillSteps {
 	t.Helper()
-	return &keywordFillSteps{database: database, held: keywordFillLockCursorTable(t, database)}
+	return &keywordFillSteps{database: database, held: keywordFillLockCursorTable(t, database), application: application}
 }
+
+const keywordFillFirstApplication = "dispatch-keyword-fill-first"
 
 func keywordFillLockCursorTable(t *testing.T, database *store.Store) pgx.Tx {
 	t.Helper()
@@ -7898,13 +8045,7 @@ func (s *keywordFillSteps) through(t *testing.T, target int64) int64 {
 		if cursor >= target {
 			return cursor
 		}
-		testwait.Until(t, "a batch of the keyword fill to wait on its cursor", func() (string, bool) {
-			waiting, err := storetest.LockWaiters(reading, s.held)
-			if err != nil {
-				return err.Error(), false
-			}
-			return fmt.Sprintf("%d waiting on the cursor's lock", waiting), waiting >= 1
-		})
+		storetest.WaitForSessionBehind(t, s.database, s.held, s.application, textversions.LockCursorStatement)
 		next, err := s.database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the next lock of the keyword fill's cursor: %v", err)

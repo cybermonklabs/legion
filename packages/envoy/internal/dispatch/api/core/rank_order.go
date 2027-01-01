@@ -74,7 +74,7 @@ func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, 
 		}
 		projects = held
 	}
-	return rankOrders{}, s.writeConflict(ctx, "the projects whose delivery order it moves changed at each attempt",
+	return rankOrders{}, s.WriteConflict(ctx, "the projects whose delivery order it moves changed at each attempt",
 		"projects", projects, "attempts", ParentLockAttempts)
 }
 

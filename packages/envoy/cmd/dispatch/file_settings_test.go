@@ -75,6 +75,13 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 				}
 			},
 		},
+		"ENVOY_MESSAGE_ID_KEY_FILE": {
+			inMode: signInEnvironment,
+			outOfMode: func(o map[string]string) map[string]string {
+				return signInEnvironment(withOverrides(map[string]string{"DISPATCH_NATS_DISABLED": "1"}, o))
+			},
+			alwaysRead: true,
+		},
 		"NATS_SERVICE_TOKEN_FILE": {
 			inMode: signInEnvironment,
 			outOfMode: func(o map[string]string) map[string]string {
@@ -101,6 +108,7 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 			outOfMode:               signInEnvironment,
 			outOfModeMissingRefusal: "DISPATCH_DECISION_MODEL_ENDPOINT is required when DISPATCH_DECISION_MODEL_TOKEN_FILE is set",
 		},
+		"DISPATCH_WEB_SEARCH_KEY_FILE": {inMode: signInEnvironment, outOfMode: signInEnvironment},
 		"DISPATCH_AZURE_EMBED_KEY": {
 			inMode:                  azureEmbedWithoutKey,
 			outOfMode:               signInEnvironment,

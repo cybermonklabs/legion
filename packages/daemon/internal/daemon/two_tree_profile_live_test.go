@@ -49,7 +49,11 @@ func (h *twoTreeHarness) prepareProfile(build twoTreeBuild) twoTreeProfile {
 		h.t.Fatal(err)
 	}
 	installHome := filepath.Join(work, "install-home")
-	installProofPlugins(h.t, build.Root, work, installHome, name, os.Getenv(liveOmpPathEnv))
+	plugins := build.Plugins
+	if plugins == "" {
+		plugins = proofPluginsDir()
+	}
+	installProofPluginsFrom(h.t, build.Root, plugins, work, installHome, name, os.Getenv(liveOmpPathEnv))
 	profile := filepath.Join(h.home, ".omp", "profiles", name)
 	if err := os.Rename(filepath.Join(installHome, ".omp", "profiles", name), profile); err != nil {
 		h.t.Fatalf("install immutable profile %s into the runtime HOME: %v", name, err)

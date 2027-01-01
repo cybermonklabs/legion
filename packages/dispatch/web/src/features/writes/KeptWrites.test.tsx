@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { keptLongAgo, keyMinted } from "../../__tests__/kept-sends-harness";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { enqueueBroadcast } from "../agents/broadcast-queue";
 import { heldSends } from "../conversation/held-sends";
@@ -282,6 +283,30 @@ test("Discard on the last row of the sign-in page's kept list moves focus to the
     ).toHaveFocus();
   } finally {
     view.unmount();
+  }
+});
+
+test("a second Enter on Discard drops no other change that the sign-in page keeps", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const { client, writes } = await refusedWhileSignedOut([
+    "CORE-1 set to done",
+    "CORE-2 set to done",
+  ]);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <KeptWrites />
+    </QueryClientProvider>
+  );
+  try {
+    act(() => screen.getAllByRole("button", { name: "Discard" })[0]?.focus());
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Discard" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(writes.rows().map(({ label }) => label)).toEqual(["CORE-2 set to done"]);
+  } finally {
+    view.unmount();
+    realClock();
   }
 });
 

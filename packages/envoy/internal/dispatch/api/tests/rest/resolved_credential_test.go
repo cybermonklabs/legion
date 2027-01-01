@@ -121,14 +121,14 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 	}{
 		{"the approve-only state gate, for an approve-only token sending a state the list does not name",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.ServerGateApproveOnlyStatesForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/widgets/{id}/state"}, ApproveStates: []string{"answered"}}), next)
+				return api.ServerGateApproveOnlyStatesForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/widgets/{id}/state", ApproveStates: []string{"answered"}}}), next)
 			},
 			func() *http.Request {
 				return decodedState(decided(approveOnly, http.MethodPut, "/api/v2/widgets/w1/state"), "declined")
 			}},
 		{"the approve-only ask check, for an approve-only token's keyed answer of an ask no id names",
 			func(next http.HandlerFunc) http.HandlerFunc {
-				return api.WithAPIVersionForTest(core.ApiV2ForTest, api.ServerGateApproveOnlyAskAnswerForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state"}, Version: core.ApiV2ForTest, ApproveApprovalAsks: true}), next))
+				return api.WithAPIVersionForTest(core.ApiV2ForTest, api.ServerGateApproveOnlyAskAnswerForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state", ApproveApprovalAsks: true}, Version: core.ApiV2ForTest}), next))
 			},
 			func() *http.Request {
 				request := decided(approveOnly, http.MethodPut, "/api/v2/asks/not-an-ask/state")
@@ -236,7 +236,7 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 		{"the delegated write's gate, for a delegation-only token",
 			func(next http.HandlerFunc) http.HandlerFunc {
 				return api.ServerGateDelegatedWriteForTest(served, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/resolve",
-					Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}}, Delegation: core.DelegationResolveForTest}), nil, next)
+					Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Delegation: core.DelegationResolveForTest}}), nil, next)
 			},
 			func() *http.Request {
 				return decided(&model.Credential{Delegated: true}, http.MethodPost, "/api/v1/comments/c1/resolve")
@@ -403,9 +403,9 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 			delegatedV1, http.StatusForbidden, "DELEGATION_ONLY_TOKEN"},
 		{"a delegated /api/v1 write that replies to a comment", http.MethodPost, "/api/v1/issues/{key}/comments", `{"body":"Please look.","reply_to":"` + held + `"}`, delegated,
 			delegatedV1, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
-		{"a settings write that only the project's controller may make without the scope", http.MethodPut, "/api/v1/projects/{key}/default-assignee", `{}`, proven,
+		{"a settings write that only the project's controller may make without the scope", http.MethodPut, "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}", `{}`, proven,
 			api.ServerGateControllerRuleForTest, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
-		{"a write in a project by a broker token that names one", http.MethodPut, "/api/v1/projects/{key}/default-assignee", `{}`, ofProject,
+		{"a write in a project by a broker token that names one", http.MethodPut, "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}", `{}`, ofProject,
 			api.ServerWithinProjectScopeForTest, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
 		{"a read of a message by what is no id", http.MethodGet, "/api/v2/messages/{id}", "", proven, reading("no-message"), http.StatusNotFound, "MESSAGE_NOT_FOUND"},
 		{"a read of a message by an id", http.MethodGet, "/api/v2/messages/{id}", "", proven, reading(held), http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},

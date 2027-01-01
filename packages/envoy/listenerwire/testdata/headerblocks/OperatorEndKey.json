@@ -1,20 +1,20 @@
 {
-  "description": "Raw header blocks stored at an operator's .op end key, as a stream message get's hdrs answers them, fed as they stand to listenerwire.CheckOperatorEndKey: Nats-Expected-Last-Subject-Sequence alone, held once, with nonempty ASCII decimal digits whose mathematical value is 0 through 4611686018427387903, including leading zeroes. A row with no refused field is accepted.",
+  "description": "Raw header blocks of stored messages, as a stream message get's hdrs answers them, fed as they stand to listenerwire.CheckOperatorEndKey: Nats-Expected-Last-Subject-Sequence alone, held once, with nonempty ASCII decimal digits whose mathematical value is 0 through 4611686018427387903, including leading zeroes. A row with no refused field is accepted.",
   "rows": [
     {
-      "name": "the operator's compare-and-set put at 0",
+      "name": "a compare-and-set put at 0",
       "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 0\r\n\r\n"
     },
     {
-      "name": "the operator's compare-and-set put at a revision",
+      "name": "a compare-and-set put at a revision",
       "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 42\r\n\r\n"
     },
     {
-      "name": "the operator's compare-and-set put at padded zero",
+      "name": "a compare-and-set put at padded zero",
       "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 0000\r\n\r\n"
     },
     {
-      "name": "the operator's compare-and-set put at a padded revision",
+      "name": "a compare-and-set put at a padded revision",
       "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 00042\r\n\r\n"
     },
     {
@@ -145,7 +145,7 @@
     },
     {
       "name": "a direct get's answer aimed at the key with its four headers",
-      "block": "NATS/1.0\r\nNats-Stream: KV_example\r\nNats-Subject: $KV.example.end.op\r\nNats-Sequence: 9\r\nNats-Time-Stamp: 2026-12-24T00:00:00.000000001Z\r\n\r\n",
+      "block": "NATS/1.0\r\nNats-Stream: KV_example\r\nNats-Subject: $KV.example.key\r\nNats-Sequence: 9\r\nNats-Time-Stamp: 2026-12-24T00:00:00.000000001Z\r\n\r\n",
       "refused": true
     },
     { "name": "a get sent with no_hdr, which holds no header", "block": "", "refused": true },
@@ -162,12 +162,12 @@
     },
     {
       "name": "the expected header once beside the four direct-get headers",
-      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 0\r\nNats-Stream: KV_example\r\nNats-Subject: $KV.example.end.op\r\nNats-Sequence: 9\r\nNats-Time-Stamp: 2026-12-24T00:00:00.000000001Z\r\n\r\n",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 0\r\nNats-Stream: KV_example\r\nNats-Subject: $KV.example.key\r\nNats-Sequence: 9\r\nNats-Time-Stamp: 2026-12-24T00:00:00.000000001Z\r\n\r\n",
       "refused": true
     },
     {
       "name": "the expected header and a planted empty line before the four direct-get headers",
-      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 0\r\n\r\nNats-Stream: KV_example\r\nNats-Subject: $KV.example.end.op\r\nNats-Sequence: 9\r\nNats-Time-Stamp: 2026-12-24T00:00:00.000000001Z\r\n\r\n",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 0\r\n\r\nNats-Stream: KV_example\r\nNats-Subject: $KV.example.key\r\nNats-Sequence: 9\r\nNats-Time-Stamp: 2026-12-24T00:00:00.000000001Z\r\n\r\n",
       "refused": true
     },
     {

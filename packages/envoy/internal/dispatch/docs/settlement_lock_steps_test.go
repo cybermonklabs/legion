@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -202,7 +203,7 @@ func (r *docsWriterRig) settledInvalidAsk() docsWriter {
 				if err := r.settle(ctx, document); err != nil {
 					return err
 				}
-				if _, held, err := graphstore.CurrentValue(ctx, r.database.Pool, graphstore.KindAsk, flagged, "invalid"); err != nil || !held {
+				if _, held, err := graphstoretest.CurrentValue(ctx, r.database.Pool, graphstore.KindAsk, flagged, "invalid"); err != nil || !held {
 					return fmt.Errorf("the node of ask %s holds no invalid value (%v): PlanInvalidReasons stated none", flagged, err)
 				}
 				return nil

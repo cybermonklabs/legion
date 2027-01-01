@@ -32,6 +32,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).revokeMachineLoginV2,
 		Resource: "machine-logins", Kind: core.KindItemForAPI, Key: "{id}",
 		Shape:       core.RouteShape{Status: http.StatusNoContent, Refusals: core.BrokerRefusalAnswers(brokerRevokeMachineLoginCall)},
+		ApproveOnly: true,
 		Scope:       core.ScopeDeploymentForAPI,
 		IDs:         &core.IdRoute{Reason: "a machine login id"},
 		Refusals:    core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeMachineLoginCall),

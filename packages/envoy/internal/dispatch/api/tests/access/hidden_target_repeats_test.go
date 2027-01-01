@@ -4,6 +4,7 @@ package access_test
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -123,72 +124,63 @@ func keyedAskWrites() []apitest.AskWrite {
 	return slices.DeleteFunc(askWrites(), func(write apitest.AskWrite) bool { return !keyed[write.Route] })
 }
 
+// The agent's token holds the person scope and lists another project, so the repeat reaches the kept answer. Its person's
+// first write was taken where they see the ask, and refused as for a missing ask where they don't.
 func TestARepeatByAnotherAgentAnswersAsForAMissingAsk(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateAskRig(t)
-	callers, soon := rig.AskCallers(t), time.Now().Add(30*time.Second).UTC().Format(time.RFC3339)
-	person, agent := callers[0].Hidden, callers[1].Hidden
 	type target struct {
 		issue, ask, key string
 		event           int64
 	}
-	writes := keyedAskWrites()
-	hidden := make([]target, len(writes))
-	for index, write := range writes {
-		issue := rig.Issue(t, apitest.PrivateTestProject, "The asks of "+write.Path, nil)
-		ask := rig.OpenAsk(t, issue)
-		hidden[index] = target{issue, ask, fmt.Sprintf("unseen-ask-%d", index), rig.Prepare(t, write, issue, ask, apitest.UnlistedPerson)}
+	type sent struct {
+		login         string
+		person, agent func(*http.Request)
+		write         apitest.AskWrite
+		hidden        target
+	}
+	var cases []sent
+	for login, person := range map[string]func(*http.Request){
+		apitest.ListedPerson: rig.AskCallers(t)[0].Control, apitest.UnlistedPerson: rig.AskCallers(t)[0].Hidden,
+	} {
+		token, says := login+"'s token for another project", apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
+		says.Person, says.Projects = login, []string{apitest.BrokerTestProject}
+		rig.Broker.Says(token, says)
+		for _, write := range keyedAskWrites() {
+			issue := rig.Issue(t, apitest.PrivateTestProject, "The asks of "+write.Path, nil)
+			ask := rig.OpenAsk(t, issue)
+			cases = append(cases, sent{login, person, rig.Presenting(t, token), write,
+				target{issue, ask, fmt.Sprintf("another-agent-%d", len(cases)), rig.Prepare(t, write, issue, ask, login)}})
+		}
 	}
 	rig.MakePrivate(t)
-	for index, write := range writes {
-		unseen := hidden[index]
-		missing := target{apitest.MissingIssue, apitest.MissingAsk, unseen.key + "-missing", unseen.event}
-		private := strings.NewReplacer(missing.key, unseen.key, missing.ask, unseen.ask, missing.issue, unseen.issue)
+	unkept := map[string]bool{}
+	for _, c := range cases {
+		name, soon := c.write.Name()+", first sent by "+c.login, time.Now().Add(30*time.Second).UTC().Format(time.RFC3339)
+		missing := target{apitest.MissingIssue, apitest.MissingAsk, c.hidden.key + "-missing", c.hidden.event}
 		send := func(to target, by func(*http.Request)) *httptest.ResponseRecorder {
-			return rig.SendWrite(write, to.issue, to.ask, to.event, soon, by, to.key)
+			return rig.SendWrite(c.write, to.issue, to.ask, to.event, soon, by, to.key)
 		}
-		send(unseen, person)
-		send(missing, person)
-		if differences := apitest.AnswerDifferences(send(unseen, agent), send(missing, agent), private); len(differences) > 0 {
-			t.Errorf("%s, repeated by another agent of the person: the hidden ask %s", write.Name(), strings.Join(differences, "; "))
+		if first := send(c.hidden, c.person); c.login == apitest.ListedPerson && first.Code >= http.StatusMultipleChoices && !strings.HasSuffix(c.write.Route, "/notice-comments") {
+			t.Fatalf("%s: %d %s, want the write taken", name, first.Code, first.Body.String())
+		}
+		send(missing, c.person)
+		rig.SettleRewrite(t, c.hidden.ask)
+		held := rig.AskWritten(t, c.hidden.issue, c.hidden.ask)
+		again, gone := send(c.hidden, c.agent), send(missing, c.agent)
+		if !apitest.Replayed(gone) {
+			unkept[c.write.Route] = true
+		}
+		private := strings.NewReplacer(missing.key, c.hidden.key, missing.ask, c.hidden.ask, missing.issue, c.hidden.issue)
+		if differences := apitest.AnswerDifferences(again, gone, private); len(differences) > 0 {
+			t.Errorf("%s, repeated by another agent of the person: the hidden ask %s", name, strings.Join(differences, "; "))
+		}
+		if after := rig.AskWritten(t, c.hidden.issue, c.hidden.ask); after != held {
+			t.Errorf("%s: the agent's repeat changed %s to %s", name, held, after)
 		}
 	}
-}
-
-func TestAMarkRepeatedByAnAgentThatDoesNotSeeTheAskAnswersAsForAMissingOne(t *testing.T) {
-	t.Parallel()
-	rig := newPrivateAskRig(t)
-	person := rig.AskCallers(t)[0].Control
-	says := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
-	says.Person, says.Projects = apitest.ListedPerson, []string{apitest.BrokerTestProject}
-	rig.Broker.Says("the listed person's token for another project", says)
-	agent := rig.Presenting(t, "the listed person's token for another project")
-	now := time.Now().UTC()
-	marks := []struct{ kind, member, at, ask string }{
-		{kind: "ask", member: "snoozed_until", at: now.Add(48 * time.Hour).Format(time.RFC3339)},
-		{kind: "thread", member: "read_through", at: now.Format(time.RFC3339)},
-	}
-	for index := range marks {
-		marks[index].ask = rig.OpenAsk(t, rig.Issue(t, apitest.PrivateTestProject, "An ask to mark as "+marks[index].kind, nil))
-	}
-	rig.MakePrivate(t)
-	for _, mark := range marks {
-		kind, ask, soon := mark.kind, mark.ask, mark.at
-		write := apitest.AskWrite{Route: "PATCH /api/v2/me/marks/{kind}/{id}", Path: "/api/v2/me/marks/" + kind + "/{id}", Body: `{"` + mark.member + `":"{soon}"}`}
-		key, missingKey := "mark-"+kind, "mark-missing-"+kind
-		if first := rig.SendWrite(write, "", ask, 0, soon, person, key); first.Code != http.StatusOK {
-			t.Fatalf("the person marks the %s: %d %s, want 200", kind, first.Code, first.Body.String())
-		}
-		if first := rig.SendWrite(write, "", apitest.MissingAsk, 0, soon, person, missingKey); first.Code != http.StatusNotFound {
-			t.Fatalf("the person marks a missing %s: %d %s, want 404", kind, first.Code, first.Body.String())
-		}
-		hidden := rig.SendWrite(write, "", ask, 0, soon, agent, key)
-		missing := rig.SendWrite(write, "", apitest.MissingAsk, 0, soon, agent, missingKey)
-		t.Logf("ROW %s | hidden: %d %s | missing: %d %s", kind, hidden.Code, strings.TrimSpace(hidden.Body.String()), missing.Code, strings.TrimSpace(missing.Body.String()))
-		private := strings.NewReplacer(missingKey, key, apitest.MissingAsk, ask)
-		if differences := apitest.AnswerDifferences(hidden, missing, private); len(differences) > 0 || hidden.Code != http.StatusNotFound {
-			t.Errorf("another agent repeats the mark of a hidden %s: %s", kind, strings.Join(differences, "; "))
-		}
+	if routes := slices.Sorted(maps.Keys(unkept)); !slices.Equal(routes, []string{"POST /api/v2/issues/{key}/notice-comments"}) {
+		t.Errorf("the agent's repeat reads no kept answer on %q, want only the daemon's notices", routes)
 	}
 }
 
@@ -231,7 +223,15 @@ func TestARepeatByWhoLostTheAskAnswersAsForAMissingOne(t *testing.T) {
 		missing := rig.SendWrite(c.write, apitest.MissingIssue, apitest.MissingAsk, c.event, soon, sees, missingKey)
 		t.Logf("ROW %s: %d %s", c.write.Name(), again.Code, strings.TrimSpace(again.Body.String()))
 		private := strings.NewReplacer(missingKey, c.key, apitest.MissingAsk, c.ask, apitest.MissingIssue, c.issue)
-		if differences := apitest.AnswerDifferences(again, missing, private); len(differences) > 0 {
+		if c.write.Body == blank {
+			// The route refuses this body before it looks for the issue. So the repeat for the lost one is refused anew, with
+			// the reason, and the one for the missing one has the code of its kept refusal alone.
+			lost, reason := testserver.RefusalOf(t, again)
+			gone, kept := testserver.RefusalOf(t, missing)
+			if again.Code != missing.Code || lost != gone || reason == kept || kept != wordsOfAnyKeptRefusal {
+				t.Errorf("%s: the repeat for the lost issue answers %d %s, and for a missing one %d %s, want one status and one code", c.write.Name(), again.Code, again.Body.String(), missing.Code, missing.Body.String())
+			}
+		} else if differences := apitest.AnswerDifferences(again, missing, private); len(differences) > 0 {
 			t.Errorf("%s: the repeat for the lost ask %s", c.write.Name(), strings.Join(differences, "; "))
 		}
 		if after := rig.AskWritten(t, c.issue, c.ask); after != c.held {

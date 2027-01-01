@@ -6,14 +6,16 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { backdropOf } from "../../__tests__/dialog-backdrop";
 import { movedNote, STOPPED_NOTES } from "../../__tests__/draft-matrix-fixture";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { issue } from "../../__tests__/issue-picks";
 import { reloadKeepingWrites, sameKeyRetryWords } from "../../__tests__/kept-sends-harness";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, agentMessageRequest, api } from "../../api/client";
 import type {
@@ -41,6 +43,8 @@ import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import { ComposeDialog } from "./ComposeDialog";
 
 let knownRead: Mock<typeof api.getKnownSessions>;
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -285,6 +289,26 @@ function outcomeOf(session: string): string {
   const row = document.querySelector(`[data-compose-outcome="${session}"]`);
   return row?.textContent ?? "(no outcome drawn)";
 }
+
+test("Recipients has the focus before a frame is drawn, so every letter typed at once is searched for", async () => {
+  const user = userEvent.setup({ delay: null });
+  const runFrames = holdFrames();
+  const dialog = renderDialog();
+  try {
+    try {
+      expect(screen.getByRole("button", { name: pickNamed("Recipients") })).toHaveFocus();
+      await user.keyboard("Rev");
+      expect(screen.getByRole("combobox", { name: "Search agents" })).toHaveValue("Rev");
+    } finally {
+      await runFrames();
+    }
+    const search = screen.getByRole("combobox", { name: "Search agents" });
+    expect(search, "the frame took the focus").toHaveFocus();
+    expect(search).toHaveValue("Rev");
+  } finally {
+    dialog.restore();
+  }
+});
 
 test("three recipients get the Issue picker and send one comment in the mode picked", async () => {
   const user = userEvent.setup();
@@ -822,8 +846,7 @@ test.each([1, 2])("Cancel, Escape and the backdrop hold while sending to %i", as
 
     const pane = screen.getByRole("dialog", { name: "New message" });
     const cancel = within(pane).getByRole("button", { name: "Cancel" });
-    const backdrop = pane.parentElement?.previousElementSibling;
-    if (!(backdrop instanceof HTMLElement)) throw new Error("the dialog draws no backdrop");
+    const backdrop = backdropOf(pane);
 
     await waitFor(() => expect(cancel).toHaveAttribute("aria-disabled", "true"));
     expect(cancel).toHaveAttribute("aria-busy", "true");
@@ -1721,9 +1744,7 @@ test("closing the dialog over a message asks before it discards it", async () =>
     expect(box).toHaveValue("Status, please.");
     expect(box).toHaveFocus();
 
-    const backdrop = screen.getByTestId("compose-dialog").parentElement?.previousElementSibling;
-    if (!(backdrop instanceof HTMLElement)) throw new Error("the dialog draws no backdrop");
-    await user.click(backdrop);
+    await user.click(backdropOf(screen.getByTestId("compose-dialog")));
     await user.click(
       within(await screen.findByRole("alert")).getByRole("button", { name: "Keep" })
     );
@@ -1739,6 +1760,66 @@ test("closing the dialog over a message asks before it discards it", async () =>
     dialog.restore();
   }
 });
+
+test("a press beside a message to one session asks once, and Escape in its box then discards it", async () => {
+  const user = userEvent.setup();
+  const dialog = renderDialog();
+  try {
+    await pickRecipients(user, ["Planner"]);
+    await write(user, "Comment", "Status, please.");
+    await user.click(backdropOf(screen.getByTestId("compose-dialog")));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Discard draft?");
+    const box = screen.getByRole("textbox", { name: "Comment" });
+    act(() => box.focus());
+    expect(dialog.onClose).not.toHaveBeenCalled();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryAllByText("Discard draft?").length).toBeLessThan(2);
+    expect(dialog.onClose).toHaveBeenCalledTimes(1);
+  } finally {
+    dialog.restore();
+  }
+});
+
+test.each([
+  { keep: "first", next: "Escape in the message" },
+  { keep: "first", next: "Cancel" },
+  { keep: "last", next: "Escape in the message" },
+] as const)(
+  "after Escape in a message to one session and Cancel, the $keep Keep answers the question, and $next asks again",
+  async ({ keep, next }) => {
+    const user = userEvent.setup();
+    const dialog = renderDialog();
+    try {
+      const pane = within(screen.getByRole("dialog", { name: "New message" }));
+      await pickRecipients(user, ["Planner"]);
+      await write(user, "Comment", "Status, please.");
+      const box = pane.getByRole("textbox", { name: "Comment" });
+      const cancel = pane.getByRole("button", { name: "Cancel" });
+
+      await user.keyboard("{Escape}");
+      expect(pane.getAllByText("Discard draft?")).toHaveLength(1);
+      await user.click(cancel);
+      const keeps = pane.getAllByRole("button", { name: "Keep" });
+      const pressed = keep === "first" ? keeps[0] : keeps.at(-1);
+      if (pressed === undefined) throw new Error("no Keep is drawn");
+      await user.click(pressed);
+
+      if (next === "Cancel") {
+        await user.click(cancel);
+      } else {
+        act(() => box.focus());
+        await user.keyboard("{Escape}");
+      }
+      expect(dialog.onClose).not.toHaveBeenCalled();
+      expect(box).toHaveValue("Status, please.");
+      expect(pane.getAllByText("Discard draft?")).toHaveLength(1);
+      expect(keeps).toHaveLength(1);
+    } finally {
+      dialog.restore();
+    }
+  }
+);
 
 async function stopCompose(user: UserEvent, kind: keyof typeof STOPPED_NOTES): Promise<void> {
   const pane = within(screen.getByRole("dialog", { name: "New message" }));
@@ -2092,9 +2173,7 @@ test.each([
       if (exit === "Cancel") {
         await user.click(pane.getByRole("button", { name: "Cancel" }));
       } else if (exit === "backdrop") {
-        const backdrop = screen.getByTestId("compose-dialog").parentElement?.previousElementSibling;
-        if (!(backdrop instanceof HTMLElement)) throw new Error("the dialog draws no backdrop");
-        await user.click(backdrop);
+        await user.click(backdropOf(screen.getByTestId("compose-dialog")));
       } else {
         if (exit === "Escape outside the field") {
           act(() => pane.getByRole("button", { name: "Cancel" }).focus());

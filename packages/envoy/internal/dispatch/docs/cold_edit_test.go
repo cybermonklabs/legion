@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -233,7 +235,7 @@ func TestAColdEditDecodesTheStoredHistoryOnce(t *testing.T) {
 	var tree *pmdoc.Node
 	var history [][]byte
 	for version := 1; version <= versions; version++ {
-		next, err := pmdoc.ParseForWrite(strings.Repeat("A paragraph of the stored history.\n\n", added*version), tree)
+		next, _, _, err := pmdoc.ParseWritten(strings.Repeat("A paragraph of the stored history.\n\n", added*version), tree)
 		if err != nil {
 			t.Fatalf("parse version %d: %v", version, err)
 		}
@@ -276,17 +278,6 @@ func TestAColdEditDecodesTheStoredHistoryOnce(t *testing.T) {
 	if read, err := treeOf(fork); err != nil || len(read.Children) != versions*added {
 		t.Fatalf("the fork reads %v (%v), want the %d paragraphs of the stored history", read, err, versions*added)
 	}
-}
-
-func closeDocumentRoom(t *testing.T, service *Service, artifactID string) {
-	t.Helper()
-	if service.srv.GetDoc(artifactID) == nil {
-		return
-	}
-	if err := closeRoomJoined(t, service, artifactID, true); err != nil {
-		t.Fatalf("close the document's room: %v", err)
-	}
-	waitForNoLiveDocument(t, service, artifactID)
 }
 
 func documentToken(t *testing.T, service *Service, artifactID string) string {

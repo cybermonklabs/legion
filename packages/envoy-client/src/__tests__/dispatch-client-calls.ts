@@ -89,9 +89,8 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   listProjects: (client) => client.listProjects(),
   listArchitectureSources: (client) => client.listArchitectureSources("DSP"),
   syncArchitectureSources: (client) => client.syncArchitectureSources("DSP"),
-  syncArchitectureSource: (client) => client.syncArchitectureSource("DSP", "acme/infra"),
   listSpecSources: (client) => client.listSpecSources("DSP"),
-  resolveAsk: (client) => client.resolveAsk("ask-1", { answer: "This one.", actor } as never),
+  resolveAsk: (client) => client.resolveAsk("ask-1", { state: "resolved", reason: "Done.", actor }),
   answerAsk: (client) =>
     client.answerAsk("ask-1", { selected: ["Ship"], expected_edited_at: null, actor }),
   requestApproval: (client) => client.requestApproval("artifact-1", { actor, summary: "Spec" }),
@@ -186,7 +185,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   deleteMessage: (client) => client.deleteMessage("message-1", actor),
   messageHistory: (client) => client.messageHistory("message-1", "session-1", AT),
   issueMessages: (client) => client.issueMessages("DSP-1", AT),
-  messageBlocks: (client) => client.messageBlocks("message-1", "session-1"),
   acceptMessageDelivery: (client) => client.acceptMessageDelivery("message-1", 1, { actor }),
   acceptCommentDelivery: (client) => client.acceptCommentDelivery("comment-1", 1, { actor }),
   artifact: (client) => client.artifact("DSP-1", file),
@@ -202,12 +200,9 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   projectArtifactBlocks: (client) => client.projectArtifactBlocks("DSP", "notes-md", AT),
   docEdit: (client) =>
     client.docEdit("artifact-1", { ops: [{ op: "delete", find: "old" }], actor } as never),
-  nameArtifactVersion: (client) =>
-    client.nameArtifactVersion("artifact-1", { name: "v1", actor } as never),
   renameArtifact: (client) => client.renameArtifact("artifact-1", { name: "Notes.md", actor }),
   getArtifactEvents: (client) => client.getArtifactEvents("artifact-1", 0, 200, AT),
   getArtifactReviews: (client) => client.getArtifactReviews("artifact-1"),
-  getArtifactReferences: (client) => client.getArtifactReferences("artifact-1"),
   getAsk: (client) => client.getAsk("ask-1", AT),
   followAsk: (client) => client.followAsk("ask-1", "session-1", actor),
   unfollowAsk: (client) => client.unfollowAsk("ask-1", "session-1", actor),
@@ -225,6 +220,9 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   commentHistory: (client) => client.commentHistory("comment-1", AT),
   getComments: (client) => client.getComments("DSP-1", AT),
   getIssueReferences: (client) => client.getIssueReferences("DSP-1"),
+  getIssueReferenceSummary: (client) => client.getIssueReferenceSummary("DSP-1"),
+  getIssueMentions: (client) =>
+    client.getIssueMentions("DSP-1", { relation: "mentions_in", limit: 200, offset: 0 }),
   getReferences: (client) => client.getReferences({ to: "DSP-1" }),
   writeHandoff: (client) => client.writeHandoff("DSP-1", "implement", { body: "{}", actor }),
   listHandoffs: (client) => client.listHandoffs("DSP-1"),
@@ -265,11 +263,12 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     }),
   listSteps: (client) => client.listSteps("DSP-1"),
   listIssueSubscribers: (client) => client.listIssueSubscribers("DSP-1"),
-  listProjectPlans: (client) =>
-    client.listProjectPlans("DSP", {
-      since: "2026-11-01T00:00:00Z",
-      until: "2026-11-17T00:00:00Z",
+  listFinishedIssues: (client) =>
+    client.listFinishedIssues("DSP", {
+      from: "2026-11-01T00:00:00Z",
+      to: "2026-11-17T00:00:00Z",
     }),
+  listFinishedIssuePage: (client) => client.listFinishedIssuePage("DSP", { limit: 20 }),
 };
 
 export function clientMethodNames(): string[] {
