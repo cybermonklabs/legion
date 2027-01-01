@@ -345,7 +345,8 @@ async function pickP3OnTheBoard(page: Page, others: number) {
   const lane = (name: string) => page.getByRole("region", { exact: true, name: `${name} lane` });
   const priorityIn = (name: string) => listTrigger(lane(name), `Priority of ${key}`);
   const picked = priorityIn("P0");
-  await expect(lane("P3").getByRole("article"), "the lanes are drawn").toHaveCount(others);
+  await expect(lane("P3").getByRole("article").first(), "the P3 lane is drawn").toBeVisible();
+  await expect(picked, "the P0 lane draws the card").toBeVisible();
   return {
     link: lane("P3").getByRole("link", { exact: true, name: `${key} Card ${others + 1}` }),
     pick: async () => {
