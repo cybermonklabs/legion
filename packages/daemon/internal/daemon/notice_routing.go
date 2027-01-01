@@ -286,6 +286,11 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 		notice.Kind == record.RefreshHeldNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}
+	if record.LaunchesFailing(notice) && issue.Parent != nil {
+		if _, ok := tree[*issue.Parent]; ok {
+			return claim.NewToken(project, *issue.Parent, claim.RoleArchitect)
+		}
+	}
 	return record.OwningArchitect(project, tree, issue, record.NoticeStartsAtParent(notice.Kind, notice.Role), runs)
 }
 
@@ -334,6 +339,18 @@ func (r *outbox) heldClaim(ctx context.Context, tx pgx.Tx, token claim.Token) (s
 		return supervise.ClaimView{}, nil
 	}
 	return supervise.ClaimView{Claim: c}, nil
+}
+
+func (r *outbox) failedChildRecovered(ctx context.Context, project string, issue record.Issue, notice record.Notice) (bool, error) {
+	if !record.LaunchesFailing(notice) || claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return false, nil
+	}
+	child, err := claim.NewToken(project, issue.Key, claim.RoleArchitect)
+	if err != nil {
+		return false, err
+	}
+	held, err := r.heldClaim(ctx, nil, child)
+	return supervise.SaidReady(held.State), err
 }
 
 func (r *outbox) claimState(token claim.Token) supervise.ClaimState {

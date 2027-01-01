@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchlog/dispatchlogtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -208,5 +210,79 @@ func TestTheCloudHandlerWritesMessageTimeAndDurationsAsCloudLoggingReadsThem(t *
 	}
 	if wait, ok := entry["wait"].(map[string]any); !ok || wait["budget"] != "1.5s" {
 		t.Errorf("wait = %v, want a group whose budget is 1.5s: %v", entry["wait"], entry)
+	}
+}
+
+func TestNewWithHandlerWritesThroughTheGivenHandler(t *testing.T) {
+	var buf byteLog
+	logger := NewWithHandler("ci-reconcile", NewCloudHandler(&buf))
+	logger.Warn("from the wrapper", slog.String("key", "value"))
+	logger.Slog().Info("from slog", slog.String("key", "value"))
+
+	lines := bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n"))
+	if len(lines) != 2 {
+		t.Fatalf("want 2 lines, got %d:\n%s", len(lines), buf.String())
+	}
+	for i, want := range []struct{ severity, message string }{{"WARNING", "from the wrapper"}, {"INFO", "from slog"}} {
+		var entry map[string]any
+		if err := json.Unmarshal(lines[i], &entry); err != nil {
+			t.Fatalf("line %d is not one JSON object: %v\n%s", i, err, lines[i])
+		}
+		if entry["severity"] != want.severity || entry["message"] != want.message || entry["machine_id"] != "ci-reconcile" || entry["key"] != "value" {
+			t.Errorf("line %d: want severity=%s message=%q machine_id=ci-reconcile key=value, got %s",
+				i, want.severity, want.message, lines[i])
+		}
+		if _, ok := entry["time"].(string); !ok {
+			t.Errorf("line %d carries no time: %s", i, lines[i])
+		}
+		for _, key := range []string{slog.MessageKey, slog.LevelKey} {
+			if value, ok := entry[key]; ok {
+				t.Errorf("line %d carries %s=%v beside the handler's own keys: %s", i, key, value, lines[i])
+			}
+		}
+	}
+}
+
+func TestTheCloudHandlerKeepsAnAttributeOffTheLinesOwnMembers(t *testing.T) {
+	t.Parallel()
+	attrs := []any{"time", "t1", "msg", "m1", "level", "l1", "message", "m2", "severity", "s1", "id", "i1"}
+	renamed := map[string]string{
+		"attr_time": `"t1"`, "attr_msg": `"m1"`, "attr_level": `"l1"`, "attr_message": `"m2"`, "attr_severity": `"s1"`, "id": `"i1"`,
+	}
+	for _, row := range []struct {
+		name string
+		log  func(*slog.Logger)
+		want map[string]string
+	}{
+		{"from the call", func(l *slog.Logger) { l.Warn("a line", attrs...) }, renamed},
+		{"from With", func(l *slog.Logger) { l.With(attrs...).Warn("a line") }, renamed},
+		{"in a group with no name", func(l *slog.Logger) { l.Warn("a line", slog.Group("", attrs...)) }, renamed},
+		{"of the types slog's own have", func(l *slog.Logger) {
+			l.Warn("a line", "level", slog.LevelError, "time", time.Unix(0, 0).UTC())
+		}, map[string]string{"attr_level": `"ERROR"`, "attr_time": `"1970-01-01T00:00:00Z"`}},
+		{"as a group's name", func(l *slog.Logger) { l.WithGroup("message").Warn("a line", "id", "i1") }, map[string]string{"attr_message": `{"id":"i1"}`}},
+		{"in a named group", func(l *slog.Logger) {
+			l.WithGroup("ask").With("time", "t1").Warn("a line", "message", "m2")
+		}, map[string]string{"ask": `{"time":"t1","message":"m2"}`}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var buf byteLog
+			row.log(slog.New(NewCloudHandler(&buf)))
+			lines := dispatchlogtest.CloudLines(t, buf.String())
+			if len(lines) != 1 {
+				t.Fatalf("want one line, got:\n%s", buf.String())
+			}
+			got := map[string]string{}
+			for name, value := range lines[0] {
+				got[name] = string(value)
+			}
+			delete(got, "time")
+			want := maps.Clone(row.want)
+			want["severity"], want["message"] = `"WARNING"`, `"a line"`
+			if !maps.Equal(got, want) {
+				t.Errorf("the line holds %v beside its time, want %v", got, want)
+			}
+		})
 	}
 }

@@ -455,6 +455,12 @@ func (s *Server) dormantRecord(sess *Session) func(identity) (Record, bool) {
 	}
 }
 
+// reclaimIdentity is the identity a session named sessionID takes, from the record rec of that
+// name where kept. The enrollments the record holds go to the session as ones to revoke first,
+// the first of them in the lapsed slot (Blocking): the one the record held, or else the one it
+// had yet to revoke, can still be live under the runtime id the session enrolls under again, and
+// an enroll call before its revoke gets ALREADY_ENROLLED. An enrollment the session held before it
+// was named makes way for it (takeLapsedLocked), since it was made under another runtime id.
 func (s *Server) reclaimIdentity(sessionID string, rec Record, kept bool, projects []string) reclaimed {
 	if sessionID == "" {
 		return reclaimed{}
@@ -465,17 +471,17 @@ func (s *Server) reclaimIdentity(sessionID string, rec Record, kept bool, projec
 	if !slices.Equal(rec.Projects, projects) {
 		s.Log.Warn("a session came back naming other projects than its record; it gets a new identity, and the enrollments of the old one are revoked", "session_id", sessionID,
 			"projects", oauthwire.JoinProjects(projects), "recorded_projects", oauthwire.JoinProjects(rec.Projects))
-		return reclaimed{RuntimeID: SessionRuntimeID(sessionID), Revoke: rec.enrollments(), Blocking: rec.EnrollmentID != ""}
+		return reclaimed{RuntimeID: SessionRuntimeID(sessionID), Revoke: rec.enrollments(), Blocking: true}
 	}
 	key, err := rec.PrivateKey()
 	if err != nil || key == nil {
 		if err != nil {
 			s.Log.Warn("the recorded key of a session coming back could not be read; it gets a new identity and its pending requests end with the old one", "session_id", sessionID, "error", err)
 		}
-		return reclaimed{RuntimeID: SessionRuntimeID(sessionID), Revoke: rec.enrollments(), Blocking: rec.EnrollmentID != ""}
+		return reclaimed{RuntimeID: SessionRuntimeID(sessionID), Revoke: rec.enrollments(), Blocking: true}
 	}
 	return reclaimed{RuntimeID: rec.RuntimeID, Key: key, EnrollmentID: rec.EnrollmentID,
-		Revoke: nonEmpty(rec.LapsedEnrollmentID)}
+		Revoke: nonEmpty(rec.LapsedEnrollmentID), Blocking: true}
 }
 
 func sessionProjects(projects []string) ([]string, error) {
@@ -539,7 +545,7 @@ func (s *Server) registerReply(sess *Session, wait time.Duration) Response {
 		settled = sess.confirmationInFlight()
 	}
 	if wait > 0 && (credential || settled != nil) {
-		s.waitForRegister(sess.readyCh(), sess.refused, settled, sess.stop, wait)
+		s.waitForRegister(sess.readyCh(), sess.refusedCh(), settled, sess.stop, wait)
 	}
 	if !s.Registry.Holds(sess) {
 		return Response{Code: CodeNotASession, Error: sessionGoneMsg}
@@ -812,11 +818,22 @@ func sessionHeld(err error) bool {
 }
 
 // finalRefusal is a refusal of the broker's that no retry of an enrollment changes
-// (finalEnrollRefusal): the session's last error reads reason, and the helper logs line once and
-// asks no more for the session.
+// (finalEnrollRefusal): the session's last error reads reason, and the helper logs its line once
+// and asks no more for the session under the identity the broker refused (awaitRename).
 type finalRefusal struct {
-	broker       *BrokerError
-	reason, line string
+	broker                *BrokerError
+	reason, cause, remedy string
+}
+
+// line is what the helper logs for the refusal of a session named sessionID ("" for none): the
+// cause, how much more the helper asks, and the remedy. A session with no name yet asks again if
+// it is named (awaitRename), so its line does not say that the helper asks no more.
+func (r *finalRefusal) line(sessionID string) string {
+	asks := "The helper asks no more for this session"
+	if sessionID == "" {
+		asks = "The helper asks again only if this session is named, and then under that name"
+	}
+	return r.cause + ". " + asks + r.remedy
 }
 
 func (r *finalRefusal) Error() string { return r.broker.Error() }
@@ -836,10 +853,10 @@ func finalEnrollRefusal(err error) (*finalRefusal, bool) {
 	switch {
 	case be.Status == http.StatusForbidden && be.Code == "RESTRICTED_MEMBER_ENROLLS_NOTHING":
 		return &finalRefusal{broker: be, reason: be.Error(),
-			line: "session cannot enroll: the broker refuses every enrollment under this machine login, whose person Dispatch calls a restricted member, and releases no secret to that person's agents. The helper asks no more for this session"}, true
+			cause: "session cannot enroll: the broker refuses every enrollment under this machine login, whose person Dispatch calls a restricted member, and releases no secret to that person's agents"}, true
 	case be.Status == http.StatusBadRequest && (be.Code == "SESSION_INVALID" || be.Code == "SESSION_RESERVED"):
 		return &finalRefusal{broker: be, reason: be.Error() + "; " + sessionNameRemedy,
-			line: "session cannot enroll: the broker refuses this session's name, and refuses it again until the session takes another. The helper asks no more for this session; " + sessionNameRemedy}, true
+			cause: "session cannot enroll: the broker refuses this session's name, and refuses it again until the session takes another", remedy: "; " + sessionNameRemedy}, true
 	}
 	return nil, false
 }
@@ -962,6 +979,8 @@ var errFinal = errors.New("no retry can mend this")
 
 var errRenamed = fmt.Errorf("the session was renamed while it was enrolling: %w", errFinal)
 
+var errRetired = fmt.Errorf("the session ended before it enrolled: %w", errFinal)
+
 var errRefused = fmt.Errorf("the broker will not honour this enrollment: %w", errFinal)
 
 func retryUntilStop(ctx context.Context, c clock.Clock, stop <-chan struct{}, wake, alsoWake func() <-chan struct{}, attempts int, start, maxDelay time.Duration, onFail func(attempt int, err error, delay time.Duration, retrying bool), try func() error) bool {
@@ -1003,17 +1022,25 @@ func retryUntilStop(ctx context.Context, c clock.Clock, stop <-chan struct{}, wa
 	return false
 }
 
+// enrollLoop enrolls sess and keeps its enrollment renewed until the session retires or ctx ends.
+// Each pass reads the session's identity once and starts with no enrollment left to revoke: the
+// pass revokes one first and reads again. Session.rename brings a new name and the enrollments
+// it must revoke first in one step, so an enroll attempt that finds the pass's generation still
+// holds has nothing left to revoke, and one that finds it moved starts a new pass.
 func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 	for {
-		if lapsed := sess.lapsed(); lapsed != "" {
-			if !s.revokeLapsed(ctx, sess, lapsed) {
+		pass := sess.identity()
+		if pass.LapsedID != "" {
+			if !s.revokeLapsed(ctx, sess, pass.LapsedID) {
 				return
 			}
-			if !sess.clearLapsedIf(lapsed) {
-				continue
-			}
+			sess.clearLapsedIf(pass.LapsedID)
+			continue
 		}
-		if pass := sess.identity(); pass.EnrollmentID != "" && !pass.Confirmed {
+		if sess.retired() {
+			return
+		}
+		if pass.EnrollmentID != "" && !pass.Confirmed {
 			lease, outcome := s.confirmInherited(ctx, sess, pass)
 			switch outcome {
 			case confirmStopped:
@@ -1035,21 +1062,23 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 		}
 		var id string
 		var lease time.Time
-		renamed := false
+		refused := false
 		heldAs := ""
 		heldDelay := time.Second
 		var installed <-chan struct{}
 		signedIn := ""
-		pass := sess.identity().Generation
 		enrolled := retryUntilStop(ctx, s.clock(), sess.stop, s.Broker.CredentialInstalled, sess.wakeCh, 0, time.Second, time.Minute, func(attempt int, err error, delay time.Duration, retrying bool) {
-			if renamed {
+			if errors.Is(err, errRenamed) || errors.Is(err, errRetired) {
 				return
 			}
 			var refusal *finalRefusal
 			if errors.As(err, &refusal) {
-				sess.refuse(refusal.reason)
+				if !sess.refuseAt(refusal.reason, pass.Generation) {
+					return
+				}
+				refused = true
 				s.save()
-				s.Log.Error(refusal.line, "runtime_id", sess.RuntimeID(), "session_id", sess.SessionID(), "code", refusal.broker.Code, "error", refusal.broker)
+				s.Log.Error(refusal.line(pass.SessionID), "runtime_id", pass.RuntimeID, "session_id", pass.SessionID, "code", refusal.broker.Code, "error", refusal.broker)
 				return
 			}
 			sess.setError(err.Error())
@@ -1074,9 +1103,11 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 			}
 			s.Log.Warn("enroll failed; retrying", "runtime_id", sess.RuntimeID(), "error", err, "in", delay)
 		}, func() error {
+			if sess.retired() {
+				return errRetired
+			}
 			cur := sess.identity()
-			if cur.Generation != pass {
-				renamed = true
+			if cur.Generation != pass.Generation {
 				return errRenamed
 			}
 			var err error
@@ -1087,14 +1118,18 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 			}
 			return err
 		})
-		if renamed {
-			s.Log.Info("this session was named while it was enrolling; starting again under its new name", "runtime_id", sess.RuntimeID())
+		if !enrolled {
+			if !awaitRename(ctx, sess, pass.Generation) {
+				return
+			}
+			if refused {
+				s.Log.Info("this session was named after the broker refused its old identity; enrolling it under its new name", "runtime_id", sess.RuntimeID())
+			} else {
+				s.Log.Info("this session was named while it was enrolling; starting again under its new name", "runtime_id", sess.RuntimeID())
+			}
 			continue
 		}
-		if !enrolled {
-			return
-		}
-		if !sess.setEnrolledAt(id, pass) {
+		if !sess.setEnrolledAt(id, pass.Generation) {
 			s.Log.Info("an enrollment arrived for a name this session no longer has; enrolling again under its new one",
 				"runtime_id", sess.RuntimeID(), "enrollment_id", id)
 			if !sess.adoptLapsed(id) {
@@ -1104,8 +1139,40 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 		}
 		s.save()
 		s.Log.Info("session enrolled", "runtime_id", sess.RuntimeID(), "enrollment_id", id)
-		if !s.renewLoop(ctx, sess, lease, pass) {
+		if !s.renewLoop(ctx, sess, lease, pass.Generation) {
 			return
+		}
+	}
+}
+
+// awaitRename waits until the session is named past generation (Session.rename), and reports
+// whether it was. An enroll pass at generation that ended without an enrollment calls it, whatever
+// ended it: a rename during the pass has moved the generation already, so it answers at once; a
+// refusal for good answers the identity the session asked under, so the session waits for a new
+// name to enroll under. A session that retired, or a ctx that ended, makes it report false, even
+// where the session was also named: no other pass runs for a session that has ended, and the
+// retire keeps or revokes what the session holds (Server.retire). It reads the generation before
+// it looks whether the session or ctx has ended, so an end that comes while it waits for that
+// read makes it report false too.
+func awaitRename(ctx context.Context, sess *Session, generation uint64) bool {
+	for {
+		moved := sess.identity().Generation != generation
+		select {
+		case <-sess.stop:
+			return false
+		case <-ctx.Done():
+			return false
+		default:
+		}
+		if moved {
+			return true
+		}
+		select {
+		case <-sess.wakeCh():
+		case <-sess.stop:
+			return false
+		case <-ctx.Done():
+			return false
 		}
 	}
 }
@@ -1157,7 +1224,7 @@ func (s *Server) confirmInherited(ctx context.Context, sess *Session, pass ident
 			outcome = confirmMoved
 		case errors.Is(err, errRefused):
 			outcome = confirmRefused
-			s.Log.Info("the broker will not honour the enrollment this session's record held; enrolling instead",
+			s.Log.Info("the broker will not honour the enrollment this session's record held; the helper enrolls the session afresh if it has not ended",
 				"runtime_id", pass.RuntimeID, "enrollment_id", pass.EnrollmentID, "error", err)
 		default:
 			s.Log.Warn("the renew that would keep the enrollment this session's record held did not reach the broker; retrying",

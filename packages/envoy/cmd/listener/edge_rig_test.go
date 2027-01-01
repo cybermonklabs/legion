@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -62,6 +63,7 @@ type repositoryStandIn struct {
 	outage  *unreadablekeysettest.Answer
 	calls   atomic.Int64
 	bearers []string
+	held    chan struct{}
 }
 
 func newRepositoryStandIn(t *testing.T, serves []string, answers map[string][]string) *repositoryStandIn {
@@ -73,6 +75,12 @@ func newRepositoryStandIn(t *testing.T, serves []string, answers map[string][]st
 			return
 		}
 		stand.calls.Add(1)
+		stand.mu.Lock()
+		held := stand.held
+		stand.mu.Unlock()
+		if held != nil {
+			<-held
+		}
 		stand.mu.Lock()
 		stand.bearers = append(stand.bearers, r.Header.Get("Authorization"))
 		status, outage, answers, serves := stand.status, stand.outage, stand.answers, stand.serves
@@ -123,6 +131,19 @@ func (s *repositoryStandIn) failWith(status int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.status = status
+}
+
+func (s *repositoryStandIn) hold() (release func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held := make(chan struct{})
+	s.held = held
+	return sync.OnceFunc(func() {
+		s.mu.Lock()
+		s.held = nil
+		s.mu.Unlock()
+		close(held)
+	})
 }
 
 func (s *repositoryStandIn) replay(outage *unreadablekeysettest.Answer) {
@@ -331,6 +352,26 @@ func (r *edgeRig) storeGithubEvent(t *testing.T, repository, kind string) contra
 func (r *edgeRig) withheld(t *testing.T, reason string) int64 {
 	t.Helper()
 	return withheldOn(t, r.met, reason)
+}
+
+func (r *edgeRig) awaitWithheld(t *testing.T, reason string, want int64, what string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("envoy_edge_github_withheld_total{reason=%q} to read %d: %s", reason, want, what), func() (int64, bool) {
+		got := r.withheld(t, reason)
+		return got, got == want
+	})
+}
+
+func (r *edgeRig) copyReachesEveryMessage(t *testing.T) {
+	t.Helper()
+	streamID, err := r.harness.client.StreamID(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the stream's identity: %v", err)
+	}
+	entries := r.relays.entries
+	entries.mu.Lock()
+	defer entries.mu.Unlock()
+	entries.through = storedMessagePlace{streamID: streamID, seq: math.MaxUint64}
 }
 
 func withheldOn(t *testing.T, met *metrics.Registry, reason string) int64 {

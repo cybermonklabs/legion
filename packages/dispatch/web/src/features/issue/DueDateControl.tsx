@@ -77,17 +77,17 @@ export type DueDateControlFailure = {
 };
 
 export function DueDateControl({
+  children: sayFailure,
   disabled = false,
   dueDate: hostDueDate,
   inRow = false,
   issueKey,
-  sayFailure,
 }: {
+  children?: (failure: DueDateControlFailure) => ReactNode;
   disabled?: boolean;
   dueDate: string | null;
   inRow?: boolean;
   issueKey: string;
-  sayFailure?: (failure: DueDateControlFailure) => ReactNode;
 }): ReactNode {
   const page = usePageWords();
   const inDetails = page !== null && inRow;

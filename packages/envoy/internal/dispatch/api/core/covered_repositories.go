@@ -1,7 +1,7 @@
 package core
 
 import (
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -15,5 +15,5 @@ func provesServiceAlone(caller model.Actor) bool {
 	if caller.Credential.ServiceAccount {
 		return true
 	}
-	return caller.Credential.ProjectScope == ciphertoken.ProjectScopeNamed && !TieOf(caller).Tied()
+	return caller.Credential.ProjectScope == cipheroauth.ProjectScopeNamed && !TieOf(caller).Tied()
 }

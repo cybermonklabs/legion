@@ -218,6 +218,8 @@ func (g *GitRepo) Handler(w http.ResponseWriter, r *http.Request) bool {
 		g.readTree(w, strings.TrimPrefix(path, prefix+"/git/trees/"), r.URL.Query().Get("recursive") != "")
 	case r.Method == http.MethodGet && strings.HasPrefix(path, prefix+"/git/blobs/"):
 		g.readBlob(w, strings.TrimPrefix(path, prefix+"/git/blobs/"))
+	case r.Method == http.MethodGet && strings.HasPrefix(path, prefix+"/git/commits/"):
+		return g.readCommit(w, strings.TrimPrefix(path, prefix+"/git/commits/"))
 	default:
 		return false
 	}
@@ -250,6 +252,35 @@ func (g *GitRepo) readTree(w http.ResponseWriter, sha string, recursive bool) {
 		entries = append(entries, map[string]string{"path": file, "mode": fields[0], "type": fields[1], "sha": fields[2]})
 	}
 	g.answer(w, http.StatusOK, map[string]any{"sha": sha, "tree": entries, "truncated": false})
+}
+
+// readCommit answers GitHub's git data for a commit the repository holds, and leaves any other
+// commit to the caller's own handler.
+func (g *GitRepo) readCommit(w http.ResponseWriter, sha string) bool {
+	if !commitPattern.MatchString(sha) {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out, err := g.git("show", "-s", "--format=%H%n%T%n%P%n%cI%n%B", "--end-of-options", sha+"^{commit}")
+	if err != nil {
+		return false
+	}
+	fields := strings.SplitN(out, "\n", 5)
+	if len(fields) < 4 || fields[0] != sha {
+		return false
+	}
+	parents := []map[string]string{}
+	for _, parent := range strings.Fields(fields[2]) {
+		parents = append(parents, map[string]string{"sha": parent})
+	}
+	message := ""
+	if len(fields) == 5 {
+		message = strings.TrimRight(fields[4], "\n")
+	}
+	g.answer(w, http.StatusOK, map[string]any{"sha": sha, "tree": map[string]string{"sha": fields[1]}, "parents": parents,
+		"committer": map[string]string{"date": fields[3]}, "message": message})
+	return true
 }
 
 func (g *GitRepo) readBlob(w http.ResponseWriter, sha string) {

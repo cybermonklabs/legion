@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -19,11 +20,13 @@ type ContextAuthority struct {
 	owner             string
 	bindingGeneration uint64
 	onBehalfOf        string
+	member            string
 	made              bool
 }
 
-func NewContextAuthority(scope string, readOnly bool, projects []string, owner string, bindingGeneration uint64, onBehalfOf string) ContextAuthority {
-	return ContextAuthority{scope: scope, readOnly: readOnly, projects: slices.Clone(projects), owner: owner, bindingGeneration: bindingGeneration, onBehalfOf: onBehalfOf, made: true}
+// NewContextAuthority makes an authority. An empty owner or member is none.
+func NewContextAuthority(scope string, readOnly bool, projects []string, owner string, bindingGeneration uint64, onBehalfOf, member string) ContextAuthority {
+	return ContextAuthority{scope: scope, readOnly: readOnly, projects: slices.Clone(projects), owner: owner, bindingGeneration: bindingGeneration, onBehalfOf: onBehalfOf, member: member, made: true}
 }
 
 func (a ContextAuthority) Scope() string { return a.scope }
@@ -59,9 +62,9 @@ func ContextID(sid string, a ContextAuthority) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// Check refuses an unconstructed authority, invalid UTF-8, an invalid owner or on_behalf_of, or a
-// binding generation that TypeScript cannot hold exactly. Its error names the rule and never the
-// text of a member, since on_behalf_of is personal data and errors are logged.
+// Check refuses an unconstructed authority, invalid UTF-8, an invalid owner, on_behalf_of or member,
+// or a binding generation that TypeScript cannot hold exactly. Its error names the rule and never the
+// text that it refuses, since on_behalf_of is personal data and errors are logged.
 func (a ContextAuthority) Check() error {
 	switch {
 	case !a.made:
@@ -72,6 +75,8 @@ func (a ContextAuthority) Check() error {
 		return fmt.Errorf("native: a context names binding generation %d, past %d", a.bindingGeneration, uint64(JSONSequenceMax))
 	case !ValidOnBehalfOf(a.onBehalfOf):
 		return fmt.Errorf("native: a context names an on_behalf_of that is not %s", onBehalfOfRule)
+	case a.member != "" && !slices.Contains(tokenMembers, a.member):
+		return fmt.Errorf("native: a context names a member that is neither %s", strings.Join(tokenMembers, " nor "))
 	case !utf8.ValidString(a.scope):
 		return errors.New("native: a context names a scope that is not UTF-8")
 	}
@@ -83,6 +88,9 @@ func (a ContextAuthority) Check() error {
 	return nil
 }
 
+// ContextText is the JSON array of a with its projects as they stand; ContextID sorts them and names
+// each once before it hashes that array. The member is the last element, and only an authority that has
+// one gets it.
 func ContextText(sid string, a ContextAuthority) ([]byte, error) {
 	if err := a.Check(); err != nil {
 		return nil, err
@@ -111,5 +119,9 @@ func ContextText(sid string, a ContextAuthority) ([]byte, error) {
 	text = strconv.AppendUint(text, a.bindingGeneration, 10)
 	text = append(text, ',')
 	text = appendJSONString(text, a.onBehalfOf)
+	if a.member != "" {
+		text = append(text, ',')
+		text = appendJSONString(text, a.member)
+	}
 	return append(text, ']'), nil
 }

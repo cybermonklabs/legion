@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -228,6 +229,7 @@ func requireRecordedScopeCalls(t *testing.T, ctx context.Context, tx pgx.Tx, whi
 func TestCommentListMarkScopeUsesEachReachedCommentsOwner(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedScopeMarkGraph(t, database)
 	ctx := context.Background()
 	for _, row := range []struct {
@@ -266,6 +268,7 @@ func TestCommentListMarkScopeUsesEachReachedCommentsOwner(t *testing.T) {
 func TestCommentListMarkScopeDeferredWritesUseFinalOwnersAndEdges(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedScopeMarkOwners(t, database)
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
@@ -293,6 +296,7 @@ func TestCommentListMarkScopeDeferredWritesUseFinalOwnersAndEdges(t *testing.T) 
 		`update comments set issue_key = null, artifact_id = '20000000-0000-4000-8000-000000000001' where id = '10000000-0000-4000-8000-000000000002'`,
 		`update comments set replies_to_block = 'comment/10000000-0000-4000-8000-000000000006#b1' where id = '10000000-0000-4000-8000-000000000004'`,
 		`update comments set replies_to_block = 'comment/10000000-0000-4000-8000-000000000003#b1' where id = '10000000-0000-4000-8000-000000000004'`,
+		`select by_hand.follow_rows()`,
 	} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatalf("edit owner or edge before deferred marking: %v", err)
@@ -361,11 +365,32 @@ func settledMeasurement(measure func() (calls []float64, measured float64), meas
 	for range measurements {
 		calls, measured := measure()
 		taken = append(taken, calls)
-		if slices.Max(calls)-slices.Min(calls) <= scopeBufferSlack {
+		if scopeCallsAgree(calls) {
 			return measured, taken, true
 		}
 	}
 	return 0, taken, false
+}
+
+func scopeCallsAgree(calls []float64) bool {
+	return slices.Max(calls)-slices.Min(calls) <= scopeBufferSlack
+}
+
+func settledScopeBuffersInStep(t *testing.T, small, large *Store) (before, after float64) {
+	t.Helper()
+	measureSmall, measureLarge := scopeMarkMeasurement(t, small), scopeMarkMeasurement(t, large)
+	var taken [][2][]float64
+	for range scopeBufferMeasurements {
+		smallCalls, before := measureSmall()
+		largeCalls, after := measureLarge()
+		taken = append(taken, [2][]float64{smallCalls, largeCalls})
+		if scopeCallsAgree(smallCalls) && scopeCallsAgree(largeCalls) {
+			t.Logf("production scope function: the measurement in step that agreed read %v among few and %v among many unrelated comments, after %d that did not", smallCalls, largeCalls, len(taken)-1)
+			return before, after
+		}
+	}
+	t.Fatalf("the production scope function read %v in %d measurements in step, three calls among few and three among many unrelated comments, and in none did both agree within %d shared buffers", taken, scopeBufferMeasurements, scopeBufferSlack)
+	return 0, 0
 }
 
 // settledScopeBuffers is settledMeasurement with this test's slack and count, which fails the
@@ -389,12 +414,18 @@ func settledScopeBuffers(t testing.TB, what string, measure func() (calls []floa
 // the call this test reads its number from, as it was before a measurement took three.
 func measureScopeMarkBuffers(t *testing.T, database *Store) float64 {
 	t.Helper()
+	return settledScopeBuffers(t, "production scope function", scopeMarkMeasurement(t, database))
+}
+
+func scopeMarkMeasurement(t *testing.T, database *Store) func() ([]float64, float64) {
+	t.Helper()
 	ctx := context.Background()
 	connection := connectForTest(t, ctx, database)
 	seeds := []string{scopeCommentID(1)}
 	const statement = `select public.comment_list_mark_scope($1::text[]::uuid[])`
 	explaintest.AnalyzedPlanUnder(t, ctx, connection, statement, nil, seeds)
-	return settledScopeBuffers(t, "production scope function", func() ([]float64, float64) {
+	return func() ([]float64, float64) {
+		t.Helper()
 		var calls []float64
 		for range 2 {
 			top := explaintest.Nodes(t, explaintest.AnalyzedPlanUnder(t, ctx, connection, statement, nil, seeds))[0]
@@ -417,7 +448,7 @@ func measureScopeMarkBuffers(t *testing.T, database *Store) float64 {
 		requireScopePublished(t, database, before, scopeCycleMarks())
 		committed := top.SharedHitBlocks + top.SharedReadBlocks
 		return append(calls, committed), committed
-	})
+	}
 }
 
 func TestCommentListMarkScopeBufferObservationsRejectMissingMeasurements(t *testing.T) {
@@ -520,22 +551,40 @@ func TestCommentListMarkScopeSettledMeasurementsReadTheMeasuredCall(t *testing.T
 	}
 }
 
-func TestCommentListMarkScopeBuffersIgnoreUnrelatedComments(t *testing.T) {
-	t.Parallel()
+func scopeDatabaseAmong(t *testing.T, unrelated int) *Store {
+	t.Helper()
+	ctx := context.Background()
 	database := openMigratedTestStore(t, latestVersion)
-	seedScopeMarkGraph(t, database)
-	if _, err := database.Pool.Exec(context.Background(), `alter table comments set (autovacuum_enabled = off, toast.autovacuum_enabled = off)`); err != nil {
+	reader, err := connectForTest(t, ctx, database).BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
 		t.Fatal(err)
 	}
-	growScopeUnrelatedComments(t, database, 1, 1024)
-	before := measureScopeMarkBuffers(t, database)
-	beforeRead := requireScopeCalls(t, database, []string{scopeCommentID(1)}, scopeCycleMarks())
-	growScopeUnrelatedComments(t, database, 1025, 8192)
-	after := measureScopeMarkBuffers(t, database)
+	if _, err := reader.Exec(ctx, `select 1`); err != nil {
+		t.Fatalf("take the snapshot that keeps replaced rows readable: %v", err)
+	}
+	facts.LoadHandWrittenRows(t, database.Pool)
+	seedScopeMarkGraph(t, database)
+	if _, err := database.Pool.Exec(ctx, `alter table comments set (autovacuum_enabled = off, toast.autovacuum_enabled = off)`); err != nil {
+		t.Fatal(err)
+	}
+	growScopeUnrelatedComments(t, database, 1, unrelated)
+	return database
+}
+
+// TestCommentListMarkScopeBuffersIgnoreUnrelatedComments: the scope function reads as much among many
+// unrelated comments as among few. Each comment and each mark replaces rows, and PostgreSQL keeps a
+// replaced row while an older transaction of the server may read it. So each database has a reader of
+// its own that is older than all its rows and stays open. Without it, a transaction of another test
+// could keep the replaced rows of one database and not those of the other.
+func TestCommentListMarkScopeBuffersIgnoreUnrelatedComments(t *testing.T) {
+	t.Parallel()
+	small, large := scopeDatabaseAmong(t, 1024), scopeDatabaseAmong(t, 8192)
+	before, after := settledScopeBuffersInStep(t, small, large)
 	requireScopeBufferObservations(t, "production scope function", before, after)
 	requireScopeBufferGrowth(t, "production scope function", before, after)
-	afterRead := requireScopeCalls(t, database, []string{scopeCommentID(1)}, scopeCycleMarks())
+	seeds := []string{scopeCommentID(1)}
+	beforeRead, afterRead := requireScopeCalls(t, small, seeds, scopeCycleMarks()), requireScopeCalls(t, large, seeds, scopeCycleMarks())
 	requireScopeBufferObservations(t, "scope read with local call recording", beforeRead, afterRead)
 	requireScopeBufferGrowth(t, "scope read with local call recording", beforeRead, afterRead)
-	t.Logf("same six reached comments; unrelated comments 1024 -> 8192; production shared hit+read buffers %.0f -> %.0f; scope read with local recorder %.0f -> %.0f; each growth bound +64", before, after, beforeRead, afterRead)
+	t.Logf("same six reached comments; 1024 and 8192 unrelated comments, each in its own database; production shared hit+read buffers %.0f and %.0f; scope read with local recorder %.0f and %.0f; each growth bound +64", before, after, beforeRead, afterRead)
 }

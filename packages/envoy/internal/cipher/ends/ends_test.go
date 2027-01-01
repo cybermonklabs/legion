@@ -105,19 +105,14 @@ func TestManyEndsGetARowEach(t *testing.T) {
 	s := fixture(t)
 	want := []ends.End{{Kind: "token", Record: "one", Cause: "first"}, {Kind: "token", Record: "one", Cause: "first"}, {Kind: "path", Record: link, Cause: "second"}}
 	for _, commit := range []bool{false, true} {
-		var written []int64
 		require.NoError(t, logindb.InTx(t.Context(), s.Pool, pgx.TxOptions{}, func(tx pgx.Tx) (bool, error) {
-			var err error
-			written, err = s.WriteAll(t.Context(), tx, want)
-			return commit, err
+			return commit, s.WriteAll(t.Context(), tx, want)
 		}))
-		require.Len(t, written, len(want))
 		rows := open(t, s)
 		if !commit {
 			require.Empty(t, rows, "rows of ends that were rolled back")
 			continue
 		}
-		require.ElementsMatch(t, written, numbers(rows))
 		var got []ends.End
 		for _, row := range rows {
 			got = append(got, ends.End{Kind: row.Kind, Record: row.Record, Cause: row.Cause})

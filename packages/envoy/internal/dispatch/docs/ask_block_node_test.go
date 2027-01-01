@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -55,7 +56,7 @@ func TestAnAnsweredAskBlockIndexesAsALiveNodeAndTheCensusAgrees(t *testing.T) {
 	if !held || node.State != graphstore.StateLive {
 		t.Fatalf("the ask block's node is held %t with state %q, want a %s node", held, node.State, graphstore.StateLive)
 	}
-	value, stated, err := graphstore.CurrentValue(ctx, database.Pool, nodeKind, address, "state")
+	value, stated, err := graphstoretest.CurrentValue(ctx, database.Pool, nodeKind, address, "state")
 	if err != nil {
 		t.Fatalf("read the ask block's base state: %v", err)
 	}

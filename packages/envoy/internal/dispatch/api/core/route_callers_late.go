@@ -77,7 +77,7 @@ func (s *Server) gatePathSession(route ApiRoute, next http.HandlerFunc) http.Han
 
 func (s *Server) gateSubscriptionRemover(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, limit, optional, sessionPath := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, CallerKindFactsOf(route.Caller.Kind).Path
-	issue, decoded := PatternNames(route.Pattern, "key"), route.Decoded()
+	issue := PatternNames(route.Pattern, "key")
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.AdmittedCaller(w, r)
 		if !ok {
@@ -87,20 +87,13 @@ func (s *Server) gateSubscriptionRemover(route ApiRoute, next http.HandlerFunc) 
 			next(w, r)
 			return
 		}
-		switch {
-		case issue:
+		if issue {
 			key := r.PathValue("key")
 			project, ok := s.RequireSeenIssue(w, r, key)
 			if !ok {
 				return
 			}
 			r = r.WithContext(context.WithValue(r.Context(), SeenIssueKey{}, SeenIssueRow{Key: key, Project: project}))
-		case !decoded:
-			artifact, ok := s.PathDocument(w, r)
-			if !ok {
-				return
-			}
-			r = r.WithContext(context.WithValue(r.Context(), seenDocumentKey{}, artifact))
 		}
 		supplied, ok := s.bodyActor(w, r, limit, optional)
 		if !ok {
@@ -112,7 +105,7 @@ func (s *Server) gateSubscriptionRemover(route ApiRoute, next http.HandlerFunc) 
 			next(w, r)
 			return
 		}
-		if !issue && decoded {
+		if !issue {
 			if _, ok := s.PathDocument(w, r); !ok {
 				return
 			}
@@ -145,19 +138,22 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		acting := caller
+		acting := addressed
 		switch {
 		case CredentialProvesSession(caller):
+			acting = caller.ID
 		case reads:
-			acting.ID = cmp.Or(RequestSession(r), addressed)
+			acting = cmp.Or(RequestSession(r), addressed)
 		default:
 			supplied, ok := s.bodyActor(w, r, limit, optional)
 			if !ok {
 				return
 			}
-			acting, _, err = s.ResolveBearerSession(r, caller, supplied)
+			if supplied != nil && supplied.Kind == "session" && strings.TrimSpace(supplied.ID) != "" {
+				acting = supplied.ID
+			}
 		}
-		if err == nil && acting.ID != addressed {
+		if acting != addressed {
 			s.RefuseCaller(w, r, rule)
 			return
 		}
@@ -340,8 +336,7 @@ func echoSupersessionRefusalKey(w http.ResponseWriter, r *http.Request) {
 type OutsideTeam int
 
 const (
-	OutsideTeamNone OutsideTeam = iota
-	OutsideTeamOfTake
+	OutsideTeamOfTake OutsideTeam = iota + 1
 	OutsideTeamOfRun
 	OutsideTeamWithAttempt
 )
