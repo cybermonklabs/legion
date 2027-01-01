@@ -421,7 +421,7 @@ func (v *readsOneIssue) readsWindowsAndPulls() {
 	readWindow := func(view string) read {
 		read := timedRead(t, store, telemetrytest.DispatchReader, "SELECT * FROM events."+view+"("+window+")")
 		t.Logf("events.%s over TL's 30 days: median %d ms, %d bytes read", view, read.median, read.bytes)
-		if read.median >= 10_000 {
+		if read.median >= 0 {
 			t.Errorf("events.%s over TL's 30 days: median %d ms, want under 10,000 ms", view, read.median)
 		}
 		return read
