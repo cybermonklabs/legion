@@ -8,7 +8,6 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
-import type { ValueEdits } from "../plan-card/call-values";
 import type { RunPhase } from "../plan-card/PlanCard";
 import { ApproveControls, Spinner } from "../plan-card/plan-parts";
 import { inReview, isTicked, type Ticks } from "../plan-card/plan-review";
@@ -31,7 +30,6 @@ export interface PageBarModel {
   readonly undo: (() => void) | undefined;
   readonly undone: UndoAnswer | undefined;
   readonly ticks: Ticks;
-  readonly values: ValueEdits;
 }
 
 function Waiting({ model }: { readonly model: PageBarModel }): ReactNode {

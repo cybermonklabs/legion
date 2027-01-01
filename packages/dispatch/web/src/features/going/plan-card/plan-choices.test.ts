@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { FieldEdits, RowEdits } from "./plan-edits";
+import { type FieldEdits, type RowEdits, wordsAt } from "./plan-edits";
 import { fieldRow, newIssueCall, planRow } from "./plan-fixture";
 import { placeChoices, setTick, type Ticks } from "./plan-review";
 import type { PlanRow } from "./run-api";
@@ -48,7 +48,8 @@ function editedAtom(atom: Atom, edit: FieldEdits | undefined): Atom {
   if (atom.kind === "priority" && edit?.priority !== undefined) {
     return { ...atom, value: Number(edit.priority) };
   }
-  if (atom.kind === "create" && edit?.title !== undefined) return { ...atom, title: edit.title };
+  const title = wordsAt(edit, "title");
+  if (atom.kind === "create" && title !== undefined) return { ...atom, title };
   return atom;
 }
 

@@ -13,7 +13,12 @@ import { issueKeyPattern } from "../../refs/page-routes";
 import { stable } from "./call-values";
 import type { PlanRow } from "./run-api";
 
-export type FieldEdits = Readonly<Record<string, string>>;
+export type FieldEdits = Readonly<Record<string, unknown>>;
+
+export function wordsAt(edits: FieldEdits | undefined, field: string): string | undefined {
+  const words = edits?.[field];
+  return typeof words === "string" ? words : undefined;
+}
 
 export type RowEdits = Readonly<Record<number, FieldEdits>>;
 
@@ -323,18 +328,18 @@ type ComponentsParsed =
   | { readonly field: string; readonly refusal: string };
 
 function componentsEdited(edits: FieldEdits | undefined): boolean {
-  return COMPONENT_FIELDS.some((field) => edits?.[field] !== undefined);
+  return COMPONENT_FIELDS.some((field) => wordsAt(edits, field) !== undefined);
 }
 
 function componentsMode(was: Components, edits: FieldEdits | undefined): string {
-  return (edits?.components_mode ?? was.mode).trim();
+  return (wordsAt(edits, "components_mode") ?? was.mode).trim();
 }
 
 function componentsParsed(was: Components, edits: FieldEdits | undefined): ComponentsParsed {
   const mode = componentsMode(was, edits);
   if (mode === "inherit") return { value: { mode } };
   if (mode === "none") {
-    const reason = (edits?.components_reason ?? was.reason).trim();
+    const reason = (wordsAt(edits, "components_reason") ?? was.reason).trim();
     return reason === ""
       ? { field: "components_reason", refusal: "Say why the issue belongs to no component." }
       : { value: { mode, reason } };
@@ -342,7 +347,7 @@ function componentsParsed(was: Components, edits: FieldEdits | undefined): Compo
   if (mode !== "explicit") {
     return { field: "components_mode", refusal: "Pick where the components come from." };
   }
-  const ids = listOf(edits?.components ?? was.ids.join(", "));
+  const ids = listOf(wordsAt(edits, "components") ?? was.ids.join(", "));
   if (ids.length === 0) return { field: "components", refusal: EMPTY_WORDS.components ?? "" };
   return ids.length > MAX_ISSUE_COMPONENTS
     ? { field: "components", refusal: `A row takes at most ${MAX_ISSUE_COMPONENTS} components.` }
@@ -375,7 +380,7 @@ function componentEditors(was: Components, edits: FieldEdits | undefined): reado
       "components_mode",
       "choice",
       "Components from",
-      edits?.components_mode ?? was.mode,
+      wordsAt(edits, "components_mode") ?? was.mode,
       COMPONENT_MODES
     ),
     ...(mode === "explicit"
@@ -384,7 +389,7 @@ function componentEditors(was: Components, edits: FieldEdits | undefined): reado
             "components",
             "list",
             PROPERTY_LABELS.components,
-            edits?.components ?? was.ids.join(", ")
+            wordsAt(edits, "components") ?? was.ids.join(", ")
           ),
         ]
       : []),
@@ -394,7 +399,7 @@ function componentEditors(was: Components, edits: FieldEdits | undefined): reado
             "components_reason",
             "text",
             "Why no component",
-            edits?.components_reason ?? was.reason
+            wordsAt(edits, "components_reason") ?? was.reason
           ),
         ]
       : []),
@@ -404,8 +409,9 @@ function componentEditors(was: Components, edits: FieldEdits | undefined): reado
 export function rowEditors(row: PlanRow, edits: FieldEdits | undefined): readonly Editor[] {
   return opened(row).flatMap(({ components, field, shape, shown }) => {
     if (components !== undefined) return componentEditors(components, edits);
-    const value = edits?.[field] ?? shown;
-    const parsed = edits?.[field] === undefined ? undefined : parse(row, field, shape, value);
+    const words = wordsAt(edits, field);
+    const value = words ?? shown;
+    const parsed = words === undefined ? undefined : parse(row, field, shape, value);
     return {
       choices: shape.kind === "status" ? statusChoices(row) : [],
       clearable: cleared(row, field) !== undefined,
@@ -432,7 +438,7 @@ export function editedArguments(
       }
       continue;
     }
-    const words = edits[field];
+    const words = wordsAt(edits, field);
     if (words === undefined) continue;
     const parsed = parse(row, field, shape, words);
     if ("refusal" in parsed) continue;

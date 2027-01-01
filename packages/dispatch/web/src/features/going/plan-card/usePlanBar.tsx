@@ -36,7 +36,7 @@ import { valueName } from "./call-values";
 import type { NewReplyModel } from "./NewReply";
 import { closeOpenMarks } from "./open-marks";
 import type { KeptRun, RunModel, RunPhase, RunViewProps } from "./PlanCard";
-import { rowEditors } from "./plan-edits";
+import { rowEditors, wordsAt } from "./plan-edits";
 import {
   approveHeld,
   type Choices,
@@ -398,7 +398,7 @@ function choiceName({ on, row }: NotKept): string {
 
 function editedWords(one: NotKept, name: string): string {
   const fields = Object.keys(one.edit ?? {});
-  const title = one.edit?.title;
+  const title = wordsAt(one.edit, "title");
   if (one.row.class === "create_plain" && fields.length === 1 && title !== undefined) {
     return `you had changed the title of ${name} to “${title}”`;
   }
@@ -415,8 +415,8 @@ function notKeptWords(notKept: readonly NotKept[]): string | undefined {
   const said = notKept.map((one) => {
     const name = choiceName(one);
     if (one.untick) return `you had unticked ${name}`;
-    if (one.values !== undefined) {
-      return `you had changed ${Object.keys(one.values).map(valueName).join(", ")} in ${name}`;
+    if (one.row.class === "call" && one.edit !== undefined) {
+      return `you had changed ${Object.keys(one.edit).map(valueName).join(", ")} in ${name}`;
     }
     return editedWords(one, name);
   });
@@ -777,7 +777,6 @@ export function restingModel(
     changed: live.changed,
     corrections: turns.slice(1),
     edit: live.edit,
-    editValue: live.editValue,
     edits: live.edits,
     ended: live.ended,
     endedAt: endedAtOf(run),
@@ -785,7 +784,7 @@ export function restingModel(
     enterApproves:
       live.readable &&
       local.busy === undefined &&
-      approveHeld(plan?.rows ?? [], live.ticks, live.edits, live.values) === undefined,
+      approveHeld(plan?.rows ?? [], live.ticks, live.edits) === undefined,
     failure:
       live.failure === undefined
         ? undefined
@@ -815,7 +814,6 @@ export function restingModel(
     toggle: live.toggle,
     undo: live.undo,
     undoRun: live.undoRun,
-    values: live.values,
     undoable: run?.undoable === true,
     waitsForChanges: false,
     words: turns[0] ?? run?.words ?? "",
@@ -1123,7 +1121,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     busy: local.busy !== undefined,
     drawn: shownKey !== undefined && drawnKey === shownKey,
     gone,
-    held: approveHeld(plan?.rows ?? [], live.ticks, live.edits, live.values),
+    held: approveHeld(plan?.rows ?? [], live.ticks, live.edits),
     lost: live.lost !== undefined,
     read: now,
     readable: live.readable,

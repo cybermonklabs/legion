@@ -2,7 +2,6 @@ import { afterEach, expect, test } from "bun:test";
 import { act, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import type { ValueEdits } from "../plan-card/call-values";
 import type { RowEdits } from "../plan-card/plan-edits";
 import { callRow, changePlan, fieldRow, newIssueCall, planRow } from "../plan-card/plan-fixture";
 import type { Ticks } from "../plan-card/plan-review";
@@ -16,13 +15,9 @@ afterEach(() => {
   });
 });
 
-function showPlan(
-  plan: ChangePlan,
-  ticks: Ticks = {},
-  { edits = {}, values = {} }: { readonly edits?: RowEdits; readonly values?: ValueEdits } = {}
-): void {
+function showPlan(plan: ChangePlan, ticks: Ticks = {}, edits: RowEdits = {}): void {
   act(() => {
-    setPagePlan({ edits, plan, runId: plan.run, ticks, values });
+    setPagePlan({ edits, plan, runId: plan.run, ticks });
   });
 }
 
@@ -44,7 +39,7 @@ test("a page that shows the issue draws the value now and the new value", () => 
 });
 
 test("a value the person edited in the card is the value the page draws", () => {
-  showPlan(changePlan([fieldRow(0, { priority: 1 })]), {}, { edits: { 0: { priority: "0" } } });
+  showPlan(changePlan([fieldRow(0, { priority: 1 })]), {}, { 0: { priority: "0" } });
   drawn(<PlannedChanges item="DEMO-15" />);
   const here = screen.getByTestId("going-planned");
   expect(here).toHaveTextContent("P0");
@@ -55,7 +50,7 @@ test("a new issue's title the person edited in the card is the title the page dr
   showPlan(
     changePlan([newIssueCall(0, { title: "Parse footnotes" })]),
     {},
-    { values: { 0: { title: "Parse the endnotes" } } }
+    { 0: { title: "Parse the endnotes" } }
   );
   drawn(<PlannedNewIssues project="DEMO" />);
   const here = screen.getByTestId("going-planned-new");

@@ -340,11 +340,10 @@ test("the page bar holds Approve with the card's words while an edited call valu
   const plan = changePlan([planRow(0), { ...issueCall, row: 1 }]);
   act(() => {
     keepChoices("run-1", {
-      edits: {},
+      edits: { 1: { priority: "" } },
       notKept: [],
       on: choicePlan(plan),
       ticks: {},
-      values: { 1: { priority: "" } },
     });
   });
   open = showPage({ draws: "DEMO-15", run: changeRun({ plan }) });
@@ -379,11 +378,10 @@ test("a value edited in the card is the value the page draws, and Approve on the
   const plan = changePlan([fieldRow(0, { priority: 1 }), { ...issueCall, row: 1 }]);
   act(() => {
     keepChoices("run-1", {
-      edits: { 0: { priority: "0" } },
+      edits: { 0: { priority: "0" }, 1: { priority: "3" } },
       notKept: [],
       on: choicePlan(plan),
       ticks: {},
-      values: { 1: { priority: "3" } },
     });
   });
   open = showPage({ barOpen: true, draws: "DEMO-15", run: changeRun({ plan }) });
@@ -441,7 +439,6 @@ test("the page bar counts only the changes the person kept ticked", async () => 
       notKept: [],
       on: choicePlan(plan),
       ticks: { 1: false },
-      values: {},
     });
   });
   open = showPage({ draws: "DEMO-15", run: changeRun({ plan }) });

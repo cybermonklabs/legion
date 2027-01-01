@@ -70,7 +70,6 @@ import { WHOLE_TEXT } from "../../refs/task-comments";
 import { AnswerBlocks } from "../blocks/AnswerBlock";
 import { type ApprovalMode, MODE_LABELS } from "../RunControls";
 import { PLAN_MOVED_WORDS, RUN_STATE_WORDS } from "../run-states";
-import type { ValueEdits } from "./call-values";
 import { Sparkle } from "./DoRow";
 import { type Editor, labelsOf, labelWordsOf, rowEditors, rowProject } from "./plan-edits";
 import {
@@ -188,13 +187,11 @@ export interface RunModel {
   readonly worked: number | undefined;
   readonly writing: string | undefined;
   readonly approve: () => void;
-  readonly edit: (row: number, field: string, words: string) => void;
-  readonly editValue: (row: number, name: string, value: unknown) => void;
+  readonly edit: (row: number, key: string, value: unknown) => void;
   readonly reject: () => void;
   readonly toBox: () => void;
   readonly toggle: (row: number, tick: boolean) => void;
   readonly undoRun: () => void;
-  readonly values: ValueEdits;
 }
 
 const PLAN_HIDDEN = "Something in this plan is hidden from you now, so Dispatch does not show it.";
@@ -1006,7 +1003,7 @@ function PlanRowItem({
   readonly row: PlanRow;
   readonly running: number | undefined;
 }): ReactNode {
-  const view = rowView(row, plan, model.edits, model.values);
+  const view = rowView(row, plan, model.edits);
   const reviewing = model.phase === "review" && model.replaced !== true && inReview(row);
   const reversal = reversalOf(row, plan, model.undo);
   const kind = markOf(row, model, running, reversal);
@@ -1045,7 +1042,7 @@ function PlanRowItem({
           Needs the change above
         </span>
       ) : null}
-      {reviewing && rowEdited(row, model.edits, model.values) ? (
+      {reviewing && rowEdited(row, model.edits) ? (
         <span className={`ml-2 ${QUIET_CHIP}`} data-plan-edited="">
           Edited
         </span>
@@ -1205,7 +1202,7 @@ function PlanRowItem({
         {view.values.length === 0 ? null : (
           <CallValues
             editable={reviewing}
-            onEdit={(name, next) => model.editValue(row.row, name, next)}
+            onEdit={(name, next) => model.edit(row.row, name, next)}
             readOnly={model.busy === "approve"}
             values={view.values}
           />

@@ -225,7 +225,6 @@ test("the Children tab draws a child's planned change at that child, and the pla
         ]),
         runId: "run-1",
         ticks: {},
-        values: {},
       });
     });
     const items = screen.getByRole("list").children;

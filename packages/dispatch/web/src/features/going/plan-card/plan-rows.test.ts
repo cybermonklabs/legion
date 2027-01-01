@@ -735,14 +735,9 @@ test("each editable call value gets an input that fits its type, a query value t
 });
 
 test("an edited call value shows as the person typed it, and an edit to a value that is not editable shows nothing", () => {
-  const view = rowView(
-    issueCall,
-    changePlan([issueCall]),
-    {},
-    {
-      0: { labels: ["docs"], notify: true, priority: "1", status: "done", title: "Export it" },
-    }
-  );
+  const view = rowView(issueCall, changePlan([issueCall]), {
+    0: { labels: ["docs"], notify: true, priority: "1", status: "done", title: "Export it" },
+  });
   expect(view.values.map(valueLine)).toEqual([
     "Labels: export",
     "Priority: P1",

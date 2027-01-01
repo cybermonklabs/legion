@@ -17,7 +17,6 @@ import {
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
 import { ReferenceLink } from "../../refs/ReferenceLink";
-import type { ValueEdits } from "./call-values";
 import { approveRefusal, approveWords, type Ticks } from "./plan-review";
 import type { DiffLine, Part, PartMark, RowEdits, RowView, ValueChange } from "./plan-rows";
 import { PRESSED_EARLY } from "./result-words";
@@ -280,7 +279,6 @@ export interface ApproveModel {
   readonly reading?: boolean;
   readonly reject: () => void;
   readonly ticks: Ticks;
-  readonly values: ValueEdits;
 }
 
 export function ApproveControls({
@@ -299,7 +297,6 @@ export function ApproveControls({
     readable: model.readable,
     reading: model.reading === true,
     ticks: model.ticks,
-    values: model.values,
   });
   return (
     <>

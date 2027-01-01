@@ -1,7 +1,5 @@
 import type { PlanRow, PlanValue } from "./run-api";
 
-export type ValueEdits = Readonly<Record<number, Readonly<Record<string, unknown>>>>;
-
 export type ValueInput = "check" | "choice" | "lines" | "number" | "prose" | "text";
 
 const PROSE_NAMES: Readonly<Record<string, true>> = { body: true, text: true };

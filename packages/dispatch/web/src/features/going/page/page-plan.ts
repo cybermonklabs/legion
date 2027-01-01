@@ -1,6 +1,5 @@
 import { useSyncExternalStore } from "react";
 
-import type { ValueEdits } from "../plan-card/call-values";
 import type { RowEdits } from "../plan-card/plan-edits";
 import type { Ticks } from "../plan-card/plan-review";
 import type { ChangePlan } from "../plan-card/run-api";
@@ -10,7 +9,6 @@ export interface PagePlan {
   readonly plan: ChangePlan;
   readonly runId: string;
   readonly ticks: Ticks;
-  readonly values: ValueEdits;
 }
 
 const listeners = new Set<() => void>();
@@ -44,8 +42,7 @@ export function setPagePlan(next: PagePlan | undefined): void {
     shown.runId === next.runId &&
     shown.plan === next.plan &&
     shown.ticks === next.ticks &&
-    shown.edits === next.edits &&
-    shown.values === next.values
+    shown.edits === next.edits
   ) {
     return;
   }

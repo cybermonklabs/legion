@@ -51,7 +51,7 @@ function rowsHere(
 }
 
 function viewOf(row: PlanRow, page: PagePlan): RowView {
-  return rowView(row, page.plan, page.edits, page.values);
+  return rowView(row, page.plan, page.edits);
 }
 
 function ChangesOf({ page, row }: { readonly page: PagePlan; readonly row: PlanRow }): ReactNode {

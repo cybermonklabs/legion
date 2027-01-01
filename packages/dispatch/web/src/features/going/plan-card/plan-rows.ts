@@ -8,7 +8,6 @@ import {
   inputText,
   isProse,
   stable,
-  type ValueEdits,
   type ValueInput,
   valueInput,
   valueName,
@@ -292,12 +291,11 @@ function inheritedLevel(
 class RowReader {
   constructor(
     private readonly plan: Pick<ChangePlan, "rows" | "titles">,
-    private readonly edits: RowEdits,
-    private readonly valueEdits: ValueEdits = {}
+    private readonly edits: RowEdits
   ) {}
 
   newTitle(row: PlanRow): string {
-    const edited = this.edits[row.row]?.title ?? this.valueEdits[row.row]?.title;
+    const edited = this.edits[row.row]?.title;
     if (typeof edited === "string") return edited;
     const title = valuesOf(row.after).title;
     return typeof title === "string" ? title : "";
@@ -687,10 +685,9 @@ export function reviewWaitWords(review: NonNullable<PlanRow["review"]>): string 
 export function rowView(
   row: PlanRow,
   plan: Pick<ChangePlan, "rows" | "titles">,
-  edits: RowEdits,
-  valueEdits: ValueEdits = {}
+  edits: RowEdits
 ): RowView {
-  return { ...classView(row, plan, edits, valueEdits), kept: cannotUndo(row) };
+  return { ...classView(row, plan, edits), kept: cannotUndo(row) };
 }
 
 function namesAssignee(call: unknown): boolean {
@@ -702,10 +699,9 @@ function namesAssignee(call: unknown): boolean {
 function classView(
   row: PlanRow,
   plan: Pick<ChangePlan, "rows" | "titles">,
-  edits: RowEdits,
-  valueEdits: ValueEdits
+  edits: RowEdits
 ): RowView {
-  const reader = new RowReader(plan, edits, valueEdits);
+  const reader = new RowReader(plan, edits);
   const after = shownAfter(row, edits[row.row]);
   const before = row.before === null ? null : valuesOf(row.before);
   const base: Omit<RowView, "sentence"> = {
@@ -739,7 +735,7 @@ function classView(
             : target?.shown !== undefined
               ? [text(target.shown)]
               : [];
-      const edited = valueEdits[row.row] ?? {};
+      const edited = edits[row.row] ?? {};
       const document = callDocument(after, valuesOf(row.was));
       const hidden =
         document === undefined || (document.suggested && document.summary === undefined)

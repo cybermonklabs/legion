@@ -41,16 +41,15 @@ const BAR_PHASES: Readonly<Record<string, true>> = { landing: true, result: true
 
 type DrewHere = { readonly named: string; readonly path: string } | undefined;
 
-const NO_CHOICES: Pick<Choices, "edits" | "ticks" | "values"> = {
+const NO_CHOICES: Pick<Choices, "edits" | "ticks"> = {
   edits: {},
   ticks: {},
-  values: {},
 };
 
 function choicesOf(
   id: string | undefined,
   plan: ChangePlan | undefined
-): Pick<Choices, "edits" | "ticks" | "values"> {
+): Pick<Choices, "edits" | "ticks"> {
   const kept = keptChoices(id);
   return kept !== undefined && plan !== undefined && choicesFit(kept, plan) ? kept : NO_CHOICES;
 }
@@ -206,12 +205,12 @@ function RunOnPage({
     runGoingOn(goesOn);
     return () => runGoingOn(undefined);
   }, [goesOn]);
-  const { edits, ticks, values } = choicesOf(id, plan);
+  const { edits, ticks } = choicesOf(id, plan);
   useEffect(() => {
     setPagePlan(
-      id === undefined || plan === undefined ? undefined : { edits, plan, runId: id, ticks, values }
+      id === undefined || plan === undefined ? undefined : { edits, plan, runId: id, ticks }
     );
-  }, [edits, id, plan, ticks, values]);
+  }, [edits, id, plan, ticks]);
   useEffect(() => () => setPagePlan(undefined), []);
   const drawn = useDrawnOnPage();
   const { pathname } = useLocation();
@@ -248,7 +247,6 @@ function RunOnPage({
           ticks,
           undo: run.undoable ? live.undoRun : undefined,
           undone: live.undo,
-          values,
         }}
       />
     );
