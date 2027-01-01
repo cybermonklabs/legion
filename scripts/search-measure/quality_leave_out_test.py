@@ -1086,12 +1086,9 @@ class LeaveOutGateTest(GateRun, unittest.TestCase):
 
     def test_gate_cli_does_not_echo_an_unknown_model_value(self):
         hidden = person("P003")["text"]
-        err = io.StringIO()
-        with redirect_stderr(err):
-            status = main(["gate", "--issue", CHANGE, "--commit", COMMIT, "--model-under-test", hidden])
-        self.assertEqual(status, 1)
-        self.assertIn("--model-under-test row 1:", err.getvalue())
-        self.assertNotIn(hidden, err.getvalue())
+        _, err = run_main(self, ["gate", "--issue", CHANGE, "--commit", COMMIT, "--model-under-test", hidden], 1)
+        self.assertIn("--model-under-test row 1:", err)
+        self.assertNotIn(hidden, err)
 
     def test_v3_gate_refuses_an_invalid_saved_run_without_a_held_out_id(self):
         self.version_three()
@@ -1261,6 +1258,15 @@ class LeaveOutGateTest(GateRun, unittest.TestCase):
         self.assertEqual(out, "")
         self.assertIn("set-v2.jsonl.gz: header declares set version 1", err)
         self.assertNotIn(qid, err)
+
+    def test_read_set_names_a_set_file_that_is_not_gzip_or_is_cut_short(self):
+        path = self.root / "set-v1.jsonl.gz"
+        for case, content in (("not gzip", b"not gzip"), ("cut short", data(agent(), meta=header(1))[:-12])):
+            with self.subTest(case=case):
+                path.write_bytes(content)
+                out, err = run_main(self, ["read-set", "--issue", ISSUE, "--file", str(path)], 1)
+                self.assertEqual(out, "")
+                self.assertIn("set: invalid gzipped JSON Lines", err)
 
     def test_v3_read_set_names_only_aggregate_agreement_for_untrusted_sample(self):
         path = self.root / "set-v3.jsonl.gz"

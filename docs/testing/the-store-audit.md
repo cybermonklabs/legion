@@ -10,10 +10,12 @@ The audit reads what the servers recorded and what each process printed, and non
 | Process | Its target at a merge | Its release check |
 | --- | --- | --- |
 | The webhook listener | `storeaudit_test_webhook_listener` | `TestReleaseCheckOfTheWebhookListener` |
-| The listener beside Dispatch, with `ENVOY_NO_SESSION_CONSUMER_GRANT=true` and under an entry of kind `dispatch-listener` | `storeaudit_test_dispatch_listener` | `TestReleaseCheckOfTheListenerBesideDispatch` |
-| The same listener without that setting and under a `dispatch` entry | the same target | `TestReleaseCheckOfTheListenerBesideDispatchWithConsumerCalls` |
+| The listener beside Dispatch, with `ENVOY_NO_SESSION_CONSUMER_GRANT=true` | `storeaudit_test_dispatch_listener` | `TestReleaseCheckOfTheListenerBesideDispatch` |
+| The same listener without that setting | the same target | `TestReleaseCheckOfTheListenerBesideDispatchWithConsumerCalls` |
 | Dispatch with the role `worker` | `storeaudit_test_dispatch_worker` | `TestReleaseCheckOfDispatchsWorker` |
 | Dispatch with the roles `api,rooms` | `storeaudit_test_dispatch_api` | `TestReleaseCheckOfDispatchsAPI` |
+
+Each process signs in under an entry of its own kind, `dispatch-listener` for the listener beside Dispatch, and holds the grant that the auth service makes for that entry (`natsgrant.ListenerEntry`).
 
 Of the two release checks of the listener beside Dispatch, a release needs the one whose setting is that of the container it runs in.
 Once every deployment sets it, delete the process `dispatch-listener-consumer-calls`, its run and its test.
@@ -26,9 +28,11 @@ Each target starts two hubs.
 - **The full hub** holds what the three makers made: `envoy-infra buckets create`, the topology table and a start of the hub's session listener.
   There the process must ask for at least its floor of stores and name none as missing.
   The webhook listener also runs with `ENVOY_CI_EVENTS` taken from that hub, where it must make nothing, and must name the stream if it stops or does not serve.
+  The listener beside Dispatch is also started there under a `dispatch` entry, where it must end at its start and say that it may not read who serves a group of roles.
 
 - **The start hub** holds only the eight stores that may hold up a start, one of them `KV_envoy_listener`, for a listener's delivery lease.
-  There the process must serve and do its work, also with a grant that names no other store.
+  There the process must serve and do its work, also with a grant that names no other store but those of the role service (`natsgrant.RoleServiceStores`).
+  A listener asks those whether the hub has a role service: it serves in full where the hub lacks them, and not where it may not ask.
 
 Run one target on the build cluster, at a pushed commit:
 
@@ -194,7 +198,7 @@ Before a deployment gives a process such a value:
   Only an alert on the hub's own answers finds it.
 
 - A difference between a row of the topology table and the settings of the code that owns the store.
-  `envoy-infra topology check` against the deployment's hub shows it.
+  `envoy-infra topology check` against the deployment's hub shows it, with the `--set` that names the hub's servers.
 
 - A store that the hub's session listener makes after it serves and that `bus.ListenerBuckets()` does not list.
   The full hub can lack it, since its fill waits for that list and for the listener to serve.

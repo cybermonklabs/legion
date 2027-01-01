@@ -156,6 +156,37 @@ func HoldFetch(t testing.TB, h http.Handler, repo string) func() {
 	return release
 }
 
+func HoldSlots(t testing.TB, h http.Handler) func() {
+	t.Helper()
+	wh := h.(*handler)
+	for range cap(wh.slots) {
+		wh.slots <- struct{}{}
+	}
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			for range cap(wh.slots) {
+				<-wh.slots
+			}
+		})
+	}
+	t.Cleanup(release)
+	return release
+}
+
+func HoldStoreWrite(t testing.TB, h http.Handler, repo string) func() {
+	t.Helper()
+	r, err := heldRepository(h, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.objects.Lock()
+	var once sync.Once
+	release := func() { once.Do(r.objects.Unlock) }
+	t.Cleanup(release)
+	return release
+}
+
 func RollCount(weights []int64) int { return rollCount(weights) }
 
 func sumRepos(h http.Handler, count func(*repository) int64) int64 {

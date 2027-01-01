@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -31,7 +30,7 @@ import (
 // positional acceptance and the applicable Verification checks. It also records
 // a proven forward-merge carry for a standing task receipt.
 type GateReader struct {
-	S          *apiMoveCore.Server `json:"-" dispatch:"private"`
+	S          *core.Server `json:"-" dispatch:"private"`
 	worker     *conflicts.Client
 	contentsMu sync.Mutex
 	contents   map[string]gateContentsToken
@@ -504,6 +503,18 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 			results.Failing = append(results.Failing, check.BlockID)
 			continue
 		}
+		_, readable := checkapply.RepoScope(check.CIRepo)
+		if Target, test, ok := docs.StagingTargetSelector(check.CICheck); ok {
+			if readable {
+				results.GroupTargets = append(results.GroupTargets, mergebot.GroupTargetCheck{
+					ID: check.BlockID, Target: Target, Test: test,
+				})
+			} else {
+				results.UnreadableCIRepo = append(results.UnreadableCIRepo, mergebot.UnreadableCIRepo{Check: check.BlockID, Value: check.CIRepo})
+			}
+			results.Failing = append(results.Failing, check.BlockID)
+			continue
+		}
 		answer, reason := check.PassStands.Answer, check.PassStands.Reason
 		if answer == model.PassStandsUnknown && reason == model.PassStandsReasonReadFailed {
 			results.Read = false
@@ -520,7 +531,6 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 					results.NotCompletedRuns = append(results.NotCompletedRuns, run)
 				}
 			}
-			_, readable := checkapply.RepoScope(check.CIRepo)
 			if !readable {
 				results.UnreadableCIRepo = append(results.UnreadableCIRepo, mergebot.UnreadableCIRepo{Check: check.BlockID, Value: check.CIRepo})
 			}

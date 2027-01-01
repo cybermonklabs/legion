@@ -6,6 +6,7 @@ import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
+import { NATIVE } from "./codex-native-session"
 import { codexConversations, type RelayedFrame } from "./codex-record-fixture"
 
 const openConversation = codexConversations()
@@ -156,6 +157,7 @@ function followSaveHeldUntilTheStop(directory: string, topic: string) {
 import { open } from "node:fs/promises"
 import { setTimeout as delay } from "node:timers/promises"
 const stopping = Promise.withResolvers()
+process.stdin.once("end", stopping.resolve)
 const { fetch } = globalThis
 globalThis.fetch = Object.assign((input, init) => {
   if (init?.method === "DELETE") stopping.resolve()
@@ -168,7 +170,7 @@ const { write } = handles
 handles.write = async function (bytes, ...rest) {
   const isHeld =
     Buffer.isBuffer(bytes) &&
-    bytes.includes('"kind":"follow-change"') &&
+    /"kind":"(follow-change|native-session)"/.test(bytes.toString()) &&
     bytes.includes(${JSON.stringify(topic)})
   if (isHeld) {
     writeFileSync(${JSON.stringify(reached)}, "")
@@ -200,6 +202,27 @@ test("a follow that waits behind a slow save as the server stops holds at the ne
   await run.start(journal)
   const topics = run.firstRegistration()?.topics ?? []
   expect([TEAM, OTHER_TEAM].filter((topic) => topics.includes(topic))).toEqual([TEAM, OTHER_TEAM])
+})
+
+test("a follow that waits behind a slow save as the server stops on the native path holds at the next start", async () => {
+  useRowGuard(ROW_MS)
+  const run = openConversation(THREAD, { signsIn: true })
+  const journal = run.rollout({ made: 1 })
+  const save = followSaveHeldUntilTheStop(run.root, TEAM)
+  await run.start(journal, { native: NATIVE, preload: save.preload })
+  await run.callTool("envoy_whoami", {})
+  run.callTool("envoy_subscribe", { topics: [TEAM] }).catch(() => undefined)
+  await run.until("the save of the first follow", save.isReached)
+  run.callTool("envoy_subscribe", { topics: [OTHER_TEAM] }).catch(() => undefined)
+  await run.callTool("envoy_whoami", {})
+  await run.end()
+
+  await run.start(journal, { native: NATIVE })
+  const { libraries } = await run.native.look()
+  expect(libraries.at(-1)?.startChanges.map(({ topic, kind }) => [topic, kind])).toEqual([
+    [TEAM, "follow"],
+    [OTHER_TEAM, "follow"],
+  ])
 })
 
 test("a list of follows that waited behind the save of an unsubscribe does not bring the topic back after a kill", async () => {

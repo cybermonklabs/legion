@@ -3,12 +3,12 @@
 # must fail: TestHubFileWithAccountsStandsInAConfigMapOfItsOwn
 --- a/packages/envoy/infra/gcp/clusteredhub.go
 +++ b/packages/envoy/infra/gcp/clusteredhub.go
-@@ -466,7 +466,7 @@
- 		if s.fileConfigMap, err = hubfile.ConfigMapName(s.name, []byte(s.authConf)); err != nil {
- 			return clusteredHubSettings{}, err
+@@ -562,7 +562,7 @@
  		}
--		holder = s.fileConfigMap
-+		holder = hubfile.SharedConfigMapName(s.name)
  	}
  	if auth.LoginLevel != nil || auth.Layout != natslayout.StepNone {
- 		named, err := natslayout.WithFileEntry(holder, []byte(s.authConf))
+-		named, err := natslayout.WithFileEntry(s.fileHolder(), []byte(s.authConf))
++		named, err := natslayout.WithFileEntry(hubfile.SharedConfigMapName(s.name), []byte(s.authConf))
+ 		if err != nil {
+ 			return clusteredHubSettings{}, err
+ 		}

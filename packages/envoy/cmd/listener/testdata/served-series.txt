@@ -81,6 +81,11 @@
 # TYPE envoy_session_delivery_presence_backlog gauge
 # TYPE envoy_session_delivery_refusals_total counter
 # TYPE envoy_session_messages_stored_after_last_seen_total counter
+# TYPE envoy_session_moves_bucket_missing gauge
+# TYPE envoy_session_moves_last_complete_scan_timestamp_seconds gauge
+# TYPE envoy_session_moves_last_way_back_timestamp_seconds gauge
+# TYPE envoy_session_moves_listener_start_timestamp_seconds gauge
+# TYPE envoy_session_moves_oldest_unfinished_timestamp_seconds gauge
 # TYPE envoy_session_relay_moves_total counter
 # TYPE envoy_sessions_reaped_total counter
 # TYPE envoy_sessions_without_consumer gauge
@@ -193,7 +198,9 @@ envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="owner"}
 envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="refused"}
 envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="registration"}
 envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="session"}
+envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="still_registered"}
 envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="stopped"}
+envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="stopped_registration"}
 envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="unavailable"}
 envoy_dispatch_endpoint_requests_total{endpoint="sends_resolve",outcome="unknown"}
 envoy_dispatch_endpoint_requests_total{endpoint="sessions_roles",outcome="bad_request"}
@@ -384,6 +391,9 @@ envoy_registrations_refused_total{cause="no_grant"}
 envoy_registrations_refused_total{cause="not_ready"}
 envoy_registrations_refused_total{cause="not_requested"}
 envoy_registrations_refused_total{cause="other"}
+envoy_registrations_refused_total{cause="path_elsewhere"}
+envoy_registrations_refused_total{cause="path_too_old"}
+envoy_registrations_refused_total{cause="path_unknown"}
 envoy_registrations_refused_total{cause="port"}
 envoy_registrations_refused_total{cause="private_projects_unknown"}
 envoy_registrations_refused_total{cause="proxied_without_broker_token"}

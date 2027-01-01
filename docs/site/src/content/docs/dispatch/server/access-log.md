@@ -63,6 +63,8 @@ Pictures and files that the browser itself loads, the requests of the service wo
 `web_browser` stands in the same line as the name of the signed-in person, so it is a pseudonym and does not make the line anonymous.
 
 To count what one browser read on its own in a minute, count the lines of one `web_browser` with `web_read="background"` by `started_at`.
+The tabs of one browser together start at most 120 of these reads in any 60 seconds.
+Tabs of an older build, and tabs of a browser that refuses the page IndexedDB, do not share that limit.
 
 The line must never hold a token, a cookie, the raw query string, a request body or a response body: most tokens and the session cookie let their holder act as the caller, and a query or a body can quote private text.
 An issue list's line names only the query parameters that the lists take (`query_keys`): any other name in a query can be text that its caller wrote, as after an `&` that a search did not encode.
@@ -86,6 +88,8 @@ Each of these reads is a `GET`, so to count the `GET` calls of a route, add its 
 Dashboard pages, the dashboard files of the process's own build, health checks and metrics scrapes write no access line, so that they do not bury the callers; a page or file request refused for its `X-Forwarded-For` does write one.
 A request under `/assets/` for a file that the process's own build does not have writes one, under the route `/assets/`, when Dispatch looks for the file among those of other builds, which the database keeps.
 Its `path` keeps the file's name, which a build gave it, and holds `{path}` in the place of anything else.
+A read of a script's source map writes one under the route `/assets/{chunk}.js.map`, and names its caller as the line of an API route does.
+The `path` of that line is `/assets/{chunk}.js.map`, without the script's name.
 A missing line does not prove that a request never arrived: the `403` for a cookie write from another origin or at a former address, the `421` for a wrong host in local sign-in mode, the `503 NOT_READY` of a process that is starting or stopping, and the `307` that Go's request router gives an unclean path or one without its trailing slash come before any route and write none.
 The `410 API_V1_ENDED` for a request under `/api/v1` that no route serves, and the `410 API_ROUTE_ENDED` for a route that `/api/v2` has no longer, write one under the route `unmatched`, so that its `address` and `user_agent` show what still sends it.
 On a line whose `caller_kind` is `session`, the session id is the caller's own text unless `credential` starts with `broker-token:`.
@@ -270,19 +274,21 @@ A route declares its own bound where its code bounds the work before its answer 
 | the streamed issue listing, `GET /api/v1/issues` without a page | its own bound plus 10 s | the start of its own bound; with `pinned=true`, also before the read of who is asking |
 | the streamed document listing, `GET /api/v1/projects/{key}/artifacts` | its own bound plus 10 s | the start of its own bound, after the read of the project |
 
-A route whose answers production's access log showed reaching their header after more than 20 s declares at least twice its longest such time, before its first database read:
+A route whose answers production's access log showed reaching their header after more than 20 s declares at least twice its longest such time, before its first database read.
+The `/api/v2` route that makes the same read declares the same bound.
+So does `GET /api/v2/issues/{key}/close`, which compares the issue's checks with GitHub as the results read does:
 
 | Read | Declared bound |
 | --- | --- |
-| `GET /api/v1/issues/{key}` | 90 s |
-| `GET /api/v1/issues` at a past time | 77 s |
+| `GET /api/v1/issues/{key}` and `GET /api/v2/issues/{key}` | 90 s |
+| `GET /api/v1/issues`, `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` at a past time | 77 s |
 | `GET /api/v1/issues/{key}/comments` at a past time | 118 s |
-| `GET /api/v1/issues/{key}/results` | 208 s |
-| `GET /api/v1/people/{login}/nodes` | 80 s |
-| `GET /api/v1/references` | 80 s |
+| `GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks` and `GET /api/v2/issues/{key}/close` | 208 s |
+| `GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes` | 80 s |
+| `GET /api/v1/references` and `GET /api/v2/references` | 80 s |
 | `GET /api/v2/merge-bot/shadow` | 130 s |
-| `GET /api/v1/artifacts/{id}/text` at a past time | 80 s |
-| `GET /api/v1/artifacts/{id}/versions/{number}` | 100 s |
+| `GET /api/v1/artifacts/{id}/text` and `GET /api/v2/artifacts/{id}` at a past time | 80 s |
+| `GET /api/v1/artifacts/{id}/versions/{number}` and `GET /api/v2/artifacts/{id}/versions/{number}` | 100 s |
 | `GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}` | 80 s |
 
 A declaration after the deadline has passed changes nothing: the handler's answer, download, stream or upgrade gets the 503 in its place.

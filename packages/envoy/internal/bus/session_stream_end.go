@@ -72,6 +72,10 @@ func (s *SessionConsumers) DoubtEnd(ctx context.Context, sessionID string, start
 	if err != nil {
 		return
 	}
+	s.doubtEnd(ctx, sessionID, start, state)
+}
+
+func (s *SessionConsumers) doubtEnd(ctx context.Context, sessionID string, start SessionConsumerStart, state sessionStreamState) {
 	s.forgetFormerEnd(sessionID, start.CreatedAt)
 	of, place := endOf{sessionID: sessionID}, start.placeAfter(0)
 	if place.Handed > state.lastSeq && !s.unsettledEnd(sessionID) {

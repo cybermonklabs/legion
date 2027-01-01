@@ -8,7 +8,6 @@ import (
 	apihttp "net/http"
 
 	"net/http"
-	apiMoveHttp "net/http"
 	"time"
 
 	"github.com/swaggest/openapi-go/openapi31"
@@ -32,10 +31,6 @@ import (
 // names has a package of its own.
 
 var ComposedRoutesForTest = composedRoutes
-
-const DocumentOwnerNoneForTest = core.DocumentOwnerNone
-
-const IncludedPageMaxForTest = core.IncludedPageMax
 
 type LayerJudgeForTest = layerJudge
 
@@ -65,15 +60,11 @@ type RawFieldKeyOfForTest = rawFieldKeyOf
 
 var RawFieldMatchForTest = rawFieldMatch
 
-type ReadWritesForTest = core.ReadWrites
-
 var RenderV2OpenAPIDocumentForTest = renderV2OpenAPIDocument
 
 var RouteIndexEntriesForTest = routeIndexEntries
 
 type RouteIndexForTest = routeIndex
-
-type RouteIndexPositionForTest = core.RouteIndexPosition
 
 type RouteLayerFieldsForTest struct {
 	Applies func(core.ApiRoute) bool
@@ -91,12 +82,15 @@ func ServerAfterControllerAdmittedForTest(v *server) *func(ctx context.Context) 
 	return &v.Hooks.AfterControllerAdmitted
 }
 
+var ServerCaseFaultsForTest = (*server).caseFaults
+var CaseExtensionsForTest = caseExtensions
+
 var ServerClaimRequestKeyForTest = func(s *server, w apihttp.ResponseWriter, r *apihttp.Request, login string, key string, digest string, mounted apicore.ApiRoute, route apicore.KeyedRoute) (apicore.RequestKeyClaim, bool) {
 	return usecases.Of(s.Server).ClaimRequestKey(w, r, login, key, digest, mounted, route)
 }
 
-var ServerDeleteLegionSettingForTest = func(apiMoveServer *server, arg0 apiMoveHttp.ResponseWriter, arg1 *apiMoveHttp.Request) {
-	(&apilegion.Server{Server: apiMoveServer.Server}).DeleteLegionSetting(arg0, arg1)
+var ServerDeleteLegionSettingForTest = func(s *server, arg0 apihttp.ResponseWriter, arg1 *apihttp.Request) {
+	(&apilegion.Server{Server: s.Server}).DeleteLegionSetting(arg0, arg1)
 }
 
 var ServerGateCallerRuleForTest = func(s *server, route apicore.ApiRoute, next apihttp.HandlerFunc) apihttp.HandlerFunc {
@@ -139,8 +133,8 @@ func ServerQuestionMapSealForTest(v *server) *core.QuestionMapETagSeal { return 
 
 var ServerReadEventsForTest = (*server).ReadEvents
 
-var ServerReadPressTimeForTest = func(apiMoveServer *server, arg0 context.Context, arg1 time.Time) (*conversations.PressTime, bool) {
-	return (&conversations.Server{Server: apiMoveServer.Server}).ReadPressTime(arg0, arg1)
+var ServerReadPressTimeForTest = func(s *server, arg0 context.Context, arg1 time.Time) (*conversations.PressTime, bool) {
+	return (&conversations.Server{Server: s.Server}).ReadPressTime(arg0, arg1)
 }
 
 var ServerReadV2BodyForTest = func(s *server, decoder *usecases.V2Decoder, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
@@ -163,12 +157,12 @@ func ServerRouteStatusBeforeSummariesForTest(v *server) *func() {
 	return &v.Hooks.RouteStatusBeforeSummaries
 }
 
-var ServerRunSubscriptionForTest = func(apiMoveServer *server, arg0 context.Context, arg1 *duty.Work, arg2 func(ctx context.Context)) *apiaccess.RunningSubscription {
-	return (&apiaccess.Server{Server: apiMoveServer.Server}).RunSubscription(arg0, arg1, arg2)
+var ServerRunSubscriptionForTest = func(s *server, arg0 context.Context, arg1 *duty.Work, arg2 func(ctx context.Context)) *apiaccess.RunningSubscription {
+	return (&apiaccess.Server{Server: s.Server}).RunSubscription(arg0, arg1, arg2)
 }
 
-var ServerServeLiveSocketForTest = func(apiMoveServer *server, arg0 apiMoveHttp.ResponseWriter, arg1 *apiMoveHttp.Request) {
-	(&apiaccess.Server{Server: apiMoveServer.Server}).ServeLiveSocket(arg0, arg1)
+var ServerServeLiveSocketForTest = func(s *server, arg0 apihttp.ResponseWriter, arg1 *apihttp.Request) {
+	(&apiaccess.Server{Server: s.Server}).ServeLiveSocket(arg0, arg1)
 }
 
 var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
@@ -179,8 +173,8 @@ var ServerStartBoundedCheckForTest = func(s *server, r *apihttp.Request, check f
 
 var ServerThroughLayersForTest = (*server).throughLayers
 
-var ServerTimeGitHubSnippetWaitForTest = func(apiMoveServer *server, arg0 string) func() {
-	return (&github.Server{Server: apiMoveServer.Server}).TimeGitHubSnippetWait(arg0)
+var ServerTimeGitHubSnippetWaitForTest = func(s *server, arg0 string) func() {
+	return (&github.Server{Server: s.Server}).TimeGitHubSnippetWait(arg0)
 }
 
 func ServerUndecidableWritesFuncForTest(v *server) func(routes []core.ApiRoute) []string {

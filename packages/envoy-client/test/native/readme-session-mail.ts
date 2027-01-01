@@ -1,5 +1,7 @@
 import {
   openSessionMail,
+  type RoleGiven,
+  type SessionGiven,
   type SessionMail,
   type SessionMailOpening,
   type SessionMailOptions,
@@ -18,24 +20,20 @@ export interface Store {
 export function openMail(
   opening: Omit<SessionMailOpening, "host" | "start">,
   store: Store,
-  show: (text: string) => Promise<void>
+  show: (text: string) => Promise<void>,
+  handledBefore: readonly string[] | Promise<readonly string[]> = []
 ): SessionMail {
   const mail: SessionMail = openSessionMail({
     ...opening,
-    start: store.start(),
+    start: { ...store.start(), handledBefore },
     host: {
       give: async (item) => {
-        if (item.kind !== "message" && item.kind !== "copy") {
-          await show(`mail: ${item.kind}`);
-          item.answer("handled");
-          return;
-        }
-        const id = item.kind === "copy" ? item.mail.copy : item.mail.message_id;
+        const { id, text } = read(item);
         if (store.isHandled(id)) {
           item.answer("handled-before");
           return;
         }
-        await show(item.envelope.payload_summary);
+        await show(text);
         await store.handled(id, mail.status().listConfirmedAt);
         item.answer("handled");
       },
@@ -46,4 +44,31 @@ export function openMail(
     },
   });
   return mail;
+}
+
+function read(item: RoleGiven | SessionGiven): { readonly id: string; readonly text: string } {
+  switch (item.kind) {
+    case "message": {
+      const { ciWithoutText: ci, envelope, givenAgain, givenAt, mail } = item;
+      const text =
+        ci === undefined
+          ? envelope.payload_summary
+          : `CI event ${ci.kind} ${ci.action} in ${ci.repository} at ${ci.commit}, without its text: ${ci.reason}`;
+      return { id: givenAgain ? `${mail.message_id} ${givenAt}` : mail.message_id, text };
+    }
+    case "copy":
+      return { id: item.mail.copy, text: item.envelope.payload_summary };
+    case "gap": {
+      const [id, since] =
+        "gap" in item
+          ? [item.gap.gap_id, item.gap.since]
+          : [`gap ${item.role.role} ${item.at}`, item.at];
+      return { id, text: `mail since ${new Date(since).toISOString()} can be missing` };
+    }
+    case "unreadable":
+      return {
+        id: "messageId" in item ? item.messageId : item.copy,
+        text: "a message cannot be read",
+      };
+  }
 }
