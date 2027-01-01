@@ -418,64 +418,6 @@ func closeOneSnapshotRig(t *testing.T, _ closePath) closeRig {
 	return rig
 }
 
-func closeRefreshedLandingRig(t *testing.T, _ closePath) closeRig {
-	const (
-		integration = "integration/work"
-		side        = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
-		landingHead = "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
-		passed      = "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
-		refreshed   = "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4"
-		unrelated   = "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
-	)
-	github := &apitest.AfterMergeGitHub{Pulls: map[int]map[string]any{}, PullStatus: map[int]int{}, PullReads: map[int]int{}}
-	var database *store.Store
-	var inserted atomic.Bool
-	rig := closeCompareRig(t, map[string]bool{apitest.CloseCheckRepo: true},
-		closeBehind([2]string{"main", passed}, [2]string{"main", refreshed}, [2]string{landingHead, side}),
-		apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/pulls/{number}", Handler: func(w http.ResponseWriter, r *http.Request) {
-			if r.PathValue("number") == "7" && inserted.CompareAndSwap(false, true) {
-				if _, err := database.Pool.Exec(r.Context(), `
-					insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state,
-						merge_commit_sha, merged_at, attribution_rule, event_at, checked_at)
-					values ($1, 6, $2, $3, 'main', 'merged', $4, '2026-11-21T12:00:00Z', $5, now(), now())
-				`, apitest.CloseCheckRepo, landingHead, integration, refreshed, delivery.AttributionRuleVersion); err != nil {
-					t.Errorf("store the newer landing during the later check's refresh: %v", err)
-					w.WriteHeader(http.StatusInternalServerError)
-					return
-				}
-			}
-			github.Pull(w, r)
-		}},
-		apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", Handler: func(w http.ResponseWriter, _ *http.Request) {
-			fmt.Fprint(w, `[]`)
-		}})
-	database = rig.database
-	rig.open(t, "A later check refreshes an earlier check's selected landing",
-		apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary+` when="after_merge"`)+"\n"+apitest.CiCheckBlock("k2", apitest.CiCheckOrdinary+` when="default_branch"`))
-	apitest.WriteKnownMergeOnBase(t, rig.database, apitest.CloseCheckRepo, 70, side, rig.issue, integration, side)
-	apitest.WriteKnownBranchLanding(t, rig.database, 5, integration, "main", landingHead, passed)
-	apitest.WriteKnownBranchLanding(t, rig.database, 7, integration, "main", unrelated, unrelated)
-	testserver.CloseCheckResult(t, rig.handler, rig.issue, "k1", "pass", passed)
-	testserver.CloseCheckResult(t, rig.handler, rig.issue, "k2", "pass", refreshed)
-	github.SetPull(7, apitest.AfterMergePull("", 7, unrelated, integration, "main", unrelated, "2026-11-19T12:00:00Z"), 0)
-	apitest.SeedExec(t, rig.database, "only the later check orders the unrelated landing's unread time", `
-		update pull_request_heads set merged_at = null, attribution_rule = 0, event_at = null where repo = $1 and number = 7
-	`, apitest.CloseCheckRepo)
-	rig.check = func(t *testing.T, _ closePath, _ *httptest.ResponseRecorder) {
-		if !inserted.Load() || github.PullReadsOf(7) == 0 {
-			t.Errorf("the later check did not refresh and discover the newer landing: inserted=%t, refreshes=%d", inserted.Load(), github.PullReadsOf(7))
-		}
-		fresh := apitest.ReadResults(t, rig.handler, rig.issue)
-		if stands := apitest.CheckOf(t, fresh, "k1").PassStands; stands.Answer != "no" {
-			t.Errorf("fresh first check stands %+v, want no at the refreshed landing", stands)
-		}
-		if stands := apitest.CheckOf(t, fresh, "k2").PassStands; stands.Answer != model.PassStandsYes {
-			t.Errorf("fresh later check stands %+v, want yes at the refreshed landing", stands)
-		}
-	}
-	return rig
-}
-
 func closeLinkedNewerMerge(t *testing.T, oldMerge, newMerge string, routes ...apitest.GitHubRoute) closeRig {
 	t.Helper()
 	rig := closeCompareRig(t, map[string]bool{apitest.CloseCheckRepo: true, closeTools: true},
