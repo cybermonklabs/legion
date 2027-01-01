@@ -3,7 +3,10 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":bun_tests.bzl", "OUTPUTS", "activity_bun_tests", "bun_test_files")
 load(":preview.bzl", "activity_preview_targets")
 
+# The read pool's rows run in two targets, so each stays under half its time limit.
 _POOL_TESTS = ["server/read-pool.test.ts"]
+
+_POOL_WORKER_TESTS = ["server/read-pool-workers.test.ts"]
 
 _STORE_TESTS = ["server/read-pool-store.test.ts"]
 
@@ -80,6 +83,7 @@ _COLLIDING_SURFACE_LANES = [
     for name, target in _SURFACE_TEST_TARGETS.items()
     if target in [
         "bun_test_pool",
+        "bun_test_pool_workers",
         "bun_test_store",
         "bun_test_service",
         "bun_test_warming",
@@ -117,7 +121,7 @@ _SURFACE_LANES = {
     for name, paths in _SURFACE_TESTS.items()
 }
 
-_LISTED_TESTS = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _MARKER_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS
+_LISTED_TESTS = _POOL_TESTS + _POOL_WORKER_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _MARKER_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS
 
 _UNLISTED_TESTS = [path for path in _BUN_TESTS if path not in _LISTED_TESTS]
 
@@ -262,6 +266,11 @@ activity_bun_tests(
         {
             "name": "bun_test_pool",
             "srcs": _POOL_TESTS,
+            "data": _TEST_DATA,
+        },
+        {
+            "name": "bun_test_pool_workers",
+            "srcs": _POOL_WORKER_TESTS,
             "data": _TEST_DATA,
         },
         {

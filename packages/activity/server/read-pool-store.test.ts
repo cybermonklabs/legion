@@ -8,7 +8,8 @@ import { processRow } from "./process-row";
 import { type FixturePoolRoute, recordedPool } from "./read-pool.fixture";
 
 // The read pool's store lane: routes that wait on the transcript store. The rest of the pool's
-// rows are in read-pool.test.ts; the two files run as separate Bazel lanes.
+// rows are in read-pool.test.ts and read-pool-workers.test.ts; each file runs as a Bazel lane of
+// its own.
 const temp = temporaryDirectories("activity-read-pool-store");
 const headers = { "Tailscale-User-Login": "operator@example.com" };
 

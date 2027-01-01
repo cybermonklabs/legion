@@ -5,10 +5,9 @@ extension, outside hidden folders and node_modules. A run's `bun run test` runs 
 its runfiles unless the run names its files, each from ./ (Bun reads a name without ./ as part of a
 path). activity_bun_tests() checks the values Bazel gives the runs, so each such file runs in exactly
 one of its targets. shared/test-names.test.ts checks the forms and extensions against the ones
-web/test/dom-load.test.ts reads; each list of this file by its value; the rule and the checks line
-for line, each line with its indentation; that BUILD.bazel makes its bun_test targets only here; and
-that each other step of BUILD.bazel and preview.bzl runs a reviewed command with a reviewed
-environment.
+web/test/dom-load.test.ts reads; every line of this file, with its indentation, less its comments
+and docstrings; that BUILD.bazel makes its bun_test targets only here; and that each other step of
+BUILD.bazel and preview.bzl runs a reviewed command with a reviewed environment.
 """
 
 load("//bazel/bun:defs.bzl", "bun_test")
@@ -67,7 +66,7 @@ _RUN_KEYS = [
     "tools",
 ]
 
-# The bun_args a run that names no file may give. --isolate runs each file in a process of its own
+# The bun_args a run that names no file may give. --isolate runs each file in a fresh global object
 # and leaves the files Bun runs as they are. shared/test-names.test.ts pins this list, so an option
 # such as --shard or --path-ignore-patterns, which leaves files out, fails there.
 _OPTIONS = ["--isolate"]

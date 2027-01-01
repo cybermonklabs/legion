@@ -60,17 +60,6 @@ function statement(text: string, start: number): string {
   return (end < 0 ? rest : rest.slice(0, end)).replace(/\s+/g, " ").trim();
 }
 
-// The lines of a top-level statement from `start`, up to the next line that starts a statement, each
-// with its leading space (Starlark's blocks) and without its trailing space, and no blank line.
-function lines(text: string, start: number): string[] {
-  const rest = text.slice(start);
-  const end = rest.search(/\n(?=[^\s)\]}])/);
-  return (end < 0 ? rest : rest.slice(0, end))
-    .split("\n")
-    .map((line) => line.trimEnd())
-    .filter((line) => line !== "");
-}
-
 function definition(text: string, name: string): string {
   const start = text.search(new RegExp(`^${name} = `, "m"));
   if (start < 0) throw new Error(`no ${name} = `);
@@ -157,43 +146,71 @@ const bunRule = [
   "    ]",
 ];
 
-// The lists of bun_tests.bzl that the checks read, by value, as a person read them. Each other list
-// is row 1's or OUTPUTS, and a new list fails here until this record takes it.
-const reviewedLists: Record<string, string[]> = {
-  REVIEWED_LABELS: [
-    "//packages/design:srcs",
-    "//packages/dispatch:web_look",
-    "//packages/test-fixtures:srcs",
-  ],
-  _RUN_KEYS: ["name", "srcs", "data", "bun_args", "script", "tools"],
-  _OPTIONS: ["--isolate"],
-};
+// The lines of bun_tests.bzl before Bun's rule: the docstring, the load and the lists, each list by
+// value, as a person read them.
+const preamble = [
+  '""',
+  'load("//bazel/bun:defs.bzl", "bun_test")',
+  "BUN_TEST_FORMS = [",
+  '    ".test",',
+  '    "_test",',
+  '    ".spec",',
+  '    "_spec",',
+  "]",
+  "BUN_TEST_EXTENSIONS = [",
+  '    "js",',
+  '    "jsx",',
+  '    "mjs",',
+  '    "cjs",',
+  '    "ts",',
+  '    "tsx",',
+  '    "mts",',
+  '    "cts",',
+  "]",
+  "OUTPUTS = [",
+  '    "**/node_modules/**",',
+  '    "preview/**",',
+  '    ".preview-bundle/**",',
+  '    "dist/**",',
+  '    "web/dist/**",',
+  '    ".codegraph/**",',
+  "]",
+  "REVIEWED_LABELS = [",
+  '    "//packages/design:srcs",',
+  '    "//packages/dispatch:web_look",',
+  '    "//packages/test-fixtures:srcs",',
+  "]",
+  "_RUN_KEYS = [",
+  '    "name",',
+  '    "srcs",',
+  '    "data",',
+  '    "bun_args",',
+  '    "script",',
+  '    "tools",',
+  "]",
+  '_OPTIONS = ["--isolate"]',
+];
 
-test("bun_tests.bzl's rule for those names is Bun's, line for line as written above, and leaves out only the build outputs, and its lists are the reviewed ones, which nothing changes before Bazel freezes them", () => {
-  const start = bzl.search(/^def bun_test_files\(\):\n/m);
-  expect(start).toBeGreaterThan(-1);
-  expect(lines(bzl, start)).toEqual(bunRule);
+// bun_tests.bzl is these lines and no other: the preamble, Bun's rule, then the checks and the
+// targets (below). Each line is compared with its indentation (Starlark's blocks), without its
+// comment and trailing space, with each string in double quotes and each docstring as "", and blank
+// lines are left out. So a change to any line, or a line added anywhere (a statement after a `;`
+// too), fails here until this text says it too: no code of the file runs that a person has not read.
+test("bun_tests.bzl is line for line as written here, so its rule for those names is Bun's and leaves out only the build outputs, and its lists, checks and targets are the ones a person read", () => {
+  const found = bzl
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .filter((line) => line !== "");
+  const want = [...preamble, ...bunRule, ...checks];
+  const differs = found.findIndex((line, index) => line !== want[index]);
+  const at = differs < 0 ? Math.min(found.length, want.length) : differs;
+  expect({ line: at + 1, text: found[at] ?? "(the end)" }).toEqual({
+    line: want.length + 1,
+    text: "(the end)",
+  });
   expect(strings(definition(bzl, "OUTPUTS")).sort()).toEqual(
     ["**/node_modules/**", ...Array.from(outputs, (folder) => `${folder}/**`)].sort()
   );
-  // Each top-level statement is the docstring, a load, a def whose parameters have no default
-  // value, or the one binding of a name to a list of strings. So no code runs while Bazel loads the
-  // file, and nothing changes a list that the rule or the checks read before Bazel freezes it; after
-  // that, Bazel refuses any change to it.
-  const tops = bzl.split("\n").filter((line) => /^[^\s)\]}]/.test(line));
-  const top = /^(?:""$|load\(|def \w+\((?:\w+(?:, \w+)*)?\):$|[A-Z_][A-Z0-9_]* = )/;
-  expect(tops.filter((line) => !top.test(line))).toEqual([]);
-  const names = tops.flatMap((line) => /^([A-Z_][A-Z0-9_]*) = /.exec(line)?.[1] ?? []);
-  expect(names).toEqual([...new Set(names)]);
-  const listOfStrings = /^\[(?: ?"",?)* ?\]$/;
-  expect(
-    names.filter((name) => !listOfStrings.test(definition(bzl, name).replace(/"[^"]*"/g, '""')))
-  ).toEqual([]);
-  expect([...names].sort()).toEqual(
-    ["BUN_TEST_EXTENSIONS", "BUN_TEST_FORMS", "OUTPUTS", ...Object.keys(reviewedLists)].sort()
-  );
-  for (const [name, value] of Object.entries(reviewedLists))
-    expect({ [name]: strings(definition(bzl, name)) }).toEqual({ [name]: value });
 });
 
 // The files the build loads, and the names each may give, each under its own name. A macro of
@@ -210,9 +227,9 @@ const loads: Record<string, Record<string, string[]>> = {
   "preview.bzl": { "//bazel/bun:defs.bzl": ["bun_build", "bun_script_test"] },
 };
 
-// activity_bun_tests and its data check, line for line as bun_tests.bzl writes them, each line with
-// its indentation, which is Starlark's blocks: the checks of the runs as Bazel gets them, then the
-// targets. Checks in other words, or in other blocks, fail here until this text says them too.
+// activity_bun_tests and its data check, the last lines of bun_tests.bzl, each line with its
+// indentation, which is Starlark's blocks: the checks of the runs as Bazel gets them, then the
+// targets.
 const checks = [
   "def _data_faults(name, data, files, tests, named):",
   '    ""',
@@ -275,7 +292,7 @@ const checks = [
   '        bun_test(size = "small", **run)',
 ];
 
-test("the bun_test targets are made only by activity_bun_tests, called last in BUILD.bazel, whose checks of the runs as Bazel gets them come first and are line for line as written above", () => {
+test("the bun_test targets are made only by activity_bun_tests, called last in BUILD.bazel, and each build file loads only the names read for it", () => {
   const faults: string[] = [];
   for (const [file, allowed] of Object.entries(loads)) {
     const text = source(file);
@@ -292,20 +309,6 @@ test("the bun_test targets are made only by activity_bun_tests, called last in B
       faults.push(`${file} names bun_test ${uses} times`);
   }
 
-  // The defs of bun_tests.bzl are these three, so none can stand for a function the checks call.
-  const defs = Array.from(bzl.matchAll(/^def (\w+)\(/gm), ([, name]) => name);
-  if (defs.join() !== "bun_test_files,_data_faults,activity_bun_tests")
-    faults.push(`bun_tests.bzl defines ${defs.join(", ")}`);
-  const body = ["_data_faults", "activity_bun_tests"].flatMap((name) =>
-    lines(bzl, bzl.search(new RegExp(`^def ${name}\\(`, "m")))
-  );
-  const differs = body.findIndex((line, index) => line !== checks[index]);
-  const at = differs < 0 ? Math.min(body.length, checks.length) : differs;
-  if (differs >= 0 || body.length !== checks.length)
-    faults.push(
-      `activity_bun_tests or _data_faults is not as written above, from its line ${at + 1}: ${body[at] ?? "(the end)"}`
-    );
-
   // Last, with nothing after its closing bracket, so each rule made outside it exists at its checks,
   // which refuse a srcs or data item that names one.
   const made = code(build).match(/\bactivity_bun_tests\b/g)?.length ?? 0;
@@ -317,11 +320,14 @@ test("the bun_test targets are made only by activity_bun_tests, called last in B
   expect(faults).toEqual([]);
 });
 
-// The functions each build file may call: each makes targets that a person has read. A call of any
-// other (sh_test, filegroup, genrule, a native rule) fails here until this list takes it; each of
-// these names, and `native`, is used only in such a call, so no other name stands for one of them;
-// and no call is of the value of an expression (`(f)(...)`, `[f][0](...)`, `d.get("f")(...)`), so
-// each call names its function.
+// The functions each build file may call by their names: each makes targets that a person has read.
+// A call of any other (sh_test, filegroup, genrule, a native rule) fails here until this list takes
+// it; each of these names, and `native`, is used only in such a call, so no other name stands for
+// one of them. A call through a dot (`x.f(...)`) is native.<f> of this list, or takes a name that
+// only Starlark's strings, lists and dicts have as a method, which no function that makes a target
+// has (Bazel's modules such as `testing` do not). No call is of the value of an expression
+// (`(f)(...)`, `[f][0](...)`, `d.get("f")(...)`), and no backslash joins lines outside a string, so
+// the reads below see each call as Bazel does.
 const callable: Record<string, string[]> = {
   "BUILD.bazel": [
     "load",
@@ -347,6 +353,15 @@ const callable: Record<string, string[]> = {
   ],
 };
 const starlarkWords = ["and", "else", "for", "if", "in", "not", "or", "return"];
+// The methods of Starlark's dicts, lists and strings.
+const starlarkMethods = [
+  ...["clear", "get", "items", "keys", "pop", "popitem", "setdefault", "update", "values"],
+  ...["append", "extend", "index", "insert", "remove"],
+  ...["capitalize", "count", "elems", "endswith", "find", "format", "isalnum", "isalpha"],
+  ...["isdigit", "islower", "isspace", "istitle", "isupper", "join", "lower", "lstrip"],
+  ...["partition", "removeprefix", "removesuffix", "replace", "rfind", "rindex", "rpartition"],
+  ...["rsplit", "rstrip", "split", "splitlines", "startswith", "strip", "title", "upper"],
+];
 
 // The steps of the package that are no bun_test target, under the file that makes them, each by its
 // rule and what it runs: its command, or with none the package script `bun run <name>` runs, and the
@@ -406,14 +421,21 @@ function tight(text: string): string {
   return out;
 }
 
-test("no other step or setting of the package runs the files bun test runs: each build file calls only reviewed functions, each by its name, each other step runs a command or script reviewed for its file, and bunfig.toml gives only the preload", () => {
+test("no other step or setting of the package runs the files bun test runs: each build file calls by their names only reviewed functions, and through a dot only reviewed native rules and the methods of strings, lists and dicts, each other step runs a command or script reviewed for its file, and bunfig.toml gives only the preload", () => {
   const faults: string[] = [];
   for (const [file, names] of Object.entries(callable)) {
     const text = code(source(file));
+    if (text.includes("\\")) faults.push(`${file} joins lines with a backslash outside a string`);
     for (const [, name = ""] of text.matchAll(/(?<![\w.])([A-Za-z_]\w*(?:\.\w+)*)\s*\(/g)) {
       const native = name.startsWith("native.");
       if (!starlarkWords.includes(name) && !names.includes(name) && (native || !name.includes(".")))
         faults.push(`${file} calls ${name}`);
+    }
+    for (const match of text.matchAll(/\.\s*([A-Za-z_]\w*)\s*\(/g)) {
+      const method = match[1] ?? "";
+      const native = /(?<![\w.])native$/.test(text.slice(0, match.index).trimEnd());
+      if (native ? !names.includes(`native.${method}`) : !starlarkMethods.includes(method))
+        faults.push(`${file} calls ${native ? "native" : ""}.${method} through a dot`);
     }
     for (const match of text.matchAll(/[)\]}]\s*\(/g))
       faults.push(
