@@ -517,6 +517,37 @@ describe("the live conversation", () => {
       });
     });
 
+    test("runs on when a notice, a hook's output or a delivered card stands between two calls of one reply", () => {
+      const shown = (seq: number, at: number, fields: object): AgentStreamFrame => ({
+        kind: "message",
+        message: {
+          at,
+          id: `u${at}`,
+          parts: [{ text: "words", type: "text" }],
+          role: "user",
+          streaming: false,
+          ...fields,
+        },
+        seq,
+        v: 1,
+      });
+      const state = applyFrames(EMPTY_CONVERSATION, [
+        called(1, 10, [["c1", undefined]]),
+        shown(2, 11, { eventKind: "notice", id: "e:notice-11" }),
+        called(3, 12, [["c2", undefined]]),
+        shown(4, 13, { id: "e:hook-13" }),
+        called(5, 14, [["c3", "in_progress"]]),
+        shown(6, 15, { sender: "peer-session" }),
+        called(7, 16, [["c4", undefined]]),
+      ]);
+      expect(statuses(state)).toEqual({
+        c1: "in_progress",
+        c2: "in_progress",
+        c3: "in_progress",
+        c4: "in_progress",
+      });
+    });
+
     test("reads incomplete once the reply of a later turn exists, and one of that turn runs on", () => {
       const state = applyFrames(EMPTY_CONVERSATION, [
         called(1, 10, [

@@ -720,15 +720,18 @@ function messageTexts(message: AgentStreamMessage): string[] {
   return message.parts.flatMap((part) => (part.type === "text" ? [part.text] : []));
 }
 
-function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
-  if (message.role !== "user") return undefined;
-  const card = isAgentStreamPiCardId(message.id);
-  if (
+function personMessage(message: AgentStreamMessage): boolean {
+  return (
+    message.role === "user" &&
     message.sender === undefined &&
-    (typeof message.dispatchMessageId === "string" || (!card && !isAgentStreamEventId(message.id)))
-  ) {
-    return undefined;
-  }
+    (typeof message.dispatchMessageId === "string" ||
+      (!isAgentStreamPiCardId(message.id) && !isAgentStreamEventId(message.id)))
+  );
+}
+
+function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
+  if (message.role !== "user" || personMessage(message)) return undefined;
+  const card = isAgentStreamPiCardId(message.id);
   let data: AgentEventData;
   if (message.sender !== undefined) {
     const delivered = readAgentStreamDeliveredMessage(message);
@@ -878,8 +881,9 @@ export function toThreadMessages(
   let later = false;
   for (let index = state.messages.length - 1; index >= 0; index -= 1) {
     laterTurn[index] = later;
-    if (state.messages[index]?.role === "assistant") replied = true;
-    else if (replied) later = true;
+    const message = state.messages[index];
+    if (message?.role === "assistant") replied = true;
+    else if (replied && message !== undefined && personMessage(message)) later = true;
   }
   return state.messages.map((message, index) => {
     const turnEnded = laterTurn[index] === true;
