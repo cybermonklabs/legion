@@ -502,8 +502,8 @@ func TestSessionLeavesAtItsUnwrittenLimit(t *testing.T) {
 	if sent := r.slice.seqs(slow); !slices.Equal(sent, mail[slow][:3]) {
 		t.Fatalf("a session with 3 unwritten copies was handed %v, want %v", sent, mail[slow][:3])
 	}
-	if v, want := r.Values(), r.clock.Now().Sub(r.log.storedAt(mail[slow][0])); v.Late != want || v.Behind != 1 || v.OnPass != 0 {
-		t.Fatalf("values %+v, want one session off the pass whose oldest copy is %s late", v, want)
+	if v, want := r.Values(), r.log.storedAt(mail[slow][0]); v.Late != want.UnixNano() || v.Behind != 1 || v.OnPass != 0 {
+		t.Fatalf("values %+v, want one session off the pass whose oldest late message was stored at %s", v, want)
 	}
 	r.slice.hold(slow, false)
 	for _, h := range r.slice.sent(slow) {
@@ -531,8 +531,8 @@ func TestUnreadableRightsHoldOnlyTheirSession(t *testing.T) {
 	r.until("the other session to be live", r.isLive(other))
 	late := func(passes uint64) {
 		t.Helper()
-		if v, want := r.Values(), r.clock.Now().Sub(r.log.storedAt(mail[private][0])); v.Late != want || v.Passes < passes || v.OnPass != 0 {
-			t.Fatalf("a wait for unreadable rights: %+v, want %s late after %d passes", v, want, passes)
+		if v, want := r.Values(), r.log.storedAt(mail[private][0]); v.Late != want.UnixNano() || v.Passes < passes || v.OnPass != 0 {
+			t.Fatalf("a wait for unreadable rights: %+v, want the message stored at %s late after %d passes", v, want, passes)
 		}
 		if sent := r.slice.seqs(private); len(sent) != 0 {
 			t.Fatalf("a session without readable rights was handed %v", sent)

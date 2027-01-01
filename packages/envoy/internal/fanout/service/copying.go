@@ -237,7 +237,7 @@ func (s *copier) begin(runner *slice.Runner, p *passes) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.runner, s.passes = runner, p
-	s.values.Runs(runner, func() time.Duration { return p.pass.Values().Late })
+	s.values.Runs(runner, func() int64 { return p.pass.Values().Late })
 	p.begin()
 	if s.stop != nil {
 		runner.Stand(*s.stop)

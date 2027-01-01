@@ -67,6 +67,19 @@ func noCluster(t *testing.T) accountgate.Opener {
 	}
 }
 
+// The comparison's Job names a list of the stores to come. Without that list the command asks nobody and fails.
+func TestAccountGateReadersNeedTheListThatTheCommandNames(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	args := []string{"accounts-compare", "--namespace", "envoy", "--statefulset", "envoy-nats", "--service", "envoy-hub", "--stores", filepath.Join(t.TempDir(), "stores.json")}
+	if code := run(t.Context(), args, &stdout, &stderr, closed(t)); code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	if want := "envoy-infra accounts-compare: the list of the stores that this deploy makes: "; !strings.HasPrefix(stderr.String(), want) || stdout.Len() != 0 {
+		t.Errorf("stdout %q, stderr %q, want it to start with %q", stdout.String(), stderr.String(), want)
+	}
+}
+
 func TestAccountGateCompareIsACommandOfThisBinary(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer

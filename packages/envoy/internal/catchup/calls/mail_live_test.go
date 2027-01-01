@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
-	"github.com/sjawhar/envoy/internal/catchup/topics"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -825,7 +824,6 @@ func TestAWithheldCopyIsNotedBeforeThePage(t *testing.T) {
 	require.Equal(t, []mailrules.NumberRange{{From: own.Seq, To: own.Seq}}, s.numbersIn(session).Withheld)
 	require.Equal(t, []mailrules.NumberRange{{From: others.Seq, To: others.Seq}}, s.numbersIn(replaced).Withheld)
 	written := s.last(recordsStream)
-	s.advance(topics.PrivateFor + time.Second)
 	require.Equal(t, seqsOf(read.page), seqsOf(s.mail(session, nil)))
 	require.Equal(t, written, s.last(recordsStream))
 	s.listsPrivate()

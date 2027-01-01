@@ -25,7 +25,10 @@ type Cluster struct {
 	routes         []*relay
 	readySeed      string
 	fileStoreLimit FileStoreLimit
+	name           string
 }
+
+const clusterName = "envoy-test"
 
 func StartCluster(t testing.TB, n int) *Cluster {
 	t.Helper()
@@ -39,14 +42,14 @@ func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	return cluster
 }
 
-// StartClusterNamed boots a hub whose members are named as the pods of the StatefulSet name.
-func StartClusterNamed(t testing.TB, name string, n int, config string) *Cluster {
+// StartStatefulSetCluster boots a hub whose members are named as the pods of the StatefulSet name.
+func StartStatefulSetCluster(t testing.TB, name string, n int, config string) *Cluster {
 	t.Helper()
 	names := make([]string, n)
 	for i := range names {
 		names[i] = fmt.Sprintf("%s-%d", name, i)
 	}
-	cluster := noFileStoreLimit.startClusterMembers(t, memoryDirectoryOrDisk(t), names, n, config)
+	cluster := noFileStoreLimit.startClusterMembers(t, memoryDirectoryOrDisk(t), clusterName, names, n, config)
 	cluster.awaitInitial(t)
 	return cluster
 }
@@ -67,7 +70,7 @@ func StartClusterConfigWithSeed(t testing.TB, n int, config, seed string) *Clust
 // Start on a remaining member joins it through the routes it already has.
 func StartClusterPart(t testing.TB, n, running int) *Cluster {
 	t.Helper()
-	cluster := noFileStoreLimit.startClusterMembers(t, "", memberNames(n), running, "")
+	cluster := noFileStoreLimit.startClusterMembers(t, "", clusterName, memberNames(n), running, "")
 	cluster.AwaitReady(t)
 	return cluster
 }
@@ -103,6 +106,17 @@ func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
 	return cluster
 }
 
+// StartNamedCluster boots a hub whose cluster has a name of the test's own, by which a program tells one
+// set of servers from another.
+func (l FileStoreLimit) StartNamedCluster(t testing.TB, name string, n int, config, seed string) *Cluster {
+	t.Helper()
+	l.require(t)
+	cluster := l.startClusterMembers(t, memoryDirectoryOrDisk(t), name, memberNames(n), n, config)
+	cluster.readySeed = seed
+	cluster.awaitInitial(t)
+	return cluster
+}
+
 func (l FileStoreLimit) require(t testing.TB) {
 	t.Helper()
 	if l <= 0 {
@@ -112,10 +126,10 @@ func (l FileStoreLimit) require(t testing.TB) {
 
 func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config string) *Cluster {
 	t.Helper()
-	return l.startClusterMembers(t, parent, memberNames(n), n, config)
+	return l.startClusterMembers(t, parent, clusterName, memberNames(n), n, config)
 }
 
-func (l FileStoreLimit) startClusterMembers(t testing.TB, parent string, names []string, running int, config string) *Cluster {
+func (l FileStoreLimit) startClusterMembers(t testing.TB, parent, name string, names []string, running int, config string) *Cluster {
 	t.Helper()
 	n := len(names)
 	if n < 2 {
@@ -151,13 +165,13 @@ func (l FileStoreLimit) startClusterMembers(t testing.TB, parent string, names [
 		t.Cleanup(func() { routeRelay.Close(t) })
 		relays[i] = routeRelay
 	}
-	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, fileStoreLimit: l}
+	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, fileStoreLimit: l, name: name}
 	for i := range n {
 		hub := routes
 		if i < running {
 			hub = routes[:running]
 		}
-		server := newServerIn(t, parent, clusterConfig(names[i], i, hub, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"})
+		server := newServerIn(t, parent, clusterConfig(name, names[i], i, hub, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"})
 		server.name = names[i]
 		if i < running {
 			server.launch(t).write(t, server.id)
@@ -178,7 +192,7 @@ func (l FileStoreLimit) startClusterMembers(t testing.TB, parent string, names [
 	return cluster
 }
 
-func clusterConfig(name string, i int, routes []string, host string, limit FileStoreLimit) string {
+func clusterConfig(name, member string, i int, routes []string, host string, limit FileStoreLimit) string {
 	urls := make([]string, len(routes))
 	for j, route := range routes {
 		urls[j] = fmt.Sprintf("%q", "nats-route://"+route)
@@ -186,13 +200,13 @@ func clusterConfig(name string, i int, routes []string, host string, limit FileS
 	return fmt.Sprintf(`server_name: %q
 %s
 cluster {
-  name: "envoy-test"
+  name: %q
   listen: %q
   advertise: %q
   no_advertise: true
   routes: [ %s ]
 }
-`, name, limit.jetStreamConfig(), net.JoinHostPort(host, "-1"), routes[i], strings.Join(urls, ", "))
+`, member, limit.jetStreamConfig(), name, net.JoinHostPort(host, "-1"), routes[i], strings.Join(urls, ", "))
 }
 
 func (l FileStoreLimit) jetStreamConfig() string {

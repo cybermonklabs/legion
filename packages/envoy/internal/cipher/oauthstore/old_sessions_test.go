@@ -18,8 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const tokenFactsMigration = "../store/migrations/0075_oauth_token_facts.up.sql"
+const (
+	actorBindingsMigration = "../store/migrations/0072_oauth_actor_bindings.up.sql"
+	tokenFactsMigration    = "../store/migrations/0075_oauth_token_facts.up.sql"
+)
 
+// beforeTokenFacts puts the schema back to its state before 0075: it drops what 0075 made, and
+// makes again the actor bindings' tables, which 0075 reads and 0087 dropped.
 func beforeTokenFacts(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `drop function keep_oauth_token_facts() cascade;
@@ -29,16 +34,22 @@ func beforeTokenFacts(t *testing.T, pool *pgxpool.Pool) {
 		drop index oauth_narrowed_access_tokens_session`); err != nil {
 		t.Fatalf("put the schema back to its state before the migration: %v", err)
 	}
+	applyMigration(t, pool, actorBindingsMigration)
 }
 
 func applyTokenFacts(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	migration, err := os.ReadFile(tokenFactsMigration)
+	applyMigration(t, pool, tokenFactsMigration)
+}
+
+func applyMigration(t *testing.T, pool *pgxpool.Pool, path string) {
+	t.Helper()
+	migration, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(t.Context(), string(migration)); err != nil {
-		t.Fatalf("apply 0075: %v", err)
+		t.Fatalf("apply %s: %v", path, err)
 	}
 }
 
