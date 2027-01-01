@@ -1,16 +1,16 @@
 package embedqueue
 
 import (
-	"errors"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -130,8 +130,7 @@ func TestTheRecountRepairsAnAgeRowAWriteWithTriggersOffLeft(t *testing.T) {
 				}
 				defer tx.Rollback(ctx)
 				if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
-					var pgErr *pgconn.PgError
-					if errors.As(err, &pgErr) && pgErr.Code == "42501" && os.Getenv("GITHUB_ACTIONS") == "" {
+					if store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) && os.Getenv("GITHUB_ACTIONS") == "" {
 						t.Skipf("the pod role cannot set session_replication_role: %v", err)
 					}
 					t.Fatal(err)
