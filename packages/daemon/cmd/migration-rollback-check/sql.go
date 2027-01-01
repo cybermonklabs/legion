@@ -616,11 +616,11 @@ func schemaChange(stmt *pgquery.Node) string {
 		return "renames schema " + stmt.GetRenameStmt().GetSubname()
 	}
 	if owner := stmt.GetAlterOwnerStmt(); owner.GetObjectType() == pgquery.ObjectType_OBJECT_SCHEMA {
-		if name := owner.GetObject().GetString_().GetSval(); name != "public" {
+		if name := owner.GetObject().GetString_().GetSval(); name != "" {
 			return "changes the owner of schema " + name
 		}
 	}
-	if grant := stmt.GetGrantStmt(); grant.GetIsGrant() && grant.GetObjtype() == pgquery.ObjectType_OBJECT_SCHEMA {
+	if grant := stmt.GetGrantStmt(); grant.GetObjtype() == pgquery.ObjectType_OBJECT_SCHEMA {
 		for _, object := range grant.GetObjects() {
 			if name := object.GetString_().GetSval(); name != "public" {
 				return "grants a privilege on schema " + name

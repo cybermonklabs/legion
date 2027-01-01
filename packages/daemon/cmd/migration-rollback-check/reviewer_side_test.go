@@ -2,4 +2,4 @@
 
 package main
 
-const probeSide = "head"
+const probeSide = "mutant"
