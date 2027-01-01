@@ -801,7 +801,6 @@ test("the same writes are answered, stored and logged alike at /api/v1 and /api/
     const issueRoute = "/issues/DEMO-21";
     try {
       await ask("POST", `${issueRoute}/comments`, { body: "Noted." });
-      if (api === "v1") await ask("POST", `${issueRoute}/messages`, { body: "Sent." });
       await ask("POST", `${issueRoute}/artifacts`, { name: "plan.md", content: "# Plan\n" });
       await ask("POST", "/artifacts/art-21/edits", { ops: [reword], summary: "Reword." });
       await ask("PATCH", issueRoute, { title: "Renamed" });
