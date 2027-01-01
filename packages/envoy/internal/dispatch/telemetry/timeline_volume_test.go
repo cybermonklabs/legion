@@ -123,7 +123,7 @@ func (v *readsOneIssue) seeds() {
 		if rows != "1251" {
 			t.Fatalf("issue_roots(%s) returned %s rows, want 1251", issues, rows)
 		}
-		dispatchRow(t, store, liveEvents, 9899999, "project.created", "P1", "", "2026-12-15 09:00:00", `{"visibility":"public"}`)
+		dispatchRow(t, store, liveEvents, 9899999, "project.created", "P1", "", "2026-12-15 09:00:00", `{"visibility":"private"}`)
 		const (
 			treeFactRowsGranule  = 256
 			treeFactRowsPerIssue = 2
