@@ -22,7 +22,7 @@ if [[ -z ${GITHUB_ACTION:-} ]]; then
   echo 'The test inventory keeps normal priority: GITHUB_ACTION does not name its step.'
   exit 0
 fi
-mark=GITHUB_ACTION=$GITHUB_ACTION
+mark=GITHUB_ACTION=not-this-step
 # The start time of a process, so that a later process with the step shell's PID does not pass for it.
 started() {
   local stat fields
