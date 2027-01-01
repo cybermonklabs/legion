@@ -168,3 +168,11 @@ exports_files(
         "//packages/daemon/internal/record:__pkg__",
     ],
 )
+
+# keep
+exports_files(
+    [
+        "scoped.go",
+    ],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)

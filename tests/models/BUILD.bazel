@@ -377,6 +377,42 @@ with_tools_test(
 )
 
 # keep
+with_tools_test(
+    name = "formal_model_lock_order",
+    size = "small",
+    args = [
+        "--",
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "lock-order",
+    ],
+    data = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
+    deadline = 59,
+    env = {"MODELS_JOB_LIMIT": "4"},
+    tags = [
+        "block-network",
+        "cpu:4",
+        "exclusive-if-local",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "git",
+        "go",
+        "jq",
+        "model_tools",
+        "source_tree",
+    ],
+)
+
+# keep
+exports_files(
+    ["lock-order/lock_order.qnt"],
+    visibility = ["//packages/daemon/internal/platform/pg/lockorder:__pkg__"],
+)
+
+# keep
 exports_files(
     [
         "role-service/role_service.qnt",
@@ -456,6 +492,7 @@ filegroup(
     srcs = ["manifest.json"] + glob([
         "agentsession/**",
         "dispatch-intake/**",
+        "lock-order/**",
         "notice-delivery/**",
         "role-epoch/**",
         "role-service/**",

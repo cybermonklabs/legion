@@ -1,0 +1,21 @@
+--- a/tests/models/lock-order/lock_order.qnt
++++ b/tests/models/lock-order/lock_order.qnt
+@@ -13,8 +13,8 @@
+   pure val LOCK_ORDER: List[str] = List(
+     "leader",
+     "engine",
++    "tree",
+     "barrier",
+-    "tree",
+     "admission",
+     "pull_request",
+     "pause.issue",
+@@ -175,7 +175,7 @@
+   pure def canRead(t: Txn): bool = and {
+     not(t.read),
+     t.scope != NO_BARRIER,
+-    barriers(t).subseteq(t.held),
++    t.scope == TREES or barriers(t).subseteq(t.held),
+   }
+ 
+   /// A tree of its issues belongs to a project whose barrier the run does not take.

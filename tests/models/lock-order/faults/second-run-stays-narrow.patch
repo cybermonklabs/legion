@@ -1,0 +1,11 @@
+--- a/tests/models/lock-order/lock_order.qnt
++++ b/tests/models/lock-order/lock_order.qnt
+@@ -254,7 +254,7 @@
+   action runsAgain(i: str): bool = {
+     val t = txns.get(i)
+     val projects = t.projects.union(t.trees.map(r => PROJECT_OF.get(r)))
+-    val scope = if (outside(t)) t.scope else EXCLUSIVE
++    val scope = t.scope
+     all {
+       outside(t) or (mustWiden(t) and mayWrite(t)),
+       txns' = lettingGo(txns, i, begun(t.work, scope, projects)),

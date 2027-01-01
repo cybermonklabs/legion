@@ -1,0 +1,12 @@
+--- a/tests/models/lock-order/lock_order.qnt
++++ b/tests/models/lock-order/lock_order.qnt
+@@ -189,7 +189,8 @@
+     else {
+       val missing = ordered(t).exclude(t.held)
+       val first = missing.filter(l => missing.forall(m => not(comesBefore(m, l))))
+-      if (mayWrite(t)) first.union(issueRows(t).exclude(t.held)) else first
++      if (mayWrite(t)) first.union(issueRows(t).union(t.work.locks.filter(l => l.class == "outbox row")).exclude(t.held))
++      else first
+     }
+ 
+   /// The run has all that it needs and is inside its work.

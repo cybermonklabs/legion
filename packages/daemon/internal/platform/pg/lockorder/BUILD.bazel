@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "lockorder_test",
+    size = "small",
+    srcs = ["lockorder_test.go"],
+    data = [
+        "//packages/daemon:go_files_tree",
+        "//tests/models:lock-order/lock_order.qnt",
+    ],
+    deps = [
+        "//packages/daemon/internal/platform/pg",
+        "//packages/daemon/internal/store/migrations",
+        "//packages/envoy/testcheckout",
+    ],
+)

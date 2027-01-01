@@ -1,0 +1,11 @@
+--- a/tests/models/lock-order/lock_order.qnt
++++ b/tests/models/lock-order/lock_order.qnt
+@@ -62,7 +62,7 @@
+ 
+   pure def comesBefore(a: Lock, b: Lock): bool = or {
+     RANK.get(a.class) < RANK.get(b.class),
+-    a.class == b.class and KEY_RANK.get(a.key) < KEY_RANK.get(b.key),
++    a.class == b.class and a.class != "tree" and KEY_RANK.get(a.key) < KEY_RANK.get(b.key),
+   }
+ 
+   /// How a run holds its projects: each tree's key under shared barriers, the exclusive barriers alone,

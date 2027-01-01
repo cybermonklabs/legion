@@ -1,0 +1,18 @@
+--- a/tests/models/lock-order/lock_order.qnt
++++ b/tests/models/lock-order/lock_order.qnt
+@@ -14,6 +14,7 @@
+     "leader",
+     "engine",
+     "barrier",
++    "apply_fact",
+     "tree",
+     "admission",
+     "pull_request",
+@@ -170,6 +171,7 @@
+   pure def issueRows(t: Txn): Set[Lock] = t.work.issues.map(i => exclusive(ISSUE_ROW, i))
+ 
+   pure def ordered(t: Txn): Set[Lock] = barriers(t).union(treeKeys(t)).union(t.work.locks)
++    .union(if (t.scope == EXCLUSIVE) Set(exclusive("apply_fact", "all")) else Set())
+ 
+   /// The transaction's issues are read once it holds its barriers, so that no move comes between.
+   pure def canRead(t: Txn): bool = and {
