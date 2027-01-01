@@ -542,13 +542,13 @@ func TestADoneDuringTheProbesClaimReadKeepsTheReceiptRetry(t *testing.T) {
 }
 
 // A near-limit role message goes out whole and is left unanswered, so the relay pauses on it; its
-// pause probe sends it again under a repository gap mark it now owes, which leaves the frame no
-// room, so the probe's copy goes out as its notice, under a reply subject of its own. The session
-// answers one of the two copies done, and the probe's settlement acknowledges the message: a done
-// to the whole copy completes it and sends the role receipt to its sender. The counts are read once
-// the relay has read the done, which retires the frame, so a wrong count fails before the
-// settlement is awaited. Control: a done to the notice counts the message's too_large refusal and
-// no completion, and sends no receipt.
+// pause probe sends it again naming its sending, which leaves the frame no room, so the probe's
+// copy goes out as its notice, under a reply subject of its own. The session answers one of the two
+// copies done, and the probe's settlement acknowledges the message: a done to the whole copy
+// completes it and sends the role receipt to its sender. The counts are read once the relay has
+// read the done, which retires the frame, so a wrong count fails before the settlement is awaited.
+// Control: a done to the notice counts the message's too_large refusal and no completion, and sends
+// no receipt.
 func TestAWholeFrameDoneSendsItsReceiptWhateverNoticeWentOutUnderTheFrame(t *testing.T) {
 	t.Parallel()
 	const (
@@ -571,12 +571,11 @@ func TestAWholeFrameDoneSendsItsReceiptWhateverNoticeWentOutUnderTheFrame(t *tes
 			message := newNearLimitRoleMessage(t, rig, holder, role, key)
 			seq := storeOwed(t, rig, holder, message.item, message.header)
 			whole := session.receive(t, 1)[0]
-			message.requireWholeFitsAndMarkedDoesNot(t, whole)
+			message.requireWholeFitsAndItsProbeDoesNot(t, whole)
 			awaitSessionConsumerStored(t, rig.harness.client.Conn, holder)
 			expireReceiptWait(t, fake)
 			backoff := fake.Now().Add(relayPauseFirst)
 			fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
-			oweRepositoryGap(rig.relays, holder)
 			fake.Set(backoff)
 			notice := session.receive(t, 1)[0]
 			requireNoticeOf(t, notice, seq)
