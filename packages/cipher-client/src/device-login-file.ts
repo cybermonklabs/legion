@@ -608,7 +608,7 @@ export async function saveDeviceLogin(
       throw saveFailed(error);
     });
   } catch (error) {
-    throw keep && whole ? await keptCopy(temp, path, error) : error;
+    throw error;
   } finally {
     await rm(temp, { force: true }).catch(() => {});
   }
