@@ -193,7 +193,6 @@ func issueOwners(keys []string) []store.Owner {
 // settleJoinedTaskMerges settles the joined merges of issue, again from a new snapshot when the
 // owners of a decision's evidence changed (restartOnNewOwners).
 func (g *GateReader) settleJoinedTaskMerges(ctx context.Context, issue string) error {
-	ctx = store.WithBackgroundPass(ctx)
 	_, err := restartOnNewOwners(func() (struct{}, error) {
 		return struct{}{}, g.settleJoinedTaskMergesOnce(ctx, issue)
 	})
