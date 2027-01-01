@@ -2036,7 +2036,7 @@ async function seedReplies(key: string, ask: string): Promise<void> {
   }
 }
 
-async function seedType(type: CardType): Promise<Seeded> {
+async function seedType(type: CardType, documentEnd = ""): Promise<Seeded> {
   await createProject({ key: "HOLD", name: "Hold" });
   if (type === "thread") {
     await setLiveSessions([THREAD_SESSION]);
@@ -2068,6 +2068,7 @@ async function seedType(type: CardType): Promise<Seeded> {
         "",
         LONG_SPEC,
         "",
+        ...(documentEnd === "" ? [] : [documentEnd, ""]),
       ].join("\n"),
       title: "Lease handover",
     });
@@ -2675,7 +2676,14 @@ for (const width of [1440, 390]) {
       Object.assign(window, { documentChanges: () => changes });
     });
     const changes = () => page.evaluate<number>("documentChanges()");
-    const card = await openType(page, width, await seedType("decision"));
+    const card = await openType(
+      page,
+      width,
+      await seedType(
+        "decision",
+        "The lease log: [the mirror's record](https://example.com/lease-log)."
+      )
+    );
     await expect(
       card
         .locator("[data-ask-documents]")
@@ -2684,12 +2692,37 @@ for (const width of [1440, 390]) {
       "the document drawn"
     ).toBeVisible();
     await heldFoot(card).getByRole("textbox").first().focus();
-    await page.keyboard.press("Shift+Tab");
-    await expect
-      .poll(() => scroller(page).evaluate((column) => column.contains(document.activeElement)), {
-        message: "the focus moved from the foot into the column",
-      })
-      .toBe(true);
+    const inColumn = () =>
+      scroller(page).evaluate((column) => column.contains(document.activeElement));
+    const path: string[] = [];
+    for (let press = 0; press < 40 && !(await inColumn()); press++) {
+      await page.keyboard.press("Shift+Tab");
+      path.push(
+        await page.evaluate(() => {
+          const at = document.activeElement;
+          if (at === null) return "nothing";
+          const name = (at.getAttribute("aria-label") ?? at.textContent ?? "").trim().slice(0, 40);
+          return `${at.localName}${at.closest("[data-held-foot]") === null ? "" : " in the foot"}: ${name}`;
+        })
+      );
+    }
+    expect(
+      await inColumn(),
+      `Shift+Tab from the foot's box reached the column, through ${path.join(" | ")}`
+    ).toBe(true);
+    await expect(page.locator(":focus"), "the control the focus reached").toHaveText(
+      "the mirror's record"
+    );
+    const below = await scroller(page).evaluate((column) => {
+      const at = document.activeElement;
+      if (!(at instanceof HTMLElement)) return -1;
+      const place =
+        at.getBoundingClientRect().top - column.getBoundingClientRect().top + column.scrollTop;
+      return Math.round(place - column.clientHeight);
+    });
+    expect(below, "px by which the control lies below the column's first screen").toBeGreaterThan(
+      0
+    );
     const seen = await changes();
     await expect.poll(changes, { message: "later changes" }).toBeGreaterThan(seen + 4);
     await expect(page.locator(":focus"), "the control with the focus").toBeInViewport();
