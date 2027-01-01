@@ -1637,6 +1637,9 @@ func judgeWindow(run *shapeRun, dir string, measures []measure) error {
 		times = run.startTimes(copied.ReadyAt, found)
 	}
 	start, ready := run.RunStartedAt, run.CopyReadyAt
+	if j := run.JudgeRunStart; j.measured() && *j.Value > 24 {
+		run.VoidReasons = append(run.VoidReasons, "the judge's start")
+	}
 	if j := run.JudgeRunStart; j.measured() && start != nil && ready != nil &&
 		(time.Duration(*j.Value*float64(time.Hour))-start.Sub(*ready)).Abs() > shapeJudgeStartTolerance {
 		run.HarnessFault = fmt.Sprintf("the judge's %s is %.4f h, but shape.json's run_started_at %s is %.4f h after its copy_ready_at %s, more than %s apart: the run's start is recorded twice and the records disagree",

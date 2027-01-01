@@ -292,6 +292,9 @@ func ageMeasure(id string, hours *float64, reason string) measure {
 		return unmeasuredDiagnostic(id, unitHours, reason)
 	}
 	m := diagnostic(id, *hours, unitHours)
+	if m.Gated = true; *hours > 24 {
+		m.State = measureFail
+	}
 	m.Reason = reason
 	return m
 }
