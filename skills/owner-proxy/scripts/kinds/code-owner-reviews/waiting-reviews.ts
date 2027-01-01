@@ -1,7 +1,8 @@
 import { asObject, field, isStrings } from "../../lib/json.ts";
 import type { ProjectIndex } from "../github/projects.ts";
+import type { GitHubSourceScope } from "../github/source-observation.ts";
 import type { GitHubRead } from "../github/transport.ts";
-import type { JsonValue, SourceItem, SourceScope } from "../registry.ts";
+import type { JsonValue, SourceItem } from "../registry.ts";
 import { readPending, reviewReadLabel } from "./pending.ts";
 import { recordedRepositoryLists } from "./repository-list-checkpoint.ts";
 import { pullPath, pullTarget } from "./review-api.ts";
@@ -46,7 +47,7 @@ function recordedCursors(value: unknown): Map<string, SearchCursor> {
 
 export async function readWaitingReviews(
   read: GitHubRead,
-  scope: SourceScope,
+  scope: GitHubSourceScope,
   index: ProjectIndex,
   scopeKey: string,
   scan: unknown,

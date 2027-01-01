@@ -3,8 +3,9 @@ import { utcTime } from "../../lib/entry.ts";
 import { asObject, field, stringField } from "../../lib/json.ts";
 import { timestampMicros } from "../../lib/timestamp.ts";
 import { githubSourceObservedAt, observeGitHubReadFailure } from "../github/source-deadline.ts";
+import type { GitHubSourceScope } from "../github/source-observation.ts";
 import { type GitHubRead, GitHubReadError, githubPage } from "../github/transport.ts";
-import type { SourceItem, SourceScope } from "../registry.ts";
+import type { SourceItem } from "../registry.ts";
 import {
   activeReviewers,
   type PullTarget,
@@ -67,10 +68,10 @@ async function requestArrival(
   target: PullTarget,
   active: Set<string>,
   cursor: ArrivalCursor,
-  observe: SourceScope["observeGitHubRead"]
+  observe: GitHubSourceScope["observeGitHubRead"]
 ) {
   const { repository, number } = target;
-  const item = `https://github.com/${repository}/pull/${number}`;
+  const item = `https://github.com/${repository.toLowerCase()}/pull/${number}`;
   const label = reviewReadLabel(target, "arrival");
   const latest = new Map(Object.entries(cursor.latest));
   const base = `/repos/${repository}/issues/${number}/events?per_page=100`;
@@ -140,11 +141,11 @@ export async function readPending(
   target: PullTarget,
   project: string,
   saved?: unknown,
-  observe?: SourceScope["observeGitHubRead"],
+  observe?: GitHubSourceScope["observeGitHubRead"],
   listedAt?: string
 ): Promise<PendingReview> {
   const path = pullPath(target);
-  const requestedItem = `https://github.com/${target.repository}/pull/${target.number}`;
+  const requestedItem = `https://github.com/${target.repository.toLowerCase()}/pull/${target.number}`;
   function verificationFailed(error: unknown): never {
     observeGitHubReadFailure(
       observe,

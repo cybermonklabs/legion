@@ -1,17 +1,16 @@
-import type { JudgedDeploymentJob } from "../kinds/deployments/rule.ts";
 import type { DailyReviewEvidence } from "./daily-review-evidence.ts";
 import { hashVerdict } from "./entry.ts";
 import { asObject } from "./json.ts";
 
 export const REVISION_PROMPT =
-  "The first verdict is fixed. Use the same JSON fields. If the argument reveals a mandatory hold or a matching always_ask entry, return that hold and quote the triggering evidence. For any other change, describe the new fact in new_fact and put an exact contiguous excerpt from the argument supporting it in new_fact_span. In a revised question answer, selected may contain the exact labels of offered options.";
+  "The first verdict is fixed. Use the same JSON fields. When revising an act, preserve its review field. If the argument reveals a mandatory hold or a matching always_ask entry, return that hold and quote the triggering evidence. For any other change, describe the new fact in new_fact and put an exact contiguous excerpt from the argument supporting it in new_fact_span. In a revised question answer, selected may contain the exact labels of offered options.";
 
 export interface Evidence {
   link: string;
   quote: string;
 }
 
-export type JudgeVerdict = { evidence: Evidence[]; judged_job?: JudgedDeploymentJob } & (
+export type JudgeVerdict = { evidence: Evidence[] } & (
   | {
       verdict: "act";
       act_text: string;
@@ -23,6 +22,8 @@ export type JudgeVerdict = { evidence: Evidence[]; judged_job?: JudgedDeployment
   | { verdict: "hold"; hold_reason: string }
   | { verdict: "cannot_judge"; cannot_judge_reason: string }
 );
+
+export type UnreadableVerdict = Extract<JudgeVerdict, { verdict: "cannot_judge" }>;
 
 export class LateStageUnavailable extends Error {}
 
@@ -57,12 +58,14 @@ interface Stages {
   persistBefore: (verdict: JudgeVerdict, hash: string, at: string) => Promise<void>;
   readArgument: () => Promise<string>;
   final: (argument: string, before: JudgeVerdict) => Promise<LateJudgement>;
-  skipEmptyArgument?: boolean;
   verifyNewFact: (proposal: ProposedRevision) => Promise<unknown>;
   initialReads?: () => string;
   now?: () => Date;
   resume?: FixedVerdict;
   unreadableFact?: string;
+  unreadableLateVerdict?: (fallback: UnreadableVerdict, before: JudgeVerdict) => JudgeVerdict;
+  finishAfterFirst?: () => boolean;
+  skipEmptyLateArgument?: boolean;
 }
 
 export async function judgeInStages(stages: Stages): Promise<StagedJudgement> {
@@ -82,15 +85,18 @@ export async function judgeInStages(stages: Stages): Promise<StagedJudgement> {
     verdict_before_at: at,
     verdict_before_hash: hash,
   };
-  const cannotJudge = (reason: string): StagedJudgement => ({
-    ...recorded,
-    verdict: {
+  const cannotJudge = (reason: string): StagedJudgement => {
+    const fallback: UnreadableVerdict = {
       verdict: "cannot_judge",
       cannot_judge_reason: reason,
       evidence: [],
-      ...(before.judged_job && { judged_job: before.judged_job }),
-    },
-  });
+    };
+    return {
+      ...recorded,
+      verdict: stages.unreadableLateVerdict?.(fallback, before) ?? fallback,
+    };
+  };
+  if (stages.finishAfterFirst?.()) return { ...recorded, verdict: before };
   if (stages.resume && stages.unreadableFact) return cannotJudge(stages.unreadableFact);
   if (before.verdict !== "act") return { ...recorded, verdict: before };
 
@@ -98,7 +104,9 @@ export async function judgeInStages(stages: Stages): Promise<StagedJudgement> {
   let revised: LateJudgement;
   try {
     argument = await stages.readArgument();
-    if (stages.skipEmptyArgument && !argument.trim()) return { ...recorded, verdict: before };
+    if (stages.skipEmptyLateArgument && argument.trim() === "") {
+      return { ...recorded, verdict: before };
+    }
     revised = await stages.final(argument, before);
   } catch (error) {
     if (!(error instanceof LateStageUnavailable)) throw error;
@@ -143,5 +151,9 @@ export async function judgeInStages(stages: Stages): Promise<StagedJudgement> {
     throw new Error("The late verifier did not return all three boolean assessments");
 
   if (!supported || !novel || !explains_revision) return { ...recorded, verdict: before };
-  return { ...recorded, verdict: revised.verdict, new_fact: fact, new_fact_span: span };
+  const verdict =
+    revised.verdict.review || !before.review
+      ? revised.verdict
+      : { ...revised.verdict, review: before.review };
+  return { ...recorded, verdict, new_fact: fact, new_fact_span: span };
 }

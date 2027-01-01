@@ -21,6 +21,27 @@ export interface ArchitecturePullRequest {
 
 type ReadGitHub = (source: string, suffix: string) => Promise<unknown>;
 
+async function readBranchHead(
+  read: ReadGitHub,
+  repository: string,
+  branch: string
+): Promise<string> {
+  const encodedBranch = branch.split("/").map(encodeURIComponent).join("/");
+  const ref = await read("the architecture branch head", `/git/ref/heads/${encodedBranch}`);
+  const object = field(ref, "object");
+  const head = stringField(object, "sha");
+  if (
+    field(ref, "ref") !== `refs/heads/${branch}` ||
+    field(object, "type") !== "commit" ||
+    !gitObject.test(head)
+  ) {
+    throw new UnreadableJudgeFact(
+      `GitHub did not confirm the architecture branch head in ${repository}`
+    );
+  }
+  return head;
+}
+
 async function readReviewBase(
   read: ReadGitHub,
   repository: string,
@@ -43,21 +64,33 @@ async function readReviewBase(
     );
   }
   const path = `/pulls/${number}`;
-  const review = await read("the pull request's base branch", path);
-  const base = field(review, "base");
-  if (
-    field(review, "number") !== Number(number) ||
-    stringField(field(base, "repo"), "full_name").toLowerCase() !== repository ||
-    !stringField(base, "ref") ||
-    stringField(field(review, "head"), "sha") !== revision
-  ) {
-    throw new UnreadableJudgeFact(
-      `GitHub did not confirm the pull request revision and base branch for architecture in ${repository}`
-    );
+  async function readReview() {
+    const review = await read("the pull request's base branch", path);
+    const base = field(review, "base");
+    const branch = stringField(base, "ref");
+    if (
+      field(review, "number") !== Number(number) ||
+      stringField(field(base, "repo"), "full_name").toLowerCase() !== repository ||
+      !branch ||
+      stringField(field(review, "head"), "sha") !== revision
+    ) {
+      throw new UnreadableJudgeFact(
+        `GitHub did not confirm the pull request revision and base branch for architecture in ${repository}`
+      );
+    }
+    return { review, base, branch, merged: field(review, "merged"), state: field(review, "state") };
   }
-  const merged = field(review, "merged");
-  const state = field(review, "state");
-  if (merged === false && (state === "open" || state === "closed")) {
+  let snapshot = await readReview();
+  if (snapshot.merged === false && snapshot.state === "open") {
+    const branch = snapshot.branch;
+    const sha = await readBranchHead(read, repository, branch);
+    if (sha !== stringField(snapshot.base, "sha")) snapshot = await readReview();
+    if (snapshot.merged === false && snapshot.state === "open" && snapshot.branch === branch) {
+      if (sha !== revision) return { base: sha, head: revision };
+    }
+  }
+  const { review, base, merged, state } = snapshot;
+  if (merged === false && state === "closed") {
     const sha = stringField(base, "sha");
     if (gitObject.test(sha) && sha !== revision) return { base: sha, head: revision };
   }
@@ -200,22 +233,7 @@ export async function readGitHubArchitecture(
   const review = pullRequest && (await readReviewBase(read, repository, pullRequest));
   let snapshot = review ? undefined : pinned;
   if (!snapshot) {
-    let head = review?.base;
-    if (!head) {
-      const encodedBranch = branch.split("/").map(encodeURIComponent).join("/");
-      const ref = await read("the architecture branch head", `/git/ref/heads/${encodedBranch}`);
-      const object = field(ref, "object");
-      head = stringField(object, "sha");
-      if (
-        field(ref, "ref") !== `refs/heads/${branch}` ||
-        field(object, "type") !== "commit" ||
-        !gitObject.test(head)
-      ) {
-        throw new UnreadableJudgeFact(
-          `GitHub did not confirm the architecture branch head in ${repository}`
-        );
-      }
-    }
+    const head = review?.base ?? (await readBranchHead(read, repository, branch));
     snapshot = head;
     if (cut) {
       const query = new URLSearchParams({ sha: head, until: cut, per_page: "1" });

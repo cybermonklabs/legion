@@ -4,6 +4,7 @@ import type { GitHubRead } from "../../../skills/owner-proxy/scripts/kinds/githu
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { runWake, type WakeEntry } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { githubWakeReads } from "./fixtures/github-wake-reads.ts";
 import { recordGitHubFault, recordGitHubRead } from "./github-wire-fixture.ts";
 
 type Fault = "failure" | "malformed" | "slow";
@@ -112,9 +113,7 @@ function trial(endpoint: string, fault: Fault) {
             kind: "code_owner_reviews",
             mode: scope.mode,
             fullFromWaiting: source.fullFromWaiting,
-            waiting: (saved) => source.readWaiting(scope, saved),
-            full: (saved) => source.readFull(scope, saved),
-            readGitHubEvent: (delivery, saved) => source.readGitHubEvent(scope, delivery, saved),
+            ...githubWakeReads(source, scope),
           },
         ],
         async append(fields) {

@@ -228,7 +228,7 @@ const read: DispatchRead = async (_config, path, cut) => {
         if (scenario === "deadline") throw new Error("Dispatch owner read timed out");
         throw new Error("Dispatch owner read failed (exit 1): 502 Bad Gateway");
       }
-      return { title: "Queue issue" };
+      return { key: ask.issue_key, title: "Queue issue" };
     case artifactPath:
       assert(isApproval);
       return { number: 6, markdown: "The exact document version." };

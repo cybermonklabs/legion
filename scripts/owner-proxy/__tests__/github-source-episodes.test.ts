@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { GitHubReviewEventResult } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
+import type { NamedSourceResult } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import { runWake, type WakeEntry } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
 
 const at = "2026-12-29T10:00:00.000Z";
@@ -36,7 +36,7 @@ test("a named review read retains its notice key until it becomes readable", asy
   const poll = async () => {
     throw new Error("A named wake started periodic discovery");
   };
-  const wake = (result: GitHubReviewEventResult) => {
+  const wake = (result: NamedSourceResult) => {
     const now = new Date(Date.parse(at) + ++wakeCount * 60_000);
     return runWake({
       now,
@@ -49,10 +49,14 @@ test("a named review read retains its notice key until it becomes readable", asy
           mode: () => "shadow",
           waiting: poll,
           full: poll,
-          async readGitHubEvent(_delivery, saved) {
-            continuations.push(saved);
-            return result;
-          },
+          namedRead: () => ({
+            item: item.item,
+            projectScope: repository,
+            async read(saved) {
+              continuations.push(saved);
+              return result.continuation ? { ...result, revision: item.revision } : result;
+            },
+          }),
         },
       ],
       async append(fields) {

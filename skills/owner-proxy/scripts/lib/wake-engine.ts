@@ -1,16 +1,20 @@
-import { GitHubSourceDeadline } from "../kinds/github/source-deadline.ts";
-import { observedGitHubFailure, reportGitHubRequests } from "../kinds/github/source-observation.ts";
-import type { GitHubReadObservation, JsonValue, WorkItem } from "../kinds/registry.ts";
+import type { WorkItem } from "../kinds/registry.ts";
 import type { ProxyFailure } from "./failure-report.ts";
-import { asObject, field } from "./json.ts";
+import { asObject } from "./json.ts";
 import { flushWakeReports } from "./report-planned-delivery.ts";
-import { discoverObservations, WakeSourceCheckpoints } from "./wake-checkpoint.ts";
+import {
+  discoverObservations,
+  type SourceObservation,
+  WakeSourceCheckpoints,
+} from "./wake-checkpoint.ts";
 import { checkWakeDeadline, WakeDeadlineExceeded, withWakeDeadline } from "./wake-deadline.ts";
 import { initializeDispatchCursor, prefetchEvents } from "./wake-event-start.ts";
 import { replayEvents } from "./wake-events.ts";
 import { reportJudgmentFailures } from "./wake-judgment-failures.ts";
+import { type NamedWakeRead, readNamedSource } from "./wake-named-source.ts";
 import { reportDeadlines } from "./wake-notices.ts";
 import { administrativeAskFilter, applyOwnerHolds } from "./wake-owner-holds.ts";
+import { WakeReadObservations } from "./wake-read-observations.ts";
 import { prepareWakeReports, retryWakeReports } from "./wake-reports.ts";
 import { sourceStatusHealthy } from "./wake-source-status.ts";
 import { type SourceStatus, startSourceReads } from "./wake-sources.ts";
@@ -106,42 +110,14 @@ async function runWakePhases(state: WakeState): Promise<WakeResult> {
   }
   const checkpoints = new WakeSourceCheckpoints(state);
   const delivery = runtime.githubDelivery;
-  const source = delivery && runtime.sources.find((scope) => scope.kind === "code_owner_reviews");
-  const reviewItem =
-    delivery && `https://github.com/${delivery.repository.toLowerCase()}/pull/${delivery.number}`;
-  const priorHistory = reviewItem
-    ? state.records.findLast(
-        (entry) =>
-          entry.type === "wake" && field(entry.github_review_history, "item") === reviewItem
-      )
-    : undefined;
-  const priorContinuation = field(priorHistory?.github_review_history, "continuation");
-  const reads = delivery ? undefined : startSourceReads(state, checkpoints);
+  const readObservations = new WakeReadObservations();
+  const reads = delivery ? undefined : startSourceReads(state, checkpoints, readObservations);
   const eventPage = reads && prefetchEvents(state);
-  checkWakeDeadline();
-  const requests: GitHubReadObservation[] = [];
-  const review =
-    delivery && source?.readGitHubEvent
-      ? source
-          .readGitHubEvent(delivery, priorContinuation, (read) => requests.push(read))
-          .then(
-            async (result) => {
-              checkWakeDeadline();
-              const at = (runtime.clock?.() ?? runtime.now).toISOString();
-              const [item] = result.item
-                ? await checkpoints.save(source, "event", at, [result.item])
-                : [];
-              return { ...result, item, at };
-            },
-            (error: unknown) => ({ error, at: (runtime.clock?.() ?? runtime.now).toISOString() })
-          )
-      : undefined;
+  const review = delivery && readNamedSource(state, delivery, checkpoints, readObservations);
   if (review) void review.catch(() => {});
   if (reads) {
     await initializeDispatchCursor(state);
     await reads.reportRecoveredFailures();
-  } else {
-    await retryWakeReports(state);
   }
   checkWakeDeadline();
   await runtime.reportActiveGrants?.(state);
@@ -150,76 +126,22 @@ async function runWakePhases(state: WakeState): Promise<WakeResult> {
   let cursor = typeof priorCursor === "number" ? priorCursor : null;
   let sources: WakeResult["sources"] = {};
   let fullSources: string[] = [];
-  let eventProjectAmbiguities: Record<string, readonly string[]> | undefined;
-  let eventHistory: { item: string; continuation: JsonValue } | undefined;
-  if (delivery) {
-    const observed = await review;
-    checkWakeDeadline();
-    const observations = checkpoints.resumed;
-    if (source && reviewItem && observed) {
-      const read = `The review event for ${delivery.repository}#${delivery.number}`;
-      const readScope = { kind: source.kind, path: "event" as const, item: reviewItem };
-      const exactFailures = await reportGitHubRequests(
-        state,
-        source.kind,
-        observed.at,
-        requests,
-        reviewItem
-      );
-      if ("error" in observed) {
-        if (observed.error instanceof WakeDeadlineExceeded) throw observed.error;
-        const reason =
-          observed.error instanceof Error ? observed.error.message : String(observed.error);
-        const skipped =
-          observed.error instanceof GitHubSourceDeadline && observed.error.path === undefined;
-        if (!skipped && !observedGitHubFailure(exactFailures, reason)) {
-          await state.observeGitHubRead(readScope, {
-            read: "callback",
-            at: observed.at,
-            message: `${read} could not be read: ${reason}`,
-          });
-        }
-      } else {
-        eventHistory = { item: reviewItem, continuation: observed.continuation ?? null };
-        if (observed.failure && !observedGitHubFailure(exactFailures, observed.failure)) {
-          const revision = observed.item?.revision ?? field(observed.continuation, "revision");
-          const history =
-            observed.continuation ??
-            (revision === field(priorContinuation, "revision") ? priorContinuation : undefined);
-          const page = field(history, "page");
-          await state.observeGitHubRead(readScope, {
-            read: [
-              "history",
-              typeof revision === "string" ? revision : null,
-              typeof page === "number" ? page : 1,
-            ],
-            at: observed.at,
-            message: `${read} could not read request history: ${observed.failure}`,
-          });
-        } else if (!observed.failure && observed.item?.arrived && !observed.continuation) {
-          await state.observeGitHubRead(readScope, { recovered: true });
-        }
-        if (observed.projectAmbiguity) {
-          eventProjectAmbiguities = {
-            [delivery.repository.toLowerCase()]: observed.projectAmbiguity,
-          };
-        }
-        if (observed.item) {
-          observations.push({ scope: source, item: observed.item, at: observed.at, path: "event" });
-        }
-      }
-    }
-    await discoverObservations(state, observations);
-    await checkpoints.reportIssues();
+  let observations: SourceObservation[] = checkpoints.resumed;
+  let named: NamedWakeRead | undefined;
+  if (review) {
+    named = await review;
+    if (named.observation) observations.push(named.observation);
   } else if (reads) {
     reads.startDeferredReads();
     cursor = await replayEvents(state, reads.readGap, eventPage);
     const collected = await reads.collect();
-    ({ sources, fullSources } = collected);
-    const emitted = new Set(state.reports.flatMap(({ key }) => (key ? [key] : [])));
-    await retryWakeReports(state, ({ key }) => !key || !emitted.has(key));
-    await discoverObservations(state, collected.observations);
+    ({ sources, fullSources, observations } = collected);
   }
+  const recoveries = await readObservations.report(state);
+  const emitted = new Set(state.reports.flatMap(({ key }) => (key ? [key] : [])));
+  await retryWakeReports(state, ({ key }) => !key || !emitted.has(key));
+  await discoverObservations(state, observations);
+  if (delivery) await checkpoints.reportIssues();
   checkWakeDeadline();
   const askRefs = (await runtime.beforeWork?.(state)) ?? [];
   if (reads) await reportJudgmentFailures(state);
@@ -234,11 +156,9 @@ async function runWakePhases(state: WakeState): Promise<WakeResult> {
     type: "wake",
     cursor,
     sources,
-    ...(eventProjectAmbiguities && { project_ambiguities: eventProjectAmbiguities }),
-    ...(eventHistory && { github_review_history: eventHistory }),
-    ...(state.githubReadRecoveries.length > 0 && {
-      github_read_recoveries: state.githubReadRecoveries,
-    }),
+    ...(named?.history && { source_named_history: named.history }),
+    ...(named?.ambiguities && { project_ambiguities: named.ambiguities }),
+    ...(recoveries.length > 0 && { source_read_recoveries: recoveries }),
     ...work,
     ...(pendingSamples.length > 0 && { sample_pending: pendingSamples }),
     full: fullSources.length > 0,

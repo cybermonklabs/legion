@@ -1,11 +1,12 @@
 import type { JsonValue, SourceItem } from "../kinds/registry.ts";
 import type { ProxyFailure } from "./failure-report.ts";
-import { field } from "./json.ts";
 import { compareDispatchRequests } from "./judge-request.ts";
 import { ordered } from "./ledger-order.ts";
 import { checkWakeDeadline } from "./wake-deadline.ts";
+import { sourceReadAlreadyReported } from "./wake-read-observations.ts";
 import { sendWakeReport } from "./wake-reports.ts";
 import { SourceReadFailures } from "./wake-source-failures.ts";
+import { namedSourceHistory } from "./wake-source-progress.ts";
 
 import type {
   Discovery,
@@ -40,38 +41,6 @@ export function lastOf(records: readonly WakeEntry[], type: string): WakeEntry |
   return records.findLast((entry) => entry.type === type);
 }
 
-type GitHubSourceRead = { kind: string; item?: string } & (
-  | { path: Discovery }
-  | { request: string }
-);
-
-type GitHubReadOutcome = { recovered: true } | { read: JsonValue; at: string; message: string };
-
-function reportedFailure(records: readonly WakeEntry[], key: string, requiresReceipt: boolean) {
-  const attempts = records.filter(
-    (entry) =>
-      entry.type === "report" &&
-      (entry.key === key ||
-        entry.failure_key === key ||
-        (requiresReceipt && entry.attempted_key === key))
-  );
-  if (!requiresReceipt || attempts.length === 0) return attempts.length > 0;
-  const members = new Set(attempts.flatMap(({ id, report_occurrence }) => [id, report_occurrence]));
-  return records.some((entry) => {
-    if (
-      entry.type !== "report" ||
-      (!(typeof entry.owner_receipt === "string" && entry.owner_receipt) &&
-        entry.delivery_file_written !== true)
-    )
-      return false;
-    return (
-      members.has(entry.id) ||
-      (Array.isArray(entry.report_batch_members) &&
-        entry.report_batch_members.some((id) => members.has(id)))
-    );
-  });
-}
-
 const ITEM_STATES = new Set([
   "found",
   "judging",
@@ -99,7 +68,6 @@ export class WakeState {
   readonly reports: ProxyFailure[] = [];
   readonly ownerHolds: ((kind: string, item: string) => boolean)[] = [];
   readonly sourceFailures = new SourceReadFailures();
-  readonly githubReadRecoveries: string[] = [];
   readonly at: string;
   firstSourceObservation?: (
     kind: string,
@@ -156,51 +124,8 @@ export class WakeState {
     return entry;
   }
 
-  async observeGitHubRead(read: GitHubSourceRead, outcome: GitHubReadOutcome) {
-    const { kind, item } = read;
-    const exact = "request" in read;
-    const scope = JSON.stringify(
-      exact ? (item ? [kind, read.request, item] : [kind, read.request]) : [kind, read.path, item]
-    );
-    const prefix = `github-source-read:${JSON.stringify(scope)}:`;
-    const previous = this.records.findLast(
-      (entry) =>
-        entry.type === "wake" &&
-        Array.isArray(entry.github_read_recoveries) &&
-        entry.github_read_recoveries.includes(scope)
-    );
-    if ("recovered" in outcome) {
-      const later = previous
-        ? this.records.slice(this.records.lastIndexOf(previous) + 1)
-        : this.records;
-      if (
-        !this.githubReadRecoveries.includes(scope) &&
-        (!exact ||
-          this.reports.some(({ key }) => key?.startsWith(prefix)) ||
-          later.some(
-            ({ type, attempted_key, failure_key }) =>
-              type === "report" &&
-              [attempted_key, failure_key].some(
-                (key) => typeof key === "string" && key.startsWith(prefix)
-              )
-          ))
-      )
-        this.githubReadRecoveries.push(scope);
-      return;
-    }
-    await this.report({
-      type: "source_unreadable",
-      kind,
-      item,
-      key: prefix + JSON.stringify([outcome.read, previous?.id]),
-      at: outcome.at,
-      message: outcome.message,
-    });
-  }
-
   async report(failure: Omit<ProxyFailure, "at"> & { at?: string }): Promise<void> {
-    const requiresReceipt = failure.key?.startsWith("github-source-read:") === true;
-    if (failure.key && reportedFailure(this.records, failure.key, requiresReceipt)) return;
+    if (failure.key && sourceReadAlreadyReported(this.records, failure.key)) return;
     const notice = {
       ...failure,
       at: failure.at ?? this.at,
@@ -240,12 +165,15 @@ export class WakeState {
       ((existing.revision_arrived === undefined && item.revision_arrived !== undefined) ||
         (existing.request_seq === undefined && item.request_seq !== undefined));
     const reason =
-      alreadyFound && scope.readGitHubEvent && existing.reason !== "changed"
+      alreadyFound && scope.namedRead && existing.reason !== "changed"
         ? "new"
         : existing
           ? "changed"
           : "new";
-    const { arrived, observed_at, observation_source } = item;
+    const { observed_at, observation_source } = item;
+    const arrived =
+      item.arrived ??
+      (alreadyFound && typeof existing.arrived === "string" ? existing.arrived : null);
     const timestamp = arrived ?? observed_at;
     if (
       !timestamp ||
@@ -254,19 +182,18 @@ export class WakeState {
     )
       throw new Error(`Invalid arrival or observation time for ${item.item}`);
     const delivered =
-      scope.kind === "code_owner_reviews" && foundBy !== "event"
-        ? this.records.findLast(
-            (entry) =>
-              entry.type === "wake" &&
-              field(entry.github_review_history, "item") === item.item.toLowerCase()
-          )
-        : undefined;
-    const eventRevision = field(
-      field(delivered?.github_review_history, "continuation"),
-      "revision"
-    );
+      foundBy === "event"
+        ? undefined
+        : this.records.findLast((entry) => {
+            if (entry.type !== "wake") return false;
+            const history = namedSourceHistory(entry.source_named_history);
+            return history?.kind === scope.kind && history.item === item.item;
+          });
+    const deliveredRevision = namedSourceHistory(delivered?.source_named_history)?.revision;
     const first =
-      delivered && eventRevision === item.revision
+      delivered &&
+      deliveredRevision !== undefined &&
+      stableRevision(deliveredRevision) === stableRevision(item.revision)
         ? { path: "event" as const, at: delivered.at }
         : this.firstSourceObservation?.(scope.kind, item, observedAt);
     const { path, at } = first ?? { path: foundBy, at: observedAt };
@@ -285,7 +212,8 @@ export class WakeState {
     if (
       !alreadyFound &&
       foundBy !== "event" &&
-      (scope.fromEvent || (scope.readGitHubEvent && path !== "event"))
+      path !== "event" &&
+      (scope.fromEvent || scope.namedRead)
     ) {
       await this.report({
         type: "missed_event",

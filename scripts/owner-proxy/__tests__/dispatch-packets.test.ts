@@ -188,7 +188,7 @@ function projectDocumentFixture({ missingReceipt = false, editDuringRead = false
           project: "EXAMPLE",
           issue_key: null,
           name: "notes.md",
-          versions: [{ number: searchParams.has("as_of") ? 2 : 3 }],
+          versions: [{ number: 2 }],
         };
       case `${documentPath}/versions/2`:
         expect(searchParams.get("as_of")).toBe(cutoff);
@@ -200,12 +200,7 @@ function projectDocumentFixture({ missingReceipt = false, editDuringRead = false
           return [{ id: "early", author: { id: owner }, body: "An earlier owner fact." }];
         }
         return [
-          {
-            id: "late",
-            author: { id: owner },
-            at: "2026-04-01T01:01:00Z",
-            body: "A later owner comment.",
-          },
+          { id: "late", author: { id: owner }, body: "A later owner comment." },
           {
             id: "late-asker",
             ask_id: ask,
@@ -506,7 +501,7 @@ function renewedApprovalFixture(mode: "stable" | "move" | "dated-old" | "partial
       case `/api/v2/issues/${issue}/events`:
         throw new Error("Scoped approval history is unavailable");
       case `/api/v1/issues/${issue}`:
-        return { title: "The notes" };
+        return { key: issue, title: "The notes" };
       case `/api/v1/issues/${issue}/comments`:
         return [];
       case `/api/v1/artifacts/${artifact}/versions/2`:

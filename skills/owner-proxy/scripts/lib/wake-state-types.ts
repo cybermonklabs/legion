@@ -1,14 +1,20 @@
 import type {
   EventIndexRow,
-  GitHubReadObservation,
   GitHubReviewDelivery,
-  GitHubReviewEventResult,
+  JsonValue,
+  NamedSourceRead,
+  NamedSourceResult,
+  SourceContinuations,
+  SourceDelivery,
   SourceEvent,
+  SourceReadObservation,
   SourceResult,
 } from "../kinds/registry.ts";
 import type { Mode, ProxyConfig } from "./config.ts";
 import type { ProxyFailure, ReportAttempt, ReportProgress } from "./failure-report.ts";
 import type { WakeState } from "./wake-state.ts";
+
+export const sourceReadEpisodePrefix = "source-read:";
 
 export type Discovery = "event" | "waiting_read" | "reconcile" | "gap";
 
@@ -27,24 +33,26 @@ export interface WakeEntry extends WakeFields {
   source_observed_at?: unknown;
 }
 
+type ObserveRead = (observation: SourceReadObservation) => void;
+
+type ReadPopulation = (
+  continuation?: JsonValue,
+  observe?: ObserveRead,
+  namedContinuations?: SourceContinuations
+) => Promise<SourceResult>;
+
+interface BoundNamedRead extends Pick<NamedSourceRead, "item" | "matchesItem" | "projectScope"> {
+  read(continuation?: JsonValue, observe?: ObserveRead): Promise<NamedSourceResult | undefined>;
+}
+
 export interface WakeScope {
   kind: string;
   mode(project?: string): Mode;
-  waiting(
-    continuation?: unknown,
-    observe?: (read: GitHubReadObservation) => void
-  ): Promise<SourceResult>;
-  full(
-    continuation?: unknown,
-    observe?: (read: GitHubReadObservation) => void
-  ): Promise<SourceResult>;
+  waiting: ReadPopulation;
+  full: ReadPopulation;
   fullFromWaiting?: true;
   fromEvent?(event: EventIndexRow): Promise<SourceEvent | null>;
-  readGitHubEvent?(
-    delivery: GitHubReviewDelivery,
-    continuation?: unknown,
-    observe?: (read: GitHubReadObservation) => void
-  ): Promise<GitHubReviewEventResult>;
+  namedRead?(delivery: SourceDelivery): BoundNamedRead | undefined;
   allowsWork?(item: string, project: string): Promise<boolean>;
   cap?: number;
   verdictDueMs?: number;

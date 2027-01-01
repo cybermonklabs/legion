@@ -25,6 +25,7 @@ const reviewHead = "9".repeat(40);
 const reviewAncestor = "a".repeat(40);
 const baseHead = "4".repeat(40);
 const laterBaseHead = "5".repeat(40);
+const followingBaseHead = "0".repeat(40);
 const rewrittenAncestor = "e".repeat(40);
 const pullNumber = 17;
 const baseBranch = "release/stable";
@@ -46,6 +47,7 @@ type Phase =
   | "updated"
   | "historical"
   | "open review"
+  | "advanced open review"
   | MergeForm
   | "review head in base history"
   | "PR-only ancestry in base history"
@@ -62,22 +64,25 @@ type Phase =
 
 const isReview = (phase: Phase) =>
   phase === "open review" ||
+  phase === "advanced open review" ||
   phase === "review head in base history" ||
   phase === "PR-only ancestry in base history" ||
   phase === "missing merge facts" ||
   mergeForms.some((form) => form === phase);
 
 function architectureReplies(phase: Phase, cut: string) {
-  const head = (phase === "updated" || phase === "historical" ? "5" : "4").repeat(40);
+  const advanced = phase === "advanced open review";
+  const updated = phase === "updated" || advanced;
+  const head = updated || phase === "historical" ? laterBaseHead : baseHead;
   const snapshot = phase === "historical" ? "4".repeat(40) : head;
-  const tree = (phase === "updated" ? "7" : "6").repeat(40);
+  const tree = (updated ? "7" : "6").repeat(40);
   const root = { receipt: fileReceipt(rootText), revision: rootRevision };
-  const component =
-    phase === "updated"
-      ? { receipt: fileReceipt(updatedComponentText), revision: updatedComponentRevision }
-      : { receipt: fileReceipt(initialComponentText), revision: initialComponentRevision };
+  const component = updated
+    ? { receipt: fileReceipt(updatedComponentText), revision: updatedComponentRevision }
+    : { receipt: fileReceipt(initialComponentText), revision: initialComponentRevision };
   const dated = new URLSearchParams({ sha: head, until: cut, per_page: "1" });
   const replies: Record<string, unknown> = {
+    ...(advanced ? architectureReplies("initial", cut) : {}),
     [api]: {
       full_name: phase === "wrong-repo" ? "example/other" : repository,
       default_branch: "main",
@@ -143,12 +148,23 @@ function addReviewReplies(replies: Record<string, unknown>, phase: Phase, cut: s
   };
   const integration = integrationByForm[phase as MergeForm] ?? integrationByForm["merge commit"];
   const merged = phase === "missing merge facts" || mergeForms.some((form) => form === phase);
-  const currentHead = merged ? integration : phase === "open review" ? laterBaseHead : baseHead;
+  const advanced = phase === "advanced open review";
+  const currentHead = advanced
+    ? followingBaseHead
+    : merged
+      ? integration
+      : phase === "open review"
+        ? laterBaseHead
+        : baseHead;
   const mergedParent = phase === "rewritten fast-forward" ? rewrittenAncestor : laterBaseHead;
   replies[`${api}/pulls/${pullNumber}`] = {
     number: pullNumber,
     head: { sha: reviewHead },
-    base: { ref: baseBranch, sha: currentHead, repo: { full_name: repository } },
+    base: {
+      ref: baseBranch,
+      sha: advanced ? baseHead : currentHead,
+      repo: { full_name: repository },
+    },
     state: merged ? "closed" : "open",
     merged,
     merge_commit_sha: merged && phase !== "missing merge facts" ? integration : null,
@@ -162,13 +178,22 @@ function addReviewReplies(replies: Record<string, unknown>, phase: Phase, cut: s
     `${api}/commits?${new URLSearchParams({ sha, until: cut, per_page: "1" })}`;
   const poisoned =
     phase === "merge commit" ? reviewAncestor : phase === "fast-forward" ? reviewHead : integration;
-  replies[history(currentHead)] = [{ sha: merged ? poisoned : baseHead }];
+  replies[history(currentHead)] = [
+    { sha: advanced ? laterBaseHead : merged ? poisoned : baseHead },
+  ];
   replies[history(laterBaseHead)] = [{ sha: baseHead }];
   replies[`${api}/compare/${laterBaseHead}...${baseHead}?per_page=1`] = {
     base_commit: { sha: laterBaseHead },
     merge_base_commit: { sha: baseHead },
     status: "behind",
   };
+  if (advanced) {
+    replies[`${api}/compare/${currentHead}...${laterBaseHead}?per_page=1`] = {
+      base_commit: { sha: currentHead },
+      merge_base_commit: { sha: laterBaseHead },
+      status: "behind",
+    };
+  }
   if (phase === "rewritten fast-forward")
     replies[history(rewrittenAncestor)] = [{ sha: rewrittenAncestor }];
   if (phase === "review head in base history") replies[history(baseHead)] = [{ sha: reviewHead }];
@@ -247,7 +272,7 @@ type Outcome = { calls: string[] } & (
 async function readArchitecture(
   directory: string,
   phases: readonly Phase[],
-  existingCheckout?: "empty directory" | "dangling symlink" | "different repository"
+  existingCheckout?: "empty directory" | "dangling symlink" | "different repository" | "no origin"
 ) {
   const checkout = join(directory, "outside-checkout");
   if (existingCheckout === "dangling symlink") {
@@ -255,10 +280,31 @@ async function readArchitecture(
   } else if (existingCheckout) {
     await mkdir(checkout);
   }
-  const origin =
-    existingCheckout === "different repository"
-      ? "https://github.com/example/wrong-checkout.git"
-      : undefined;
+  const gitCheckout =
+    existingCheckout === "different repository" || existingCheckout === "no origin";
+  const env = privateJudgeEnvironment(directory, {
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+  });
+  if (gitCheckout) {
+    const init = Bun.spawnSync(["git", "-C", checkout, "init", "--quiet"], { env });
+    if (init.exitCode !== 0) throw new Error(init.stderr.toString());
+    if (existingCheckout === "different repository") {
+      const remote = Bun.spawnSync(
+        [
+          "git",
+          "-C",
+          checkout,
+          "remote",
+          "add",
+          "origin",
+          "https://github.com/example/wrong-checkout.git",
+        ],
+        { env }
+      );
+      if (remote.exitCode !== 0) throw new Error(remote.stderr.toString());
+    }
+  }
   const configPath = join(directory, "owner-proxy.yaml");
   await writeFile(
     configPath,
@@ -293,9 +339,10 @@ import { loadConfig } from ${JSON.stringify(new URL("config.ts", modules).href)}
 import { prepareJudgeInputs } from ${JSON.stringify(new URL("judge-files.ts", modules).href)};
 import { readJudgeInstructions } from ${JSON.stringify(new URL("judge-instructions.ts", modules).href)};
 import { UnreadableJudgeFact } from ${JSON.stringify(new URL("judge-read-failures.ts", modules).href)};
-const { directory, configPath, repository, checkout, origin, reads } = workerData;
+const { directory, configPath, repository, checkout, gitCheckout, reads } = workerData;
 const config = loadConfig(configPath);
 const outcomes = [];
+const spawn = Bun.spawn.bind(Bun);
 const child = (code, text = "") => ({
   exited: Promise.resolve(code),
   stdout: new Blob([text]).stream(),
@@ -303,10 +350,12 @@ const child = (code, text = "") => ({
 });
 for (const { phase, cutoff, review, replies } of reads) {
   const calls = [];
-  Bun.spawn = ({ cmd }) => {
+  Bun.spawn = (options) => {
+    const { cmd } = options;
+    if (gitCheckout && cmd[0] === "git") return spawn(options);
     if (!review &&
         cmd.join(" ") === ["git", "-C", checkout, "remote", "get-url", "origin"].join(" ")) {
-      return origin === undefined ? child(1) : child(0, origin + "\\n");
+      return child(1);
     }
     if (cmd.length !== 8 ||
         cmd.slice(0, 7).join(" ") !== "gh api --hostname github.com --method GET --include") {
@@ -355,8 +404,8 @@ for (const { phase, cutoff, review, replies } of reads) {
   }
 }
 parentPort.postMessage(outcomes);`,
-    privateJudgeEnvironment(directory),
-    { directory, configPath, repository, checkout, origin, reads }
+    env,
+    { directory, configPath, repository, checkout, gitCheckout, reads }
   );
 }
 
@@ -423,6 +472,47 @@ test("the judge binds each GitHub architecture file without a local checkout", a
     expect(foreignCheckout.result?.instructions.architecture).toEqual(
       judged?.instructions.architecture
     );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("an open pull request uses base guidance added after it opened", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-remote-architecture-"));
+  try {
+    const [outcome] = await readArchitecture(directory, ["advanced open review"]);
+    expect(outcome.error).toBeUndefined();
+    expect(outcome.calls).toEqual(
+      expect.arrayContaining([
+        `${api}/git/ref/heads/${baseBranch}`,
+        `${api}/commits?${new URLSearchParams({
+          sha: followingBaseHead,
+          until: currentCut,
+          per_page: "1",
+        })}`,
+      ])
+    );
+    expect(outcome.result?.instructions.architecture[1]).toMatchObject({
+      path: componentPath,
+      revision: updatedComponentRevision,
+      text: updatedComponentText,
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("a Git checkout without an origin uses the item repository on GitHub", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-remote-architecture-"));
+  try {
+    const [outcome] = await readArchitecture(directory, ["initial"], "no origin");
+    expect(outcome.error).toBeUndefined();
+    expect(outcome.calls[0]).toBe(api);
+    expect(outcome.result?.instructions.architecture[0]).toMatchObject({
+      path: rootPath,
+      revision: rootRevision,
+      text: rootText,
+    });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

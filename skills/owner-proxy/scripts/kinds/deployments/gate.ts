@@ -1,7 +1,7 @@
 import { field, stringField } from "../../lib/json.ts";
 import { GitHubSourceDeadline, observeGitHubReadFailure } from "../github/source-deadline.ts";
+import type { GitHubSourceScope } from "../github/source-observation.ts";
 import { githubReadError } from "../github/transport.ts";
-import type { SourceScope } from "../registry.ts";
 import {
   type DeploymentReads,
   deploymentUrl,
@@ -64,7 +64,7 @@ export async function gateProof(
   environment: Environment,
   waiting = true,
   progress = gateProofProgress(),
-  observe?: SourceScope["observeGitHubRead"]
+  observe?: GitHubSourceScope["observeGitHubRead"]
 ): Promise<GateProof> {
   const label = deploymentUrl(api.repository, run.id, environment.id);
   async function decodePage(

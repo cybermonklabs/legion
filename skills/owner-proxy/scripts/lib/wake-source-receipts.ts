@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import type { GitHubReadObservation, SourceResult } from "../kinds/registry.ts";
+import type { SourceReadObservation, SourceResult } from "../kinds/registry.ts";
 import type { ProxyConfig } from "./config.ts";
 import { asObject } from "./json.ts";
 import { normalizeLedgerRef } from "./ledger.ts";
@@ -29,8 +29,8 @@ export interface SourceRead {
   result: SourceResult;
   at: string;
   startedAt: string;
+  requests?: readonly SourceReadObservation[];
   invalidItems?: true;
-  requests?: readonly GitHubReadObservation[];
 }
 
 export interface SourceReadReceipt extends SourceRead {
@@ -44,18 +44,6 @@ const receiptFile = /^[0-9a-f-]{36}\.json$/;
 const temporaryFile = /^[0-9a-f-]{36}\.pending$/;
 const abandonedAfterMs = 10 * 60_000;
 
-function isGitHubReadObservation(value: unknown): value is GitHubReadObservation {
-  const row = asObject(value);
-  return (
-    row !== null &&
-    typeof row.path === "string" &&
-    row.path.length > 0 &&
-    (row.request === undefined || typeof row.request === "string") &&
-    (row.item === undefined || typeof row.item === "string") &&
-    (row.error === undefined || typeof row.error === "string")
-  );
-}
-
 function decodeRead(value: Record<string, unknown>, id: string, kind: string): SourceReadReceipt {
   const { path, wakeAt, at, startedAt, invalidItems, requests } = value;
   const result = asObject(value.result);
@@ -66,8 +54,6 @@ function decodeRead(value: Record<string, unknown>, id: string, kind: string): S
     !sourceTime(at) ||
     !sourceTime(startedAt) ||
     (invalidItems !== undefined && invalidItems !== true) ||
-    (requests !== undefined &&
-      (!Array.isArray(requests) || !requests.every(isGitHubReadObservation))) ||
     !result ||
     (result.ok === true
       ? !Array.isArray(result.items) ||
@@ -78,6 +64,18 @@ function decodeRead(value: Record<string, unknown>, id: string, kind: string): S
   ) {
     throw new Error("Invalid source receipt");
   }
+  const validRequests: SourceReadObservation[] = [];
+  for (const request of Array.isArray(requests) ? requests : []) {
+    const fields = asObject(request);
+    if (
+      fields &&
+      typeof fields.request === "string" &&
+      (fields.item === undefined || typeof fields.item === "string") &&
+      (fields.error === undefined || typeof fields.error === "string")
+    ) {
+      validRequests.push({ request: fields.request, item: fields.item, error: fields.error });
+    }
+  }
   return {
     id,
     kind,
@@ -86,8 +84,8 @@ function decodeRead(value: Record<string, unknown>, id: string, kind: string): S
     at,
     startedAt,
     invalidItems,
-    requests,
     result: result as SourceResult,
+    ...(validRequests.length && { requests: validRequests }),
   };
 }
 

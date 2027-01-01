@@ -569,7 +569,7 @@ test("isolates a malformed GitHub review event before discovering a saved siblin
           mode: () => "shadow",
           waiting: async () => empty,
           full: async () => empty,
-          readGitHubEvent: async () => ({ item: bad }),
+          namedRead: () => ({ item: bad.item, read: async () => ({ item: bad }) }),
         },
       ],
     })

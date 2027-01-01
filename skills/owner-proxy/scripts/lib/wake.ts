@@ -8,7 +8,6 @@ import {
   ReportDestinationConfigError,
 } from "./config.ts";
 import { asObject } from "./json.ts";
-import type { openLedger } from "./ledger.ts";
 import { stopForConfigError } from "./lifecycle.ts";
 import { withLedgerLocationLock } from "./lifecycle-location.ts";
 import { checkWakeDeadline, WakeDeadlineExceeded, withWakeDeadline } from "./wake-deadline.ts";
@@ -35,11 +34,7 @@ function readDelivery(value: unknown): GitHubReviewDelivery {
   return { repository, number, at, action };
 }
 
-export async function wakeCommand(
-  args: string[],
-  configPath?: string,
-  ledgerFor?: typeof openLedger
-) {
+export async function wakeCommand(args: string[], configPath?: string) {
   const now = new Date();
   try {
     return await withWakeDeadline({}, async () => {
@@ -62,7 +57,7 @@ export async function wakeCommand(
         });
       }
       return withLedgerLocationLock(config.path, false, () =>
-        runWakeCommand(config, now, githubDelivery, ledgerFor)
+        runWakeCommand(config, now, githubDelivery)
       );
     });
   } catch (error) {

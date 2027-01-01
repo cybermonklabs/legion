@@ -56,6 +56,7 @@ async function finishReview(
         report_to: "file:./notices.jsonl",
         model: "fixture",
         owner: { email: "reviewer@example.test", github: "reviewer" },
+        credentials: { github: "FIXTURE_GITHUB_GRANT" },
         github: { orgs: ["example"] },
         kinds: { approvals: "off", questions: "off", deployments: "off", [kind]: "decide" },
         projects: {
@@ -77,6 +78,10 @@ async function finishReview(
         type: "grant_status",
         start_id: start.id,
         config_at: config.changed_at,
+        read_grants: { FIXTURE_GITHUB_GRANT: "GitHub fixture read grant" },
+        read_grant_expiries: { FIXTURE_GITHUB_GRANT: null },
+        write_grants: { FIXTURE_GITHUB_GRANT: "GitHub fixture write grant" },
+        write_grant_expiries: { FIXTURE_GITHUB_GRANT: null },
         write_holds: {},
       })
     );
@@ -291,13 +296,12 @@ test("a saved GitHub judgement resumes its own first verdict after rebinding bac
   expect(rows[1]?.verdict_before_hash).toBe(rows[0]?.verdict_before_hash);
 });
 
-test("a saved GitHub judgement with changed instructions finishes in shadow", async () => {
+test("a saved GitHub judgement with changed instructions retries without emitting a verdict", async () => {
   const rows = await finishReview("decide", { staleInstructions: true });
-  expect(rows.map((row) => row.type)).toEqual(["verdict_before", "verdict"]);
+  expect(rows.map((row) => row.type)).toEqual(["verdict_before", "retry"]);
   expect(rows[1]).toMatchObject({
-    mode: "shadow",
-    verdict: "act",
-    instructions_revision: rows[0]?.instructions_revision,
+    reason: "The instructions changed after the first judgement",
+    verdict_before_hash: rows[0]?.verdict_before_hash,
   });
 });
 

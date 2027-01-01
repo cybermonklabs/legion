@@ -22,22 +22,32 @@ export function scopeSource(
   if (source.kind === "questions") scope.claimedGraphAsks = claimedGraphAsks;
   if (scope.projects?.length === 0) return undefined;
   const fromEvent = source.fromEvents;
-  const readGitHubEvent = source.readGitHubEvent;
+  const namedRead = source.namedRead;
   const due = registration?.verdictDueMs;
   return {
     kind: source.kind,
     mode,
     cap: registration?.cap,
     verdictDueMs: typeof due === "function" ? due(config) : due,
-    waiting: (continuation, observeGitHubRead) =>
-      source.readWaiting({ ...scope, observeGitHubRead }, continuation),
-    full: (continuation, observeGitHubRead) =>
-      source.readFull({ ...scope, observeGitHubRead }, continuation),
+    waiting: (continuation, observeRead, namedContinuations) =>
+      source.readWaiting({ ...scope, observeRead, namedContinuations }, continuation),
+    full: (continuation, observeRead, namedContinuations) =>
+      source.readFull({ ...scope, observeRead, namedContinuations }, continuation),
     fullFromWaiting: source.fullFromWaiting,
     fromEvent: fromEvent ? (event) => fromEvent(event, scope) : undefined,
-    readGitHubEvent: readGitHubEvent
-      ? (delivery, continuation, observeGitHubRead) =>
-          readGitHubEvent({ ...scope, observeGitHubRead }, delivery, continuation)
+    namedRead: namedRead
+      ? (delivery) => {
+          const read = namedRead(delivery);
+          return (
+            read && {
+              item: read.item,
+              matchesItem: read.matchesItem?.bind(read),
+              projectScope: read.projectScope,
+              read: (continuation, observeRead) =>
+                read.read({ ...scope, observeRead }, continuation),
+            }
+          );
+        }
       : undefined,
     allowsWork: source.scopeWork?.(scope),
   };

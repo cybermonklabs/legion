@@ -16,6 +16,7 @@ import {
   withWakeDeadline,
 } from "../../../skills/owner-proxy/scripts/lib/wake-deadline.ts";
 import { runWake, type WakeEntry } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { githubWakeReads } from "./fixtures/github-wake-reads.ts";
 import { base, date, item, originalRun, repo } from "./github-deployment-packet-fixture.ts";
 import { routes } from "./github-deployment-packet-routes.ts";
 import {
@@ -192,7 +193,6 @@ for (const [kind, named, fault] of [
       kind === "review"
         ? createReviewSource({ read, projects: projectLookup, records: async () => [] })
         : createDeploymentSource(read, projectLookup);
-    const readGitHubEvent = source.readGitHubEvent;
     const scope = { config, projects: [item.project], mode: () => "shadow" as const };
     const session = "00000000-0000-0000-0000-000000000001";
     const previousSession = process.env.OMP_SESSION_ID;
@@ -210,11 +210,7 @@ for (const [kind, named, fault] of [
           {
             kind: target.kind,
             mode: scope.mode,
-            waiting: (saved) => source.readWaiting(scope, saved),
-            full: (saved) => source.readFull(scope, saved),
-            ...(readGitHubEvent && {
-              readGitHubEvent: (delivery, saved) => readGitHubEvent(scope, delivery, saved),
-            }),
+            ...githubWakeReads(source, scope),
           },
         ],
         githubDelivery: event

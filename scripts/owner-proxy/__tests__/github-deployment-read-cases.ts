@@ -2,16 +2,15 @@ import { expect } from "bun:test";
 import { prepareDeploymentPackets } from "../../../skills/owner-proxy/scripts/kinds/deployments/packets.ts";
 import { createDeploymentSource } from "../../../skills/owner-proxy/scripts/kinds/deployments/source.ts";
 import { verdictFor } from "../../../skills/owner-proxy/scripts/kinds/github/judgement.ts";
+import type { GitHubReadObservation } from "../../../skills/owner-proxy/scripts/kinds/github/source-observation.ts";
 import {
   type GitHubRead,
   githubRequest,
 } from "../../../skills/owner-proxy/scripts/kinds/github/transport.ts";
-import type {
-  GitHubReadObservation,
-  SourceScope,
-} from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
+import type { SourceScope } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { runWake, type WakeEntry } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { githubWakeReads } from "./fixtures/github-wake-reads.ts";
 import {
   base,
   date,
@@ -509,8 +508,7 @@ export const deploymentReadCases: readonly {
           {
             kind: "deployments",
             mode: () => "shadow",
-            waiting: (continuation) => source.readWaiting(scoped, continuation),
-            full: (continuation) => source.readFull(scoped, continuation),
+            ...githubWakeReads(source, scoped),
           },
         ],
         async append(fields) {

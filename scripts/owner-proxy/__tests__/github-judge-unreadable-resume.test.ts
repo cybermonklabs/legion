@@ -211,7 +211,6 @@ try {
         judge_session: session,
         actor: session,
         cannot_judge_reason: "The late argument packet could not be read",
-        judged_job: judgedJob,
         verdict_before: approval,
         verdict_before_at: started,
         verdict_before_hash: hash,

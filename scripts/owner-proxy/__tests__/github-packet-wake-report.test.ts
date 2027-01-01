@@ -7,6 +7,7 @@ import {
   type DeploymentFacts,
   deploymentVerdict,
 } from "../../../skills/owner-proxy/scripts/kinds/deployments/rule.ts";
+import { retainLateJudgedJob } from "../../../skills/owner-proxy/scripts/kinds/github/judge-policy.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import {
   judgeInStages,
@@ -78,7 +79,8 @@ function lateTimeout(facts: DeploymentFacts, argument: string) {
   return judgeInStages({
     initial: async () => deploymentVerdict(facts),
     persistBefore: async () => {},
-    skipEmptyArgument: true,
+    skipEmptyLateArgument: true,
+    unreadableLateVerdict: retainLateJudgedJob,
     readArgument: async () => argument,
     final: async () => {
       throw new LateStageUnavailable("The fixture late model timed out");

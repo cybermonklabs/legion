@@ -24,7 +24,7 @@ kinds:
 | `kinds` | Set each of `approvals`, `questions`, `code_owner_reviews` and `deployments` to `off`, `shadow` or `decide`. These four keys have no default. |
 | `instructions` | Optional prose for the judge to apply to the item. |
 | `specs` | Maps project keys to lists of Dispatch document references. A list may name a document from another project. The judge uses the last approved version of each listed document. |
-| `principles` | Optional mapping with exactly one nonempty `path`, `document` or `text`. The judge reads it when the project has no approved Spec document. |
+| `principles` | Optional mapping with exactly one nonempty `path`, `document` or `text`. Use a file path, a Dispatch document reference or inline prose, respectively. The judge reads it when the project has no approved Spec document. |
 | `projects.<PROJECT>` | Optional overrides for `kinds`, `instructions` and `principles`. Missing fields inherit from the owner. A GitHub item uses the project whose Dispatch `default_repo` matches its repository. |
 | `github.orgs`, `github.teams` | Organizations and `organization/team` slugs that identify the review scope. Both default to an empty list. |
 | `github.deploy_repositories` | Repository names in `organization/repository` form. To name a custom preview artifact, use an entry with `repository` and `preview_artifact`. The list defaults to empty, and the artifact name defaults to `preview`. |
@@ -49,10 +49,6 @@ A notice that would exceed 50 items or 32,000 JavaScript string code units gives
 The full list is a linked document on the configured issue or stays in the configured report file.
 File destinations receive JSON lines. Dispatch destinations require the bound `http://127.0.0.1:<port>` origin in `DISPATCH_URL` and a matching private `0600` attestation file named by `OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION`.
 The proxy keeps its delivery journal in `${XDG_STATE_HOME:-$HOME/.local/state}/legion/owner-proxy/reports.jsonl`.
-
-After an act succeeds, the manual cover runs `owner-proxy record-cover-act --entry-json - --config <path>` from its own session.
-The JSON input contains `kind`, `item`, `revision`, `acted_at`, `answer`, and the source receipt `link`, with `project` when known.
-The report compares the recorded act with the proxy verdict for the same item and revision.
 
 Use positive integers followed by `s`, `m`, `h` or `d` for durations. The parsed config keeps the YAML key names and stores durations in milliseconds.
 

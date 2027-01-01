@@ -1,6 +1,6 @@
 import type { ProxyConfig } from "../../lib/config.ts";
 import type { ProxyEntry } from "../../lib/entry.ts";
-import { asObject, field } from "../../lib/json.ts";
+import { field } from "../../lib/json.ts";
 import { openLedger } from "../../lib/ledger.ts";
 import {
   type ProjectAmbiguities,
@@ -8,12 +8,19 @@ import {
   projectsForGitHub,
   scopeProjectWork,
 } from "../github/projects.ts";
-import { boundedGitHubSourceRead, remainingGitHubSourceMs } from "../github/source-deadline.ts";
+import {
+  boundedGitHubSourceRead,
+  GitHubSourceDeadline,
+  remainingGitHubSourceMs,
+} from "../github/source-deadline.ts";
+import { type GitHubSourceScope, withGitHubReadObserver } from "../github/source-observation.ts";
 import { type GitHubRead, readAsGitHubOwner } from "../github/transport.ts";
 import type {
   GitHubReviewDelivery,
-  GitHubReviewEventResult,
+  NamedSourceRead,
+  NamedSourceResult,
   Source,
+  SourceDelivery,
   SourceResult,
   SourceScope,
 } from "../registry.ts";
@@ -52,13 +59,16 @@ export function createReviewSource({
   records = (config) => openLedger(config.ledger).readDays(),
   remainingMs = remainingGitHubSourceMs,
 }: Partial<ReviewDependencies> = {}) {
-  async function readWaiting(scope: SourceScope, continuation?: unknown): Promise<SourceResult> {
+  async function readWaiting(
+    input: GitHubSourceScope,
+    continuation?: unknown
+  ): Promise<SourceResult> {
+    const { scope, reportedFailure } = withGitHubReadObserver(input);
     if (scope.projects?.length === 0 || !scope.config.github.orgs.length)
       return { ok: true, count: 0, items: [] };
     try {
       const scopedRead = boundedGitHubSourceRead(read, remainingMs);
-      const eventHistory = asObject(field(continuation, "event_history"));
-      const scan = eventHistory ? field(continuation, "scan") : continuation;
+      const eventHistory = scope.namedContinuations ?? null;
       const index = await projects();
       const ambiguities: ProjectAmbiguities = {};
       const scopeKey = reviewScopeKey(scope, index, ambiguities);
@@ -71,16 +81,22 @@ export function createReviewSource({
         search,
         items,
         failed,
-      } = await readWaitingReviews(scopedRead, scope, index, scopeKey, scan, eventHistory);
-      const failures = [...search.failures];
+      } = await readWaitingReviews(scopedRead, scope, index, scopeKey, continuation, eventHistory);
+      const failures = [...search.failures].map((error) => reportedFailure(error) ?? error);
       const unread = [...search.unread, ...failures];
       for (const key of pending) {
         const target = pullTarget(key);
         if (!target) continue;
         const label = reviewReadLabel(target, "verification");
         const error = failed.get(key);
-        if (error) failures.push(`${label}: ${error}`);
-        unread.push(error ? `${label}: ${error}` : label);
+        if (!error) {
+          unread.push(label);
+          continue;
+        }
+        const failure = `${label}: ${error}`;
+        const message = reportedFailure(failure) ?? failure;
+        failures.push(message);
+        unread.push(message);
       }
       const repositoryLists = checkpointRepositoryLists(search.repositoryLists, true);
       const continueQueries =
@@ -141,10 +157,10 @@ export function createReviewSource({
   }
 
   async function readGitHubEvent(
-    scope: SourceScope,
+    scope: GitHubSourceScope,
     event: GitHubReviewDelivery,
     continuation?: unknown
-  ): Promise<GitHubReviewEventResult> {
+  ): Promise<NamedSourceResult> {
     const { repository, number } = event;
     if (
       scope.projects?.length === 0 ||
@@ -175,6 +191,58 @@ export function createReviewSource({
     return { ...result, projectAmbiguity };
   }
 
+  function namedRead(delivery: SourceDelivery): NamedSourceRead | undefined {
+    const { repository, number, at, action } = delivery;
+    if (
+      typeof repository !== "string" ||
+      !repositoryName.test(repository) ||
+      typeof number !== "number" ||
+      !Number.isSafeInteger(number) ||
+      number < 1 ||
+      typeof at !== "string" ||
+      typeof action !== "string"
+    )
+      return undefined;
+    const projectScope = repository.toLowerCase();
+    const item = `https://github.com/${projectScope}/pull/${number}`;
+    const target = { repository, number };
+    return {
+      item,
+      projectScope,
+      matchesItem: (candidate) => candidate.toLowerCase() === item,
+      async read(input, continuation) {
+        const { scope, reportedFailure } = withGitHubReadObserver(input, item);
+        try {
+          const result = await readGitHubEvent(
+            scope,
+            { repository, number, at, action },
+            continuation
+          );
+          const revision = result.item?.revision ?? field(result.continuation, "revision");
+          const failure =
+            result.failure === undefined
+              ? undefined
+              : (reportedFailure(`${reviewReadLabel(target, "arrival")}: ${result.failure}`) ??
+                result.failure);
+          return {
+            ...result,
+            ...(failure === undefined ? {} : { failure }),
+            ...(typeof revision === "string" ? { revision } : {}),
+          };
+        } catch (error) {
+          if (error instanceof GitHubSourceDeadline && error.path === undefined) return undefined;
+          if (error instanceof Error) {
+            const failure = reportedFailure(
+              `${reviewReadLabel(target, "verification")}: ${error.message}`
+            );
+            if (failure !== undefined) return { item: null, failure };
+          }
+          throw error;
+        }
+      },
+    };
+  }
+
   function scopeWork(scope: SourceScope, readProjects = projects) {
     return scopeProjectWork(readProjects, (item, index) => {
       const target = pullTarget(item);
@@ -182,13 +250,14 @@ export function createReviewSource({
     });
   }
 
-  return {
+  const source = {
     readWaiting,
     readFull: readWaiting,
     fullFromWaiting: true,
-    readGitHubEvent,
+    namedRead,
     scopeWork,
   } satisfies Omit<Source, "kind">;
+  return { ...source, readGitHubEvent };
 }
 
 export const reviewSource = createReviewSource();

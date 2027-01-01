@@ -121,7 +121,7 @@ printf '%s\\n' '${JSON.stringify({ ask: { ...row, edited_at: renewed } })}'
     let output: string;
     if (boundedFault) {
       const wrongCutoff = packetFault === "missing-cutoff";
-      const body = wrongCutoff ? { title: "A fact at the wrong time" } : {};
+      const body = wrongCutoff ? { key: issue, title: "A fact at the wrong time" } : { key: issue };
       output = `printf '%s\\n' '${JSON.stringify(body)}'
 printf '%s\\n' 'Left out at ${wrongCutoff ? created : cutoff}: fixture' >&2`;
     } else if (packetFault === "different-item") {
@@ -175,7 +175,7 @@ ${output}
           ? { total: 2, items: [{ ...initial, type: "ask.handed_back", seq: 42 }, initial] }
           : { total: 1, items: [initial] };
       case `/api/v1/issues/${issue}`:
-        return { title: "An existing plan", resolved_repo: null };
+        return { key: issue, title: "An existing plan", resolved_repo: null };
       case `/api/v1/issues/${issue}/comments`:
         return [];
       case `/api/v1/artifacts/${document.artifact_id}/versions/2`:

@@ -1,11 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { createReviewSource } from "../../../skills/owner-proxy/scripts/kinds/code-owner-reviews/source.ts";
 import { createDeploymentSource } from "../../../skills/owner-proxy/scripts/kinds/deployments/source.ts";
+import type { GitHubReadObservation } from "../../../skills/owner-proxy/scripts/kinds/github/source-observation.ts";
 import type { GitHubRead } from "../../../skills/owner-proxy/scripts/kinds/github/transport.ts";
-import type {
-  GitHubReadObservation,
-  SourceScope,
-} from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
+import type { SourceScope } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import type { ProxyFailure } from "../../../skills/owner-proxy/scripts/lib/failure-report.ts";
 import { field } from "../../../skills/owner-proxy/scripts/lib/json.ts";
@@ -16,6 +14,7 @@ import {
   type WakeResult,
   type WakeScope,
 } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { githubWakeReads } from "./fixtures/github-wake-reads.ts";
 import {
   assertGitHubWireRequests,
   recordGitHubFault,
@@ -147,8 +146,7 @@ function reviews(
     kind,
     mode: reviewMode,
     fullFromWaiting: source.fullFromWaiting,
-    waiting: (cursor) => source.readWaiting(active, cursor),
-    full: (cursor) => source.readFull(active, cursor),
+    ...githubWakeReads(source, active),
   };
 }
 
@@ -710,8 +708,7 @@ test("deployment discovery reports the repository with an in-flight cutoff and r
     return {
       kind: deploymentKind,
       mode: reviewMode,
-      waiting: (cursor) => source.readWaiting(active, cursor),
-      full: (cursor) => source.readFull(active, cursor),
+      ...githubWakeReads(source, active),
     };
   }
   return withWake(deploymentKind, (wake, received) =>

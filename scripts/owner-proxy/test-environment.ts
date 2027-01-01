@@ -1,5 +1,6 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { resolve, sep } from "node:path";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve, sep } from "node:path";
 
 const allowed: Record<string, true> = {
   CI: true,
@@ -17,9 +18,6 @@ const allowed: Record<string, true> = {
   OWNER_PROXY_C1_CLAUDE_SKILL: true,
   OWNER_PROXY_C1_GITHUB: true,
   OWNER_PROXY_C1_PI_SKILL: true,
-  OWNER_PROXY_GITHUB_WIRE_MATRIX_EVIDENCE: true,
-  OWNER_PROXY_GITHUB_WIRE_TRACE: true,
-  OWNER_PROXY_TRANSCRIPT_AGENT_INFRA: true,
   PATH: true,
   TMPDIR: true,
   TZ: true,
@@ -116,4 +114,8 @@ if (!explicitlyUnrelated(selectors)) {
     }
     process.execve(process.execPath, args, env);
   }
+
+  const state = mkdtempSync(join(tmpdir(), "owner-proxy-test-state-"));
+  process.env.XDG_STATE_HOME = state;
+  process.once("exit", () => rmSync(state, { recursive: true, force: true }));
 }

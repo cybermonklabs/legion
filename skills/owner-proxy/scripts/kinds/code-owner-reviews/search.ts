@@ -1,8 +1,8 @@
 import { field, stringField } from "../../lib/json.ts";
 import type { ProjectIndex } from "../github/projects.ts";
 import { githubSourceObservedAt, observeGitHubReadFailure } from "../github/source-deadline.ts";
+import type { GitHubSourceScope } from "../github/source-observation.ts";
 import { type GitHubRead, githubPage } from "../github/transport.ts";
-import type { SourceScope } from "../registry.ts";
 import {
   type RepositoryListProgress,
   type SearchScope,
@@ -21,7 +21,7 @@ export interface SearchProgress extends RepositoryListProgress {
 
 async function searchQueries(
   read: GitHubRead,
-  scope: SourceScope,
+  scope: GitHubSourceScope,
   projects: ProjectIndex,
   progress: SearchProgress,
   queries: (SearchScope & { query: string })[],
@@ -102,11 +102,9 @@ async function searchQueries(
           }
           if (!overflow && !next && seen.size !== consumed)
             errors.add(`${query}: GitHub returned ${seen.size} readable matches of ${consumed}`);
-          for (const error of errors) progress.failures.add(error);
-          scope.observeGitHubRead?.({
-            path,
-            ...(errors.size > 0 && { error: [...errors].join("\n") }),
-          });
+          const error = [...errors].join("\n");
+          if (error) progress.failures.add(error);
+          scope.observeGitHubRead?.({ path, ...(error && { error }) });
           return {
             matches,
             listedAt,
@@ -149,7 +147,7 @@ async function searchQueries(
 
 export async function searchReviews(
   read: GitHubRead,
-  scope: SourceScope,
+  scope: GitHubSourceScope,
   projects: ProjectIndex,
   progress: SearchProgress,
   verify: (matches: ReadonlyMap<string, string>) => Promise<void>

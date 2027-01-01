@@ -5,7 +5,27 @@ import { JUDGE_ACTIONS, type JudgeActionKind, type JudgeArgumentChoices } from "
 import type { Evidence, JudgeVerdict } from "./judge-stages.ts";
 
 export const ATTRIBUTION = "Written by the owner's proxy, an agent that acts for the owner.";
-const LEGACY_ATTRIBUTION = "The owner's proxy wrote this.";
+export const LEGACY_ATTRIBUTION = "The owner's proxy wrote this.";
+export const LEGACY_ACT_FOOTER =
+  /^Owner proxy act [0-7][0-9A-HJKMNP-TV-Z]{25} \(judge [^\r\n]+\)\.$/;
+
+export const JUDGE_FAILURE_FILE = "judge-failure.json";
+export interface JudgeFailureReceipt {
+  failure_class: "invalid_judgement" | "transient";
+  reason: string;
+}
+
+export class InvalidJudgement extends Error {}
+
+export function hasProxyAttribution(body: string): boolean {
+  const lines = body.replace(/\r\n/g, "\n").split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  const last = lines.at(-1) ?? "";
+  return (
+    last === ATTRIBUTION ||
+    (lines.at(-3) === LEGACY_ATTRIBUTION && lines.at(-2) === "" && LEGACY_ACT_FOOTER.test(last))
+  );
+}
 
 export function withAttribution(value: string): string {
   const body = value.replaceAll(ATTRIBUTION, "").replaceAll(LEGACY_ATTRIBUTION, "").trim();
@@ -31,7 +51,11 @@ const firstReads = [
 
 export const FIRST_PROMPT = `Judge this item using the owner's proxy skill. Call ${firstReads.join(", ")} in that order. Follow each tool result's artifact:// continuation with read until you have the full result.
 Return one JSON object with verdict (act or hold) and evidence (objects with link and quote). For act include action and act_text. Use ${JUDGE_ACTIONS.approvals.join(" or ")} for approvals and code-owner reviews. Use ${JUDGE_ACTIONS.deployments.join(" or ")} for deployments.
-For a question's first verdict, the asker's wording and options are sealed for the later read. Answer the decision topic using the dated facts, approved guidance, owner's instructions and decisions in force. Where a decision in force conflicts with a Spec line, use and cite the decision. Use action answer and write the answer in your own words. State any condition the evidence supports.
+Use and cite a decision in force when it conflicts with an approved Spec line or fallback guidance.
+Where an approved Spec line and an ARCHITECTURE.md precedent differ, use and cite the approved Spec line.
+Use the configured principles and the repository's root and component ARCHITECTURE.md files as guidance only if the project has no approved Spec.
+Where the project has an approved Spec, use ARCHITECTURE.md excerpts from decision support as precedent and cite the ones you rely on.
+For a question's first verdict, the asker's wording and options are sealed for the later read. Answer the decision topic using the dated facts, approved guidance, owner's instructions and decisions in force. Use action answer and write the answer in your own words. State any condition the evidence supports.
 For an issue Spec review with approved provisions, check the issue_spec_review packet. A statement that relies on an approved provision needs a link to that provision in the statement. For a missing link, request changes, quote the statement and cite the exact approved provision. A link to that exact provision satisfies this check.
 Use hold only when the evidence matches an exact always_ask entry or one of ${[...HOLD_CATEGORIES].join(", ")}. Put that exact entry or category in hold_reason. An unrecognized hold is rejected and the item is judged again under a new claim.
 The runtime records cannot_judge for an established unreadable required fact or a gap in the fixed deployment rule.
@@ -46,7 +70,6 @@ export interface LateVerdictContext extends Pick<JudgeArgumentChoices, "option_l
   item: string;
   kind?: JudgeActionKind;
   multiple?: boolean;
-  decode?: (output: unknown) => JudgeVerdict;
 }
 
 type VerdictRestrictions = Pick<LateVerdictContext, "kind" | "option_labels" | "multiple"> &
@@ -66,7 +89,7 @@ function readEvidence(value: unknown, { allowBlankQuote = false } = {}): Evidenc
   });
 }
 
-export class UnrecognizedHold extends Error {
+export class UnrecognizedHold extends InvalidJudgement {
   constructor(readonly proposedReason: string) {
     super("A hold must name a mandatory category or an always_ask entry");
   }
@@ -160,7 +183,6 @@ export function parseLateVerdict(
   alwaysAsk: readonly string[],
   late: LateVerdictContext
 ): JudgeVerdict {
-  if (late.decode) return late.decode(value);
   const raw = asObject(value);
   if (raw?.verdict !== "hold") return parseVerdict(value, alwaysAsk, late);
   const reason = holdReason(raw, alwaysAsk);
@@ -174,8 +196,15 @@ export async function readFirstJudgement(
   logPath: string,
   prompt: () => Promise<unknown>,
   alwaysAsk: readonly string[],
-  { kind, unreadableFact }: { kind: JudgeActionKind; unreadableFact?: string },
-  decode: (output: unknown) => JudgeVerdict = (output) => parseVerdict(output, alwaysAsk, { kind })
+  {
+    kind,
+    unreadableFact,
+    decode,
+  }: {
+    kind: JudgeActionKind;
+    unreadableFact?: string;
+    decode?: (output: unknown) => JudgeVerdict;
+  }
 ) {
   if (unreadableFact) {
     const verdict = parseVerdict(
@@ -185,20 +214,31 @@ export async function readFirstJudgement(
     );
     return { verdict, reads: "" };
   }
-  const previous = (await Bun.file(logPath).exists())
-    ? (await readFile(logPath, "utf8")).length
-    : 0;
+  const readLog = () =>
+    readFile(logPath, "utf8").catch((error: unknown) => {
+      if (field(error, "code") === "ENOENT") return "";
+      throw error;
+    });
+  const previous = (await readLog()).length;
   const output = await prompt();
-  const reads = (await readFile(logPath, "utf8")).slice(previous);
+  const reads = (await readLog()).slice(previous);
   const tools = reads
     .trimEnd()
     .split("\n")
+    .filter(Boolean)
     .map((line) => field(JSON.parse(line), "name"));
   let prior = -1;
   for (const name of firstReads) {
     const index = tools.indexOf(name, prior + 1);
-    if (index < 0) throw new Error(`The judge omitted the required first read ${name}`);
+    if (index < 0) throw new InvalidJudgement(`The judge omitted the required first read ${name}`);
     prior = index;
   }
-  return { verdict: decode(output), reads };
+  try {
+    return { verdict: decode ? decode(output) : parseVerdict(output, alwaysAsk, { kind }), reads };
+  } catch (error) {
+    if (error instanceof InvalidJudgement) throw error;
+    throw new InvalidJudgement(error instanceof Error ? error.message : String(error), {
+      cause: error,
+    });
+  }
 }

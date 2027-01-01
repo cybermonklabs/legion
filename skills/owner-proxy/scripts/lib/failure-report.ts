@@ -5,11 +5,16 @@ import { newEntry } from "./entry.ts";
 import {
   DispatchCreateCommittedUnattributed,
   DispatchCreateUnknown,
-  sendFailure,
+  type FailureReceipt,
+  sendFailureWithDestination,
 } from "./failure-delivery.ts";
 import { planDelivery } from "./failure-report-plan.ts";
 import { type Ledger, openLedger } from "./ledger.ts";
-import { assertFailureReportDestination, reportFilePath } from "./report-destination.ts";
+import {
+  assertFailureReportDestination,
+  REPORT_ISSUE,
+  reportFilePath,
+} from "./report-destination.ts";
 import { deliverReportDocument, type ReportDocument } from "./report-document.ts";
 import { reportFields, writeFailureCheckpoint, writeNamedReport } from "./report-records.ts";
 import { reportUnknownDispatchCreate } from "./report-unknown-create.ts";
@@ -47,6 +52,7 @@ export interface ReportDelivery {
   key: string;
   body: string;
   notice?: { key: string; at: string };
+  replacementIssue?: string;
 }
 
 export const reportTargets = ["owner", "session", "role"] as const;
@@ -83,7 +89,10 @@ export async function deliverFailure(
   config: ReportConfig,
   failure: ProxyFailure,
   _parent: string | undefined,
-  send: (delivery: ReportDelivery, reserveReplacement?: () => boolean) => Promise<unknown>,
+  send: (
+    delivery: ReportDelivery,
+    reserveReplacement?: () => boolean
+  ) => Promise<string | FailureReceipt | undefined>,
   previous?: ReportProgress
 ): Promise<ReportAttempt> {
   const destination = previous?.destination ?? config.report_to;
@@ -148,11 +157,16 @@ export async function deliverFailure(
     if (problem) return { ...attempt, ...problem, ownerUnknown: undefined };
   }
   try {
-    const receipt = await send(delivery, () => reserveWakeReportSlot(config));
+    const replacementIssue =
+      config.report_to && REPORT_ISSUE.test(config.report_to) ? config.report_to : undefined;
+    const receipt = await send({ ...delivery, replacementIssue }, () =>
+      reserveWakeReportSlot(config)
+    );
     return {
       ...attempt,
       ownerDelivered: true,
-      ownerReceipt: typeof receipt === "string" ? receipt : undefined,
+      ownerReceipt: typeof receipt === "string" ? receipt : receipt?.receipt,
+      destination: typeof receipt === "object" ? receipt.destination : destination,
       ownerUnknown: undefined,
     };
   } catch (error) {
@@ -205,7 +219,13 @@ export async function reportUsingLedger(
   previous?: ReportProgress,
   retryOf?: string
 ): Promise<ReportAttempt> {
-  const attempt = await deliverFailure(config, failure, parent, sendFailure, previous);
+  const attempt = await deliverFailure(
+    config,
+    failure,
+    parent,
+    sendFailureWithDestination,
+    previous
+  );
   if (!(previous?.ownerUnknown && attempt.ownerUnknown)) {
     const session = proxySession();
     await ledger.append(

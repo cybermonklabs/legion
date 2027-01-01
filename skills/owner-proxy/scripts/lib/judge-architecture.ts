@@ -44,11 +44,32 @@ async function checkoutAbsent(checkout: string): Promise<boolean> {
 export async function readRepositoryArchitecture(
   { repo, checkout, cutoff, revision: pinned, pullRequest }: JudgeArchitectureSource,
   git = async (args: string[]) => {
+    const command = args.join(" ");
+    const originProbe = command === "remote get-url origin";
     const result = await captureCommand(["git", "-C", checkout, ...args], {
       timeoutMs: 10_000,
-      env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" },
+      env: {
+        ...process.env,
+        GIT_NO_LAZY_FETCH: "1",
+        GIT_NO_REPLACE_OBJECTS: "1",
+        ...(originProbe && { LC_ALL: "C" }),
+      },
     });
-    if (result.code !== 0) throw new Error(`Git could not read ${args.join(" ")} in ${repo}`);
+    if (
+      originProbe &&
+      result.code === 2 &&
+      result.stdout === "" &&
+      result.stderr.trim() === "error: No such remote 'origin'"
+    ) {
+      return "";
+    }
+    if (result.code !== 0) throw new Error(`Git could not read ${command} in ${repo}`);
+    if (originProbe) {
+      const origin = result.stdout.replace(/\r?\n$/, "");
+      if (!origin.trim() || /[\r\n]/.test(origin) || origin.includes("\0")) {
+        throw new Error(`Git returned an unreadable origin in ${repo}`);
+      }
+    }
     return result.stdout;
   }
 ): Promise<ArchitectureFile[]> {

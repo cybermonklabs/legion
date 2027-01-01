@@ -4,7 +4,7 @@ import {
   githubSourceObservedAt,
   observeGitHubReadFailure,
 } from "../github/source-deadline.ts";
-import type { SourceScope } from "../registry.ts";
+import type { GitHubSourceScope } from "../github/source-observation.ts";
 import {
   type DeploymentReads,
   deploymentRepository,
@@ -28,7 +28,7 @@ export type DeploymentScan = {
 
 async function readWaitingRun(
   api: DeploymentReads,
-  scope: SourceScope,
+  scope: GitHubSourceScope,
   project: string,
   work: RunWork,
   observed: string[],
@@ -51,8 +51,9 @@ async function readWaitingRun(
       const invalid = failures.map(
         ({ id, reason }) => `${label}${id ? ` environment ${id}` : ""}: ${reason}`
       );
-      scan.failures.push(...invalid);
-      scope.observeGitHubRead?.({ path, ...(invalid.length && { error: invalid.join("\n") }) });
+      const failure = invalid.join("\n");
+      if (failure) scan.failures.push(failure);
+      scope.observeGitHubRead?.({ path, ...(failure && { error: failure }) });
       work.pending = {
         at: previous?.at ?? clock().toISOString(),
         source_observed_at: sourceObservedAt,
@@ -120,7 +121,7 @@ async function readWaitingRun(
 
 export async function readWaitingRepository(
   api: DeploymentReads,
-  scope: SourceScope,
+  scope: GitHubSourceScope,
   project: string,
   state: RepositoryProgress,
   scan: DeploymentScan,

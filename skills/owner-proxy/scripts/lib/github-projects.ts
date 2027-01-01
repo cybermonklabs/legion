@@ -28,7 +28,6 @@ export function projectInScope(
   const matched = projects.get(repo);
   const aliases = typeof matched === "string" ? [matched] : [...(matched ?? [])].sort();
   if (!scope.mode) throw new Error("GitHub project scope requires effective modes");
-  if (aliases.length > 1 && ambiguities) ambiguities[repo] = aliases;
   if (scope.projects && !aliases.length) return undefined;
   let selected: ProjectBinding | undefined;
   for (const project of aliases.length ? aliases : [`github:${repo}`]) {
@@ -40,5 +39,6 @@ export function projectInScope(
       selected = { project, mode };
     }
   }
+  if (aliases.length > 1 && ambiguities) ambiguities[repo] = aliases;
   return selected;
 }

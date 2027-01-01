@@ -137,6 +137,7 @@ test.each([
       if (path === askPath) return { ask };
       if (path === `/api/v1/issues/${issue}`)
         return {
+          key: issue,
           title: cut && cut < handedBack ? "Approve the queue policy" : "Later issue title",
         };
       if (path === `/api/v1/issues/${issue}/comments`) {

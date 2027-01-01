@@ -37,7 +37,7 @@ Bun.spawn = ((...args: unknown[]) => {
     !judgeWorker ||
     !Array.isArray(command) ||
     command[0] !== process.execPath ||
-    command[1] !== judgeWorker
+    command.at(-2) !== judgeWorker
   ) {
     return Reflect.apply(spawn, Bun, args);
   }

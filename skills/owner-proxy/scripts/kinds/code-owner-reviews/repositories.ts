@@ -1,8 +1,8 @@
 import { stringField } from "../../lib/json.ts";
 import type { ProjectIndex } from "../github/projects.ts";
 import { observeGitHubReadFailure } from "../github/source-deadline.ts";
+import type { GitHubSourceScope } from "../github/source-observation.ts";
 import { type GitHubRead, githubPage } from "../github/transport.ts";
-import type { SourceScope } from "../registry.ts";
 import {
   hasUnreadRepositoryPages,
   type RepositoryListCursor,
@@ -26,7 +26,7 @@ export interface RepositoryListProgress extends ReviewReadProgress {
   repositoryLists: Map<string, RepositoryListCursor>;
 }
 
-function searchScopes(scope: SourceScope, projects: ProjectIndex) {
+function searchScopes(scope: GitHubSourceScope, projects: ProjectIndex) {
   const repositories = [...projects.keys()]
     .filter((repository) => projectFor(scope, projects, repository))
     .map((repository) => ({
@@ -62,7 +62,7 @@ function searchScopes(scope: SourceScope, projects: ProjectIndex) {
 
 async function readRepositoryPage(
   read: GitHubRead,
-  scope: SourceScope,
+  scope: GitHubSourceScope,
   projects: ProjectIndex,
   organization: string,
   page: number,
@@ -91,7 +91,7 @@ function repositoryListLabel(organization: string, page: number) {
 
 export async function visitReviewScopes(
   read: GitHubRead,
-  scope: SourceScope,
+  scope: GitHubSourceScope,
   projects: ProjectIndex,
   progress: RepositoryListProgress,
   search: (scopes: SearchScope[]) => Promise<void>,

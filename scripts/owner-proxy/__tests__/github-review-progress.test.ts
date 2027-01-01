@@ -8,6 +8,7 @@ import type { GitHubRead } from "../../../skills/owner-proxy/scripts/kinds/githu
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { judgeInStages } from "../../../skills/owner-proxy/scripts/lib/judge-stages.ts";
 import { runWake, type WakeEntry } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { githubWakeReads } from "./fixtures/github-wake-reads.ts";
 import {
   assertGitHubWireRequests,
   recordGitHubFault,
@@ -199,8 +200,7 @@ test("a partial review result reports the unread pull request and retains the he
         kind,
         mode: () => "shadow",
         fullFromWaiting: source.fullFromWaiting,
-        waiting: (cursor) => source.readWaiting(scope, cursor),
-        full: () => source.readFull(scope),
+        ...githubWakeReads(source, scope),
       },
     ],
     async append(fields) {
@@ -214,10 +214,46 @@ test("a partial review result reports the unread pull request and retains the he
   });
   expect(result.sources[kind]).toMatchObject({ ok: true, count: 1 });
   expect(result.work).toMatchObject([{ item: url(23) }]);
-  expect(result.reports).toContainEqual(
+  expect(result.reports.filter(({ type }) => type === "source_unreadable")).toEqual([
     expect.objectContaining({
       type: "source_unreadable",
       message: expect.stringContaining("example/managed#24"),
-    })
-  );
+    }),
+  ]);
+});
+
+test("a named review keeps the GitHub URL spelling and reports its unread history once", async () => {
+  const item = "https://github.com/Example/Managed/pull/23";
+  const read: GitHubRead = recordGitHubRead(async (_config, _repository, path) => {
+    if (path === `/repos/${repository}/pulls/23`)
+      return Response.json({ ...pull(23), html_url: item });
+    if (path === `/repos/${repository}/issues/23/events?per_page=100`)
+      return new Response(null, { status: 503 });
+    throw new Error(`Unexpected GitHub request ${path}`);
+  });
+  const source = reviewSource(read);
+  const records: WakeEntry[] = [{ type: "start", kind: "proxy", id: "start", at: requested }];
+  const now = new Date("2026-12-01T00:20:00Z");
+  const result = await runWake({
+    now,
+    records,
+    alwaysAsk: [],
+    githubDelivery: { repository, number: 23, at: requested, action: "review_requested" },
+    sources: [{ kind, mode: () => "shadow", ...githubWakeReads(source, scope) }],
+    async append(fields) {
+      const row = { ...fields, id: String(records.length), at: now.toISOString() } as WakeEntry;
+      records.push(row);
+      return row;
+    },
+    async report() {
+      return { ownerDelivered: true, errors: [], pending: [] };
+    },
+  });
+  expect(result.work).toMatchObject([{ item, arrived: null }]);
+  expect(result.reports.filter(({ type }) => type === "source_unreadable")).toEqual([
+    expect.objectContaining({
+      item: url(23),
+      message: expect.stringContaining(`/repos/${repository}/issues/23/events?per_page=100`),
+    }),
+  ]);
 });

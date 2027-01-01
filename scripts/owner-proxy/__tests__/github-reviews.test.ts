@@ -15,6 +15,7 @@ import {
   type WakeEntry,
   type WakeScope,
 } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { githubWakeReads } from "./fixtures/github-wake-reads.ts";
 import { assertGitHubWireRequests, recordGitHubRead } from "./github-wire-fixture.ts";
 
 afterEach(assertGitHubWireRequests);
@@ -187,8 +188,7 @@ function reviewWake(
         {
           kind: "code_owner_reviews",
           mode: () => "shadow",
-          waiting: () => source.readWaiting(scope),
-          full: () => source.readFull(scope),
+          ...githubWakeReads(source, scope),
         },
       ],
       append: async (fields) => {
@@ -306,7 +306,7 @@ async function reviewDeadlineCase(closeLast: boolean) {
       kind: "code_owner_reviews",
       mode: () => "shadow",
       fullFromWaiting: source.fullFromWaiting,
-      waiting: (continuation) => source.readWaiting(scope, continuation),
+      ...githubWakeReads(source, scope),
       full: async () => {
         throw new Error("Review reconciliation must use the same scan as the waiting read");
       },

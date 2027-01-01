@@ -1,5 +1,5 @@
 import { GitHubSourceDeadline, observeGitHubReadFailure } from "../github/source-deadline.ts";
-import type { SourceScope } from "../registry.ts";
+import type { GitHubSourceScope } from "../github/source-observation.ts";
 import { type DeploymentReads, type Run, runOf, type WorkflowCursor, workflowPage } from "./api.ts";
 import { unreadable } from "./candidate-gate.ts";
 
@@ -18,7 +18,7 @@ type PageResult = { runs: Run[]; next: "advance" | "blocked" | "restart" };
 
 export async function readWaitingPage(
   api: DeploymentReads,
-  observe: SourceScope["observeGitHubRead"],
+  observe: GitHubSourceScope["observeGitHubRead"],
   state: WaitingPages,
   scan: { paused?: string; failures: string[] },
   checkpoint: WaitingPage | undefined,

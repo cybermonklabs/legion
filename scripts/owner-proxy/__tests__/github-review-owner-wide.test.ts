@@ -9,6 +9,7 @@ import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry, type ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { runWake, type WakeResult } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { githubWakeReads } from "./fixtures/github-wake-reads.ts";
 import {
   assertGitHubWireRequests,
   recordGitHubFault,
@@ -170,10 +171,7 @@ function wakeFixture(configPath: string): ReviewWake {
           mode,
           allowsWork: source.scopeWork(active),
           fullFromWaiting: source.fullFromWaiting,
-          waiting: (continuation) => source.readWaiting(active, continuation),
-          full: (continuation) => source.readFull(active, continuation),
-          readGitHubEvent: (event, continuation) =>
-            source.readGitHubEvent(active, event, continuation),
+          ...githubWakeReads(source, active),
         },
       ],
       append: (fields) =>

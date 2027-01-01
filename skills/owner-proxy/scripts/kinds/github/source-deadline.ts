@@ -1,5 +1,6 @@
 import { remainingWakeMs } from "../../lib/wake-deadline.ts";
-import type { SourceItem, SourceScope } from "../registry.ts";
+import type { SourceItem } from "../registry.ts";
+import type { GitHubSourceScope } from "./source-observation.ts";
 import { type GitHubRead, GitHubReadError } from "./transport.ts";
 
 const persistenceAndNoticeMs = 35_000;
@@ -41,7 +42,7 @@ export class GitHubSourceDeadline extends Error {
 }
 
 export function observeGitHubReadFailure(
-  observe: SourceScope["observeGitHubRead"],
+  observe: GitHubSourceScope["observeGitHubRead"],
   path: string,
   label: string,
   error: unknown,

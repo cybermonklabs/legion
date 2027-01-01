@@ -12,6 +12,7 @@ import {
 } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { runWake, type WakeEntry } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { githubWakeReads } from "./fixtures/github-wake-reads.ts";
 import { assertGitHubWireRequests, recordGitHubRead } from "./github-wire-fixture.ts";
 
 afterEach(assertGitHubWireRequests);
@@ -154,9 +155,7 @@ function fixture(linux: Mode, vlx: Mode | null = "decide", owner: Mode = "shadow
           kind: "code_owner_reviews",
           mode,
           fullFromWaiting: source.fullFromWaiting,
-          waiting: () => source.readWaiting(scope()),
-          full: () => source.readFull(scope()),
-          readGitHubEvent: (received) => source.readGitHubEvent(scope(), received),
+          ...githubWakeReads(source, scope()),
           allowsWork: source.scopeWork(scope()),
         },
       ],

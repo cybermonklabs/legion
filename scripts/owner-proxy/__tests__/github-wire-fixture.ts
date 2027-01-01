@@ -117,9 +117,10 @@ export function namesGitHubFailureRead(message: string, input: string) {
 export function githubSourceEpisodeKey(kind: string, input: string, item?: string) {
   const target = new URL(githubFailureRead(input), api);
   target.searchParams.sort();
-  const path = `${target.origin === api ? "" : target.origin}${target.pathname}${target.search}`;
-  const scope = item ? [kind, path, item] : [kind, path];
-  return `github-source-read:${JSON.stringify(JSON.stringify(scope))}:`;
+  const pathname = target.pathname.replace(/^\/(repos|orgs)\/[^/]+(?:\/[^/]+)?/, (prefix) =>
+    prefix.toLowerCase()
+  );
+  return `source-read:${JSON.stringify([kind, pathname + target.search, item ?? null])}:`;
 }
 
 export function confirmedGitHubWireFailure(

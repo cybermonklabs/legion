@@ -11,6 +11,7 @@ import {
   GitHubSourceDeadline,
   remainingGitHubSourceMs,
 } from "../github/source-deadline.ts";
+import { type GitHubSourceScope, withGitHubReadObserver } from "../github/source-observation.ts";
 import { type GitHubRead, readAsGitHubOwner } from "../github/transport.ts";
 import type { Source, SourceResult, SourceScope } from "../registry.ts";
 import { configuredDeployments, DeploymentReads, deploymentRepository } from "./api.ts";
@@ -76,7 +77,11 @@ export function createDeploymentSource(
   clock: () => Date = () => new Date(),
   remainingMs: () => number = remainingGitHubSourceMs
 ) {
-  async function readWaiting(scope: SourceScope, continuation?: unknown): Promise<SourceResult> {
+  async function readWaiting(
+    input: GitHubSourceScope,
+    continuation?: unknown
+  ): Promise<SourceResult> {
+    const { scope, reportedFailure } = withGitHubReadObserver(input);
     const scan: DeploymentScan = { items: new Map(), gateErrors: {}, failures: [] };
     const { items, gateErrors } = scan;
     const ambiguities: ProjectAmbiguities = {};
@@ -128,7 +133,7 @@ export function createDeploymentSource(
       }
       const { paused } = scan;
       if (deadlineFailure) scan.failures.push(deadlineFailure);
-      const failures = [...new Set(scan.failures)];
+      const failures = [...new Set(scan.failures)].map((error) => reportedFailure(error) ?? error);
       const unread = [...failures];
       if (paused && !deadlineFailure) unread.push(`Wake deadline reached before reading ${paused}`);
       const incomplete = progress.repositories.some((checkpoint) => checkpoint !== null);
