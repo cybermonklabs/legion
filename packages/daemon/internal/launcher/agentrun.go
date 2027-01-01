@@ -248,6 +248,9 @@ const volumeCommandBound = 30 * time.Second
 // caches, and the links to the gh extensions of the image, so a link that a role left on the volume leads
 // only where a role can write.
 func (h *agentHost) prepareVolume(ctx context.Context, env []string) error {
+	if h.m.inPane() {
+		return nil
+	}
 	argv := podsafety.VolumeCommand(env, cmp.Or(h.m.cfg.ghExtensions, podsafety.GhExtensionsDir))
 	if argv == nil {
 		return nil
