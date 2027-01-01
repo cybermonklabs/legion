@@ -12,19 +12,31 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// seedHiddenAnswers gives the outsider and the member an answer in HIDDEN, each with its mark, and
+// the outsider a second answer there given through a personal token: the walk also reads GET
+// /api/v2/me/answers with through_token=true (SightFixture.Options), and that read has to hold a row
+// of HIDDEN for the outsider too (sightOutsiderSeeded).
 func seedHiddenAnswers(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
 	t.Helper()
 	apitest.SeedExec(t, tour.Database, "sign "+apitest.SightOutsider+" in", `insert into people (email) values ($1) on conflict (email) do nothing`, apitest.SightOutsider)
-	for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
+	ask := func(question string) string {
 		asked := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+f.Hidden.Issue+"/asks", map[string]any{
-			"question": "Which way does " + login + " take in HIDDEN?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
+			"question": question, "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
 		}, "alice")
-		apitest.WantStatus(t, "ask "+login+" on HIDDEN's issue", asked, http.StatusCreated)
-		ask := apitest.DecodeBody[model.Ask](t, asked).ID
-		event := answerForAccess(t, tour.Handler, tour.Database, login, ask)
-		markAnswerForAccess(t, tour.Handler, login, ask, event)
-		f.WalkMarkers = append(f.WalkMarkers, ask)
+		apitest.WantStatus(t, "ask "+question, asked, http.StatusCreated)
+		id := apitest.DecodeBody[model.Ask](t, asked).ID
+		f.WalkMarkers = append(f.WalkMarkers, id)
+		return id
 	}
+	for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
+		asked := ask("Which way does " + login + " take in HIDDEN?")
+		event := answerForAccess(t, tour.Handler, tour.Database, login, asked)
+		markAnswerForAccess(t, tour.Handler, login, asked, event)
+	}
+	asked := ask("Which way does the agent of " + apitest.SightOutsider + " take in HIDDEN?")
+	token := testserver.PersonalTokenOwnedBy(t, tour.Database, apitest.SightOutsider, model.ScopePerson)
+	apitest.WantStatus(t, apitest.SightOutsider+"'s token answers ask "+asked,
+		apitest.AnswerAsToken(t, tour.Handler, asked, token, "", map[string]any{"selected": []string{"Yes"}}), http.StatusOK)
 }
 
 func answerForAccess(t *testing.T, handler http.Handler, database *store.Store, login, askID string) int64 {

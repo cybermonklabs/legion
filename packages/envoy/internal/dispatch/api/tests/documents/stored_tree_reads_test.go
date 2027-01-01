@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,7 +15,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -270,17 +270,26 @@ func TestTheAnswersReadOnAPIV2ReadsItsStoredTreesAndStoresTheTreesItBuilt(t *tes
 }
 
 // The read-only transaction must refuse a write even though a read-write snapshot would also hide
-// a mark committed between the page and marks reads.
+// a mark committed between the page and marks reads. The transaction is read-only, and its
+// Snapshot refuses the write before it sends it (store.SnapshotError of the class Write).
 func TestTheAnswersReadOnAPIV2SnapshotRefusesAWrite(t *testing.T) {
 	t.Parallel()
 	_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	ctx := context.Background()
+	var readOnly string
 	err := api.ServerMyAnswersSnapshotForTest(testserver.DirectServer(deps), ctx, func(tx store.Tx) error {
+		if err := tx.QueryRow(ctx, `select current_setting('transaction_read_only')`).Scan(&readOnly); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `update answer_agreements set login = login where false`)
 		return err
 	})
-	if !store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) {
-		t.Errorf("a write in the answers read's transaction answered %v, want SQLSTATE %s, read_only_sql_transaction", err, pgerrcode.ReadOnlySQLTransaction)
+	if readOnly != "on" {
+		t.Errorf("the answers read's transaction has transaction_read_only %q, want on", readOnly)
+	}
+	var refused *store.SnapshotError
+	if !errors.As(err, &refused) || refused.Class != store.Write {
+		t.Errorf("a write in the answers read's transaction answered %v, want the Snapshot's refusal of a statement of the class Write", err)
 	}
 }
 
