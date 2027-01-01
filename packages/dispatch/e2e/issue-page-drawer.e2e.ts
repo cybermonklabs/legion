@@ -3,6 +3,8 @@
  *  across the drawer's moves, each drawer control's write, a refused write that opens the drawer,
  *  Blocked by's editor, the reads of a first load, a write held between the head and the drawer,
  *  the Retry of a refused read and of a refused unsubscribe, and the body's edges */
+
+import { ANSWER_LINES } from "../web/src/features/issue-page/page-words";
 import {
   createComment,
   createIssue,
@@ -699,24 +701,26 @@ test(ROWS.heldWrite, async ({ page }) => {
   await route.getByRole("textbox", { name: "Messages go to" }).fill("role:legion-held");
   await page.getByRole("button", { exact: true, name: "Save route" }).click();
   await expect.poll(() => sent.length, { message: "the route save sent no write" }).toBe(1);
-  await expect(close, "the head does not read the drawer's write as pending").toHaveAttribute(
-    "aria-busy",
-    "true"
-  );
-  await close.click({ force: true });
+  await close.click();
+  await expect(
+    close,
+    "Close pressed while the drawer's write is out was not kept as Closing…"
+  ).toHaveText(ANSWER_LINES.saving_close);
   await nextFrames(page);
   await page.waitForTimeout(500);
   expect(sent.length, "the head sent a second write while the first was out").toBe(1);
   release();
   await expect.poll(async () => (await getIssue(key)).route).toBe("role:legion-held");
   await expect(route, "the drawer does not show the saved route").toContainText("role:legion-held");
-  await expect(close, "the head still reads a write as pending").not.toHaveAttribute(
-    "aria-busy",
-    "true"
-  );
-  expect((await getIssue(key)).status, "the refused Close was sent after the write").not.toBe(
-    "done"
-  );
+  await expect
+    .poll(async () => (await getIssue(key)).status, {
+      message: "the Close kept during the drawer's write did not go once that write landed",
+    })
+    .toBe("done");
+  const bodies = sent.map((body) => JSON.parse(body) as Record<string, unknown>);
+  expect(bodies.length, "the head sent the Close more than once, or not at all").toBe(2);
+  expect(bodies[0]?.route, "the first write was not the drawer's route").toBe("role:legion-held");
+  expect(bodies[1]?.status, "the second write was not the kept Close").toBe("done");
 });
 
 // SLOW(>=2s): a seeded issue loaded at 1280 px with a stored drawer width of 560 px.

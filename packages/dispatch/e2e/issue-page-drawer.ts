@@ -95,7 +95,7 @@ export const ROWS = {
   writes: "each drawer control writes and the server holds what it wrote",
   bodyEdges: "at 1280 px beside a 560 px drawer both edges of the body keep 24 px",
   heldWrite:
-    "a write the drawer sends reads as pending in the head, and the head sends nothing more until it lands",
+    "a Close pressed in the head while the drawer's write is out reads Closing…, and the head sends it once, after that write lands",
   retries:
     "a failed read and a failed unsubscribe each draw their own line with their own Retry, and each Retry does its act again",
 } as const;
