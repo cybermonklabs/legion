@@ -189,7 +189,7 @@ func SearchPathOf(t testing.TB, database *store.Store, parameters core.SearchPar
 	if err != nil {
 		t.Fatal(err)
 	}
-	path, err := core.SearchBM25PathForForTest(ctx, tx, parameters, engine, matched)
+	path, err := core.SearchBM25PathForForTest(ctx, tx, parameters, engine, matched, time.Now().Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
