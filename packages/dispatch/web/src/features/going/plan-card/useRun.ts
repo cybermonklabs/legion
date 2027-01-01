@@ -122,6 +122,8 @@ function freshLocal(id: string | undefined): RunLocal {
 
 export const PLAN_READ_MS = 600;
 
+const EARLY_SHOWN_MS = 4_000;
+
 export const LANDING_READ_MS = 1000;
 
 const NEEDS_SIGN_IN = "RUN_NEEDS_PERSON_CREDENTIAL";
@@ -348,6 +350,7 @@ export interface Run extends Phase {
   readonly notKept: readonly NotKept[];
   readonly patch: (change: (current: RunLocal) => Partial<RunLocal>) => void;
   readonly plan: ChangePlan | undefined;
+  readonly pressedEarly: boolean;
   readonly readable: boolean;
   readonly reject: () => void;
   readonly reply: string | undefined;
@@ -616,6 +619,12 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     return () => clearTimeout(timer);
   }, [planKey, readFrom]);
   const readable = planKey !== undefined && readKey === planKey;
+  const [early, setEarly] = useState<{ readonly key: string } | undefined>(undefined);
+  useEffect(() => {
+    if (early === undefined) return;
+    const timer = setTimeout(() => setEarly(undefined), EARLY_SHOWN_MS);
+    return () => clearTimeout(timer);
+  }, [early]);
 
   const failedWith = (forId: string, refusal: Refusal) => (error: unknown) => {
     if (signInLost(error)) {
@@ -669,7 +678,11 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
   const approve = () => {
     if (id === undefined || plan?.state !== "waiting" || local.busy !== undefined) return;
     if (approveHeld(rows, ticks, edits, values) !== undefined) return;
-    if (!readable) return;
+    if (!readable) {
+      if (planKey !== undefined) setEarly({ key: planKey });
+      return;
+    }
+    setEarly(undefined);
     const shownPlan = plan;
     pressed(id);
     patchOf(id, () => ({
@@ -794,6 +807,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
       if (id !== undefined) patchOf(id, change);
     },
     plan,
+    pressedEarly: early !== undefined && early.key === planKey,
     readable,
     reading,
     reject,

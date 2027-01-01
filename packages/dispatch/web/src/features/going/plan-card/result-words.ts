@@ -3,6 +3,8 @@ import type { ChangePlan, PlanRow, UndoAnswer, UndoLine } from "./run-api";
 
 export const READING_AGAIN = "Dispatch is reading the plan again.";
 
+export const PRESSED_EARLY = "New changes came into view. Press Approve again.";
+
 export const APPROVAL_KEPT =
   "Your approval is kept. Dispatch makes the changes when changes are on again.";
 
