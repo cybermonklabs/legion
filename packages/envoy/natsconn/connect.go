@@ -74,21 +74,14 @@ func (d *ClientDialer) CloseLast() {
 
 func (d *ClientDialer) forAnotherClient() nats.CustomDialer { return d.dial }
 
-// ForAnotherClient is the dial function of custom where custom is or embeds a ClientDialer, so that
-// a client made from the options of another dials for itself, and custom otherwise.
-func ForAnotherClient(custom nats.CustomDialer) nats.CustomDialer {
-	if one, ok := custom.(interface{ forAnotherClient() nats.CustomDialer }); ok {
-		return one.forAnotherClient()
-	}
-	return custom
-}
-
 var errOwnHandshake = errors.New("natsconn: a dialer that makes the TLS handshake itself cannot reach a wss:// server, since nats.go then never reads from the connection")
 
 func (d *ClientDialer) serve(o *nats.Options) error {
 	own, ok := o.CustomDialer.(interface{ SkipTLSHandshake() bool })
 	ownHandshake := ok && own.SkipTLSHandshake()
-	o.CustomDialer = ForAnotherClient(o.CustomDialer)
+	if one, ok := o.CustomDialer.(interface{ forAnotherClient() nats.CustomDialer }); ok {
+		o.CustomDialer = one.forAnotherClient()
+	}
 	if !overTLSWebSocket(o.Url) && !slices.ContainsFunc(o.Servers, overTLSWebSocket) {
 		return nil
 	}
