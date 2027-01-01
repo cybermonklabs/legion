@@ -598,12 +598,19 @@ describe("a person's unsubscribe", () => {
     inRow(async () => {
       const { dispatch, lists } = requestingDispatch();
       const host = await bootRecordedHost("gap", new ConfirmedJournal(), { dispatch });
+      const asked = (times: number) =>
+        until(
+          `the host to ask for the open requests, time ${times}`,
+          rowProbe(() => lists.length >= times)
+        );
       await settlement(host, host.relay(1, sessionMail("before the gap")));
+      await asked(1);
       await settle();
       expect(lists).toEqual([RECORDED_SESSION]);
 
       const after = host.relay(1, sessionMail("after the gap"), { stream: "stream-made-again" });
       await settlement(host, after);
+      await asked(2);
       await settle();
       expect(lists).toEqual([RECORDED_SESSION, RECORDED_SESSION]);
     })
