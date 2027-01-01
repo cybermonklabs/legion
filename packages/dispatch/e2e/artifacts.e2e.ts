@@ -1127,7 +1127,9 @@ test("the Artifacts badge counts the rows the tab lists, and a row's details are
   }
 });
 
-test("from an open document, the Artifacts tab goes back to the list when it is pressed, chosen with Enter or called by its keys", async ({
+// The row is a row of tabs, so a press on the open one changes nothing; the way back to the
+// list is the document's own link, where a project document shows its project's.
+test("from an open document, the All artifacts link leads back to the list by a press or Enter and Back opens the document again, while the open Artifacts tab, pressed, chosen with Enter or called by its keys, changes nothing", async ({
   page,
 }) => {
   await createProject({ key: "OPS", name: "Ops" });
@@ -1137,33 +1139,41 @@ test("from an open document, the Artifacts tab goes back to the list when it is 
     name: "audit.md",
   });
   const list = `/issues/${issue.key}/artifacts`;
+  const opened = `${list}/audit-md`;
   const row = page.getByTestId("artifact-audit-md");
   const artifacts = page.getByRole("tab", { name: /^Artifacts\b/ });
-  const openTheDocument = async () => {
-    await row.getByRole("link").first().click();
-    await expect(page).toHaveURL(`${list}/audit-md`);
+  const allArtifacts = page.getByRole("link", { exact: true, name: "All artifacts" });
+  const theDocumentIsOpen = async () => {
+    await expect(page).toHaveURL(opened);
     await expect(documentEditor(page)).toContainText("The audit's words.");
     await expect(artifacts).toHaveAttribute("aria-selected", "true");
   };
 
   await page.goto(list);
-  await openTheDocument();
-  await artifacts.click();
+  await row.getByRole("link").first().click();
+  await theDocumentIsOpen();
+  await allArtifacts.click();
   await expect(page).toHaveURL(list);
   await expect(row).toBeVisible();
+  await page.goBack();
+  await theDocumentIsOpen();
 
-  await openTheDocument();
-  await artifacts.focus();
+  await allArtifacts.focus();
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(list);
   await expect(row).toBeVisible();
+  await page.goBack();
+  await theDocumentIsOpen();
 
-  await openTheDocument();
+  const steps = await page.evaluate(() => history.length);
+  await artifacts.click();
+  await artifacts.focus();
+  await page.keyboard.press("Enter");
   await focusThePage(page);
   await page.keyboard.press("t");
   await page.keyboard.press("a");
-  await expect(page).toHaveURL(list);
-  await expect(row).toBeVisible();
+  await theDocumentIsOpen();
+  expect(await page.evaluate(() => history.length)).toBe(steps);
 });
 
 test("cold issue read omits undisplayed artifacts and versions, and an image address still draws", async ({
