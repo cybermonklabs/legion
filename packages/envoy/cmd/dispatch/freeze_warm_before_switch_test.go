@@ -3,10 +3,8 @@
 package main
 
 import (
-	"log/slog"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -22,14 +20,7 @@ func TestFreezeWarmWaitsForCoverageDeltasBeforeTheSwitch(t *testing.T) {
 		insert into text_tree_rebuild (version, through, done) values ($1, now(), true)`, pmdoc.DisplayTreeVersionNow()); err != nil {
 		t.Fatalf("record the passes over the empty database: %v", err)
 	}
-	step := docs.NewDecisionStep(database, "c0ffee", slog.New(slog.DiscardHandler))
-	if err := step.Boot(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := step.Tick(ctx); err != nil {
-		t.Fatal(err)
-	}
-	p := freezeWarmProcess(t, database, step)
+	p := freezeWarmProcess(t, database)
 	h := freezetest.Harness{DB: database, Record: func(label string, value any) error {
 		t.Logf("%s: %+v", label, value)
 		return nil
