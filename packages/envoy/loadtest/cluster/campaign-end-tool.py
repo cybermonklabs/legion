@@ -17,9 +17,10 @@ def say(line):
     print(line, flush=True)
 
 
-def call(method, path):
+def call(method, path, body=None):
+    data = None if body is None else json.dumps(body).encode()
     try:
-        with urllib.request.urlopen(urllib.request.Request(os.environ["SCRATCH_API"] + path, method=method)) as answer:
+        with urllib.request.urlopen(urllib.request.Request(os.environ["SCRATCH_API"] + path, method=method, data=data)) as answer:
             return json.load(answer)
     except urllib.error.HTTPError as e:
         raise Refused(f"{method} {path}: {e.code}") from None
@@ -38,6 +39,13 @@ def readable_instance(instance):
 def prepare_removal(name, settings):
     if settings["protected"]:
         call("PATCH", f"/instances/{name}")
+
+
+def set_shape(name, args):
+    option, tier = args
+    if option != "--tier":
+        raise Refused(f"{option} is no option of this stand-in")
+    call("PATCH", f"/instances/{name}", {"tier": tier})
 
 
 def delete_instance(name):
