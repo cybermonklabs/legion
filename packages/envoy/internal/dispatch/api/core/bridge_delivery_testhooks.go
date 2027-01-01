@@ -226,7 +226,7 @@ type PipelinePopulationFieldsForTest struct {
 
 var PipelinePopulationNarrowedToForTest = pipelinePopulation.narrowedTo
 
-var ProjectOwnerForTest = ProjectOwner
+func ProjectOwnerForTest(key string) Owner { return Owner{ProjectKey: new(key)} }
 
 var ProvesServiceAloneForTest = provesServiceAlone
 
