@@ -1,6 +1,5 @@
 import { type ReactNode, useId } from "react";
 
-import type { HandoffSummary } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { usePaintMark } from "../../components/list/paint-mark";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -10,14 +9,14 @@ import { PaneFrame } from "../inbox/PaneDocument";
 import { PaneCard } from "../inbox/ThreadPane";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { handoffTitle } from "./handoff-rows";
+import { type HandoffHead, handoffTitle } from "./handoff-rows";
 import { ConversationPin } from "./ThreadActions";
 
-export function HandoffPane({ handoff }: { handoff: HandoffSummary }): ReactNode {
+export function HandoffPane({ handoff }: { handoff: HandoffHead }): ReactNode {
   const fieldsId = useId();
   const mark = usePaintMark();
   return (
-    <PaneFrame head={null} label="Selected handoff">
+    <PaneFrame label="Selected handoff">
       <PaneCard key={handoff.id}>
         <div className="p-4" data-issue-threads-handoff={handoff.id}>
           <div className="flex items-center justify-between gap-2">
@@ -36,7 +35,9 @@ export function HandoffPane({ handoff }: { handoff: HandoffSummary }): ReactNode
             </div>
           </div>
           <p className={`mt-1 flex items-baseline gap-2 text-sm ${textMutedOnCanvas}`}>
-            <AgentName actor={handoff.author} className="font-semibold" inline />
+            {handoff.author === undefined ? null : (
+              <AgentName actor={handoff.author} className="font-semibold" inline />
+            )}
             <Timestamp at={handoff.created_at} />
           </p>
           <HandoffFields handoffId={handoff.id} id={fieldsId} />

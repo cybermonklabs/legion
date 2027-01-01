@@ -299,7 +299,7 @@ func (r *frameReader) copyItem(f *Frame) (FrameItem, error) {
 
 func sessionContextsOf(value, subject string) ([]string, error) {
 	contexts, err := ParseSessionContextsHeader(value, SessionContextsMaxIDs)
-	_, ctx, ok := parseSessionMailbox(subject)
+	_, ctx, ok := ParseSessionMailbox(subject)
 	if err != nil || !ok || !slices.Contains(contexts, ctx) {
 		return nil, refusal(RefusalInvalidHeader, HeaderSessionContexts)
 	}
@@ -368,7 +368,7 @@ func (r *frameReader) frame(body []byte) (Frame, error) {
 		return f, err
 	}
 	var ok bool
-	if f.MailboxSession, f.MailboxContext, ok = parseSessionMailbox(f.Subject); !ok {
+	if f.MailboxSession, f.MailboxContext, ok = ParseSessionMailbox(f.Subject); !ok {
 		return f, refusal(RefusalInvalidHeader, HeaderNatsSubject)
 	}
 	if f.Sequence, err = r.requiredSequence(HeaderNatsSequence); err != nil {
@@ -472,7 +472,7 @@ func BuildServiceFrame(in ServiceFrame) (Headers, error) {
 		HeaderField{HeaderFrameRequest, in.RequestID},
 	)
 	if in.Withheld {
-		if _, _, ok := parseSessionMailbox(in.Stored.Subject); !ok {
+		if _, _, ok := ParseSessionMailbox(in.Stored.Subject); !ok {
 			return nil, refusal(RefusalInvalidHeader, HeaderNatsSubject)
 		}
 		if err := stored.forbid(HeaderMarker); err != nil {

@@ -9,8 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -118,8 +116,7 @@ func checkExpiredAcquisition(t *testing.T, result acquisitionCommandResult, boun
 		if assert.True(t, c.namesRow(result.subject), "last grant refusal: %q", result.subject) {
 			assert.Contains(t, result.stderr, "grant wait of "+bound.String()+" ended; last refused subject: "+result.subject)
 		}
-		made := slices.DeleteFunc(madeLines(), func(line string) bool { return strings.HasSuffix(line, " "+c.last) })
-		assert.Equal(t, made, lines(result.stdout))
+		assert.Equal(t, c.madeBefore(), lines(result.stdout))
 	} else {
 		assert.Contains(t, result.stderr, "admission wait of "+bound.String()+" ended; last refusal: "+serverAuthorizationRefusal)
 		assert.NotContains(t, result.stderr, "grant wait of")

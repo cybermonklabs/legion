@@ -492,3 +492,38 @@ func TestConfirmCurrentKeepsAPasskeyHolderWithNoRefreshToken(t *testing.T) {
 		t.Fatalf("a passkey older than the maximum age: err = %v, want ErrNoIdentity", err)
 	}
 }
+
+// A cookie whose session ended while its membership's refresh waited on the issuer is not admitted
+// on that refresh's answer: the refresh confirms the address, not the cookie, so the cookie's
+// generation is read again after the confirmation (CookieIdentity.readSession). The session here
+// ends as the end of an address's passkey account or a sign-out ends it, by a new generation.
+func TestACookieWhoseSessionEndedDuringTheRefreshIsNotAdmitted(t *testing.T) {
+	const answer = time.Second
+	rig := newDomainMembershipRig(t)
+	start := rig.now
+	fake := clocktest.New(start)
+	rig.membership.SignIn = oidc.NewCodeFlowOn(rig.issuer.URL(), "dispatch-client", "dispatch-secret", memberDomain, fake)
+	rig.membership.Clock = fake
+	rig.issuer.DelayTokenOn(fake, answer)
+	rig.now = rig.now.Add(2 * MembershipMaxAge)
+	login := CookieIdentity{SigningKey: testSigningKey, Sessions: rig.sessions, Membership: rig.membership}
+	result := make(chan error, 1)
+	go func() {
+		_, err := login.Login(cookieRequest(t, memberEmail, 0))
+		result <- err
+	}()
+	fake.AwaitArmedAt(t, "the issuer's answer to the refresh", start.Add(answer))
+	if err := rig.sessions.RevokeSessions(t.Context(), memberEmail); err != nil {
+		t.Fatalf("end the session: %v", err)
+	}
+	fake.Advance(answer)
+	if err := testwait.Receive(t, "the cookie's login", result); !errors.Is(err, ErrNoIdentity) {
+		t.Fatalf("the cookie whose session ended during the refresh: err = %v, want ErrNoIdentity", err)
+	}
+	if refreshes := rig.issuer.Refreshes(); refreshes != 1 {
+		t.Fatalf("refreshes = %d, want 1: the refresh itself succeeds and confirms the address", refreshes)
+	}
+	if _, err := rig.membership.Confirm(t.Context(), memberEmail); err != nil {
+		t.Fatalf("Confirm after the refresh: %v, want the address's membership to stand", err)
+	}
+}

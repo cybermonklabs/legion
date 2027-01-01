@@ -15,32 +15,39 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 const pushFixture = "../../../scripts/fixtures/github/push.json"
 
 type recordedPush struct {
-	repo, branch    string
-	holdsConnection bool
+	repo, branch string
 }
 
+// recordingPushes stands for the architecture importer: it records each push the intake hands it
+// (Pushed) and each import the intake starts for one (the start Pushed answers).
 type recordingPushes struct {
-	mu     sync.Mutex
-	pushes []recordedPush
+	mu      sync.Mutex
+	pushes  []recordedPush
+	started []recordedPush
 }
 
-func (r *recordingPushes) Pushed(ctx context.Context, repo, branch string) error {
+func (r *recordingPushes) Pushed(_ context.Context, _ pgx.Tx, repo, branch string) (func(), error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.pushes = append(r.pushes, recordedPush{repo: repo, branch: branch, holdsConnection: poolguard.HoldsPooledConnection(ctx)})
-	return nil
+	push := recordedPush{repo: repo, branch: branch}
+	r.pushes = append(r.pushes, push)
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.started = append(r.started, push)
+	}, nil
 }
 
 func (r *recordingPushes) recorded() []recordedPush {
@@ -49,17 +56,23 @@ func (r *recordingPushes) recorded() []recordedPush {
 	return slices.Clone(r.pushes)
 }
 
+func (r *recordingPushes) imports() []recordedPush {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.started)
+}
+
 type failingPushes struct {
 	recordingPushes
 	failures atomic.Int32
 }
 
-func (f *failingPushes) Pushed(ctx context.Context, repo, branch string) error {
-	_ = f.recordingPushes.Pushed(ctx, repo, branch)
+func (f *failingPushes) Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (func(), error) {
+	start, _ := f.recordingPushes.Pushed(ctx, tx, repo, branch)
 	if f.failures.Add(-1) >= 0 {
-		return errors.New("read the architecture sources: the test refuses it")
+		return nil, errors.New("read the architecture sources: the test refuses it")
 	}
-	return nil
+	return start, nil
 }
 
 func pushEnvelope(t *testing.T, owner, name, ref string) contracts.Envelope {
@@ -115,7 +128,7 @@ func TestTheIntakeHandsABranchPushToItsImporter(t *testing.T) {
 	awaitAcknowledged(t, natsClient)
 	want := []recordedPush{{repo: "cybermonklabs/legion", branch: "release/1.2"}}
 	if got := pushes.recorded(); !slices.Equal(got, want) {
-		t.Fatalf("the importer was handed %+v for a push of refs/heads/release/1.2, want %+v: once, with the branch its ref names, on a context that holds no connection of the pool",
+		t.Fatalf("the importer was handed %+v for a push of refs/heads/release/1.2, want %+v: once, with the branch its ref names",
 			got, want)
 	}
 
@@ -179,6 +192,71 @@ func TestAPushTheImporterCouldNotTakeIsHandedBackAndTakenAtItsRedelivery(t *test
 	}
 }
 
+// A delivery of a push that the intake handed to the importer is not handed over again when the
+// same delivery comes back, as a replay of the stream from an older position brings it, and a
+// push of another delivery still is.
+//
+// Fails where the intake hands a push over without reading whether its delivery was applied before
+// (eventApply.push without its effectPushHandOff check).
+func TestAPushDeliveryThatComesBackIsNotHandedToTheImporterAgain(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	logs := captureIntakeLogs(t)
+	pushes := &recordingPushes{}
+	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: pushes, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	first := pushEnvelope(t, "acme", "widgets", "refs/heads/main")
+	for range 2 {
+		if _, failures := in.route(ctx, nil, &first); failures != nil {
+			t.Fatalf("route the push of delivery %s: %v", first.SourceEventID, joined(failures))
+		}
+	}
+	other := pushEnvelope(t, "acme", "widgets", "refs/heads/main")
+	if _, failures := in.route(ctx, nil, &other); failures != nil {
+		t.Fatalf("route the push of delivery %s: %v", other.SourceEventID, joined(failures))
+	}
+	want := []recordedPush{{repo: "acme/widgets", branch: "main"}, {repo: "acme/widgets", branch: "main"}}
+	if got := pushes.recorded(); !slices.Equal(got, want) {
+		t.Fatalf("the importer was handed %+v, want %+v: delivery %s once though it came twice, and delivery %s once",
+			got, want, first.SourceEventID, other.SourceEventID)
+	}
+	var applied []map[string]any
+	for _, record := range logs() {
+		if record["msg"] == "dispatch delivery: a push's delivery was applied before" {
+			applied = append(applied, record)
+		}
+	}
+	if len(applied) != 1 || applied[0]["level"] != "INFO" || applied[0]["delivery_guid"] != first.SourceEventID || applied[0]["repo"] != "acme/widgets" {
+		t.Fatalf("logged %v, want one INFO line naming delivery %s and acme/widgets", applied, first.SourceEventID)
+	}
+}
+
+// A push whose hand-off to the importer failed is handed over again at its redelivery, and once
+// that hand-off has succeeded, a later delivery of it is not.
+//
+// Fails where the intake records the push's delivery as applied before the importer took it: its
+// redelivery is then never handed over, and no import starts for the push.
+func TestAPushWhoseHandOffFailedIsHandedOverAtItsRedeliveryAndThenNoMore(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	pushes := &failingPushes{}
+	pushes.failures.Store(1)
+	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: pushes, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	envelope := pushEnvelope(t, "acme", "widgets", "refs/heads/main")
+	if _, failures := in.route(ctx, nil, &envelope); !errors.Is(joined(failures), errPushNotHandedOver) {
+		t.Fatalf("the refused hand-off answered %v, want %v", joined(failures), errPushNotHandedOver)
+	}
+	for delivery := range 2 {
+		if _, failures := in.route(ctx, nil, &envelope); failures != nil {
+			t.Fatalf("route redelivery %d of the push: %v", delivery+1, joined(failures))
+		}
+	}
+	want := []recordedPush{{repo: "acme/widgets", branch: "main"}, {repo: "acme/widgets", branch: "main"}}
+	if got := pushes.recorded(); !slices.Equal(got, want) {
+		t.Fatalf("the importer was handed %+v, want %+v: the refused hand-off and its redelivery's, and nothing for the delivery after the redelivery's hand-off succeeded",
+			got, want)
+	}
+}
+
 // A base force push the intake cannot apply within its delivery bound is parked as owed, and the
 // next repair pass applies it from that record before it asks GitHub anything: a pass whose queue
 // read or comparison of the moved base GitHub fails still drops the branch's file lists and
@@ -189,18 +267,19 @@ func TestAPushTheImporterCouldNotTakeIsHandedBackAndTakenAtItsRedelivery(t *test
 func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, branch string
-		blocked      bool
-		comparison   string
-		oldBaseHeld  bool
-		queueRefused bool
+		name, branch, forced string
+		blocked, uncertain   bool
+		comparison           string
+		oldBaseHeld          bool
+		queueRefused         bool
 	}{
-		{name: "first_try", branch: "main"},
-		{name: "past_the_cap", branch: "main", blocked: true},
-		{name: "past_the_cap_on_another_branch", branch: "release", blocked: true},
-		{name: "past_the_cap_and_a_comparison_GitHub_fails", branch: "main", blocked: true, comparison: "refused"},
-		{name: "past_the_cap_and_a_new_base_GitHub_does_not_compare_yet", branch: "main", blocked: true, comparison: "gone", oldBaseHeld: true},
-		{name: "past_the_cap_and_a_queue_read_GitHub_fails", branch: "main", blocked: true, queueRefused: true},
+		{name: "first_try", branch: "main", forced: "true"},
+		{name: "past_the_cap", branch: "main", forced: "true", blocked: true},
+		{name: "past_the_cap_on_another_branch", branch: "release", forced: "true", blocked: true},
+		{name: "past_the_cap_without_a_force_flag", branch: "release", blocked: true, uncertain: true},
+		{name: "past_the_cap_and_a_comparison_GitHub_fails", branch: "main", forced: "true", blocked: true, comparison: "refused"},
+		{name: "past_the_cap_and_a_new_base_GitHub_does_not_compare_yet", branch: "main", forced: "true", blocked: true, comparison: "gone", oldBaseHeld: true},
+		{name: "past_the_cap_and_a_queue_read_GitHub_fails", branch: "main", forced: "true", blocked: true, queueRefused: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -236,26 +315,22 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 			if row.branch != "main" {
 				after = "release-after"
 			}
-			if err := natsClient.Publish(windowTestPushEnvelope(t, row.branch, "base", after, "true")); err != nil {
+			if err := natsClient.Publish(windowTestPushEnvelope(t, row.branch, "base", after, row.forced)); err != nil {
 				t.Fatal(err)
 			}
 			if err := natsClient.Publish(pushEnvelope(t, "acme", "widgets", "refs/heads/ordinary")); err != nil {
 				t.Fatal(err)
 			}
-			deliveries := 1
-			if row.blocked {
-				deliveries = 2
-			}
-			waitFor(t, func() bool { return len(pushes.recorded()) >= deliveries+1 }, func() string {
-				return fmt.Sprintf("pushes = %+v; want %d deliveries of the force push and the ordinary push", pushes.recorded(), deliveries)
+			waitFor(t, func() bool { return len(pushes.recorded()) >= 2 }, func() string {
+				return fmt.Sprintf("pushes = %+v; want the force push and the ordinary push handed over", pushes.recorded())
 			})
 			awaitAcknowledged(t, natsClient)
 			counts := map[string]int{}
 			for _, p := range pushes.recorded() {
 				counts[p.branch]++
 			}
-			if counts[row.branch] != deliveries || counts["ordinary"] != 1 {
-				t.Fatalf("push handoffs = %v; want %d of the force push and one ordinary push", counts, deliveries)
+			if counts[row.branch] != 1 || counts["ordinary"] != 1 {
+				t.Fatalf("push handoffs = %v; want the force push handed over once, at its first delivery, however often the window's write had it delivered, and one ordinary push", counts)
 			}
 			state := func() (sha string, marked, owed, gaps int, kept, current bool) {
 				t.Helper()
@@ -340,6 +415,15 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 			}
 			if sha, marked, owed, _, kept, current := state(); sha != wantBase || marked != 1 || owed != 0 || !kept || current {
 				t.Fatalf("after the repair pass whose GitHub reads succeed: base = %q, force-push records = %d, owed base moves = %d, #9's list kept = %t, current = %t; want %q, the force push's record, which the repair writes, none owed, and #9's list kept but read again", sha, marked, owed, kept, current, wantBase)
+			}
+			var uncertain bool
+			if err := pool.QueryRow(ctx, `select uncertain from merge_window_base_force_pushes where repo = 'acme/widgets' and base_ref = $1`,
+				row.branch).Scan(&uncertain); err != nil {
+				t.Fatal(err)
+			}
+			if uncertain != row.uncertain {
+				t.Errorf("the repair pass recorded the parked push of %s with force flag %q as uncertain %t, want %t: only a push that names no force flag is a move the window cannot judge",
+					row.branch, row.forced, uncertain, row.uncertain)
 			}
 		})
 	}
@@ -460,8 +544,8 @@ func TestARepairAppliesAForcePushParkedDuringItsRead(t *testing.T) {
 			return
 		}
 		parked = true
-		if _, err := parkWindowEvent(ctx, r.pool, "acme/widgets", 0, windowRepairNotApplied,
-			&windowBaseMoveOwed{ref: "release", err: errWindowNotRecorded}, "release"); err != nil {
+		move := &windowBaseMoveOwed{ref: "release", err: errWindowNotRecorded}
+		if _, err := parkWindowEvent(ctx, r.pool, "acme/widgets", 0, windowRepairNotApplied, move, move); err != nil {
 			t.Errorf("park the release force push while the queue is read: %v", err)
 		}
 	}
@@ -486,8 +570,8 @@ func TestAForcePushThatCannotBeRecordedLeavesTheRepairReadingTheQueue(t *testing
 	t.Parallel()
 	r, fake, _ := windowRepairTestRig(t)
 	ctx := t.Context()
-	if _, err := parkWindowEvent(ctx, r.pool, "acme/widgets", 0, windowRepairNotApplied,
-		&windowBaseMoveOwed{ref: "release", err: errWindowNotRecorded}, "release"); err != nil {
+	move := &windowBaseMoveOwed{ref: "release", err: errWindowNotRecorded}
+	if _, err := parkWindowEvent(ctx, r.pool, "acme/widgets", 0, windowRepairNotApplied, move, move); err != nil {
 		t.Fatalf("park the release force push: %v", err)
 	}
 	if _, err := r.pool.Exec(ctx, `alter table merge_window_base_force_pushes add constraint blocked check (base_ref <> 'release')`); err != nil {
@@ -560,8 +644,8 @@ func TestAPassAppliesEachRepositorysOwedForcePushBeforeItReadsGitHub(t *testing.
 				t.Fatal(err)
 			}
 			park := func() error {
-				_, err := parkWindowEvent(ctx, r.pool, "acme/other", 0, windowRepairNotApplied,
-					&windowBaseMoveOwed{ref: "main", err: errWindowNotRecorded}, "main")
+				move := &windowBaseMoveOwed{ref: "main", err: errWindowNotRecorded}
+				_, err := parkWindowEvent(ctx, r.pool, "acme/other", 0, windowRepairNotApplied, move, move)
 				return err
 			}
 			snapshot := func() string { return otherForcePush(ctx, r) }
@@ -640,8 +724,8 @@ func TestARefreshAppliesAnOwedForcePushBeforeItReadsGitHub(t *testing.T) {
 		values ('acme/widgets', 9, 'head-9', 'release', '{a.go}', '', clock_timestamp() - interval '1 hour')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := parkWindowEvent(ctx, r.pool, "acme/widgets", 0, windowRepairNotApplied,
-		&windowBaseMoveOwed{ref: "release", err: errWindowNotRecorded}, "release"); err != nil {
+	move := &windowBaseMoveOwed{ref: "release", err: errWindowNotRecorded}
+	if _, err := parkWindowEvent(ctx, r.pool, "acme/widgets", 0, windowRepairNotApplied, move, move); err != nil {
 		t.Fatalf("park the release force push: %v", err)
 	}
 	if _, err := RecordWindowEnvelope(ctx, r.pool, []string{"acme/widgets"},
@@ -733,8 +817,8 @@ func TestABaseLockHeldOnOneRepositoryKeepsNoOtherFromItsQueueRead(t *testing.T) 
 				values ('acme/other', 7, 'head-7', 'main', '{a.go}', '', clock_timestamp() - interval '1 hour')`); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := parkWindowEvent(ctx, r.pool, "acme/other", 0, windowRepairNotApplied,
-				&windowBaseMoveOwed{ref: "main", err: errWindowNotRecorded}, "main"); err != nil {
+			move := &windowBaseMoveOwed{ref: "main", err: errWindowNotRecorded}
+			if _, err := parkWindowEvent(ctx, r.pool, "acme/other", 0, windowRepairNotApplied, move, move); err != nil {
 				t.Fatalf("park acme/other's force push: %v", err)
 			}
 			if _, err := RecordWindowEnvelope(ctx, r.pool, []string{"acme/widgets"},
@@ -827,8 +911,8 @@ func owedBranches(t *testing.T, ctx context.Context, pool *store.Pool) string {
 func parkOwedBranches(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	for _, ref := range []string{"hotfix", "release", "stable"} {
-		if _, err := parkWindowEvent(ctx, pool, "acme/widgets", 0, windowRepairNotApplied,
-			&windowBaseMoveOwed{ref: ref, err: errWindowNotRecorded}, ref); err != nil {
+		move := &windowBaseMoveOwed{ref: ref, err: errWindowNotRecorded}
+		if _, err := parkWindowEvent(ctx, pool, "acme/widgets", 0, windowRepairNotApplied, move, move); err != nil {
 			t.Fatalf("park the %s force push: %v", ref, err)
 		}
 	}

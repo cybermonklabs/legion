@@ -12,8 +12,8 @@ import {
   userAgentStateQuery,
 } from "../../api/queries";
 import type { Project } from "../../api/types";
-import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
 import { heldPress } from "../../components/held-press";
+import { AGENT_WORKSPACE_PATH } from "../../lib/app-route-paths";
 import { useLiveViews } from "../agent-view/live-views";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { unreadRepliesLabel } from "../agents/unread";
@@ -46,8 +46,8 @@ function projectWords(projects: readonly Project[]) {
     const label = tidy(name);
     if (label === "") return { label: key };
     return {
-      detail: (named.get(same(name)) ?? 0) > 1 ? key : "",
       label,
+      projectKey: (named.get(same(name)) ?? 0) > 1 ? key : "",
       tooltip: same(name) === same(key) ? label : `${label} · ${key}`,
     };
   };

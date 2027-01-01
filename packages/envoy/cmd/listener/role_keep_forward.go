@@ -160,7 +160,7 @@ var errForwardedCopyGone = fmt.Errorf("%w: it left the stream", errStoredCopyRef
 func forwardKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, handed roleForward, forward contracts.Envelope) (contracts.Envelope, uint64, bool, error) {
 	subject := contracts.LegacyAgentSubject(handed.sessionID)
 	kept := stored.Keep
-	kept.Keyed, kept.Since = false, keptCopyStart(stored)
+	kept.Keyed, kept.Since = false, bus.KeptCopyStart(stored)
 	kept.OriginDropped = originDropReport(cfg, originCopyDrain, kept.Origin)
 	named := publisherNamesMessage(handed.item)
 	byCallersKey := keptUnderCallersKey(stored, handed.item)

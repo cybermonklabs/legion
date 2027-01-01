@@ -4,6 +4,7 @@ package delivery_test
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"strings"
 	"testing"
@@ -26,31 +27,31 @@ func TestAnUndeliveredEventIsNamedByItsReference(t *testing.T) {
 	t.Parallel()
 	issue, document := new("T-1"), new("0b5a2f3e-0c57-4f0e-9a39-5b8f6f1d2c44")
 	writtenAt := time.Date(2026, 12, 27, 21, 15, 40, 0, time.UTC)
-	spec := *core.NewUndeliveredDocumentForTest(core.UndeliveredDocumentFieldsForTest{Id: document, IssueKey: issue, Project: "TT", Slug: "spec", Kind: "doc", Primary: true})
-	notes := *core.NewUndeliveredDocumentForTest(core.UndeliveredDocumentFieldsForTest{Id: document, Project: "TT", Slug: "notes-md", Kind: "doc"})
-	long := *core.NewUndeliveredDocumentForTest(core.UndeliveredDocumentFieldsForTest{Id: document, Project: "TT", Slug: strings.Repeat("a", 5000), Kind: "doc"})
+	spec := *conversations.NewUndeliveredDocumentForTest(core.UndeliveredDocumentFieldsForTest{Id: document, IssueKey: issue, Project: "TT", Slug: "spec", Kind: "doc", Primary: true})
+	notes := *conversations.NewUndeliveredDocumentForTest(core.UndeliveredDocumentFieldsForTest{Id: document, Project: "TT", Slug: "notes-md", Kind: "doc"})
+	long := *conversations.NewUndeliveredDocumentForTest(core.UndeliveredDocumentFieldsForTest{Id: document, Project: "TT", Slug: strings.Repeat("a", 5000), Kind: "doc"})
 	for _, row := range []struct {
 		name  string
-		event core.UndeliveredEventForTest
+		event conversations.UndeliveredEventForTest
 		want  string
 	}{
-		{"an issue's comment", *core.NewUndeliveredEventForTest(core.UndeliveredEventFieldsForTest{EventType: "comment.created", IssueKey: issue, PostID: "c1"}), "`comment.created` about dispatch://T-1/comment/c1"},
-		{"an issue's suggestion", *core.NewUndeliveredEventForTest(core.UndeliveredEventFieldsForTest{EventType: "suggestion.accepted", IssueKey: issue, PostID: "c2"}), "`suggestion.accepted` about dispatch://T-1/comment/c2"},
-		{"an issue's answer", *core.NewUndeliveredEventForTest(core.UndeliveredEventFieldsForTest{EventType: "ask.answered", IssueKey: issue, PostID: "a1"}), "`ask.answered` about dispatch://T-1/ask/a1"},
-		{"a project document's comment", *core.NewUndeliveredEventForTest(core.UndeliveredEventFieldsForTest{EventType: "comment.created", ArtifactID: document, PostID: "c3", Document: notes}),
+		{"an issue's comment", *conversations.NewUndeliveredEventForTest(conversations.UndeliveredEventFieldsForTest{EventType: "comment.created", IssueKey: issue, PostID: "c1"}), "`comment.created` about dispatch://T-1/comment/c1"},
+		{"an issue's suggestion", *conversations.NewUndeliveredEventForTest(conversations.UndeliveredEventFieldsForTest{EventType: "suggestion.accepted", IssueKey: issue, PostID: "c2"}), "`suggestion.accepted` about dispatch://T-1/comment/c2"},
+		{"an issue's answer", *conversations.NewUndeliveredEventForTest(conversations.UndeliveredEventFieldsForTest{EventType: "ask.answered", IssueKey: issue, PostID: "a1"}), "`ask.answered` about dispatch://T-1/ask/a1"},
+		{"a project document's comment", *conversations.NewUndeliveredEventForTest(conversations.UndeliveredEventFieldsForTest{EventType: "comment.created", ArtifactID: document, PostID: "c3", Document: notes}),
 			"`comment.created` about dispatch://TT/artifact/notes-md/comment/c3"},
-		{"a comment on an issue's document", *core.NewUndeliveredEventForTest(core.UndeliveredEventFieldsForTest{EventType: "comment.created", IssueKey: issue, PostID: "c4", Document: spec}), "`comment.created` about dispatch://T-1/comment/c4"},
-		{"an issue's document", *core.NewUndeliveredEventForTest(core.UndeliveredEventFieldsForTest{EventType: "artifact.version", IssueKey: issue, Document: spec}), "`artifact.version` about the document dispatch://T-1/spec"},
-		{"a project's document", *core.NewUndeliveredEventForTest(core.UndeliveredEventFieldsForTest{EventType: "artifact.version", ArtifactID: document, Document: notes}),
+		{"a comment on an issue's document", *conversations.NewUndeliveredEventForTest(conversations.UndeliveredEventFieldsForTest{EventType: "comment.created", IssueKey: issue, PostID: "c4", Document: spec}), "`comment.created` about dispatch://T-1/comment/c4"},
+		{"an issue's document", *conversations.NewUndeliveredEventForTest(conversations.UndeliveredEventFieldsForTest{EventType: "artifact.version", IssueKey: issue, Document: spec}), "`artifact.version` about the document dispatch://T-1/spec"},
+		{"a project's document", *conversations.NewUndeliveredEventForTest(conversations.UndeliveredEventFieldsForTest{EventType: "artifact.version", ArtifactID: document, Document: notes}),
 			"`artifact.version` about the document dispatch://TT/artifact/notes-md"},
-		{"an issue's event with no reference", *core.NewUndeliveredEventForTest(core.UndeliveredEventFieldsForTest{EventType: "issue.updated", IssueKey: issue, WrittenAt: writtenAt}),
+		{"an issue's event with no reference", *conversations.NewUndeliveredEventForTest(conversations.UndeliveredEventFieldsForTest{EventType: "issue.updated", IssueKey: issue, WrittenAt: writtenAt}),
 			"`issue.updated` about this issue, written at 2026-12-27 21:15 UTC,"},
-		{"a project document's event with no reference", *core.NewUndeliveredEventForTest(core.UndeliveredEventFieldsForTest{EventType: "artifact.renamed", ArtifactID: document, WrittenAt: writtenAt}),
+		{"a project document's event with no reference", *conversations.NewUndeliveredEventForTest(conversations.UndeliveredEventFieldsForTest{EventType: "artifact.renamed", ArtifactID: document, WrittenAt: writtenAt}),
 			"`artifact.renamed` about this document, written at 2026-12-27 21:15 UTC,"},
-		{"a reference too long to write", *core.NewUndeliveredEventForTest(core.UndeliveredEventFieldsForTest{EventType: "artifact.version", ArtifactID: document, Document: long}),
+		{"a reference too long to write", *conversations.NewUndeliveredEventForTest(conversations.UndeliveredEventFieldsForTest{EventType: "artifact.version", ArtifactID: document, Document: long}),
 			"`artifact.version` about the document with id " + *document},
 	} {
-		if got := core.UndeliveredEventNameForTest(row.event); got != row.want {
+		if got := conversations.UndeliveredEventNameForTest(row.event); got != row.want {
 			t.Errorf("%s is named %.200s, want %s", row.name, got, row.want)
 		}
 	}
@@ -166,7 +167,7 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 		if err := tx.Commit(t.Context()); err != nil {
 			t.Fatalf("commit the event: %v", err)
 		}
-		return event.ID, core.UndeliveredEventNameForTest(read)
+		return event.ID, conversations.UndeliveredEventNameForTest(read)
 	}
 	for _, row := range undeliveredRoles() {
 		t.Run(row.name, func(t *testing.T) {
@@ -306,4 +307,72 @@ func TestNoCommentTellsOfAnEventWhileALaterReleaseSendsItsPost(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestNoCommentTellsASenderOfARoleThatTheyMayNotSee ends deliveries to a role of project OTHER, each written or asked for by a person
+// who is not on its list. Dispatch comments on each while every project is public, on none while OTHER is private, and on each again once
+// that person is on the list.
+func TestNoCommentTellsASenderOfARoleThatTheyMayNotSee(t *testing.T) {
+	t.Parallel()
+	rig := newPostRig(t)
+	const role, login, sender = "legion-other-other-7-tester", "sender@example.com", `{"kind":"user","id":"sender@example.com"}`
+	deps := *api.ServerDepsForTest(rig.server)
+	apitest.SeedExec(t, rig.database, "another project", `insert into projects (key, name, default_assignee) values ('OTHER', 'Other', 'alice')`)
+	testserver.SeedMember(t, rig.database, deps, login, "full", "")
+	post := func(kind string) listenerwire.DispatchPost {
+		return testserver.SeedKeptAttempt(t, rig.server, rig.database, rig.issue, kind, "role:"+role).Post
+	}
+	written, sent, again, sentAgain := post(listenerwire.DispatchPostComment), post(listenerwire.DispatchPostMessage), post(listenerwire.DispatchPostComment), post(listenerwire.DispatchPostMessage)
+	rig.Exec(t, `update comments set author = $2::text::jsonb where id = $1`, written.ID, sender)
+	rig.Exec(t, `update messages set author = $2::text::jsonb where id = $1`, sent.ID, sender)
+	rig.Exec(t, `update comment_deliveries set requested_by = $2::text::jsonb where comment_id = $1`, again.ID, sender)
+	rig.Exec(t, `update message_deliveries set requested_by = $2::text::jsonb where message_id = $1`, sentAgain.ID, sender)
+	var event int64
+	if err := rig.database.Pool.QueryRow(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify)
+		values ($1, 1000, 'issue.updated', $2::text::jsonb, '{}', false) returning id`, rig.issue, sender).Scan(&event); err != nil {
+		t.Fatalf("record an event of the sender: %v", err)
+	}
+	known := rolesend.TellExpiry("", false)
+	ends := map[string]rolesend.End{
+		"an event of theirs":                 {Role: role, Known: known, EventID: event},
+		"a mention of theirs":                {Role: role, Known: known, Post: written, Attempts: []int{1}},
+		"a message of theirs":                {Role: role, Known: known, Post: sent, Attempts: []int{1}},
+		"a mention that they sent once more": {Role: role, Known: known, Post: again, Attempts: []int{1}},
+		"a message that they sent once more": {Role: role, Known: known, Post: sentAgain, Attempts: []int{1}},
+	}
+	seen := errors.New("the comments are read")
+	require := func(when string, comments bool) {
+		t.Helper()
+		for what, end := range ends {
+			t.Run(when+", "+what, func(t *testing.T) {
+				tx, err := rig.database.Pool.Begin(t.Context())
+				if err != nil {
+					t.Fatalf("begin the end: %v", err)
+				}
+				defer tx.Rollback(t.Context())
+				commit, err := api.ServerQueueUndeliveredForTest(rig.server, t.Context(), tx, end)
+				if err != nil || commit == nil {
+					t.Fatalf("the end leaves its caller to commit: %t, %v, want a commit of its own", commit == nil, err)
+				}
+				told := false
+				err = commit(t.Context(), func(ctx context.Context, tx pgx.Tx) error {
+					if err := tx.QueryRow(ctx, `select exists (select from comments where author ->> 'kind' = 'system')`).Scan(&told); err != nil {
+						return err
+					}
+					return seen
+				})
+				if !errors.Is(err, seen) {
+					t.Fatalf("the end: %v, want it undone once the comments are read", err)
+				}
+				if told != comments {
+					t.Errorf("the end leaves a comment: %t, want %t", told, comments)
+				}
+			})
+		}
+	}
+	require("while every project is public", true)
+	testserver.MakeProjectPrivate(t, rig.database, deps, "OTHER")
+	require("while the role's project is private", false)
+	testserver.SeedMember(t, rig.database, deps, login, "full", "OTHER")
+	require("once they are on its list", true)
 }

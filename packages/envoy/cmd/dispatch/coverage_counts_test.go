@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,8 +13,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -469,9 +468,8 @@ func requireCoverageWriterLocks(t *testing.T, database *store.Store, upkeep, blo
 			t.Fatalf("release the separate coverage writer for %s: %v", table, err)
 		}
 		if blocked {
-			var pgerr *pgconn.PgError
-			if !errors.As(lockErr, &pgerr) || pgerr.Code != "55P03" {
-				t.Errorf("coverage comparison did not exclude a writer: upkeep=%t table=%s error=%v; want SQLSTATE 55P03", upkeep, table, lockErr)
+			if !store.ReadSQLState(lockErr).Is(pgerrcode.LockNotAvailable) {
+				t.Errorf("coverage comparison did not exclude a writer: upkeep=%t table=%s error=%v; want SQLSTATE %s", upkeep, table, lockErr, pgerrcode.LockNotAvailable)
 			}
 		} else if lockErr != nil {
 			t.Errorf("released comparison still blocks a coverage writer: upkeep=%t table=%s error=%v", upkeep, table, lockErr)
@@ -624,7 +622,19 @@ func upkeepSQLBool(t *testing.T, db *store.Store, sql string, args ...any) bool 
 
 func upkeepWaitFor(t *testing.T, db *store.Store, what, sql string, args ...any) {
 	t.Helper()
-	testwait.Eventually(t, what, func() bool { return upkeepSQLBool(t, db, sql, args...) })
+	upkeepWaitNudging(t, db, what, func(context.Context) error { return nil }, sql, args...)
+}
+
+func upkeepWaitNudging(t *testing.T, db *store.Store, what string, nudge func(context.Context) error, sql string, args ...any) {
+	t.Helper()
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, what, func() (error, bool) {
+		var yes bool
+		if err := db.Pool.QueryRow(reading, sql, args...).Scan(&yes); err != nil || yes {
+			return err, yes
+		}
+		return nudge(reading), false
+	})
 }
 
 func readUpkeepCoverage(t *testing.T, p *dispatchProcess, path string) model.SearchCoverage {
@@ -669,11 +679,8 @@ func assertUpkeepRoutes(t *testing.T, db *store.Store, source string, ps ...*dis
 
 func waitForBlockIndex(t *testing.T, db *store.Store, what, sql string, args ...any) {
 	t.Helper()
-	testwait.Eventually(t, what, func() bool {
-		if upkeepSQLBool(t, db, sql, args...) {
-			return true
-		}
-		upkeepExec(t, db, `select pg_notify('dispatch_test_block_index', '')`)
-		return false
-	})
+	upkeepWaitNudging(t, db, what, func(ctx context.Context) error {
+		_, err := db.Pool.Exec(ctx, `select pg_notify('dispatch_test_block_index', '')`)
+		return err
+	}, sql, args...)
 }
