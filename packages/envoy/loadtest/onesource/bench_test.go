@@ -294,7 +294,7 @@ func TestAWriteCountsThePagesThatATriggerReadsAtItsEnd(t *testing.T) {
 		t.Skip("PostgreSQL counts no statements here: ", err)
 	}
 	mustExec(t, bench.DB, `create extension if not exists pg_stat_statements`)
-	mustExec(t, bench.DB, `drop index notes_pkey cascade`)
+	mustExec(t, bench.DB, `alter table notes drop constraint notes_pkey`)
 	server.bursts = 5
 	ticked := make(chan error, 1)
 	time.AfterFunc(50*time.Millisecond, func() { ticked <- server.tick(ctx) })
