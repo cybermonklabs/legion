@@ -1285,9 +1285,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			// (letWaitingRetrosGo), so no round would open for it.
 			return fmt.Errorf("start %s: %w", worker, runtime.ErrAwaitingPodRound)
 		}
-		// The issue's pod refused this start for want of its slot, and only the pod's update round replaces
-		// that pod, so a start now meets the same refusal. The round's end asks for this task again; a
-		// production start keeps its bounded reoffer too.
 		if productionInPod && !outsideTask && w.taskIssues != nil {
 			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		}
@@ -1483,11 +1480,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		break
 	}
 	endedProcess := c.State == supervise.StateQueued && !c.ProcessEndedAt().IsZero()
-	// keptSession is a queued worker that an end let go (supervise letGo): a stop on request, the end_session row of an
-	// idle release and a move's end leave no process and no recorded end, and keep the session and the role. It is
-	// compared with the task as a ready or an ended worker is, or the next task resumes that session under the old model
-	// and role. A claim with an unfinished launch is none: the search above (recoverUnfinishedTaskProcess) adopted its
-	// process or released its launch, and one that it left unsettled is still launching.
 	keptSession := c.State == supervise.StateQueued && c.Locator == nil && c.ProcessEndedAt().IsZero() && !c.UnfinishedLaunch()
 	outside := issue != snapshot.Issue
 	if readyProcess && outside && !taskSessionOwnsLaunch(c, launch, attempt.TeamRun) {
@@ -1865,9 +1857,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	podRound := errors.Is(err, runtime.ErrAwaitingPodRound) && start == supervise.EndsWithIssue
 	reportsWait := errors.Is(err, runtime.ErrReportsWait)
 	if errors.Is(err, runtime.ErrTaskPodHeld) || podRound || reportsWait {
-		// A start that waits for its pod's update round is read again when that round ends (supervise
-		// endPodUpdate), not at each paced read. A production start keeps its bounded reoffer too, and so do a
-		// wait the claim does not record, which no round's end would reach, and a start that waits for its reports.
 		if (productionInPod && !outsideTask || errors.Is(err, runtime.ErrAwaitingPodRound) && m.View().Claim.AwaitsPod == nil || reportsWait) && w.taskIssues != nil {
 			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		}
@@ -1957,8 +1946,6 @@ func taskRecoveryEndGeneration(c supervise.Claim, ended store.SavedTaskLaunch, n
 
 // waitsForTheSamePod says whether the claim's start waits for the update round of the issue's pod, and that pod
 // is still the issue's live pod: a pod gets its slots when it is built, so a start now meets the same refusal.
-// The start also waits while the claim is in the update round over the pod that refused it: the round's end
-// reads the start again, and a start before it is refused by that pod again and spends a generation.
 // A start that only the pod's unsent reports hold back waits for no round: it replaces the pod itself, once they
 // have an answer.
 func waitsForTheSamePod(rt runtime.Runtime, m *supervise.Machine, c supervise.Claim) bool {
@@ -2209,9 +2196,6 @@ func (w *workflowRuntime) revisionlessImportedPull(ctx context.Context, snapshot
 }
 
 func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker supervise.Claim, role claim.Role, launch taskLaunchSpec, answeredModel string) (reason, roleType string, err error) {
-	// A session runs as the role its claim had when it started, with that role's prompt and GitHub app. role is the
-	// role runSelectedTask resolved for the task: a joiner runs as an implementer, and the architect's owner task as
-	// the architect.
 	if ran := cmp.Or(worker.SessionRun.Role, worker.Role); ran != "" && ran != role {
 		return fmt.Sprintf("the task runs as role %s and the previous session ran as %s", role, ran), "", nil
 	}

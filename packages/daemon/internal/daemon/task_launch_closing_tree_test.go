@@ -72,8 +72,7 @@ type closingTreeSetup struct {
 	sameModel bool
 	review    bool
 	second    supervise.ClaimState
-	// nextRole, where set, is the role of the next task: the same agent key and model as the first, another role.
-	nextRole string
+	nextRole  string
 }
 
 type closingTreeLaunch struct {

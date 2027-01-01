@@ -15,11 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// A claim's launch that the runtime refuses because the launch names a tree its issue has left
-// (runtime.ErrLaunchOfLeftTree) waits as a launch does whose Sandbox another tree holds: it is tried again at the
-// probe interval and charges nothing. A child's architect refused in the tree its issue left, whose restart already
-// holds launch failures one short of the limit, so does not fill the hour's window and wait it out: it is tried again
-// at the probe and runs once the runtime takes it. Any other launch error still charges one launch failure.
+// TestAClaimLaunchRefusedBecauseItsIssueLeftTheTreeWaitsAtTheProbeChargingNothing refuses a launch because its issue
+// left the tree. The launch is tried again at the probe interval and charges no failure, also where the claim already
+// holds one failure less than the limit. Any other launch error still charges one.
 func TestAClaimLaunchRefusedBecauseItsIssueLeftTheTreeWaitsAtTheProbeChargingNothing(t *testing.T) {
 	t.Parallel()
 	leftTree := func(c Claim) error {
@@ -102,8 +100,8 @@ func TestAClaimLaunchRefusedBecauseItsIssueLeftTheTreeWaitsAtTheProbeChargingNot
 	}
 }
 
-// A launch that the runtime refuses again and again because its issue left the tree warns once for that tree: the
-// tries at each probe interval after the first refusal log the same line at Debug.
+// TestALaunchRefusedAgainAndAgainBecauseItsIssueLeftTheTreeWarnsOnce wants one warning for the tree and a debug line at
+// each later try.
 func TestALaunchRefusedAgainAndAgainBecauseItsIssueLeftTheTreeWarnsOnce(t *testing.T) {
 	t.Parallel()
 	const wait = "supervise: launch waits: its issue left the tree the launch names"

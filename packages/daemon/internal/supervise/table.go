@@ -2579,8 +2579,6 @@ func (m *Machine) dropsUpdateTask() bool {
 func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	ended := ev.(PodUpdateEnded)
 	if ended.Round != m.claim.UpdateRound && m.waitsOnRoundPod(ended.Round) {
-		// The start waited for the pod of a round this claim is not in: that round's end is the only news the
-		// start gets, so it goes again as a member's does.
 		m.log.Info(roundEndUnjoinedStartLine, "ended", ended.Round, "round", m.claim.UpdateRound)
 		return m.startAfterPodRound(ctx)
 	}
@@ -2603,7 +2601,6 @@ func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 
 const roundEndUnjoinedStartLine = "supervise: the update round over the pod this claim's start waited for is over, though the claim was not in it; the start goes again"
 
-// waitsOnRoundPod answers whether this claim's start, which runs no process, waits for the pod of that round.
 func (m *Machine) waitsOnRoundPod(round string) bool {
 	if m.awaitsPod == nil || m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
 		return false

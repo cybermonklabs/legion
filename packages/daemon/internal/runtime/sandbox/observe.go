@@ -83,8 +83,6 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 	case podLack(pod, slot, claim.Role(slot)).Any():
 		return runtime.Locator{}, false, nil
 	case !connected:
-		// A pod whose node never started its containers, older than its start bound, ran no launcher, so no
-		// process of the task runs there. A launcher that ran and lost its connection may still hold one.
 		if _, _, stuck := neverStarted(pod, r.now(), r.startBound(s)); stuck {
 			return runtime.Locator{}, false, nil
 		}

@@ -414,8 +414,6 @@ func TestADispatchThatDoesNotAnswerEndsNoRetrosWait(t *testing.T) {
 	p.runsAfterTheRound(s)
 }
 
-// holdsTheOpening keeps the claim from taking an update round's opening until the returned release, which lets it
-// take what was posted to it and waits until it has decided all of that.
 func (p *pacedLaunchRig) holdsTheOpening(of claim.Token) (release func()) {
 	p.t.Helper()
 	late := make(chan struct{})
@@ -471,9 +469,6 @@ func TestARetroThatTakesItsPodRoundsOpeningAfterTheRoundEndedLeavesThatRound(t *
 	p.bothRunAfterOneRound(s)
 }
 
-// podsAreReplacedFromOutside refuses each start in the issue's pod of the moment, as a pod built without its role
-// does, until an update round replaces that pod; then each start runs in the round's pod. The returned replace puts
-// another pod in the issue's place as a replacement from outside does, built with the role or without it.
 func (p *pacedLaunchRig) podsAreReplacedFromOutside() (replace func(pod string, withTheRole bool)) {
 	p.t.Helper()
 	var mu sync.Mutex

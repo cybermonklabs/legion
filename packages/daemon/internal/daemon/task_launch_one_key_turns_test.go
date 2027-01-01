@@ -137,10 +137,6 @@ func checkTasksTakeTurnsOnAgent(t *testing.T, agent string) {
 	}
 }
 
-// reviewInItsOwnSession wants the review of role reviewer, launched once the test's turn ended, on
-// the test's claim in a second process started fresh as role reviewer; once that process is
-// ready, the review is delivered on its session alone, and the architect is told once that the
-// test's session was replaced and why.
 func reviewInItsOwnSession(t *testing.T, c *checksRig, m *supervise.Machine, conn *fake.Conn, test store.SavedTaskLaunch) {
 	t.Helper()
 	const reviewSession = "ses-reviewer"
