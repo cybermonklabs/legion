@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -395,40 +396,46 @@ func (r *statesProof) appGroupIDs(repo string) map[string]bool {
 }
 
 func statesAppLeftOutForResults(groups []statesAppGroup, p *statesApplicablePull, since time.Time) bool {
-	for _, group := range groups {
-		if group.Mode != "land" || group.PassAt.Before(since) {
-			continue
-		}
-		for _, left := range group.LeftOut {
-			if left.Number == p.pull.number && left.Head == p.pull.head && left.Reason == "issue_results_not_passed" {
-				return true
-			}
+	return slices.ContainsFunc(groups, func(group statesAppGroup) bool {
+		return group.Mode == "land" && !group.PassAt.Before(since) && group.leavesOutForResults(p)
+	})
+}
+
+func (g statesAppGroup) holds(p *statesApplicablePull) bool {
+	for _, member := range g.Members {
+		if member.Number == p.pull.number && member.Head == p.pull.head {
+			return true
 		}
 	}
 	return false
 }
 
-func (r *statesProof) appRequireGroup(p *statesApplicablePull, before map[string]bool, failing bool) {
+func (g statesAppGroup) leavesOutForResults(p *statesApplicablePull) bool {
+	for _, left := range g.LeftOut {
+		if left.Number == p.pull.number && left.Head == p.pull.head && left.Reason == "issue_results_not_passed" {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *statesProof) appRequireGroup(before map[string]bool, member, leftOut *statesApplicablePull) {
 	r.appWait("merge-bot-group", func() (bool, string) {
-		groups := r.appGroups(p.repo)
-		for i := len(groups) - 1; i >= 0; i-- {
-			group := groups[i]
-			if before[group.ID] {
-				continue
-			}
-			for _, member := range group.Members {
-				if member.Number == p.pull.number && member.Head == p.pull.head && !failing {
-					return true, "member"
-				}
-			}
-			for _, left := range group.LeftOut {
-				if left.Number == p.pull.number && left.Head == p.pull.head && failing && left.Reason == "issue_results_not_passed" {
-					return true, left.Reason
-				}
+		groups := r.appGroups(cmp.Or(member, leftOut).repo)
+		for _, group := range groups {
+			if !before[group.ID] && (member == nil || group.holds(member)) && (leftOut == nil || group.leavesOutForResults(leftOut)) {
+				return true, group.ID
 			}
 		}
-		return false, fmt.Sprintf("%s#%d, failing=%t, groups=%+v", p.repo, p.pull.number, failing, groups)
+		return false, fmt.Sprintf("no group since the ids were read holds %s and leaves out %s; the bot records none that equals its last: %+v", member, leftOut, groups)
 	})
+}
+
+func (p *statesApplicablePull) String() string {
+	if p == nil {
+		return "any"
+	}
+	return fmt.Sprintf("%s#%d", p.repo, p.pull.number)
 }
 
 func (r *statesProof) appNamed() {
@@ -563,16 +570,16 @@ func (r *statesProof) appOneFunction() {
 	aID := r.appResult(issue, "k6", "pass", a.pull.head)
 	bID := r.appResult(issue, "k7", "pass", b.pull.head)
 	r.appResult(issue, "k1", "pass", c.pull.head)
-	r.appRequireGroup(a, before[a.repo], false)
-	r.appRequireGroup(b, before[b.repo], false)
-	r.appRequireGroup(c, before[c.repo], false)
+	r.appRequireGroup(before[a.repo], a, nil)
+	r.appRequireGroup(before[b.repo], b, nil)
+	r.appRequireGroup(before[c.repo], c, nil)
 	for _, item := range []struct {
 		pull *statesApplicablePull
 		id   string
 	}{{a, aID}, {b, bID}} {
 		prior := r.appGroupIDs(item.pull.repo)
 		r.appRetract(item.id)
-		r.appRequireGroup(item.pull, prior, true)
+		r.appRequireGroup(prior, nil, item.pull)
 	}
 }
 
@@ -614,15 +621,16 @@ func (r *statesProof) appUnnamedGates() {
 	for _, pull := range []*statesApplicablePull{c, d} {
 		passes = append(passes, r.appResult(issue, "k1", "pass", pull.pull.head))
 	}
-	r.appRequireGroup(c, before[c.repo], false)
-	r.appRequireGroup(d, before[d.repo], false)
+	r.appRequireGroup(before[c.repo], c, nil)
+	r.appRequireGroup(before[d.repo], d, nil)
+	before[c.repo], before[d.repo] = r.appGroupIDs(c.repo), r.appGroupIDs(d.repo)
 	for _, pass := range passes {
 		r.appRetract(pass)
 	}
 	r.appResult(issue, "k1", "fail", c.pull.head)
 	r.appResult(issue, "k1", "fail", d.pull.head)
-	r.appRequireGroup(a, before[a.repo], false)
-	r.appRequireGroup(b, before[b.repo], false)
+	r.appRequireGroup(before[a.repo], a, c)
+	r.appRequireGroup(before[b.repo], b, d)
 	r.appStartLand()
 	afterNamed := map[string]time.Time{}
 	r.appWait("named-merged", func() (bool, string) {

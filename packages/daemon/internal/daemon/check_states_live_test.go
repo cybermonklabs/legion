@@ -248,36 +248,33 @@ func (r *statesProof) setUpDispatch() {
 	t := r.t
 	t.Helper()
 	r.dispatch.user(http.MethodPost, "/api/v2/projects", map[string]string{"key": r.cfg.Project, "name": "Check states live proof"}, http.StatusCreated, nil)
-	for _, c := range slices.Backward(r.cases) {
-		r.dispatch.user(http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": c.Repo}, http.StatusOK, nil)
-	}
+	r.makeDispatchReadRepositoryIDs()
 	base, err := strconv.ParseInt(randomSuffix(t)[:5], 16, 64)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range r.cases {
 		for _, spec := range c.Issues {
-			var created struct {
-				Key string `json:"key"`
-			}
-			input := map[string]any{"project": r.cfg.Project, "title": spec.title, "force": true, "repo": c.Repo}
-			r.dispatch.user(http.MethodPost, "/api/v1/issues", input, http.StatusCreated, &created)
-			if created.Key == "" {
-				t.Fatalf("Dispatch created the issue %q with no key", spec.title)
-			}
+			key := r.fileIssue(spec.title, c.Repo)
 			base++
-			issue := &statesIssue{key: created.Key, title: spec.title, row: spec.row, number: int(base), branch: claim.IssueBranch(created.Key)}
+			issue := &statesIssue{key: key, title: spec.title, row: spec.row, number: int(base), branch: claim.IssueBranch(key)}
 			issue.opened = statesPull{repo: liveRepo, number: issue.number, branch: issue.branch, head: issue.head("opened")}
 			verification := statesCIVerification
 			if spec.verification != nil {
 				verification = spec.verification(issue)
 			}
-			r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, nil)
-			issue.checks = r.writeChecks(created.Key, verification)
+			r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, nil)
+			issue.checks = r.writeChecks(key, verification)
 			r.issues[spec.row] = append(r.issues[spec.row], issue)
 			r.note("%s filed %s %q; its seeded pull request is #%d on %s",
 				spec.row, issue.key, issue.title, issue.number, issue.branch)
 		}
+	}
+}
+
+func (r *statesProof) makeDispatchReadRepositoryIDs() {
+	for _, c := range slices.Backward(r.cases) {
+		r.dispatch.user(http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": c.Repo}, http.StatusOK, nil)
 	}
 }
 
