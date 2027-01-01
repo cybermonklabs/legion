@@ -59,6 +59,21 @@ func TestALandingMergesWithoutAConflictResultGitHubNeverGives(t *testing.T) {
 	}
 }
 
+func TestALandingTimesUnknownFromItsFirstObservation(t *testing.T) {
+	w := newWaitingLanding(t, 1)
+	w.readiness.Snapshot.Rules.MergeQueue = true
+	w.step(t)
+	w.stepAfter(t, 2*time.Minute)
+	w.readiness.Snapshot.Rules.MergeQueue = false
+	w.noConflictResult(1)
+	w.step(t)
+	w.requireMerges(t, "when UNKNOWN first appears")
+	w.stepAfter(t, 59*time.Second)
+	w.requireMerges(t, "59 seconds after first seeing UNKNOWN")
+	w.stepAfter(t, time.Second)
+	w.requireMerges(t, "60 seconds after first seeing UNKNOWN", "merge #1 head-1")
+}
+
 // Only the unit that merges next needs its conflict result: the one of a later member can change
 // with each merge before it.
 func TestALandingMergesWhileALaterMemberHasNoConflictResult(t *testing.T) {
