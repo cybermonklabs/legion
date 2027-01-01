@@ -107,6 +107,30 @@ func insertIssueEvent(t *testing.T, database *store.Store, key, eventType, actor
 	apitest.InsertEventRow(t, database, key, eventType, actor, "{}", at)
 }
 
+func TestAnAnswerWithdrawalDoesNotCountAsPostingTheQuestion(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Collaborator history", "The plan.")
+	asked := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		"question": "Ship it?", "actor": map[string]any{"kind": "session", "id": "ses-asker"},
+	})
+	apitest.WantStatus(t, "open the session's ask", asked, http.StatusCreated)
+	askID := apitest.DecodeBody[model.Ask](t, asked).ID
+	answer := apitest.AnswerSearchAsk(t, handler, askID, map[string]any{"text": "Yes."})
+	before, beforeAt := readCollaborators(t, handler, issue.Key).person(t, "alice")
+	if !slices.Contains(before, "answered") || slices.Contains(before, "posted") || beforeAt == nil {
+		t.Fatalf("before withdrawal: answerer has %v at %v, want an answer and no post", before, beforeAt)
+	}
+	withdrawn := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", map[string]any{
+		"state": "open", "expected_answer_at": apiform.Timestamp(answer.At),
+	}, "alice")
+	apitest.WantStatus(t, "take back the answer", withdrawn, http.StatusOK)
+	after, afterAt := readCollaborators(t, handler, issue.Key).person(t, "alice")
+	if !slices.Equal(after, before) || afterAt == nil || *afterAt != *beforeAt {
+		t.Errorf("after withdrawal: answerer has %v at %v, want the original %v at %s", after, afterAt, before, *beforeAt)
+	}
+}
+
 // Every source names its collaborator through the real write routes: the assignee, a claim, an
 // anchored comment on the issue's spec, a message, an ask and its answer, a document edit, and
 // the role holders the issue's daemon published, the tester held by one session, the reviewer
