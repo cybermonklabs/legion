@@ -613,7 +613,7 @@ type ReasoningCallerFieldsForTest struct {
 type ReasoningNodeFieldsForTest struct {
 	Attributes graphstore.Attributes
 	Id         string
-	Kind       string
+	Type       graphstore.NodeType
 	ParentID   string
 	ParentKind string
 	Tuples     []graphstore.Tuple

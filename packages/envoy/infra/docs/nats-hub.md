@@ -348,7 +348,7 @@ broker's NATS callout needs no generated static listener grant.
 
 The topology identity, which runs `envoy-infra topology apply` and `check` to make and check the stores of the public `topology` table, is no kind of `users`.
 On a hub with `authCallout` it is a service of the auth service ([The auth service](#the-auth-service)), so the hub renders no user for it.
-On a hub with no auth callout it is a `permissions` user whose rules are a copy of `natsgrant.Topology()`, from a seed only the provisioning Job holds: the grant makes and updates the declared streams and their declared consumers by name, and updates `ENVOY_NOTIFICATIONS`, and a create or update carries a configuration of its holder's choosing.
+On a hub with no auth callout it is a `permissions` user whose rules are a copy of `natsgrant.Topology()`, from a seed only the provisioning Job holds: the grant makes and updates the declared streams and their declared consumers by name, updates `ENVOY_NOTIFICATIONS`, and deletes `ENVOY_CI_REVISIONS`, and a create or update carries a configuration of its holder's choosing.
 A hub with a layout step refuses a user with these rules: such a hub has `authCallout`, so its topology identity is the auth service's.
 On AWS, `authorization.heldRender` removes a static topology user's JetStream access.
 For a topology job on a held hub, configure `authorization.callout` and use `topology.natsAudience` with `topology.taskRoleArn`.
@@ -600,7 +600,7 @@ subscribe.
 While the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, this service keeps that grant
 whole, and of the logins that the auth service answers, only it and the operator can create or update
 a stream: this service only the streams of the topology table, by name, and `ENVOY_NOTIFICATIONS`,
-which it can update and not create, and it can delete none. A
+which it can update and not create. It can delete `ENVOY_CI_REVISIONS` and no other stream. A
 static user that holds a copy of the grant does not keep it: with the hub's `streamsOperatorMade`
 input true, the render takes the stream calls out of every static user's rules but the auth service's
 own. So on such a hub, run the Job with its service identity. The auth service's own user renders as
@@ -687,6 +687,15 @@ The Job refuses a stream with interest retention (`ENVOY_NOTIFICATIONS_RETENTION
 `envoy-infra topology check` with the same setting names each of these lanes that the stream lacks, and exits 1.
 A listener keeps the added lanes at its start.
 To take a lane out again, an operator updates the stream: a run that no longer names the lane leaves it.
+
+Where a run takes fan-out's readers of `ENVOY_NOTIFICATIONS`, `apply` also deletes the stream `ENVOY_CI_REVISIONS`, if it was never used.
+No release makes or reads this stream any more, and its byte limit still counts toward each server's store limit.
+It stays if a message was ever stored in it, if a program waits on its consumer `dispatch-ci-revisions`, or if it has another consumer.
+`apply` prints one line that says which, and `check` prints one while the stream stands.
+Neither run fails for it.
+An `apply` that fails never looks for this stream, so a change that needs the freed bytes has to come in a later run than the delete.
+Update each auth service that answers the hub before the Job: an earlier one refuses these calls, and the Job then says so in one line on standard error and leaves the stream.
+On a hub with no auth callout, copy `natsgrant.Topology()` into the topology user's rules again.
 
 **What the callout alone does not change.** While the hub has a `sessionUser`, a TCP client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:
@@ -2032,10 +2041,6 @@ Take the auth service's release first, then the hub's pin: the hub's roll then r
 Where the hub's pin moved first, run a rollout restart of the hub's pods once the auth service's rollout has ended, `kubectl -n <namespace> rollout restart statefulset/<n>`.
 `envoy-infra barrier-read` requires a fresh census showing every declared server at the needed login level, that level or a higher one in the hub's own `auth.conf`, no old client outside a held hold, and the hub's deny-render revision (`envoy-infra barrier-read` and `step-read`).
 
-The same release adds Dispatch's two reads of the control store, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, to `natsgrant.Dispatch`, and so to `DispatchPermissions` and the auth service's `dispatch` kind.
-They are allows with no deny beside them, so they change no deny digest: a clustered hub without accounts takes them for a `dispatchMachineId` user by a reload, and they add no roll to the one above.
-A `gcp:NatsHub` with such a user takes them in the replacement above, and a Dispatch connection that the auth service admitted takes them when it next connects through the auth service, as the roll above makes it do.
-
 The way back.
 Rolling a clustered hub's pin back below this release, before any stack's `ENVOY_NOTIFICATIONS` captures a barrier subject, restores the earlier render with one more roll, since the pod template loses the annotation.
 End such a rollback with a rollout restart of the hub's pods; the instruction is no proof that a restart occurred.
@@ -2065,6 +2070,44 @@ The record of each login level holds the denies of that level, and the auth serv
 
 At the containment cut `CLIENTS` now answers flow control only for a stream whose consumers it may create ([The account layout](#the-account-layout)).
 A hub at that step takes the change by a restart ([A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
+
+### The release without the control store
+
+This release declares the store `ENVOY_CONTROL` no longer.
+No program of this release reads it, writes it or makes it.
+A hub that has the store keeps it, since nothing in this release deletes a store.
+
+The checks that compare a hub with the declared stores do not see it:
+
+- `envoy-infra topology check` and `apply` read the stores of the topology table alone.
+  The table never held this store, so `check` reports no difference for it, `apply` leaves it as it is, and `list` does not name it.
+
+- The layout steps placed it in `JETSTREAM` at the first hold and in `STORE` at the containment cut.
+  They place it nowhere now.
+  On a hub with a layout step it stays in the account that holds it, and the operator's user gets no row for it.
+
+So in a hold, four logins of the operator lose their rows for the store:
+
+- The user `service` on a hub with no layout step, and `operator-notifications` at the containment cut, can take no snapshot of it.
+
+- `operator-notifications` at the first hold, and `operator-store` at the containment cut, cannot restore it.
+
+Each of the four can still delete it, by `$JS.API.STREAM.DELETE.*`.
+A login that the auth service admitted before keeps its rows until it connects again.
+
+The grant of Dispatch loses its two reads of the store, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`:
+
+- A clustered hub without accounts that has a `dispatchMachineId` user takes the change by a reload ([A reload, not a replacement](#a-reload-not-a-replacement)).
+  No deny changes, so no pod restarts.
+
+- A hub at the first hold that has such a user, and each hub at the containment cut, takes it by a restart ([A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
+  At the containment cut `CLIENTS` imports the two reads no longer.
+
+- A `gcp:NatsHub` that has such a user replaces its VM once.
+
+- A connection of Dispatch that the auth service admitted before keeps the two reads until it connects again.
+
+The denies of `notifications.envoy.control.>` and of the two lanes below it stay, since the record of each login level holds the denies of that level.
 
 ### Moving the hub's nats-server
 
@@ -2136,7 +2179,7 @@ this test decides is checked by a reviewer.
   While the rule has a value, a hold or `General`, and no minimum is set,
   that pull request also lists the cut by its `version` and `git_commit`; only while the rule is
   unset may it go without a listing. Each pull request that makes the `replace` name a cut of the
-  release line writes that cut's record,
+  release line, or lists a build that no `replace` names, writes that cut's record,
   `packages/envoy/internal/testnats/testdata/hooked/cuts/<the cut's 7-character commit>`, with two
   statements, both of which the cut's reviewer checks: whether the cut carries the fix's member, a
   statement that matches the knives series' member list, and whether its base carries the fix, a
@@ -2153,6 +2196,8 @@ this test decides is checked by a reviewer.
   or completes the answered ask's record in `asks` and the rule's hold, both naming each service
   whose declarations on build (2) the answered ask covers. A listed patched build checks no
   service by itself (`HubRule.SetFor`), so without the hold the listing holds no service on it.
+  A listing can go without the record and the hold: it then only tells a reader which fixes a
+  build carries (`HubRule.Carries`).
   The hold stays until `General` or the minimum is set, and no release drops it before then; a
   service whose rows land on `main` later declares its harm on build (2), and its declaring pull
   request adds that service to the record and to the hold.
@@ -2891,7 +2936,7 @@ At a commit of this repository, on Linux, name the absolute path of the finished
 NATS_SERVER_PROGRAM=/path/to/nats-server bazel run //packages/envoy/infra/serversbuild:serversbuild_natslive
 ```
 
-The test starts clusters of three servers of that program, on a file with the accounts of `accountLayout: containment`.
+The test starts clusters of three servers of that program, on a file with the accounts of the newest layout, `accountLayout: native`.
 It compares them with the file in both ways: signed in to the hub, and at the monitoring ports as `envoy-infra accounts-compare` does.
 Each way has to pass servers that run the file, and to name each server that runs other accounts, both where one does and where all three do.
 
@@ -2924,6 +2969,7 @@ This refusal ends with the change that moves that stream to the new servers.
 |`serviceName`|A Service that selects the hub's pods. Its Endpoints say where each server is.|
 |`accounts`|The output `accounts` of `gcp:ClusteredNatsHub`. It is `none` for a hub whose file declares no accounts, with a login level or without one, and else what `envoy-infra:index:declaredGraphDigest` gives of the file.|
 |`fileConfigMapName`|The output `fileConfigMapName` of `gcp:ClusteredNatsHub`: the ConfigMap that this deploy gives the hub's servers.|
+|`chartValuesHash`|The output `chartValuesHash` of `gcp:ClusteredNatsHub`: a hash of all that the component gives the NATS chart in this deploy. A hub without `accountLayout` does not set it. A preview refuses a hub with accounts without it.|
 |`rollPartition`|The partition at which a setting of the stack holds the StatefulSet's roll. Leave it out where none does.|
 |`compareJob`|Where and as whom the comparison runs: `namespace`, `serviceAccountName`, `image` with the `envoy-infra` of the plugin's release or a later one, pinned by digest, and `podLabels`.|
 |`storesJob`|The Job that makes the stores: `namespace`, `name`, `image` and `hash`. The image is the one that this Job runs, pinned by digest, and holds `/bin/sh` and the `envoy-infra` of the plugin's release or a later one. Its type calls `image` optional, since a state of an earlier release has none, but a preview refuses a `storesJob` without it. The hash changes with everything that this Job is told to make, and is not empty. Leave `storesJob` out where the stack has no such Job: then no Job is a reason to compare, and each other reason stays. In the deploy that names one again, the comparison runs.|
@@ -3006,11 +3052,19 @@ For about a second after all servers of a hub have started at one time, `Account
 After a pass, the deploy writes the key `layout`.
 A failed run leaves no key and no state, so the next deploy compares again.
 
-**It fails where the StatefulSet names another file than this deploy gave it,** also where nothing is due.
-A deploy that did not end can have written that file, and Pulumi's record does not show it, so a deploy back to the file before changes no server.
+**It fails where the StatefulSet is not as this deploy gave it,** also where nothing is due.
+A deploy that did not end can have written another one, and Pulumi's record does not show it, so a deploy back to the configuration before changes no server.
+The resource compares two things:
+
+- The name of the ConfigMap with `auth.conf`.
+
+- The StatefulSet's annotation `envoy-infra.sjawhar.dev/chart-values`, which holds `chartValuesHash` of the deploy that wrote it.
+  So another `nats.conf` shows, another image, and each other value that the component gives the chart.
+  The annotation does not stand in the pod template, so no server restarts for it.
+
 The error names the refresh that comes first ("After a deploy that was cancelled or killed" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
-A deploy that did not end and changed only `nats.conf` or an image gives no error here, since the file with the accounts has the same name.
-No account differs then, and the same refresh comes first.
+A deploy that did not end and changed only a Pulumi transform of your stack gives no error here, since the hash does not hold what a transform changes.
+The same refresh comes first there.
 
 **It waits for the servers that start.**
 While the StatefulSet still gives its pod template to a server, the update waits for that server, 100 minutes at most, as a deploy of the StatefulSet itself does, and names it in one line.
@@ -3028,8 +3082,7 @@ The component does this with a Pulumi resource hook.
 The hook asks the cluster with the kubeconfig of the component's own providers.
 So where such a hub gives `kubeconfig`, that input has to hold the text of the file, and not its path.
 Where it gives `gkeCluster`, the hook runs `gke-gcloud-auth-plugin`, as they do.
-A Pulumi CLI without resource hooks fails the update before the write.
-So does an account that may not `get` the ConfigMap, and one that may not `update` it while the key stands or once a comparison has begun on that hub, which leaves the key `layout-run`.
+The update fails before the write where the account may not `get` the ConfigMap, and where it may not `update` it while the key stands or once a comparison has begun on that hub, which leaves the key `layout-run`.
 
 **A transform of your stack that touches the StatefulSet or `<name>-config` passes `args.Opts` on.**
 It may change properties, and options in a copy of `args.Opts`.
@@ -3091,16 +3144,17 @@ Start a planned change only while every server is ready: Kubernetes 1.36 restart
 
 Find the file with `infra/hubfile`, or by hand in the StatefulSet's volume `hub-file`, which is `config` on a hub with no layout step.
 On a hub that started with its layout step under release 22.2.0 or later, `<name>-config` never holds `auth.conf`.
-Where a hub with a layout step still has the text there, the component refuses each deploy of it.
-Release 24.21.0 still has the input that takes the text out, and the changelog says how.
 
 **A hub has its accounts from its first start, or never.**
 No deploy gives `accountLayout` to a hub that runs without it, and none takes it from a hub that runs with it.
 To have accounts, make a new hub with a layout step.
 The component refuses both changes in the preview and in the update, and the error names the one that it found.
+Where it says that the hub has none, unset `accountLayout` only if the servers run without them: a hub that got its accounts while it ran can look the same there (below).
 A running server without accounts reads `auth.conf` in `<name>-config`, and could not start again once the deploy had taken the text away.
 The component reads which of the two a hub is in Pulumi's record of `<name>-config` and of the StatefulSet, so this needs no right in the cluster.
-It needs version 3.183.0 or later of the Pulumi CLI, the first that runs a hook which a transform sets.
+
+**Each clustered hub needs version 3.217.0 or later of the Pulumi CLI,** and refuses an older one before it writes an object of the hub.
+An older version does not know the call with which the component asks for it, and those before 3.183.0 do not run the hook that compares the two forms.
 
 A preview that does not know the `kubeconfig`, or a value of `gkeCluster`, yet shows nothing of the chart's objects and runs no hook, so only the update refuses then.
 An update that no preview came before can write the new `<name>-config-<hash>` before it is refused.
@@ -3108,6 +3162,29 @@ No server reads that object.
 
 A transform of your stack that returns options of its own for the StatefulSet or for `<name>-config` drops the refusal there ("A transform of your stack" in [The comparison in a deploy](#the-comparison-in-a-deploy)).
 On `<name>-config` that is worse: the deploy then takes `auth.conf` out of it before the StatefulSet's hook can refuse.
+
+**A hub with accounts whose `<name>-config` still holds `auth.conf`** counts as one without accounts there, so the component refuses each deploy of it with `accountLayout`.
+Such a hub got its accounts while it ran, or had them under a release from before 22.2.0.
+
+Do not unset `accountLayout` there.
+On a hub that a release from 22.2.0 on has deployed, the StatefulSet's own hook refuses that deploy.
+On any other one the component finds no sign of the accounts, and the deploy takes them away.
+
+Take the text out with release 24.25.0 of the plugin, the last one that has the input `dropSharedAuthConf`:
+
+1. Where no release from 22.2.0 on has deployed the hub yet, deploy it with release 24.25.0 and without that input.
+   Its servers restart one after another.
+
+2. Once every server has the StatefulSet's pod template of now, have the servers' accounts compared with the file.
+   A deploy with release 24.25.0 waits for the servers and compares where the stack has [`AccountGate`](#the-comparison-in-a-deploy).
+   Without it, run a program that calls `natsproof.Prove` ([The file that each server runs](#the-file-that-each-server-runs)).
+   `Prove` does not make the ConfigMap `envoy-deny-proofs`: where the hub's namespace has none, make an empty one first.
+   Both write the key `layout` into `envoy-deny-proofs` when the comparison passes.
+
+3. Deploy the hub with release 24.25.0 and `dropSharedAuthConf: true`.
+   That release refuses the input while the key is missing or the roll has not ended.
+
+4. Take the input out of your program, and deploy with this release.
 
 The first start counts from the moment that Pulumi has recorded `<name>-config`, also where the first deploy was cut off after that and no server ran.
 Finish such a deploy in the same form, or destroy the hub and begin again in the other one.
@@ -3173,7 +3250,7 @@ A server that still runs that file does not restart.
 **After a deploy that was cancelled or killed** while the servers restarted, Pulumi's record still holds the earlier file.
 Without [`AccountGate`](#the-comparison-in-a-deploy), a deploy of the earlier file then passes and leaves the servers on the later one.
 With it, that deploy fails and names the refresh.
-It does not see a cut-off deploy that changed only `nats.conf` or an image, since the servers' `auth.conf` is then the same.
+It does not see a cut-off deploy that changed only a Pulumi transform of your stack.
 So always go back in three steps:
 
 1. Run `pulumi cancel` if the stack is still locked.
@@ -3460,14 +3537,15 @@ No deploy is needed, and the number of servers stays 3.
 
 - **The switch** is the ConfigMap `<name>-recovery`.
   A deploy makes it empty and never changes what stands in it.
-  While its entry `administrator` is there, no server starts with the normal file.
+  While its entry `administrator` is there, no pod starts NATS with the normal file.
   A server starts with the recovery file where the entry holds the bcrypt hash of a secret.
   Where it is empty, plain text or unreadable, the server does not start NATS, and looks again every 5 seconds.
-  A server that the entry `wait` names does the same.
+  A server that the entry `wait` names does the same, and so does each server while that entry cannot be read.
 
 A pod reads the switch when it starts, in its container `recovery-switch`, and the log of that container says what it does.
 It takes the normal file only where the entry `administrator` or the whole ConfigMap is absent.
 A change of the switch alone restarts nothing, and a server that waits sees it within about two minutes.
+Where only the container `nats` of a pod restarts, it starts with the file that the pod chose when it started, so closing and opening the servers takes new pods.
 No Service names port 4322, so each address of the hub refuses its clients during a recovery.
 
 While the servers run the recovery file, no session can ask for its mail.
@@ -3557,9 +3635,10 @@ That server lacks messages, and gets a new disk before it starts in step 3.
 ```sh
 taken="$(date -u +%Y%m%d-%H%M)"
 for pod in "${hub:?}"-{0,1,2}; do
-  volume="$(kubectl -n "${namespace:?}" get pvc "$hub-js-$pod" -o jsonpath='{.spec.volumeName}')"
-  disk="$(kubectl get pv "${volume:?}" -o jsonpath='{.spec.csi.volumeHandle}')"
-  gcloud compute snapshots create "$pod-${taken:?}" --source-disk="https://www.googleapis.com/compute/v1/${disk:?}"
+  volume="$(kubectl -n "${namespace:?}" get pvc "${hub:?}-js-$pod" -o jsonpath='{.spec.volumeName}')"
+  [ -n "$volume" ] && disk="$(kubectl get pv "$volume" -o jsonpath='{.spec.csi.volumeHandle}')" && [ -n "$disk" ] ||
+    { echo "$pod: NO SNAPSHOT, its claim names no disk"; continue; }
+  gcloud compute snapshots create "$pod-${taken:?}" --source-disk="https://www.googleapis.com/compute/v1/$disk"
 done
 ```
 
@@ -3584,9 +3663,9 @@ A server lacks messages where another server still has some of a store that it d
 - A store that is lost on all three servers is the case that this guide is for.
   No server has more of it than another one, so it holds nothing up: go on, and step 4 copies it back.
 
-- Where two servers lack messages that the third one still has, go on only if the copy has those messages too, and then empty `wait`.
-  If it does not have them, **stop here, and leave the hub closed**: two empty servers could outvote the only one that still has the messages.
-  What comes next is a new disk by `hub-fault.md`, or the decision of the person whom it calls the approver.
+- Where two servers lack messages that the third one still has, change nothing in `wait`, and leave the hub closed until the person whom `hub-fault.md` calls the approver says yes.
+  Neither of the two may start with its old disk, also where the copy has those messages.
+  On that yes, bring them back one after the other, as [below](#where-two-servers-lack-messages).
 
 Where no server lacks messages, empty `wait`:
 
@@ -3602,10 +3681,120 @@ kubectl -n "${namespace:?}" patch configmap "${hub:?}-recovery" --type merge -p 
 ```
 
 Then give that server a new disk, as `hub-fault.md` says under "Give one server a new disk".
+It gives no answer while it waits, so the check `hub-copies` before the delete needs its form with `-gone`.
 Empty `wait` as soon as it has the disk: it starts then, and fills the disk from the other two.
+
+Where two do, go through the next part.
 
 Read the three logs again as in step 1.
 Go on when each of the three says that it starts with the recovery file, and each pod is ready.
+
+<a id="where-two-servers-lack-messages"></a>
+
+##### Where two servers lack messages
+
+The order decides here.
+The full server must have written its list of stores to its disk before the second empty one starts.
+Until then an empty server can become the leader of a store, and the store begins again without its messages.
+
+Get the yes for both disks before the full server starts.
+It is a yes against the ban in `hub-fault.md`, which allows no new disk while another server is not whole, so the person whom its part "Before you say yes to a new disk" names gives it.
+Tell that person first what goes with each of the two disks:
+
+- Compare the server's lines in `stores-before.txt` with those of the full one.
+  Name each store that only this server has, and each store in which its last number is higher.
+
+- For a server without lines there, say that nobody can tell.
+
+Name the three servers, and define `ask`, which reads a server's own port:
+
+```sh
+full=<name>-<number>
+first=<name>-<number>
+second=<name>-<number>
+ask() { kubectl -n "${namespace:?}" exec "${1:?}" -c reloader -- wget -qO- "http://127.0.0.1:8222/$2"; }
+```
+
+1. Leave the names of the two in `wait`.
+   The full server then starts alone, with the recovery file:
+
+   ```sh
+   kubectl -n "${namespace:?}" patch configmap "${hub:?}-recovery" --type merge -p "{\"data\": {\"wait\": \"${first:?} ${second:?}\"}}"
+   ```
+
+   When the first command below prints `"status":"ok"`, save what it holds:
+
+   ```sh
+   ask "${full:?}" 'healthz?js-enabled-only=true'
+   ask "${full:?}" 'jsz?accounts=true&streams=true&consumers=true' >stores-full.json
+   stores | tee stores-full.txt
+   ```
+
+   The two that wait give `stores` no answer.
+
+2. Give the first one a new disk.
+   Of the procedure "Give one server a new disk" in `hub-fault.md`, do only this, because the rest needs servers that run:
+
+   - Its step 2, which keeps the old volume.
+     Stop where the line that it prints does not begin with `Retain`.
+
+   - The two deletes of its step 3, without the check `hub-copies` before them, which cannot pass here.
+
+   - Its step 4, which shows the new volume and gives it its size.
+
+   Delete only when the yes names this server, and the snapshot of its disk that you took in step 2 of this page is `READY`.
+   A disk that no longer mounts has no snapshot, and then the record of the yes says so.
+
+   When the server has its new disk, take its name alone out of `wait`:
+
+   ```sh
+   kubectl -n "${namespace:?}" patch configmap "${hub:?}-recovery" --type merge -p "{\"data\": {\"wait\": \"${second:?}\"}}"
+   ```
+
+3. Wait until the log of the first one says that it starts with the recovery file.
+   Then read the full server:
+
+   ```sh
+   ask "${full:?}" 'healthz?js-enabled-only=true'
+   ask "${full:?}" jsz | jq -c '.meta_cluster.snapshot | {pending_entries, pending_size}'
+   ```
+
+   `pending_entries` counts the records in its log that its last snapshot of the servers' own group does not hold, and `pending_size` is their size in bytes.
+   Go on when it answers `"status":"ok"` and one of these is true:
+
+   - `pending_entries` is 0.
+
+   - `pending_entries` is 1 and has not changed for two minutes, and the `pending_size` beside it is under 200.
+     Such a record is the handover of the lead, which the leading server wrote when the three stopped.
+
+   The more stores the hub has, the longer this takes.
+   In every other case, do not start the second one, leave the hub closed, and ask the approver.
+   Ask the approver too, whatever the numbers are, where the full server crashed or was killed before step 1 or in it.
+   Tell them both numbers, and how long they have not changed.
+   A larger record can be a change that the servers never confirmed, and the hub carries it out once all three run.
+   In tests, stores were lost with 15, 19 and 21 records.
+
+   Kubernetes restarts the full server when 90 minutes have passed since its start and the second one has not started yet.
+   After such a restart, do this step again.
+
+4. Give the second one a new disk in the same way, under the same conditions, and then empty `wait`.
+
+5. Wait until each of the three answers `"status":"ok"` without the parameter, which a server does not while it still copies:
+
+   ```sh
+   for pod in "${hub:?}"-{0,1,2}; do ask "$pod" healthz; done
+   ```
+
+   Then compare them with what the full server held:
+
+   ```sh
+   stores
+   ```
+
+   For each store, each line must have the numbers of `stores-full.txt`.
+
+If the full server dies while the other two still copy from it, messages can be lost.
+This comparison shows it, and the snapshot of the full server's disk from step 2 still has them.
 
 #### Step 4: copy the stores back
 
@@ -3628,7 +3817,7 @@ The command replaces the secret of an earlier attempt.
 
 Then run one Job for each account that holds a store, one after another.
 Its command copies the account's stores back.
-Then it compares the messages, the first and the last number of each store on all three servers, and ends with an error until they are equal.
+Then it compares the messages, the first and the last number of each store on all three servers with those of the copy, and ends with an error until they are equal.
 No release has this command yet.
 
 Name the account's user, which is `administrator` on a hub without accounts:
@@ -3658,7 +3847,7 @@ spec:
           image: <image>
           command: [<command>]
           env:
-            - {name: NATS_URL, value: "nats://${hub:?}-0.${hub:?}-headless:4322"}
+            - {name: NATS_URL, value: "nats://${hub:?}-0.${hub:?}-headless.${namespace:?}.svc.cluster.local.:4322"}
             - {name: NATS_USER, value: ${user:?}}
             - name: NATS_PASSWORD
               valueFrom: {secretKeyRef: {name: ${hub:?}-recovery-login, key: secret}}
@@ -3666,6 +3855,8 @@ EOF
 )"
 echo "${job:?}" && until kubectl -n "${namespace:?}" get "$job" -o jsonpath='{.status.conditions[*].type}' | grep -oE 'Complete|Failed'; do sleep 10; done
 ```
+
+The address is a full name with a dot at its end, so that no search of the cluster's DNS can lead to a Service of the same name in another namespace, whose owner would get the secret.
 
 While it runs, the lists of connections show no `authorized_user` but the administrator's.
 
@@ -3682,12 +3873,23 @@ When the Job of every account is complete, count the servers that hold the same:
 stores | cut -f1-5 | sort | uniq -c
 ```
 
-Go on only when this names every store once, those from before step 1 and those that were copied back, and each line begins with 3.
-Until then the hub stays closed.
+Until each of these is true, the hub stays closed:
+
+- Every store has exactly one line, those from before step 1 and those that were copied back.
+
+- Each line begins with the number of copies that the store keeps, which is 3 for most stores.
+
+- The numbers of a store that was copied back are those of the copy.
+
+- The numbers of every other store are those in `stores-before.txt` of a server that lacked no messages.
+  The last number may be higher, because clients could write until step 1.
+  In a store that removes old messages, the first number may be higher and the messages fewer.
+
+That the servers agree with each other proves nothing alone: three empty servers agree too.
 
 NATS calls a restore done as soon as one server has the messages.
 If the servers restart before the other two have them, for example in a deploy, an empty one can become the leader, and the hub loses the restored messages again.
-The copy still has them, and the comparison shows it: start the copy for that account again.
+The copy still has them, and the comparison with its numbers shows it: start the copy for that account again.
 
 #### Step 5: open the hub
 
@@ -3701,17 +3903,36 @@ kubectl -n "${namespace:?}" delete secret "${hub:?}-recovery-login"
 
 Read the three logs again as in step 1.
 The hub is open when each of the three says that it starts with the normal file.
+Where one says that it starts with the recovery file, or that it waits, delete its pod again.
 A server tells its client port at `/varz`, which the metrics give as `nats_varz_port`.
 4322 there is a server that still runs the recovery file.
 
 #### To give up after step 1 or 2
 
-Giving up starts all three servers with the normal file.
-So it is allowed only while at most one server lacks messages, as step 3 says.
-Where two do, the hub stays closed, and what comes next is what step 3 names for that case.
+Giving up starts the servers with the normal file.
+So it is allowed only while at most one server lacks messages, and step 3 says how to find that out.
+Where two do, leave the hub closed, and bring both back as [step 3 says for that case](#where-two-servers-lack-messages).
+Then no server lacks messages, and step 5 opens the hub.
 
-Empty the switch first, with the first command of step 5 alone.
+Where no server lacks messages, empty the switch:
+
+```sh
+kubectl -n "${namespace:?}" patch configmap "${hub:?}-recovery" --type merge -p '{"data": null}'
+```
+
 The servers that wait then start with the normal file by themselves, and say so.
+
+Where one server lacks messages, do not empty the switch yet: that server would start with its old disk, and could become the leader of a store whose messages it lacks.
+Take out `administrator` alone, and leave that server's name in `wait`, in one command:
+
+```sh
+lacking=<name>-<number>
+kubectl -n "${namespace:?}" patch configmap "${hub:?}-recovery" --type merge -p "{\"data\": {\"administrator\": null, \"wait\": \"${lacking:?}\"}}"
+```
+
+The other two then start with the normal file, and the hub is open.
+Give the third one a new disk in the same way as in step 3.
+Empty the switch as soon as it has the disk, with the command above: it starts then, and fills the disk from the other two.
 A server whose name is left in `wait` waits for ever when it restarts later.
 
 <a id="two-ports-guarded-by-the-networkpolicy-alone"></a>

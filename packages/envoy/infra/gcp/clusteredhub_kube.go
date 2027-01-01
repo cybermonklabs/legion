@@ -24,6 +24,7 @@ import (
 	schedulingv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/scheduling/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
+	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/hubfile"
 	"github.com/sjawhar/envoy/infra/internal/natschart"
@@ -398,7 +399,9 @@ func clusteredHubChartTransform(s clusteredHubSettings) pulumi.ResourceTransform
 					return nil, &core.RenderedHubConfigError{Unreadable: errors.New("the chart's ConfigMap data holds no " + clusteredHubAuthConf + " text")}
 				}
 				held[clusteredHubAuthConf] = auth
-				held[clusteredHubRecoveryConf], _ = stringMapValue(data, clusteredHubRecoveryConf)
+				if held[clusteredHubRecoveryConf], ok = stringMapValue(data, clusteredHubRecoveryConf); !ok {
+					return nil, &core.RenderedHubConfigError{Unreadable: errors.New("the chart's ConfigMap data holds no " + clusteredHubRecoveryConf + " text")}
+				}
 			}
 			if err := core.RenderedHubConfigRefusal(config, map[string]string{clusteredHubAuthConf: auth}); err != nil {
 				return nil, err
@@ -496,6 +499,10 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		"env":       env,
 		"merge":     pulumi.Map{"args": pulumi.Array{pulumi.String("--config"), pulumi.String(clusteredHubStartConf)}},
 	})
+	setAnnotations := pulumi.Map{clusteredHubDependsOnAnnotation: pulumi.String(clusteredHubConfigMapRef(s.namespace, s.name))}
+	if s.chartValuesHash != "" {
+		setAnnotations[accountgate.ChartValuesAnnotation] = pulumi.String(s.chartValuesHash)
+	}
 	return pulumi.Map{
 		"fullnameOverride": pulumi.String(s.name),
 		"natsBox":          pulumi.Map{"enabled": pulumi.Bool(false)},
@@ -515,9 +522,7 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		"service":             pulumi.Map{"enabled": pulumi.Bool(true), "name": pulumi.String(s.serviceName), "ports": servicePorts},
 		"podTemplate":         podTemplate,
 		"podDisruptionBudget": pulumi.Map{"enabled": pulumi.Bool(true)},
-		"statefulSet": pulumi.Map{"merge": pulumi.Map{"metadata": pulumi.Map{"annotations": pulumi.Map{
-			clusteredHubDependsOnAnnotation: pulumi.String(clusteredHubConfigMapRef(s.namespace, s.name)),
-		}}}},
+		"statefulSet":         pulumi.Map{"merge": pulumi.Map{"metadata": pulumi.Map{"annotations": setAnnotations}}},
 	}
 }
 

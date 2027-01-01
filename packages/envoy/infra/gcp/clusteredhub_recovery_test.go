@@ -121,12 +121,14 @@ func TestTheRecoverySwitchChoosesTheServersFile(t *testing.T) {
 			t.Parallel()
 			root := podRoot(t)
 			writeSwitch(t, root, row.entries)
-			said, err := startInPod(t, startCommand, root, "envoy-nats-1").CombinedOutput()
-			require.NoError(t, err, "%s", said)
+			p := cmdtest.Start(t, "the pod's first container", startInPod(t, startCommand, root, "envoy-nats-1"))
+			p.WaitExit(t, "it read a switch that lets this server start")
+			said := p.Output.String()
+			require.True(t, p.Cmd.ProcessState.Success(), said)
 			got, err := os.ReadFile(filepath.Join(root, "var/run/nats/start.conf"))
 			require.NoError(t, err)
 			require.Equal(t, row.want, string(got))
-			require.Equal(t, "envoy-nats-1 starts NATS with "+row.said+"\n", string(said))
+			require.Equal(t, "envoy-nats-1 starts NATS with "+row.said+"\n", said)
 		})
 	}
 }
@@ -194,6 +196,33 @@ func TestAServerWaitsForTheRecoverySwitch(t *testing.T) {
 	}
 }
 
+// An entry wait that cannot be read could name this server, so the server waits until it can read the entry.
+func TestAServerWaitsWhileTheEntryWaitCannotBeRead(t *testing.T) {
+	t.Parallel()
+	for name, spoil := range map[string]func(held string) error{
+		"cannot be read":    func(held string) error { return os.Mkdir(held, 0o700) },
+		"a link to nothing": func(string) error { return nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := podRoot(t)
+			start := filepath.Join(root, "var/run/nats/start.conf")
+			writeSwitch(t, root, map[string]string{"wait": "envoy-nats-2"})
+			held := filepath.Join(root, "etc/nats-recovery/..data/wait")
+			require.NoError(t, os.Remove(held))
+			require.NoError(t, spoil(held))
+			p := cmdtest.Start(t, "the pod's first container", startInPod(t, startCommand, root, "envoy-nats-1"))
+			p.WaitForOutput(t, "envoy-nats-1 waits and does not start NATS. The recovery switch: its entry wait cannot be read")
+			require.NoFileExists(t, start)
+			writeSwitch(t, root, map[string]string{"wait": "envoy-nats-2"})
+			p.WaitExit(t, "its entry wait can be read, and names another server")
+			got, err := os.ReadFile(start)
+			require.NoError(t, err)
+			require.Equal(t, normalStart, string(got))
+		})
+	}
+}
+
 // Without the recovery file there is nothing to start with: a server that started with no file at all would
 // admit everybody.
 func TestAServerWithoutItsRecoveryFileDoesNotStart(t *testing.T) {
@@ -201,6 +230,7 @@ func TestAServerWithoutItsRecoveryFileDoesNotStart(t *testing.T) {
 	root := podRoot(t)
 	require.NoError(t, os.Remove(filepath.Join(root, "etc/nats-config/recovery.conf")))
 	writeSwitch(t, root, map[string]string{"administrator": recoverySecretHash})
-	said, err := startInPod(t, startCommand, root, "envoy-nats-1").CombinedOutput()
-	require.Error(t, err, "%s", said)
+	p := cmdtest.Start(t, "the pod's first container", startInPod(t, startCommand, root, "envoy-nats-1"))
+	p.WaitExit(t, "it found no recovery file")
+	require.False(t, p.Cmd.ProcessState.Success(), p.Output.String())
 }

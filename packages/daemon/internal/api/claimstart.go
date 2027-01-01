@@ -31,6 +31,14 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 		return 0, "", false, false
 	}
 	c := m.Claim()
+	if c.Issue != "" {
+		if _, err := s.letPodTriesGoOn(r.Context(), c.Issue, by); err != nil {
+			s.logRequestFailure(r, err, "api: let the tries to start the pod of a retried agent's issue go on", "claim", token)
+			s.refuse(w, r, http.StatusInternalServerError,
+				fmt.Sprintf("could not let the tries to start the pod of %s go on before the retry of %s: %v", c.Issue, token, err))
+			return 0, "", false, false
+		}
+	}
 	forgot := ""
 	if supervise.RunsNothingState(c.State) {
 		launch, issues, taskHeld, err := s.taskHeldRetry(r, c)

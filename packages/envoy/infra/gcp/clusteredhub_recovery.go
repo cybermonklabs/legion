@@ -36,8 +36,10 @@ while :; do
     printf %s "$administrator" | tr '\n' ' ' | grep -qxE '[$]2[abxy][$][0-9]{2}[$][./A-Za-z0-9]{53}' ||
       reason="its entry administrator is no bcrypt hash, or cannot be read"
   fi
-  if [ -z "$reason" ] && cat "$switch/..data/wait" 2>/dev/null | tr -c 'a-z0-9-' '\n' | grep -qxF "$POD_NAME"; then
-    reason="its entry wait names this server"
+  if names=$(cat "$switch/..data/wait" 2>/dev/null); then
+    ! printf %s "$names" | tr -c 'a-z0-9-' '\n' | grep -qxF "$POD_NAME" || reason="${reason:-its entry wait names this server}"
+  elif [ -e "$switch/..data/wait" ] || [ -L "$switch/wait" ]; then
+    reason="${reason:-its entry wait cannot be read}"
   fi
   [ -n "$reason" ] || break
   echo "$POD_NAME waits and does not start NATS. The recovery switch: $reason"
@@ -102,9 +104,9 @@ func clusteredHubRecoveryConfTemplate(s clusteredHubSettings) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return `{{ $config := include "nats.loadMergePatch" (merge (dict "file" "config/config.yaml" "ctx" $) .Values.config) | fromYaml }}` +
+	return clusteredHubConfigRead +
 		`{{ $config = mergeOverwrite (omit $config "$include" "websocket") (` + fmt.Sprintf("%q", changes) + ` | fromJson) }}` +
-		`{{ printf "%s\n" (include "nats.formatConfig" $config | trim) | toJson }}`, nil
+		clusteredHubConfigText, nil
 }
 
 func clusteredHubStartContainer(s clusteredHubSettings) pulumi.Map {

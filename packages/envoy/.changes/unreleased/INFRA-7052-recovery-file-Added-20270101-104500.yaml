@@ -2,8 +2,8 @@ kind: Added
 body: |-
   An administrator can close the three servers of a `gcp:ClusteredNatsHub` for everybody else while
   lost stores are copied back, without a deploy. The component makes the ConfigMap `<name>-recovery`
-  empty and never changes what stands in it. While its entry `administrator` is there, no server
-  starts with the normal file. Where it holds the bcrypt hash of a one-time secret, a server that
+  empty and never changes what stands in it. While its entry `administrator` is there, no pod
+  starts NATS with the normal file. Where it holds the bcrypt hash of a one-time secret, a server that
   starts runs the recovery file: clients on port 4322, and only the administrator signs in, in each
   account that holds a store. Where it holds anything else, and where the entry `wait` names a
   server, that server does not start NATS. The NetworkPolicy admits port 4322 from the pods of the hub's namespace with

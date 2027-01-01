@@ -17,8 +17,10 @@ const (
 	clusteredHubNatsConf           = "nats.conf"
 	clusteredHubNatsConfAnnotation = "envoy-infra.sjawhar.dev/nats-conf"
 
-	clusteredHubNatsConfTemplate = `{{ $config := include "nats.loadMergePatch" (merge (dict "file" "config/config.yaml" "ctx" $) .Values.config) | fromYaml }}` +
-		`{{ printf "%s\n" (include "nats.formatConfig" $config | trim) | toJson }}`
+	clusteredHubConfigRead = `{{ $config := include "nats.loadMergePatch" (merge (dict "file" "config/config.yaml" "ctx" $) .Values.config) | fromYaml }}`
+	clusteredHubConfigText = `{{ printf "%s\n" (include "nats.formatConfig" $config | trim) | toJson }}`
+
+	clusteredHubNatsConfTemplate = clusteredHubConfigRead + clusteredHubConfigText
 
 	maxConfigMapBytes = 1 << 20
 )
