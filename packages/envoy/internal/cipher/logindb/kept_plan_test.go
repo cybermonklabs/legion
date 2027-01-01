@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
@@ -21,7 +22,7 @@ func TestASignInFindsItsRowsByTheirKeysAfterTheTablesFilled(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			login := open(t, storetest.URL(t))
-			tables := []string{"session_paths", "session_path_changes", "session_lists", "nats_hold"}
+			tables := []string{"session_paths", "session_path_changes", "session_lists", "nats_hold", "nats_ended"}
 			execute := func(sql string, args ...any) {
 				t.Helper()
 				_, err := login.Pool.Exec(ctx, sql, args...)
@@ -35,6 +36,8 @@ func TestASignInFindsItsRowsByTheirKeysAfterTheTablesFilled(t *testing.T) {
 					select $1::text||i, 1, md5($1::text||i), 'native', 'legacy', repeat('ab', 32), now(), now(), 'operator' from generate_series(1, $2::int) i`, prefix, rows)
 				execute(`insert into session_lists (session, id, access, projects, identity, ends_at)
 					select $1::text||i, repeat('ab', 32), 'all', '{a}', 'person:a', now() + interval '1 day' from generate_series(1, $2::int) i`, prefix, rows)
+				execute(`insert into nats_ended (kind, record, ended_at, reason, ended_by)
+					select kind, $1::text||i, now(), 'a test', 'operator' from generate_series(1, $2::int) i, unnest('{pod,service}'::text[]) kind`, prefix, rows)
 			}
 			for _, table := range tables {
 				execute(`alter table ` + table + ` set (autovacuum_enabled = false)`)
@@ -79,6 +82,10 @@ func TestASignInFindsItsRowsByTheirKeysAfterTheTablesFilled(t *testing.T) {
 				}},
 				{"a read of the list that is held", func(stored, _ string) error {
 					_, err := lists.Differs(ctx, stored, list)
+					return err
+				}},
+				{"a service's login that asks whether its pod or its account has ended", func(stored, unknown string) error {
+					_, err := ends.Store{Pool: pool, Schema: login.Schema}.IsEnded(ctx, unknown, stored, time.Now())
 					return err
 				}},
 				{"a read of the hub's hold", func(_, _ string) error {
