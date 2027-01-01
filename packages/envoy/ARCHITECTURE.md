@@ -4173,7 +4173,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Some maintenance sessions keep an exact name for other processes to compare: a step of the search index compaction, an index build's session and the meaning vector prewarm pass's reading transactions (in `internal/dispatch/store`: `search_index_compaction.go`, `index_builds.go`, `background_give_way.go` and `maintenance_identity.go`).
   If such a process freezes inside a transaction, only the session's idle limit of 15 seconds ends it.
   None of them locks a row that the outbox needs, so the first batch does not wait for them.
-  When a process takes a lapsed hold, it finds the replaced holder's transactions in the same database and under the same login, and ends only the sessions that wait for their client inside a transaction begun before the lapse (`internal/dispatch/outbox/replaced_sessions.go`).
+
+- When a process takes a lapsed hold, it finds the replaced holder's transactions in the same database and under the same login, and ends only the sessions that wait for their client inside a transaction begun before the lapse (`internal/dispatch/outbox/replaced_sessions.go`).
   A process that froze inside a transaction keeps its locks, and the first batch would wait on them.
   The client can owe a statement (`wait_event_type` is `Client`, or `pg_stat_activity.state` is `idle in transaction` or `idle in transaction (aborted)` and the backend waits for nothing) or have stopped reading an answer (an `active` statement whose `wait_event_type` is `Client`, such as `ClientWrite`); every other session, such as an index build or a VACUUM at work or a statement that waits for a lock, counts as at work and goes on.
   The state tells an idle transaction for the moment that its backend wakes to handle a signal, such as those that another session's `DROP DATABASE` or catalog changes send, since its `wait_event_type` is empty then.
