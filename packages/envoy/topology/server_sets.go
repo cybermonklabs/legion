@@ -40,7 +40,6 @@ func ServersOf(stream string) (ServerSet, error) {
 		CIReceiptsStream,
 		ControllerFeedReceiptsStream,
 		IntakeDeliveriesStream,
-		MarkedExpiryStream,
 		MeasureStream,
 		"ENVOY_KEPT_NOTICES",
 		"KV_" + ListenerStateBucket,

@@ -168,7 +168,7 @@ func todayCaptures() map[string][]string {
 		topology.CIEventsStream:               {topology.CIEventsSubjects},
 		topology.CICopiesStream:               {topology.CICopiesSubjects},
 		topology.CIReceiptsStream:             {topology.CIReceiptsSubjects},
-		topology.MarkedExpiryStream:           {topology.MarkedExpirySubject},
+		topology.KeptNoticesStream:            {topology.MarkedExpirySubject},
 		topology.ControllerFeedReceiptsStream: {topology.ControllerFeedReceiptSubjects},
 	}
 }

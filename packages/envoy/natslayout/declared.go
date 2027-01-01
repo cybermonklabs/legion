@@ -106,7 +106,7 @@ func stores() []store {
 	bucket(native.TransfersBucket, StoreAccount, noCalls)
 	bucket(native.FanoutBucket, StoreAccount, noCalls)
 	bucket(topology.FanoutLivenessBucket, StoreAccount, noCalls)
-	rows = append(rows, store{topology.MarkedExpiryStream, StoreAccount, noCalls})
+	rows = append(rows, store{topology.KeptNoticesStream, StoreAccount, noCalls})
 	rows = append(rows, store{topology.ControllerFeedReceiptsStream, StoreAccount, noCalls})
 	deliveries, bodies, _ := intakeStores()
 	rows = append(rows, store{deliveries, StoreAccount, noCalls}, store{bodies, StoreAccount, noCalls})
@@ -290,13 +290,13 @@ func declare(step Step, in Inputs) (Layout, error) {
 		for _, read := range natsgrant.TransferReads() {
 			b.service(holder(kvStream+native.TransfersBucket), ClientsAccount, read, Response{})
 		}
-		marked := topology.MarkedExpiryStream + "." + topology.MarkedExpiryDurable
-		b.service(holder(topology.MarkedExpiryStream), ClientsAccount, jsAPI+"CONSUMER.INFO."+marked, Response{})
-		b.service(holder(topology.MarkedExpiryStream), ClientsAccount, jsAPI+"CONSUMER.MSG.NEXT."+marked, streamedResponse)
-		b.service(holder(topology.MarkedExpiryStream), ClientsAccount, jsAck+marked+".>", Response{})
+		marked := topology.KeptNoticesStream + "." + topology.MarkedExpiryDurable
+		b.service(holder(topology.KeptNoticesStream), ClientsAccount, jsAPI+"CONSUMER.INFO."+marked, Response{})
+		b.service(holder(topology.KeptNoticesStream), ClientsAccount, jsAPI+"CONSUMER.MSG.NEXT."+marked, streamedResponse)
+		b.service(holder(topology.KeptNoticesStream), ClientsAccount, jsAck+marked+".>", Response{})
 		b.service(holder(topology.ControllerFeedReceiptsStream), ClientsAccount, jsAPI+"STREAM.MSG.GET."+topology.ControllerFeedReceiptsStream, Response{})
 	}
-	b.service(holder(topology.MarkedExpiryStream), ClientsAccount, topology.MarkedExpirySubject, Response{})
+	b.service(holder(topology.KeptNoticesStream), ClientsAccount, topology.MarkedExpirySubject, Response{})
 	b.service(holder(topology.ControllerFeedReceiptsStream), ClientsAccount, topology.ControllerFeedReceiptSubjects, Response{Type: ResponseSingleton})
 	for _, family := range clientsFamilies() {
 		b.service(holder(bus.Stream), ClientsAccount, family, Response{})

@@ -183,8 +183,38 @@ func TestTheOwningCodeBucketsKeepTheirStorageAndHistory(t *testing.T) {
 	}
 }
 
-func TestTheMarkedExpiryQueueKeepsItsNoticeWhenOrdinaryExpiriesAgeOut(t *testing.T) {
+// TestTheKeptNoticesRowHoldsTheMarkedNoticesForDispatchsDurableAlone reads the ENVOY_KEPT_NOTICES
+// row. It captures the kept notices' family and the marked expiry subject, keeps each notice 72
+// hours under limits retention, refuses a new notice while full (DiscardNew) and any delete, and
+// drops a repeated message id for the whole 72 hours. Its one consumer is Dispatch's marked durable,
+// filtered to the marked subject alone, with explicit acknowledgements, no delivery limit and a
+// two-minute acknowledgement wait. Its limits are 2 × 10 × (396 expiry notices + 3 × 2,000 × 73
+// given-up notices + 396 marked notices) = 8,775,840 messages, each at the largest notice's size,
+// MarkedExpiryLargestBytes. On a server, a marked notice Dispatch acknowledged stays stored and is
+// delivered no more, and the full store refuses the next notice and a delete.
+func TestTheKeptNoticesRowHoldsTheMarkedNoticesForDispatchsDurableAlone(t *testing.T) {
 	t.Parallel()
+	row := rowNamed(t, topology.KeptNoticesStream)
+	cfg := row.Config()
+	if !reflect.DeepEqual(cfg.Subjects, []string{topology.KeptNoticesSubjects, topology.MarkedExpirySubject}) ||
+		cfg.Retention != nats.LimitsPolicy || cfg.Discard != nats.DiscardNew || cfg.Storage != nats.FileStorage || cfg.Replicas != 3 ||
+		cfg.MaxAge != 72*time.Hour || cfg.Duplicates != 72*time.Hour || !cfg.DenyDelete {
+		t.Fatalf("the kept-notices row declares %+v, want both families for 72 hours under limits retention, DiscardNew and no delete", cfg)
+	}
+	if topology.MarkedExpiryLargestBytes < topology.KeptNoticeLargestBytes || cfg.MaxMsgs != 8_775_840 ||
+		cfg.MaxBytes != 8_775_840*topology.MarkedExpiryLargestBytes {
+		t.Fatalf("the kept-notices row holds %d messages and %d bytes, want 8,775,840 of %d bytes, the largest notice",
+			cfg.MaxMsgs, cfg.MaxBytes, topology.MarkedExpiryLargestBytes)
+	}
+	if row.Limit == nil || len(row.Limit.Loads) != 3 || row.Limit.Multiplier != 10 || row.Limit.Fill != 0.5 || row.Limit.Budget != 72*time.Hour {
+		t.Fatalf("the kept-notices row's sizing input is %+v, want three loads, ten times them half of each limit over 72 hours", row.Limit)
+	}
+	want := nats.ConsumerConfig{Durable: topology.MarkedExpiryDurable, FilterSubject: topology.MarkedExpirySubject,
+		AckPolicy: nats.AckExplicitPolicy, AckWait: 2 * time.Minute, MaxDeliver: -1}
+	if len(row.Consumers) != 1 || !reflect.DeepEqual(row.Consumers[0].Config, want) {
+		t.Fatalf("the kept-notices row declares the consumers %+v, want Dispatch's marked durable alone, %+v", row.Consumers, want)
+	}
+
 	_, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
 	ctx := testwait.Context(t)
@@ -192,60 +222,40 @@ func TestTheMarkedExpiryQueueKeepsItsNoticeWhenOrdinaryExpiriesAgeOut(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	const markedStream, markedSubject = "DISPATCH_MARKED_EXPIRIES", "envoy.dispatch.marked-expiry.v1"
-	const plainStream, plainSubject = "ENVOY_NOTIFICATIONS", "notifications.envoy.kept.expired.control"
-	const durable = "dispatch-marked-expiries"
-	row := rowNamed(t, markedStream)
-	cfg := row.Config()
-	if cfg.MaxAge != 0 || cfg.Retention != nats.WorkQueuePolicy || cfg.Discard != nats.DiscardNew || cfg.Storage != nats.FileStorage {
-		t.Fatalf("marked stream has the wrong retention or storage: %+v", cfg)
-	}
-	cfg.Replicas, cfg.MaxMsgs = 1, 1
+	cfg.Replicas, cfg.MaxMsgs, cfg.MaxBytes = 1, 1, 1<<20
 	if _, err := js.AddStream(&cfg); err != nil {
 		t.Fatal(err)
 	}
-	if len(row.Consumers) != 1 || row.Consumers[0].Config.Durable != durable ||
-		row.Consumers[0].Config.AckPolicy != nats.AckExplicitPolicy || row.Consumers[0].Config.MaxDeliver != -1 {
-		t.Fatalf("marked stream consumers = %+v, want one durable consumer with explicit acknowledgements and unlimited redelivery", row.Consumers)
-	}
-	if _, err := js.AddConsumer(markedStream, &row.Consumers[0].Config); err != nil {
+	if _, err := js.AddConsumer(topology.KeptNoticesStream, &want); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := js.AddStream(&nats.StreamConfig{Name: plainStream, Subjects: []string{plainSubject}, MaxAge: 100 * time.Millisecond}); err != nil {
-		t.Fatal(err)
-	}
-	first, err := js.Publish(markedSubject, []byte("first parked expiry"), nats.ExpectStream(markedStream))
+	first, err := js.Publish(topology.MarkedExpirySubject, []byte("a marked notice"), nats.ExpectStream(topology.KeptNoticesStream))
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain, err := js.Publish(plainSubject, []byte("ordinary expiry"), nats.ExpectStream(plainStream))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := js.GetMsg(plainStream, plain.Sequence); err != nil {
-		t.Fatalf("the aging control never saw the ordinary expiry: %v", err)
-	}
-	if _, err := js.Publish(markedSubject, []byte("second parked expiry"), nats.ExpectStream(markedStream)); err == nil {
-		t.Fatal("the full marked stream accepted a second notice")
-	}
-	testwait.Eventually(t, "the ordinary expiry to age out", func() bool {
-		info, err := js.StreamInfo(plainStream)
-		return err == nil && info.State.Msgs == 0
-	})
-	bound, err := js.PullSubscribe(markedSubject, durable, nats.Bind(markedStream, durable))
+	bound, err := js.PullSubscribe(topology.MarkedExpirySubject, topology.MarkedExpiryDurable, nats.Bind(topology.KeptNoticesStream, topology.MarkedExpiryDurable))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer bound.Unsubscribe()
 	got, err := bound.Fetch(1, nats.Context(ctx))
-	if err != nil || len(got) != 1 || string(got[0].Data) != "first parked expiry" {
-		t.Fatalf("marked delivery after the ordinary expiry aged out: %v (%v)", got, err)
+	if err != nil || len(got) != 1 || string(got[0].Data) != "a marked notice" {
+		t.Fatalf("the marked durable delivered %v (%v), want the marked notice", got, err)
 	}
 	if err := got[0].AckSync(nats.Context(ctx)); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Eventually(t, "the acknowledged marked notice to leave the work queue", func() bool {
-		info, err := js.StreamInfo(markedStream)
-		return err == nil && info.State.Msgs == 0 && info.State.LastSeq == first.Sequence
-	})
+	info, err := js.StreamInfo(topology.KeptNoticesStream)
+	if err != nil || info.State.Msgs != 1 || info.State.LastSeq != first.Sequence {
+		t.Fatalf("after its acknowledgement the store holds %+v (%v), want the marked notice still stored", info, err)
+	}
+	if state, err := js.ConsumerInfo(topology.KeptNoticesStream, topology.MarkedExpiryDurable); err != nil || state.NumPending != 0 || state.NumAckPending != 0 {
+		t.Fatalf("after its acknowledgement the marked durable is %+v (%v), want nothing left to deliver", state, err)
+	}
+	if _, err := js.Publish(topology.KeptNoticesSubjectPrefix+"given-up.x", []byte("a kept notice"), nats.ExpectStream(topology.KeptNoticesStream)); err == nil {
+		t.Fatal("the full kept-notices store took a second notice")
+	}
+	if err := js.DeleteMsg(topology.KeptNoticesStream, first.Sequence); err == nil {
+		t.Fatal("the kept-notices store deleted a notice")
+	}
 }
