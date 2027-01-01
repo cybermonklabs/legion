@@ -539,7 +539,35 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 	}); err != nil {
 		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
 	}
+	r.forgetStartRow(row)
 	return nil
+}
+
+// forgetStartRow drops the mark of supervise row row in its claim's machine (supervise.Machine.WaitedForTaskStart)
+// once the row has ended: its finish or its drop is recorded. The mark keeps a start row that waited for its claim's
+// task start from asking for the start again at a later run, so it must last for every run of the row, and no
+// longer: no other row takes the id. A finish that is not recorded leaves the mark, since the row then runs again.
+// The row's run may have ended it at any step, before it reached the start (the claim's stop, say), so the row's
+// finish drops the mark, not the run.
+func (r *outbox) forgetStartRow(row record.OutboxRow) {
+	if row.Kind != record.OutboxKindSupervise || r.supervisor == nil {
+		return
+	}
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		return
+	}
+	request, ok := payload.(record.SuperviseRequest)
+	if !ok {
+		return
+	}
+	token, _, err := claim.ResolveSlot(r.project, row.Issue, request.Role, request.Claim)
+	if err != nil {
+		return
+	}
+	if machine, found := r.supervisor.Machine(token); found {
+		machine.ForgetStartRow(row.ID)
+	}
 }
 
 func (r *outbox) finishing(ctx context.Context, row record.OutboxRow, write func(context.Context, pgx.Tx) error) error {
@@ -729,6 +757,7 @@ func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow fu
 	}); err != nil {
 		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
 	}
+	r.forgetStartRow(row)
 	return nil
 }
 
@@ -3478,15 +3507,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 			}
 		}
-		// The machine marks a start row that waited for its claim's task start while the row is open
-		// (TaskStartWaitOf); the mark of a finished row goes, also when its finish queues the start's words
-		// (queueStartWords).
-		defer func() {
-			var finished *finishedWith
-			if runErr == nil || errors.As(runErr, &finished) {
-				machine.ForgetStartRow(row.ID)
-			}
-		}()
 		var task *supervise.RequestDeliver
 		if carriesTask {
 			kept, err := keptJSON(payload.Kept)
