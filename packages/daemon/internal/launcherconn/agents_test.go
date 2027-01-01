@@ -275,10 +275,9 @@ func TestEachStateOfALauncherThatRunsAnAgentProgramReachesTheDaemon(t *testing.T
 			write := shimwire.NewWriter(peer)
 			late := []shimwire.LauncherLateReport{{Key: "r1", Issue: "LEG-7", Attempt: "a1", Launch: 1, SavedAt: time.Unix(1, 0).UTC(), Why: "Dispatch answered 502"}}
 			for _, state := range []shimwire.LauncherState{
-				{LateReports: late},
 				agentLoginState(7, nil),
 				agentLoginState(7, &shimwire.LauncherAgent{Session: "ses-1", Conversation: "conv-1", Turn: "turn-1"}),
-				{LastExit: &shimwire.LauncherExit{Generation: 7}},
+				{LastExit: &shimwire.LauncherExit{Generation: 7}, LateReports: late},
 			} {
 				if err := write.WriteFrame(state); err != nil {
 					t.Fatal(err)
