@@ -108,7 +108,7 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		// its reader sees that project, which a private project's own daemon always does.
 		viewer, err := s.ViewerAt(r.Context(), caller)
 		unseen := !access.SeesEveryRow(viewer) && !viewer.Reads(project)
-		if err == nil && covers.Tied() {
+		if err == nil && !unseen && covers.Tied() {
 			var private, found bool
 			private, found, err = core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
 			unseen = !found || !access.CredentialCovers(covers.Credential(viewer, caller.Credential), project, private)
