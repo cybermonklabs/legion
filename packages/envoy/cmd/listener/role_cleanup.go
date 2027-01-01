@@ -76,10 +76,6 @@ func (c *roleCleanup) note(hold *edgeTopicHold) {
 		return
 	}
 	c.noted[hold.sessionID] = notedSession{hold: hold, judged: judged}
-	c.wakeUp()
-}
-
-func (c *roleCleanup) wakeUp() {
 	select {
 	case c.wake <- struct{}{}:
 	default:
@@ -198,7 +194,6 @@ func (c *roleCleanup) release(ctx context.Context, hold *edgeTopicHold, role str
 		return false, err
 	}
 	_, err = d.releaseAtService(ctx, caller, role, read.HolderEpoch, read.HolderEpoch, false)
-	d.lists.forget()
 	switch {
 	case errors.Is(err, store.ErrReleaseSuperseded):
 		return false, nil

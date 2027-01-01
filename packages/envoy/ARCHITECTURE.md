@@ -3482,7 +3482,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where the entry names the project by then, it releases nothing.
   It asks as the session, with no right to a project: the service tells each session of its own hold, and takes its release, whatever projects its sign-in names.
   Such a release can still take the role from a newer registration, because a session that claims again keeps its epoch, and because the service can carry a release out as late as `roleservice.ActLimit` after it was asked.
-  The listener does not claim the role back: only the session knows whether it gave the role up meanwhile, and its client claims its role again at each heartbeat.
+  The listener does not claim the role back: only the session knows whether it gave the role up meanwhile, and its client asks at each heartbeat who holds its role, and claims a free one.
 
   A role can be free until its session's next heartbeat, at most about 90 seconds, where a newer registration that names the project lands between the last read and the end of the release.
   Another session that claims the role in that time keeps it, and the first one is told.

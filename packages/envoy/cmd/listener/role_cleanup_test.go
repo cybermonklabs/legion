@@ -345,7 +345,7 @@ func TestANewerProcessThatClaimsTheRoleJustBeforeItsReleaseKeepsIt(t *testing.T)
 	t.Parallel()
 	rig, older, newer, _ := newPrivatelyHeldRig(t)
 	taken := uint64(0)
-	rig.passWith(t, func() { rig.heartbeat(t, older, sidesHolder, "epoch-1") }, cleanupStep{call: 2, then: func() {
+	rig.passWith(t, func() { rig.heartbeat(t, older, sidesHolder, "epoch-1") }, cleanupStep{call: 3, then: func() {
 		rig.heartbeat(t, newer, sidesHolder, "epoch-2")
 		answer := rig.claimRole(t, newer, "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": sidesPrivate, "client_instance_id": "epoch-2"})
 		requireStatus(t, answer, http.StatusOK, "the claim of the newer process")
@@ -353,6 +353,9 @@ func TestANewerProcessThatClaimsTheRoleJustBeforeItsReleaseKeepsIt(t *testing.T)
 	}})
 	if epoch := rig.requireHolder(t, "after the clean-up", sidesPrivate, sidesHolder, "epoch-2"); epoch != taken {
 		t.Errorf("the newer process holds epoch %d, want the %d that its claim got", epoch, taken)
+	}
+	if strings.Contains(rig.harness.logs.String(), cleanupReleased) {
+		t.Error("the log tells of a released role, and the newer process holds it")
 	}
 }
 
