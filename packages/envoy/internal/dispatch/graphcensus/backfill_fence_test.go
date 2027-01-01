@@ -171,7 +171,7 @@ func TestTheBackfillWritesNoNodeForABlockAVersionDeletedWhileItWaited(t *testing
 		        where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = 'artifact' and to_id = $4 and asserted),
 		       d.node_kind, d.node_address
 		from document_blocks d where d.artifact_id = $5::uuid and d.block_id = 'kept'
-	`, refs.BlockNodeKind, kept, refs.TupleInDocument, document.refKey, document.artifactID).Scan(
+	`, refs.BlockNodeKind, kept, graphstore.TupleInDocument, document.refKey, document.artifactID).Scan(
 		&state, &memberships, &nodeKind, &nodeAddress); err != nil {
 		t.Fatalf("read what the store holds of %s: %v", kept, err)
 	}
@@ -267,7 +267,7 @@ func TestTheBackfillStatesNoMentionAVersionDeletedWhileItWaited(t *testing.T) {
 		}
 	}
 	if err := graphstore.Write(ctx, holder, nil, []graphstore.Tuple{{
-		FromKind: refs.BlockNodeKind, FromID: block, Kind: "mentions", ToKind: "issue", ToID: "CORE-1",
+		FromKind: refs.BlockNodeKind, FromID: block, Kind: graphstore.LinkMentions, ToKind: "issue", ToID: "CORE-1",
 		At: time.Now(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent, Asserted: false,
 	}}); err != nil {
 		t.Fatalf("the version write could not retract the mention it dropped: %v", err)

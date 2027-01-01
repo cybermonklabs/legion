@@ -86,7 +86,7 @@ func TestEachListenerForwardNamesTheSubjectItsMessageWasFirstPublishedOn(t *test
 		if refusal != "" {
 			t.Fatal(refusal)
 		}
-		forward, ok := resolveRoleForward(harness.config, item, frame, 0)
+		forward, ok := resolveRoleForward(harness.config, deliveryMessage{mode: coreDelivery, subject: arrival}, item, frame, 0)
 		if !ok {
 			t.Fatal("the role's live holder was not resolved")
 		}

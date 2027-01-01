@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -83,11 +84,11 @@ func seedDocument(t *testing.T, database *store.Store, issue string, number int,
 		var placed []graphstore.Node
 		var placements []graphstore.Tuple
 		for _, lens := range lenses {
-			placed = append(placed, graphstore.Node{Kind: graphstore.KindLens, ID: lens, Supertag: graphstore.KindLens,
+			placed = append(placed, graphstore.Node{Type: graphstore.TypeLens, ID: lens,
 				Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: "ORPH",
 				MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent})
 			placements = append(placements, graphstore.Tuple{FromKind: graphstore.KindLens, FromID: lens,
-				Kind: graphstore.TuplePartOf, ToKind: graphstore.KindArtifact, ToID: ref,
+				Kind: graphstore.LinkPartOf, ToKind: graphstore.KindArtifact, ToID: ref,
 				At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true})
 		}
 		if len(placed) == 0 {
@@ -108,14 +109,14 @@ func seedBeneath(t *testing.T, database *store.Store, lens, risk string) string 
 	finding := graphstore.FindingID(lens, "first")
 	var nodes []graphstore.Node
 	tuples := []graphstore.Tuple{{FromKind: graphstore.KindLens, FromID: lens,
-		Kind: graphstore.TupleHasKind, ToKind: graphstore.KindLensKind, ToID: graphstore.LensKindPreMortem,
+		Kind: graphstore.LinkHasKind, ToKind: graphstore.KindLensKind, ToID: graphstore.LensKindPreMortem,
 		At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true}}
 	for _, beneath := range []struct{ kind, id string }{{refs.BlockNodeKind, finding}, {graphstore.KindRisk, risk}} {
-		nodes = append(nodes, graphstore.Node{Kind: beneath.kind, ID: beneath.id, Supertag: beneath.kind,
+		nodes = append(nodes, graphstore.Node{Type: graphseedtest.Type(beneath.kind, beneath.kind), ID: beneath.id,
 			Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: "ORPH",
 			MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent})
 		tuples = append(tuples, graphstore.Tuple{FromKind: beneath.kind, FromID: beneath.id,
-			Kind: graphstore.TuplePartOf, ToKind: graphstore.KindLens, ToID: lens,
+			Kind: graphstore.LinkPartOf, ToKind: graphstore.KindLens, ToID: lens,
 			At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true})
 	}
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
@@ -223,7 +224,7 @@ func TestTheOrphanSweepTakesTheStoreLockOrder(t *testing.T) {
 	state := lockstep.Hold{Name: ref + "'s gone tuple", Step: lockstep.StepTuple, Taken: true, Statement: "with written as ("}
 	lockstep.Begin(t, database, &state)
 	if err := graphstore.Write(ctx, state.Tx, nil, []graphstore.Tuple{{
-		FromKind: graphstore.KindArtifact, FromID: ref, Kind: graphstore.AttributeState,
+		FromKind: graphstore.KindArtifact, FromID: ref, Attribute: graphstore.AttributeState,
 		ToKind: graphstore.KindValue, ToID: graphstore.StateGone,
 		At: time.Now().UTC(), Who: SweepActor, SourceEvent: removal, Asserted: true,
 	}}); err != nil {
