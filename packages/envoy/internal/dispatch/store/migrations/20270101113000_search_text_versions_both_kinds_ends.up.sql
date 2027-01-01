@@ -9,10 +9,15 @@
 -- longer. It locks the rows that it writes and no table. An insert at the same time, of the release before too, ends its id
 -- by the new functions. An end computed from fewer versions is only ever too late, and search_text_versions_end_kept keeps
 -- the earlier of two ends, so it makes no difference which of the two writes last.
+--
+-- It waits for a row for a quarter of deadlock_timeout, as the inserts do, so its own wait ends before PostgreSQL looks
+-- for a deadlock in it. The runner then tries the whole file again.
 do $$
 declare
   item text;
 begin
+  perform set_config('lock_timeout',
+    (greatest(1, floor(extract(epoch from current_setting('deadlock_timeout')::interval) * 250))::bigint)::text, true);
   for item in
     select distinct c.id from public.search_text_versions c
      where c.kind = 'comment'
