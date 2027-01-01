@@ -7,7 +7,7 @@ import { keptBeforeReload, keptWriteOf, reloadWith } from "../../__tests__/reloa
 import { answerRoute } from "../../__tests__/send-answers";
 import { ApiError, type WriteBounds, type WriteRequest } from "../../api/client";
 import type { AskRewriteAnswer } from "../../api/types";
-import "../writes/kinds";
+import "../../writes.generated";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import type { Writes } from "../writes/write-store";
 

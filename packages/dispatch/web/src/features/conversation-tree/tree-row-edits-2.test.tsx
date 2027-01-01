@@ -5,7 +5,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError } from "../writes/keyed-write";
-import "../writes/kinds";
+import "../../writes.generated";
 import { plainWrite, writesOf } from "../writes/write-store";
 import { nodeOperationsRequest } from "./conversation-wire";
 import {

@@ -4,7 +4,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import { keptTab, memoryFiles } from "../../__tests__/kept-sends-harness";
 import { api, type WriteRequest } from "../../api/client";
-import "../writes/kinds";
+import "../../writes.generated";
 import { conflictWords } from "../writes/conflicts";
 import { plainWrite, type Write, Writes, writeDraft } from "../writes/write-store";
 import { nodeOperationsRequest } from "./conversation-wire";

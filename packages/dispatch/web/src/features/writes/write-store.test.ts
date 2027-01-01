@@ -40,7 +40,7 @@ import {
   WriteDiscardedError,
 } from "./keyed-write";
 import type { WritePick } from "./write-groups";
-import "./kinds";
+import "../../writes.generated";
 import { KEPT_SEND_RESUME_MS, type KeptState, type KeptWrite } from "./write-storage";
 import { defineWriteKind, lastMadeOf, plainWrite, type Write, Writes } from "./write-store";
 

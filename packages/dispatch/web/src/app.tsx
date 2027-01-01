@@ -39,16 +39,15 @@ import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import { armHandOff, endPressOnLeaving } from "./components/focus-place";
 import { armBarFor } from "./components/narrow-bar";
 import { loadPanelParts } from "./components/panel-parts-store";
+import { DRAFT_STORES } from "./drafts.generated";
 import {
   type AgentWorkspace,
   hasPaneFocus,
   useAgentWorkspace,
 } from "./features/agent-view/agent-workspace";
-import { liveViewsSignedIn, liveViewsSignedOut } from "./features/agent-view/live-views";
 import { MountedLiveViews } from "./features/agent-view/MountedLiveViews";
 import { clampColumnWidth, DEFAULT_COLUMN_WIDTH } from "./features/agent-view/workspace-width";
 import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
-import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
 import { lineSavesAnswered, unsentLines } from "./features/conversation-tree/kept-lines";
 import { useConversationHere } from "./features/conversation-tree/tree-here";
 import { classifyDocumentParagraph } from "./features/doc/document-paragraphs";
@@ -140,7 +139,7 @@ import { AccountMenu } from "./features/sidebar/AccountMenu";
 import { Sidebar } from "./features/sidebar/Sidebar";
 import { resetQuotes } from "./features/threads/quote-reply";
 import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
-import "./features/writes/kinds";
+import "./writes.generated";
 import { KeptWrites } from "./features/writes/KeptWrites";
 import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";
 import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";
@@ -1296,8 +1295,7 @@ export function AuthGate(): ReactNode {
       writesOf(queryClient).onSignedOut((person) => {
         if (person === login) resetQuotes();
         setGitHubSnippetReader("");
-        liveViewsSignedOut(queryClient, person);
-        draftStoresSignedOut(queryClient, person);
+        for (const store of DRAFT_STORES) store.signedOut(queryClient, person);
       }),
     [login, queryClient]
   );
@@ -1317,8 +1315,7 @@ export function AuthGate(): ReactNode {
     }
     readsFor.current = login;
     writesOf(queryClient).signedIn(login);
-    liveViewsSignedIn(queryClient, login);
-    draftStoresSignedIn(queryClient, login);
+    for (const store of DRAFT_STORES) store.signedIn(queryClient, login);
     signIns.signedIn(login ?? null);
     if (login !== undefined) setShellFor(login);
   }, [known, login, queryClient]);
