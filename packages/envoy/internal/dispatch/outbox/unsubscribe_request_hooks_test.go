@@ -28,7 +28,7 @@ func TestTheEnvelopeOfAnUnsubscribeRequestIsTheRemovals(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
-		want := []string{contracts.LegacyDispatchIssueSubject("T-1", tc.want), contracts.DispatchIssueSubject("TT", "T-1", tc.want)}
+		want := []string{contracts.DispatchIssueSubject("TT", "T-1", tc.want)}
 		if item.Topic != want[0] || !slices.Equal(subjects, want) {
 			t.Errorf("%s: topic %q on %q, want %q", tc.name, item.Topic, subjects, want)
 		}

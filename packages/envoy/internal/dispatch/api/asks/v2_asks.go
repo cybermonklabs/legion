@@ -1,10 +1,6 @@
 package asks
 
 import (
-	"context"
-	"fmt"
-	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -52,20 +48,3 @@ var (
 func missingAskV2(id string) error { return askroutes.NoAsk(id) }
 
 func v2AskIDs() *routing.IDRoute { return &routing.IDRoute{Kind: "ask", NotFound: apicode.AskNotFound} }
-
-func queueIssueHeldV2(ctx context.Context, b *pgx.Batch, key string) error {
-	if access.HidesIssue(ctx, key) {
-		return core.IssueNotFoundV2(key)
-	}
-	b.Queue(core.IssueHeldQuery, key).QueryRow(func(row pgx.Row) error {
-		var held bool
-		if err := row.Scan(&held); err != nil {
-			return fmt.Errorf("read whether the issue exists: %w", err)
-		}
-		if !held {
-			return core.IssueNotFoundV2(key)
-		}
-		return nil
-	})
-	return nil
-}

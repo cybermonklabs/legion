@@ -21,8 +21,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -346,8 +346,8 @@ func TestAStatusChangesCommentIsANodeOfTheStore(t *testing.T) {
 	}
 	event := apitest.CommentCreatedEvent(t, rig.Database, id)
 	switch {
-	case node.Supertag != graphstore.KindComment:
-		t.Errorf("the node's supertag is %q, want %s", node.Supertag, graphstore.KindComment)
+	case node.Type.Supertag() != graphstore.KindComment:
+		t.Errorf("the node's supertag is %q, want %s", node.Type.Supertag(), graphstore.KindComment)
 	case node.Visibility != graphstore.VisibilityProject || node.State != graphstore.StateLive:
 		t.Errorf("the node is %s/%s, want %s/%s", node.Visibility, node.State, graphstore.VisibilityProject, graphstore.StateLive)
 	case !node.MadeAt.Equal(createdAt):
@@ -362,14 +362,14 @@ func TestAStatusChangesCommentIsANodeOfTheStore(t *testing.T) {
 		if tuple.FromKind != graphstore.KindComment || tuple.FromID != id {
 			continue
 		}
-		if tuple.Kind == graphstore.TupleAuthoredBy {
+		if tuple.Name() == graphstore.TupleAuthoredBy {
 			t.Errorf("the comment states it was authored by %s %q, and Dispatch's system actor is nobody the store names",
 				tuple.ToKind, tuple.ToID)
 		}
-		if tuple.ToKind == graphstore.KindValue && (tuple.Kind == graphstore.AttributeVisibility || tuple.Kind == graphstore.AttributeState) {
-			attributes[tuple.Kind] = true
+		if tuple.ToKind == graphstore.KindValue && (tuple.Name() == graphstore.AttributeVisibility || tuple.Name() == graphstore.AttributeState) {
+			attributes[tuple.Name()] = true
 			if tuple.SourceEvent != event {
-				t.Errorf("the comment's %s tuple carries cause %d, want its comment.created, %d", tuple.Kind, tuple.SourceEvent, event)
+				t.Errorf("the comment's %s tuple carries cause %d, want its comment.created, %d", tuple.Name(), tuple.SourceEvent, event)
 			}
 		}
 	}
@@ -558,7 +558,7 @@ func tokenCallersServer(t *testing.T, on bool) statusChangeServer {
 	const sessionToken, personToken = "a-token-acting-as-its-session", "a-token-scoped-to-its-person"
 	rig.Broker.Says(sessionToken, apitest.LiveNamedToken(agent.Jkt))
 	scoped := apitest.LiveNamedToken(agent.Jkt)
-	scoped.ProjectScope, scoped.Projects = ciphertoken.ProjectScopePerson, nil
+	scoped.ProjectScope, scoped.Projects = cipheroauth.ProjectScopePerson, nil
 	rig.Broker.Says(personToken, scoped)
 	server := statusChangeServer{
 		name: "the token server", project: apitest.BrokerTestProject, database: rig.Database,
@@ -1896,15 +1896,16 @@ func (rig repeatRig) keyRow(t *testing.T, key string) statusChangeKeyRow {
 	var row statusChangeKeyRow
 	var recovery []byte
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
-		select attempt, status, leased_at is null, `+issues.RecoveryPointReadForTest+` from request_keys where idempotency_key = $1
+		select attempt, status, leased_at is null, `+core.RecoveryPointReadForTest+` from request_keys where idempotency_key = $1
 	`, key).Scan(&row.attempt, &row.status, &row.released, &recovery); err != nil {
 		t.Fatalf("read the key %s: %v", key, err)
 	}
 	if recovery != nil {
-		row.point = &core.StatusChangeRecoveryForTest{}
-		if err := json.Unmarshal(recovery, row.point); err != nil {
+		point, err := core.RecoveryHandleDecodeForTest(core.RecoveryHandle[core.StatusChangeRecoveryForTest]{}, recovery)
+		if err != nil {
 			t.Fatalf("decode the recovery point of %s: %v", key, err)
 		}
+		row.point = &point
 	}
 	return row
 }

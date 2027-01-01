@@ -1,15 +1,14 @@
 import { expect, spyOn, test } from "bun:test";
+import type { HandoffBodies } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-
 import { settle } from "../../__tests__/fake-clock";
 import {
   type IntersectionControl,
   installIntersectionObserver,
 } from "../../__tests__/intersection-observer";
 import { api } from "../../api/client";
-import type { HandoffBodies } from "../../api/types";
 import { type HandoffBodyReads, useHandoffBodies } from "./handoff-band";
 
 const KEY = "ACME-1";

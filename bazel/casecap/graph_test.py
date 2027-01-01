@@ -281,11 +281,11 @@ class CaseGraphTests(unittest.TestCase):
                         self.assertEqual(errors, [])
 
     def test_stale_rows_take_the_union_of_a_tests_shards(self):
-        for first in (A, f"{A}_shard_1"):
-            with self.subTest(first=first):
-                self.stale_rows_of_shards(first)
+        for first, suited in ((A, False), (f"{A}_shard_1", False), (f"{A}_shard_1", True)):
+            with self.subTest(first=first, suited=suited):
+                self.stale_rows_of_shards(first, suited)
 
-    def stale_rows_of_shards(self, first):
+    def stale_rows_of_shards(self, first, suited):
         shard = A + "_shard_2"
         runs = {first: [], shard: ["TestOld"]}
 
@@ -295,7 +295,7 @@ class CaseGraphTests(unittest.TestCase):
                 for line in input.splitlines()
             )
 
-        suite = [json.dumps({"type": "RULE", "rule": {"name": A, "ruleClass": "test_suite"}})] if first != A else []
+        suite = [json.dumps({"type": "RULE", "rule": {"name": A, "ruleClass": "test_suite"}})] if suited else []
         owner = {first: A} if first != A else {}
         gone = f'{A} go ["TestGone"]: stale row: remove it'
         for name, owners, changed, want in (

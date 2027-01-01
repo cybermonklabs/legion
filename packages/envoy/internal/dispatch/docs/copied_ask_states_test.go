@@ -172,7 +172,7 @@ func TestACopysSourceDocumentIsTheSourceAsksPartOf(t *testing.T) {
 		t.Fatalf("read the other document's address: %v", err)
 	}
 	arms, params, err := graphstore.WriteArms(1, nil, nil, []graphstore.Claim{{
-		FromKind: graphstore.KindAsk, FromID: source, Kind: graphstore.TuplePartOf,
+		FromKind: graphstore.KindAsk, FromID: source, Kind: graphstore.LinkPartOf,
 		ToKind: graphstore.KindArtifact, ToID: elsewhereKey,
 		At: time.Now().UTC(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
 	}})

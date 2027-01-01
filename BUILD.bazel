@@ -159,7 +159,7 @@ _MAIN_CACHE_PHASES = [
             ".github/scripts/main-cache-parts.py",
             ".github/scripts/main_cache_parts_test.py",
             ".github/workflows/main-cache.yaml",
-        ],
+        ] + glob([".github/scripts/ci-steps/*.sh"]),
         env = {"MAIN_CACHE_SEPARATE": " ".join([case for _, case in _MAIN_CACHE_PHASES])} if name == "main_cache_parts_test" else {},
         tags = ["block-network"],
         tools = [
@@ -295,6 +295,22 @@ harness_test(
 
 # keep
 harness_test(
+    name = "ci_rerun_failures_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_rerun_failures_test",
+    ],
+    data = [
+        ".github/scripts/ci-rerun-failures.py",
+        ".github/scripts/ci_rerun_failures_test.py",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
+harness_test(
     name = "ci_failed_targets_test",
     size = "small",
     src = ".github/scripts/ci-failed-targets.test.sh",
@@ -312,7 +328,7 @@ _CI_REQUIRED_GUARDS_PARTS = 4
 
 # keep
 [tool_harness_test(
-    name = "ci_required_guards_test" + ("_shard_%d" % part if part > 1 else ""),
+    name = "ci_required_guards_test_shard_%d" % part,
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
     args = [
@@ -331,6 +347,18 @@ _CI_REQUIRED_GUARDS_PARTS = 4
     1,
     _CI_REQUIRED_GUARDS_PARTS + 1,
 )]
+
+# keep
+test_suite(
+    name = "ci_required_guards_test",
+    tests = [
+        ":ci_required_guards_test_shard_%d" % part
+        for part in range(
+            1,
+            _CI_REQUIRED_GUARDS_PARTS + 1,
+        )
+    ],
+)
 
 # keep
 tool_harness_test(
@@ -400,6 +428,48 @@ tool_harness_test(
     ],
     tags = ["block-network"],
     tools = ["git"],
+)
+
+# keep
+tool_harness_test(
+    name = "train_medium_pr_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "train_medium_pr_test",
+    ],
+    data = [
+        ".github/scripts/train-medium-pr.py",
+        ".github/scripts/train_medium_pr_test.py",
+    ],
+    tags = ["block-network"],
+    tools = ["git"],
+)
+
+# keep
+tool_harness_test(
+    name = "ci_daemon_rollback_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_daemon_rollback_test",
+    ],
+    data = [
+        ".github/scripts/ci-daemon-rollback.py",
+        ".github/scripts/ci_concurrency_test.py",
+        ".github/scripts/ci_daemon_rollback_test.py",
+        ".github/scripts/release-check-daemon-rollback.sh",
+        ".github/workflows/ci.yaml",
+        ".github/workflows/ci-full.yaml",
+        ".github/workflows/daemon-rollback.yaml",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "pyyaml",
+    ],
 )
 
 # keep
@@ -586,7 +656,10 @@ tool_harness_test(
     ],
     data = [".github/scripts/ci_concurrency_test.py"] + glob([".github/workflows/*.y*ml"]),
     tags = ["block-network"],
-    tools = ["pyyaml"],
+    tools = [
+        "jq",
+        "pyyaml",
+    ],
 )
 
 # keep
@@ -1183,7 +1256,6 @@ filegroup(
     srcs = [
         "AGENTS.md",
         "CONTRIBUTING.md",
-        "docs/kubernetes.md",
         "docs/testing.md",
     ] + glob([
         "docs/kubernetes/*.md",

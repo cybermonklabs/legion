@@ -55,6 +55,7 @@ type deletedSubject struct {
 	decision   string
 	ask        string
 	suggestion string
+	insertion  string
 	linkRef    string
 	lens       string
 	latest     int
@@ -149,7 +150,15 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 		t.Fatalf("suggest a change to design.md: status=%d body=%s", suggestion.Code, suggestion.Body.String())
 	}
 	f.issueDoc.suggestion = apitest.DecodeBody[apitest.WrittenRecord](t, suggestion).ID
-	lens := apitest.DispatchRequest(t, handler, http.MethodPost, issueOwner+"/lenses",
+	const inserted, insertMark = "which the review reads", "walk-insert"
+	apitest.WriteBrowserMark(t, database, documents, f.issueDoc.artifact.ID, docs.MarkSpec{
+		Kind: docs.MarkSuggestion, ID: insertMark, Attrs: apitest.BrowserSuggestionAttrs(insertMark, "user:alice", "insert"),
+	}, inserted)
+	f.issueDoc.insertion = apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
+		"body": "Say who reads it.", "anchor": map[string]any{"artifact": f.issueDoc.artifact.Slug, "mark_id": insertMark},
+		"suggestion": map[string]any{"replace_with": inserted},
+	}, "alice").ID
+	lens := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+f.issue+"/lenses",
 		map[string]any{"on": f.issueDoc.ref, "kind": graphstore.LensKindPreMortem}, "alice")
 	if lens.Code != http.StatusCreated {
 		t.Fatalf("invoke a pre-mortem on design.md: status=%d body=%s", lens.Code, lens.Body.String())
@@ -381,6 +390,9 @@ var deletedRoutes = map[string]deletedRoute{
 	"POST /api/v1/comments/{id}/reject": sentAt(issueDocument, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v1/comments/" + s.suggestion + "/reject"
 	}, fixed(map[string]any{})),
+	"DELETE /api/v1/comments/{id}": sentAt(issueDocument, func(_ *deletedFixture, s deletedSubject) string {
+		return "/api/v1/comments/" + s.insertion
+	}, nil),
 	"GET /api/v1/issues/{key}/decisions": sentAt(decisionsOnly, issueTarget("v1", "/decisions"), nil),
 	"GET /api/v1/me/documents/{id}/read": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v1/me/documents/" + s.artifact.ID + "/read"
@@ -421,9 +433,6 @@ var deletedRoutes = map[string]deletedRoute{
 		fixed(map[string]any{"kind": "resolved", "reason": "The walk resolves it."})),
 	"POST /api/v1/issues/{key}/comments": sentAt(issueDocument, issueTarget("v1", "/comments"), anchored(map[string]any{"body": "A comment the walk anchors."})),
 	"POST /api/v1/issues/{key}/asks":     sentAt(issueDocument, issueTarget("v1", "/asks"), anchored(walkAsk)),
-	"POST /api/v1/issues/{key}/lenses": sentAt(issueDocument, issueTarget("v1", "/lenses"), func(_ *deletedFixture, s deletedSubject) any {
-		return map[string]any{"on": s.ref, "kind": "trade-off"}
-	}),
 	"POST /api/v1/issues/{key}/nodes/{id}/findings": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
 		return "/api/v1/issues/" + f.issue + apitest.NodePath(s.lens, "findings")
 	}, fixed(map[string]any{"text": "A finding the walk adds."})),

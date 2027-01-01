@@ -1,10 +1,12 @@
 package text
 
 import (
-	"cmp"
 	"encoding/json"
+	"math/rand/v2"
 	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -113,6 +115,66 @@ func TestReferenceSpansKeepByteOffsetsAndGreedyCandidates(t *testing.T) {
 			t.Errorf("ReferenceSpans(%q) = %v, want %v", row.body, got, row.want)
 		}
 	}
+}
+
+func TestReferenceSpansAreWhatTheGrammarMatches(t *testing.T) {
+	t.Parallel()
+	const pattern = `(?:dispatch://|https?://(?:\[[0-9A-Fa-f:.]+\])?)[^\t\n\f\r \p{Z}<>"'` + "`" + `\[\]|]+`
+	grammar, here := regexp.MustCompile(pattern), regexp.MustCompile(`^`+pattern)
+	compare := func(t *testing.T, name, body string) int {
+		want := grammar.FindAllStringIndex(body, -1)
+		if got := ReferenceSpans(body); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: ReferenceSpans(%q) = %v, the grammar matches %v", name, body, got, want)
+		}
+		return len(want)
+	}
+
+	t.Run("generated texts", func(t *testing.T) {
+		openers := []string{"dispatch://", "https://", "http://", "https://[::1]", "http://[2001:db8::1]", "https://[g]", "http://[", "ftp://", "://", "http"}
+		pieces := []string{
+			"CORE-1", "/", ":", "]", "[", "[::1]", "x", ".", ")", "(", "é", "🙂", "\v", "\u0085", "\ufeff", "\xff", "\xe2\x80",
+			"\t", "\n", "\f", "\r", " ", "<", ">", `"`, "'", "`", "|", "\u00a0", "\u1680", "\u2003", "\u2028", "\u2029", "\u202f", "\u205f", "\u3000",
+		}
+		random := rand.New(rand.NewPCG(1, 2))
+		found := 0
+		for range 40_000 {
+			var written strings.Builder
+			for range random.IntN(8) {
+				if random.IntN(2) == 0 {
+					written.WriteString(openers[random.IntN(len(openers))])
+				}
+				written.WriteString(pieces[random.IntN(len(pieces))])
+			}
+			body := written.String()
+			found += compare(t, "a generated text", body)
+			for at := range len(body) + 1 {
+				if got, want := referenceLength(body[at:]), len(here.FindString(body[at:])); got != want {
+					t.Fatalf("a reference of %d bytes starts at byte %d of %q, the grammar matches %d", got, at, body, want)
+				}
+			}
+		}
+		if found < 10_000 {
+			t.Fatalf("the generated texts hold %d references, too few to show anything", found)
+		}
+	})
+
+	t.Run("the documents of the corpus", func(t *testing.T) {
+		paths, err := filepath.Glob("../pmdoc/testdata/corpus/*.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := 0
+		for _, path := range paths {
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found += compare(t, filepath.Base(path), string(body))
+		}
+		if found < 100 {
+			t.Fatalf("the corpus holds %d references, too few to show anything", found)
+		}
+	})
 }
 
 // ReferenceAt cuts the reference at a located offset as Extract cut it: without a `*`, `_` or `~`
@@ -814,52 +876,6 @@ func TestEveryReferenceIsBoundedByItsTargetID(t *testing.T) {
 			}
 			if got, ok := ParseRef(page, NewOrigins(server)); !ok || got != test.ref(past) {
 				t.Errorf("ParseRef of the dashboard page one byte past the bound = %.200v, %t; want %.200v", got, ok, test.ref(past))
-			}
-		})
-	}
-}
-
-func trimWork() uint64 { return trimmedBytes.Load() }
-
-// A body near the 1 MiB request cap that trails a reference with a run of closing parentheses,
-// alone or between the emphasis delimiters the trim also drops, or with a run of square brackets
-// after a dashboard URL, still cites that reference, in one pass over the run: the trim reads the
-// body's bytes no more than three times over (trimWork), where a trim that recounts the
-// parentheses for every character it drops reads them once for each. It reads the reference it
-// trims more than once over too, its two parenthesis counts beside its walk back: a trim whose
-// counts went uncounted - strings.Count called in its loop for every byte it drops, which the upper
-// bound alone would pass - reads its walk back alone, about once over. The reference is the whole
-// body where the run continues it, and the dashboard URL alone where a square bracket ends it
-// (referenceEnd).
-func TestExtractTrimsALongClosingRunInLinearTime(t *testing.T) {
-	const server = "https://dispatch.example"
-	const size = 1 << 20
-	issue := []Ref{{Kind: "issue", IssueKey: "CORE-1", ID: "CORE-1"}}
-	for _, test := range []struct {
-		name      string
-		body      string
-		reference string
-	}{
-		{"parentheses", "dispatch://CORE-1" + strings.Repeat(")", size), ""},
-		{"parentheses and underscores", "dispatch://CORE-1" + strings.Repeat(")_", size/2), ""},
-		{"parentheses and asterisks after a dashboard URL", server + "/issues/CORE-1" + strings.Repeat(")*", size/2), ""},
-		{"square brackets after a dashboard URL", server + "/issues/CORE-1" + strings.Repeat("]", size), server + "/issues/CORE-1"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			trimmed := cmp.Or(test.reference, test.body)
-			before := trimWork()
-			got := Extract(test.body, NewOrigins(server))
-			read := trimWork() - before
-			if read > 3*uint64(len(test.body)) {
-				t.Errorf("Extract() trimmed %d bytes of a %d-byte body; want one pass: two parenthesis counts and one walk back",
-					read, len(test.body))
-			}
-			if least := 3 * uint64(len(trimmed)) / 2; read < least {
-				t.Errorf("Extract() trimmed %d bytes of the %d-byte reference; want at least %d, its two parenthesis counts beside its walk back: a count the trim made is not counted",
-					read, len(trimmed), least)
-			}
-			if !reflect.DeepEqual(got, issue) {
-				t.Errorf("Extract() = %#v; want %#v", got, issue)
 			}
 		})
 	}

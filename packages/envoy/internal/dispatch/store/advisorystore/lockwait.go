@@ -58,20 +58,6 @@ func (t Take) waits() bool { return t.statement.Mode != Tried && !t.embedded }
 
 const liftWithClock = LiftDefaultStatementTimeout + `, clock_timestamp()`
 
-// QueueLift queues the save and the lift of a lock wait through queue, which queues one statement
-// at the end of batch, and answers end, which the caller calls once it has queued the statements
-// that wait: end queues the restore through queue and has the save carry the rewriter that
-// prepares every statement of the wait under the lift (liftedPrepare).
-func QueueLift(batch *pgx.Batch, queue func(sql string)) (end func()) {
-	from := batch.Len()
-	queue(SaveStatementTimeout)
-	queue(LiftDefaultStatementTimeout)
-	return func() {
-		queue(RestoreStatementTimeout)
-		new(liftedPrepare).arm(batch.QueuedQueries[from:])
-	}
-}
-
 type liftedPrepare struct {
 	statements []*pgx.QueuedQuery
 	argument   [1]any

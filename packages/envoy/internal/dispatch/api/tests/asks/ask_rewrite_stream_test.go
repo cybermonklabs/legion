@@ -179,7 +179,7 @@ func TestARewriteStreamReadsOnlyTheRequestedRun(t *testing.T) {
 	served := httptest.NewServer(rig.Handler)
 	testcleanup.Add(t, served.Close)
 	client := &http.Client{Timeout: 5 * time.Second}
-	for _, address := range []string{"/api/v1/asks/" + id + "/rewrites/stream", "/api/v2/asks/" + id + "/rewrites/stream", rewriteOfAsk(id)} {
+	for _, address := range []string{"/api/v2/asks/" + id + "/rewrites/stream", rewriteOfAsk(id)} {
 		for _, trial := range []struct{ query, frame string }{
 			{"?at=" + url.QueryEscape(second.Format(time.RFC3339Nano)), `draft {"body":"The second run"}`},
 			{"?at=" + url.QueryEscape(first.Format(time.RFC3339Nano)), "end {}"},

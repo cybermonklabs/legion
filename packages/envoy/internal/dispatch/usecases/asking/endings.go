@@ -64,9 +64,10 @@ func (a *Asks) Answer(ctx context.Context, askID string, answer Answer, who mode
 func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who model.Actor, read ReadBack) (Written, error) {
 	var written Written
 	var appended []*model.Event
+	var dismissed Dismissal
 	named := answer.Named(a.Origins)
 	var lock store.OwnerLock
-	if err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
+	committed, err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		current, err := a.heldAsk(joined, ledger, lock, askID)
 		if err != nil {
 			return err
@@ -87,7 +88,7 @@ func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who mode
 		if current.Ask.State == asks.StateAnswered {
 			ending = asks.NowReanswered(given, who, named.Targets, asks.Given{User: current.Ask.Answer.User, At: *answer.Replaces})
 		}
-		ask, event, err := a.settle(joined, ledger, lock, current.Ask.ID, ending, who, func(ask asks.Ask) error {
+		ask, event, err := a.settle(joined, ledger, lock, current.Ask.ID, ending, who, &dismissed, func(ask asks.Ask) error {
 			return a.Server.Mention(joined, tx, ledger, threads.Write{
 				ThreadID: ask.ID, Kind: "ask", ItemKind: "ask", IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID,
 				ID: ask.ID, At: given.At, Author: who,
@@ -103,10 +104,12 @@ func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who mode
 		reviews, err := a.Server.ReviewRequested(joined, tx, ledger, ask, given, who)
 		appended = append(appended, reviews...)
 		return err
-	}); err != nil {
+	})
+	if err != nil {
 		return Written{}, err
 	}
-	written.Events = stored(appended)
+	dismissed.Note(ctx)
+	written.Events, written.CommittedAt = stored(appended), committed
 	return written, nil
 }
 
@@ -115,8 +118,9 @@ func (a *Asks) WithdrawAnswer(ctx context.Context, askID string, expected time.T
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (Written, error) {
 		var written Written
 		var event *model.Event
+		var dismissed Dismissal
 		var lock store.OwnerLock
-		if err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
+		committed, err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 			current, err := a.heldAsk(joined, ledger, lock, askID)
 			if err != nil {
 				return err
@@ -151,11 +155,14 @@ func (a *Asks) WithdrawAnswer(ctx context.Context, askID string, expected time.T
 				return err
 			}
 			ending := asks.NowAnswerWithdrawn(who, now, asks.Given{User: answer.User, At: expected})
-			written.Ask, event, err = a.settle(joined, ledger, lock, askID, ending, who, nil)
+			written.Ask, event, err = a.settle(joined, ledger, lock, askID, ending, who, &dismissed, nil)
 			return err
-		}); err != nil {
+		})
+		if err != nil {
 			return Written{}, err
 		}
+		dismissed.Note(ctx)
+		written.CommittedAt = committed
 		if event != nil {
 			written.Events = stored([]*model.Event{event})
 		}
@@ -163,8 +170,11 @@ func (a *Asks) WithdrawAnswer(ctx context.Context, askID string, expected time.T
 	})
 }
 
-// AnswerRequest answers an open approval request in the transaction of a review of its document.
-func (a *Asks) AnswerRequest(ctx context.Context, tx store.Tx, ledger *docs.Ledger, askID string, selected []string, reason *string, who model.Actor) (asks.Ask, *model.Event, error) {
+// AnswerRequest answers an open approval request in the transaction of a review of its document. Its
+// caller notes dismissed once it has committed.
+func (a *Asks) AnswerRequest(
+	ctx context.Context, tx store.Tx, ledger *docs.Ledger, askID string, selected []string, reason *string, who model.Actor, dismissed *Dismissal,
+) (asks.Ask, *model.Event, error) {
 	lock, err := a.Server.HoldAsk(ctx, tx, askID, ToChange)
 	if err != nil {
 		return asks.Ask{}, nil, err
@@ -183,7 +193,7 @@ func (a *Asks) AnswerRequest(ctx context.Context, tx store.Tx, ledger *docs.Ledg
 	if err != nil {
 		return asks.Ask{}, nil, err
 	}
-	return a.settle(ctx, ledger, lock, current.Ask.ID, asks.NowAnswered(given, who, nil), who, nil)
+	return a.settle(ctx, ledger, lock, current.Ask.ID, asks.NowAnswered(given, who, nil), who, dismissed, nil)
 }
 
 func answerNow(ctx context.Context, ledger *docs.Ledger, selected []string, text *string, who model.Actor) (model.AskAnswer, error) {
@@ -226,8 +236,9 @@ func (a *Asks) closeOnce(
 ) (Written, error) {
 	var written Written
 	var event *model.Event
+	var dismissed Dismissal
 	var lock store.OwnerLock
-	if err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, _ store.Tx, ledger *docs.Ledger) error {
+	committed, err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, _ store.Tx, ledger *docs.Ledger) error {
 		current, err := a.heldAsk(joined, ledger, lock, askID)
 		if err != nil {
 			return err
@@ -245,17 +256,20 @@ func (a *Asks) closeOnce(
 		if err := a.keepBlock(joined, current.Ask, closed, who); err != nil {
 			return err
 		}
-		written.Ask, event, err = a.settle(joined, ledger, lock, current.Ask.ID, asks.NowResolved(resolution), who, nil)
+		written.Ask, event, err = a.settle(joined, ledger, lock, current.Ask.ID, asks.NowResolved(resolution), who, &dismissed, nil)
 		return err
-	}); err != nil {
+	})
+	if err != nil {
 		return Written{}, err
 	}
-	written.Events = stored([]*model.Event{event})
+	dismissed.Note(ctx)
+	written.Events, written.CommittedAt = stored([]*model.Event{event}), committed
 	return written, nil
 }
 
 func (a *Asks) settle(
-	ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, askID string, ending asks.Ending, who model.Actor, mention func(asks.Ask) error,
+	ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, askID string, ending asks.Ending, who model.Actor, dismissed *Dismissal,
+	mention func(asks.Ask) error,
 ) (asks.Ask, *model.Event, error) {
 	settled, event, err := asks.Settle(ctx, ledger.Asks, lock, askID, ending.Beside(func(settled asks.Ask) error {
 		if mention != nil {
@@ -263,7 +277,7 @@ func (a *Asks) settle(
 				return err
 			}
 		}
-		return dismissOwnReply(ctx, ledger, settled, who)
+		return dismissOwnReply(ledger, settled, who, dismissed)
 	}))
 	if err != nil {
 		return asks.Ask{}, nil, err
@@ -272,7 +286,21 @@ func (a *Asks) settle(
 	return settled, appended, err
 }
 
-func dismissOwnReply(ctx context.Context, ledger *docs.Ledger, settled asks.Ask, who model.Actor) error {
+// Dismissal is how many threads the end of an ask took out of its writer's Reply list. The transaction
+// fills it before it commits, and one that was rolled back took out none.
+type Dismissal struct {
+	threads int
+	counted bool
+}
+
+// Note gives the count to the request's line in the access log, where the end of an ask counted.
+func (d Dismissal) Note(ctx context.Context) {
+	if d.counted {
+		accesslog.NoteInboxDismissed(ctx, d.threads)
+	}
+}
+
+func dismissOwnReply(ledger *docs.Ledger, settled asks.Ask, who model.Actor, dismissed *Dismissal) error {
 	login := threads.DirectLogin(who)
 	if login == "" {
 		return nil
@@ -287,7 +315,7 @@ func dismissOwnReply(ctx context.Context, ledger *docs.Ledger, settled asks.Ask,
 		return nil
 	}
 	return ledger.Queue(func(b *store.WriteBatch) error {
-		threads.DismissOwnReply(b, login, settled.ID, endedAt, func(count int) { accesslog.NoteInboxDismissed(ctx, count) })
+		threads.DismissOwnReply(b, login, settled.ID, endedAt, func(count int) { *dismissed = Dismissal{threads: count, counted: true} })
 		return nil
 	})
 }
