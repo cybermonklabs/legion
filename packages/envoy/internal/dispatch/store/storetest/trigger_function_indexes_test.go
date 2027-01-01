@@ -21,6 +21,7 @@ var triggerWholeReads = []triggerWholeRead{
 		table: "embedding_window_membership_owed", function: "embedding_window_membership_guard",
 		reason: "the end of the repair of stale block IDs asks for an owner without a reason, and stops at the first", bound: "read once, when that repair ends",
 	},
+	{table: "search_upkeep_switched", function: "search_upkeep_has_switched", reason: "it asks whether the older search triggers still have work", bound: "one row"},
 	{table: "merge_window_repositories", reason: "it asks whether the table holds any row, and stops at the first", bound: "one row per repository with a merge window"},
 	{
 		table: "ci_check_map_heads", function: "pull_request_item_heads_row_security_propagate",
