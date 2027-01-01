@@ -3645,7 +3645,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So every statement on them needs a fitting index, since without one PostgreSQL still reads the whole table and gives no error.
   The deletes of the login's expired rows keep no plan, for the same reason.
 
-- Four ends take the connections with them within 10 seconds, where a stack names its hub's servers (`BROKER_NATS_SERVER_NAMES`): a session's path that changes or gets a new link, a pod and an account that the operator ends, and a token that ends with a loss of access.
+- Four ends take the connections with them within 10 seconds, where a stack names its hub's servers (`BROKER_NATS_SERVER_NAMES`, and `BROKER_NATIVE_NATS_SERVER_NAMES` for a second set): a session's path that changes or gets a new link, a pod and an account that the operator ends, and a token that ends with a loss of access.
   Any other end, such as that of a credential, a sign-in, a binding, a registration or a token for another reason, leaves its connections until their logins end.
   The transaction that ends a record writes a row that names it (`internal/cipher/ends`), and each auth process looks every 2 seconds for open rows.
   Only a lost token gets its row from the next look, since tokens stand in the broker's own database and the rows in the login's.
@@ -3654,6 +3654,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A path's row also names the session: a path can have had several links, and a move has ended it only once the connections by each of them are gone.
   Its age counts from the first look that finds it, which is after the commit, and never from its write: a transaction can commit long after it wrote, and a sign-in can be let in between the two.
   It is finished only once every named server has said that it holds none, and by no time, so a server that is silent is told of and never taken for an empty one.
+  Two sets of servers are asked at the same time in one look, so one that is away holds up no cut on the other, and a row is finished only where both have answered for it.
+  While the servers of the second set have no names, nobody asks them, so a row that today's have answered stays open until no login from before its end can be left.
   Each end is a row of its own, also of a record whose last row is open, since a connection can begin between the two.
   No two processes share the work out: both look and both cut, so one that stops delays nothing.
 
@@ -3665,6 +3667,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A pod ends for ever, since Kubernetes goes on giving it new tokens, and a Google account up to a time; a Kubernetes account does not end, since its good pods would stay out with the bad one.
 
 - `internal/cipher/closer` finds the hub's connections of a record that has ended, by the labels that the auth service gave them, and has their servers end them.
+  Each set of servers has a closer of its own, since no server of one set passes a question on to the other.
   By the same lists it tells which servers hold a connection of a session, for a look that ends none: there each connection counts that signed in as the session, whatever its labels and its age, and a late answer counts as any other.
   It knows no cause and no database, so it can leave the broker with the login.
   It holds a connection of its own to each server that the stack names, since the servers share one address and a broken link between two of them would hide a connection from a question asked over one alone.
