@@ -2356,7 +2356,6 @@ linters:
             - "!**/internal/dispatch/legion/legionbench/*.go"
             - "!**/internal/dispatch/legion/legionbench/cmd/*.go"
             - "!**/internal/dispatch/legion/legiontest/*.go"
-            - "!**/internal/dispatch/legion/metrics/*.go"
             - "!**/internal/dispatch/pmdoc/schemanodes/*.go"
             - "!**/internal/dispatch/privateprojects/*.go"
             - "!**/internal/dispatch/processes/*.go"
