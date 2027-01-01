@@ -1,12 +1,15 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -14,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -22,10 +26,23 @@ import (
 type windowLaneRun struct {
 	repo, sha, name    string
 	id, app            int64
+	suite              int64
 	status, conclusion string
 }
 
 var windowLaneRepoIDs = map[string]int64{"octo-org/octo-repo": 1, "other-org/other-repo": 2, "acme/widgets": 3}
+
+func windowCheckRun(run windowLaneRun) map[string]any {
+	checkRun := map[string]any{"id": run.id, "head_sha": run.sha, "name": run.name, "status": run.status, "conclusion": nil,
+		"started_at": "2026-12-19T05:00:00Z", "completed_at": nil, "html_url": fmt.Sprintf("https://github.com/%s/runs/%d", run.repo, run.id),
+		"app":         map[string]any{"id": run.app, "slug": fmt.Sprintf("app-%d", run.app)},
+		"check_suite": map[string]any{"id": cmp.Or(run.suite, run.id+100000), "created_at": "2026-12-19T05:00:00Z"},
+		"output":      map[string]any{"title": "", "summary": ""}}
+	if run.conclusion != "" {
+		checkRun["conclusion"], checkRun["completed_at"] = run.conclusion, "2026-12-19T05:01:00Z"
+	}
+	return checkRun
+}
 
 func windowLaneEnvelope(t *testing.T, run windowLaneRun, delivery string) contracts.Envelope {
 	t.Helper()
@@ -34,14 +51,7 @@ func windowLaneEnvelope(t *testing.T, run windowLaneRun, delivery string) contra
 	if run.status != "completed" {
 		action = "created"
 	}
-	checkRun := map[string]any{"id": run.id, "head_sha": run.sha, "name": run.name, "status": run.status, "conclusion": nil,
-		"started_at": "2026-12-19T05:00:00Z", "completed_at": nil, "html_url": fmt.Sprintf("https://github.com/%s/runs/%d", run.repo, run.id),
-		"app": map[string]any{"id": run.app, "slug": fmt.Sprintf("app-%d", run.app)}, "check_suite": map[string]any{"id": run.id + 100000},
-		"output": map[string]any{"title": "", "summary": ""}}
-	if run.conclusion != "" {
-		checkRun["conclusion"], checkRun["completed_at"] = run.conclusion, "2026-12-19T05:01:00Z"
-	}
-	decoded := map[string]any{"action": action, "check_run": checkRun, "repository": map[string]any{"id": windowLaneRepoIDs[run.repo], "full_name": run.repo}}
+	decoded := map[string]any{"action": action, "check_run": windowCheckRun(run), "repository": map[string]any{"id": windowLaneRepoIDs[run.repo], "full_name": run.repo}}
 	body, err := json.Marshal(decoded)
 	if err != nil {
 		t.Fatal(err)
@@ -161,4 +171,84 @@ func TestTheCIIntakeRecordsTheWindowViewOfEachOpenWindowHeadItsBatchChanged(t *t
 	if failures := r.metricValue("envoy_dispatch_ci_intake_window_failures_total"); failures != "" && failures != "0" {
 		t.Errorf("the intake counted %s window failures, want none", failures)
 	}
+}
+
+// GitHub sends the suite of a workflow run only once the run has ended. A pull request whose own ci runs
+// waits for it until then, a check that has ended in the meantime counts for nothing, and ci ends with
+// the repair's answer where its own event was lost.
+func TestThePullRequestWaitsForItsOwnCIWhileItsSuiteRuns(t *testing.T) {
+	t.Parallel()
+	r := newCIRig(t, cievents.Default(), ciRigOptions{})
+	ctx, head := t.Context(), strings.Repeat("a", 40)
+	const suite, lost = 77, 903
+	seedWindowRepository(t, ctx, r.pool)
+	seedApprovedSeven(t, ctx, r.pool, head)
+	cieventstest.ServeForTest(t, r.pool)
+	startWindowIntake(r, CIWindow{Repos: []string{"acme/widgets"}})
+	repository := `"repository":{"id":3,"full_name":"acme/widgets","default_branch":"main"}`
+	check := func(name string, id int64, status, conclusion string) uint64 {
+		t.Helper()
+		return r.publish(windowLaneEnvelope(t, windowLaneRun{repo: "acme/widgets", sha: head, name: name, id: id, app: 15368, suite: suite,
+			status: status, conclusion: conclusion}, fmt.Sprintf("check-%d-%s", id, status)))
+	}
+	attempt := func(number int, status, conclusion string) uint64 {
+		t.Helper()
+		return r.publish(ciEnvelope(contracts.GithubWorkflowRun, fmt.Sprintf("attempt-%d-%s", number, status), fmt.Sprintf(`{"action":%q,"workflow_run":{"id":90,`+
+			`"run_attempt":%d,"check_suite_id":%d,"head_sha":%q,"path":".github/workflows/ci.yaml","event":"pull_request","head_branch":"feature",`+
+			`"status":%q,"conclusion":%s,"run_started_at":"2026-12-19T0%d:00:00Z","updated_at":"2026-12-19T0%d:02:00Z"},%s}`,
+			status, number, suite, head, status, conclusion, 4+number, 4+number, repository)))
+	}
+	ended := func(number, runs int) uint64 {
+		t.Helper()
+		return r.publish(ciEnvelope(contracts.GithubCheckSuite, fmt.Sprintf("suite-%d", number), fmt.Sprintf(`{"action":"completed","check_suite":{"id":%d,`+
+			`"head_sha":%q,"head_branch":"feature","status":"completed","conclusion":"success","latest_check_runs_count":%d,`+
+			`"created_at":"2026-12-19T05:00:00Z","updated_at":"2026-12-19T0%d:02:00Z","app":{"id":15368,"slug":"github-actions"},"pull_requests":[]},%s}`,
+			suite, head, runs, 4+number, repository)))
+	}
+	at := func(seq uint64) func(cievents.WindowChecks) bool {
+		return func(view cievents.WindowChecks) bool { return view.Generation == seq }
+	}
+	reads := func(when string, written func(cievents.WindowChecks) bool, waits bool, passed ...string) {
+		t.Helper()
+		testwait.Until(t, "the window's view of #7 where "+when, func() (cievents.WindowChecks, bool) {
+			view, held := windowViewRow(t, ctx, r.pool, "acme/widgets", 7, head)
+			return view, held && written(view)
+		})
+		snapshot, err := windowAttributor().LoadWindowSnapshot(ctx, r.pool, "acme/widgets", time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(snapshot.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.Number == 7 && pr.ChecksHead == head })
+		if i < 0 {
+			t.Fatalf("%s: the window holds no checks of #7: %+v", when, snapshot.PullRequests)
+		}
+		seven := snapshot.PullRequests[i]
+		if got := mergewindow.WaitingOwnCI(seven).Name == contracts.CIJob; got != waits || !slices.Equal(seven.PassedChecks, passed) || len(seven.FailedChecks) != 0 {
+			t.Errorf("%s: #7 waits for its own ci: %t, passed %v, failed %v, unread %v; want %t, %v and none failed",
+				when, got, seven.PassedChecks, seven.FailedChecks, seven.NotPassedChecks, waits, passed)
+		}
+	}
+
+	attempt(1, "in_progress", "null")
+	check("lint", 901, "completed", "success")
+	reads("a check passed, one failed and ci has not started", at(check("unit", 902, "completed", "failure")), false)
+	reads("ci runs", at(check(contracts.CIJob, lost, "in_progress", "")), true)
+	check("unit", 904, "completed", "success")
+	attempt(1, "completed", `"success"`)
+	epoch, boundary := r.streamEpoch(), ended(1, 4)
+	reads("the suite ended and the end of ci was lost", at(boundary), true, "lint", "unit")
+
+	answer, err := json.Marshal(windowCheckRun(windowLaneRun{repo: "acme/widgets", sha: head, name: contracts.CIJob, id: lost, app: 15368, suite: suite,
+		status: "completed", conclusion: "success"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.publish(contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+		Kind: contracts.GithubCheckRun, Repo: "acme/widgets", ObjectID: lost, Need: "1", HeadSHA: head, Reason: contracts.RepairOverdue,
+		Boundary: boundary, BoundaryEpoch: epoch, ReadAt: time.Now(), Phase: contracts.RepairPhaseObject, Status: 200, Body: answer,
+	}))
+	reads("the repair read the end of ci", func(view cievents.WindowChecks) bool { return view.Passed[contracts.CIJob] != "" }, false, contracts.CIJob, "lint", "unit")
+
+	reads("the workflow starts again", at(attempt(2, "in_progress", "null")), false)
+	reads("ci runs again", at(check(contracts.CIJob, 905, "queued", "")), true)
 }
