@@ -127,7 +127,7 @@ func TestAFillWhoseCallerLeavesInTheLastTryOfARowReportsNoRow(t *testing.T) {
 			return database.walkBlocks(ctx, blockWalk{over: "projects", around: around})
 		}},
 		{"the pages of followers", func(ctx context.Context, database *Store, around aroundBatch) error {
-			return database.fillFollowers(ctx, keyFill{table: "messages", around: around}, nil, "", followerStatements{}, []string{"a source"}, "")
+			return database.fillFollowers(ctx, keyFill{table: "comments", around: around}, nil, "", followerStatements{}, []string{"a source"}, "")
 		}},
 		{"the entries of a session", func(ctx context.Context, database *Store, around aroundBatch) error {
 			return database.PlaceSessions(ctx, []string{"a session"}, around, nil)
@@ -341,9 +341,9 @@ func TestAKeyFillEndsWhereOnlyTheFirstRunOfAConnectionOutlastsItsLimit(t *testin
 		{"in the walk", "handoffs", "true", func(t *testing.T, database *Store) {
 			plant(t, database, "handoffs", map[string]any{"issue_key": "KEYCASE-1", "phase": "first", "version": 1})
 		}},
-		{"in the pages of followers", "messages", "new.in_reply_to is not null", func(t *testing.T, database *Store) {
+		{"in the pages of followers", "comments", "new.reply_to is not null", func(t *testing.T, database *Store) {
 			quoting.store(t, database, true)
-			changeRow(t, database, `update messages set project_key = project_key where in_reply_to is not null`)
+			changeRow(t, database, `update comments set project_key = project_key where reply_to is not null`)
 		}},
 	} {
 		t.Run(each.name, func(t *testing.T) {

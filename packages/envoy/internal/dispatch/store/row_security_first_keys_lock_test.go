@@ -49,15 +49,16 @@ func requireFilled(t *testing.T, database *Store, table string, want int) {
 	}
 }
 
-func plantReplyToAnOldMessage(t *testing.T, database *Store, beside func()) {
+func plantReplyToAnOldPost(t *testing.T, database *Store, beside func()) {
 	t.Helper()
-	plant(t, database, "messages", map[string]any{"id": firstKeysOne, "issue_key": "KEYCASE-1", "author": map[string]any{"kind": "user", "id": "carol"}, "body": "an old question",
+	placeSession(t, database, "reader", "SEEDA")
+	plant(t, database, "comments", map[string]any{"id": firstKeysOne, "direct_session_id": "reader", "author": map[string]any{"kind": "user", "id": "carol"}, "body": "an old question",
 		"created_at": "2026-01-01T00:01:00Z"})
-	changeRow(t, database, `insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_quote)
-		values ($1, 'KEYCASE-1', $2::jsonb, 'a reply', 'session:reader', $3, 'old question')`, firstKeysTwo, firstKeysCarol, firstKeysOne)
+	changeRow(t, database, `insert into comments (id, direct_session_id, author, body, reply_to, replies_to_quote)
+		values ($1, 'reader', $2::jsonb, 'a reply', $3, 'old question')`, firstKeysTwo, firstKeysCarol, firstKeysOne)
 	beside()
-	changeRow(t, database, `update messages set body = 'an old question, edited', edited_at = now() where id = $1`, firstKeysOne)
-	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from messages t where id = $1`, firstKeysTwo),
+	changeRow(t, database, `update comments set body = 'an old question, edited', edited_at = now() where id = $1`, firstKeysOne)
+	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from comments t where id = $1`, firstKeysTwo),
 		`{"project_key":"SEEDA", "target_project_keys":null}`)
 }
 
@@ -116,30 +117,30 @@ func firstKeysPairs() []firstKeysPair {
 			changeNext: question(firstKeysTwo),
 		},
 		{
-			name: replyDeletionPair, table: "messages", filled: 1, rows: 2,
+			name: replyDeletionPair, table: "comments", filled: 1, rows: 2,
 			plant: func(t *testing.T, database *Store) {
-				plantReplyToAnOldMessage(t, database, func() {
-					changeRow(t, database, `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'steer', 'reader', 'pending')`, firstKeysTwo)
+				plantReplyToAnOldPost(t, database, func() {
+					changeRow(t, database, `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state) values ($1, 'session:reader', 1, 'steer', 'reader', 'pending')`, firstKeysTwo)
 				})
 			},
-			otherHolds: firstKeysStatement{`select 1 from message_deliveries where message_id = $1 and attempt = 1 for update`, []any{firstKeysTwo}},
-			change: firstKeysStatement{`update messages set body = '', deleted_at = now(), deleted_by = $2 where id = $1`,
+			otherHolds: firstKeysStatement{`select 1 from comment_deliveries where comment_id = $1 and attempt = 1 for update`, []any{firstKeysTwo}},
+			change: firstKeysStatement{`update comments set body = '', deleted_at = now(), deleted_by = $2 where id = $1`,
 				[]any{firstKeysTwo, firstKeysCarol}},
-			otherWrites: firstKeysStatement{`update message_deliveries set claimed_at = now() where message_id = $1 and attempt = 1`, []any{firstKeysTwo}},
-			changeNext:  firstKeysStatement{`update message_deliveries set state = 'failed', error = 'deleted', claimed_at = now() where message_id = $1 and state = 'pending'`, []any{firstKeysTwo}},
+			otherWrites: firstKeysStatement{`update comment_deliveries set claimed_at = now() where comment_id = $1 and attempt = 1`, []any{firstKeysTwo}},
+			changeNext:  firstKeysStatement{`update comment_deliveries set state = 'failed', error = 'deleted', claimed_at = now() where comment_id = $1 and state = 'pending'`, []any{firstKeysTwo}},
 		},
 		{
-			name: replyFramePair, table: "messages", onTheWay: []string{"going_request_posts", "going_request_sources"}, filled: 1, rows: 2,
+			name: replyFramePair, table: "comments", onTheWay: []string{"going_request_posts", "going_request_sources"}, filled: 1, rows: 2,
 			plant: func(t *testing.T, database *Store) {
-				plantReplyToAnOldMessage(t, database, func() {
+				plantReplyToAnOldPost(t, database, func() {
 					facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at) values ($1, $2::jsonb, 'SEEDA', 'question', now() + interval '1 hour')`, firstKeysThree, firstKeysCarol)
-					changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'message', $2)`, firstKeysThree, firstKeysTwo)
-					changeRow(t, database, `insert into going_request_posts (request_id, message_id) values ($1, $2)`, firstKeysThree, firstKeysTwo)
+					changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'comment', $2)`, firstKeysThree, firstKeysTwo)
+					changeRow(t, database, `insert into going_request_posts (request_id, comment_id) values ($1, $2)`, firstKeysThree, firstKeysTwo)
 				})
 			},
 			change:      firstKeysStatement{`select 1 from going_requests where id = $1 for key share`, []any{firstKeysThree}},
-			otherWrites: firstKeysStatement{`update messages set body = 'a reply, edited', edited_at = now() where id = $1`, []any{firstKeysTwo}},
-			changeNext: firstKeysStatement{`insert into going_events (request_id, sequence, name, data) values ($1, 1, 'item', jsonb_build_object('kind', 'message', 'id', $2::text))`,
+			otherWrites: firstKeysStatement{`update comments set body = 'a reply, edited', edited_at = now() where id = $1`, []any{firstKeysTwo}},
+			changeNext: firstKeysStatement{`insert into going_events (request_id, sequence, name, data) values ($1, 1, 'item', jsonb_build_object('kind', 'comment', 'id', $2::text))`,
 				[]any{firstKeysThree, firstKeysTwo}},
 		},
 	}
@@ -178,7 +179,7 @@ func (pair firstKeysPair) meet(t *testing.T, ctx context.Context, database *Stor
 }
 
 // TestTheFirstKeysOfOldRowsDeadlockWithNoOtherWriter: before any fill has begun, a request that gives rows their first
-// keys, or the first second projects of a reply whose quoted message was an old row, and a writer that takes the same rows
+// keys, or the first second projects of a reply whose quoted post was an old row, and a writer that takes the same rows
 // in the opposite order both commit. The control passes first keys on at once, in each table on the way from the changed row
 // to the one that the other writer holds.
 func TestTheFirstKeysOfOldRowsDeadlockWithNoOtherWriter(t *testing.T) {
@@ -221,9 +222,8 @@ var rowsWithSecondProjects = map[string]map[string]any{
 	"events":               {"type": "issue.updated", "issue_key": "KEYCASE-1", "actor": map[string]any{"kind": "user", "id": "carol"}},
 	"going_plan_rows":      {"state": "waiting"},
 	"going_plans":          {"plan": 1, "step": 1, "state": "waiting"},
-	"going_request_posts":  {"message_id": firstKeysOne},
+	"going_request_posts":  {"comment_id": firstKeysOne},
 	"going_runs":           {"kind": "new_issue", "level": "fast", "line": "ask", "mode": "ask", "state": "queued"},
-	"messages":             {"issue_key": "KEYCASE-1", "author": map[string]any{"kind": "user", "id": "carol"}},
 	"search_text_versions": {"kind": "issue", "project_key": "ALPHA", "body_from": "row"},
 }
 
@@ -240,7 +240,7 @@ func TestOnlyTheFirstSecondProjectsOfARowLeaveItFreeForTheRowsThatNameIt(t *test
 	asked := 0
 	for _, name := range installed {
 		steps := slices.DeleteFunc(classes.propagationSteps(name, installed), func(step propagationStep) bool { return !step.above && classes[name].FixedKeys != "" })
-		if classes[name].TargetOnly || !classes[name].HasTargets() || len(steps) == 0 {
+		if slices.Contains(messageTables, name) || classes[name].TargetOnly || !classes[name].HasTargets() || len(steps) == 0 {
 			continue
 		}
 		asked++
@@ -311,30 +311,30 @@ func TestOnlyTheFirstSecondProjectsOfARowLeaveItFreeForTheRowsThatNameIt(t *test
 	}
 }
 
-// TestAnEditOfAnOldMessageUnderManyRepliesGoesThrough: the first message of a conversation is an old row, and each of its
-// replies answers the one before and has its keys. Its author is a party of all of them, which the fill of messages tells
+// TestAnEditOfAnOldPostUnderManyRepliesGoesThrough: the first post of a conversation is an old row, and each of its
+// replies answers the one before and has its keys. Its author is a party of all of them, which the fill of comments tells
 // each reply. The control passes the author on from reply to reply inside the edit, and exceeds PostgreSQL's stack.
-func TestAnEditOfAnOldMessageUnderManyRepliesGoesThrough(t *testing.T) {
+func TestAnEditOfAnOldPostUnderManyRepliesGoesThrough(t *testing.T) {
 	t.Parallel()
 	const length = 800
 	for _, atOnce := range []bool{false, true} {
 		t.Run(map[bool]string{false: "before the fill", true: "first keys passed on at once"}[atOnce], func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
-			messagesAlone(t, database)
 			seedContentProjects(t, database)
+			contentExec(t, database, `insert into agent_sessions (id, project_key) values ('reader', 'SEEDA')`)
 			if atOnce {
-				passFirstKeysOnAtOnce(t, database, "messages")
+				passFirstKeysOnAtOnce(t, database, "comments")
 			}
-			plant(t, database, "messages", map[string]any{"id": firstKeysOne, "author": map[string]any{"kind": "user", "id": "dave"}, "body": "message 1",
-				"target": "role:reader", "created_at": "2026-01-01T00:01:00Z"})
-			changeRow(t, database, `insert into messages (id, author, body, target, created_at, in_reply_to)
-				select md5('reply-' || n)::uuid, $1::jsonb, 'message ' || n, 'role:reader', '2026-01-01'::timestamptz + n * interval '1 minute',
+			plant(t, database, "comments", map[string]any{"id": firstKeysOne, "author": map[string]any{"kind": "user", "id": "dave"}, "body": "post 1",
+				"direct_session_id": "reader", "created_at": "2026-01-01T00:01:00Z"})
+			changeRow(t, database, `insert into comments (id, author, body, direct_session_id, created_at, reply_to)
+				select md5('reply-' || n)::uuid, $1::jsonb, 'post ' || n, 'reader', '2026-01-01'::timestamptz + n * interval '1 minute',
 					case when n = 2 then $2::uuid else md5('reply-' || n - 1)::uuid end
 				from generate_series(2, $3::int) n order by n`, firstKeysCarol, firstKeysOne, length)
-			requireFilled(t, database, "messages", length-1)
+			requireFilled(t, database, "comments", length-1)
 
-			_, err := database.Pool.Exec(t.Context(), `update messages set body = 'edited', edited_at = now() where id = $1`, firstKeysOne)
+			_, err := database.Pool.Exec(t.Context(), `update comments set body = 'edited', edited_at = now() where id = $1`, firstKeysOne)
 			if atOnce {
 				if !ReadSQLState(err).Is(pgerrcode.StatementTooComplex) {
 					t.Fatalf("control: the edit ended with %v, want SQLSTATE %s", err, pgerrcode.StatementTooComplex)
@@ -342,9 +342,9 @@ func TestAnEditOfAnOldMessageUnderManyRepliesGoesThrough(t *testing.T) {
 				return
 			}
 			if err != nil {
-				t.Fatalf("edit the first message of %d: %v", length, err)
+				t.Fatalf("edit the first post of %d: %v", length, err)
 			}
-			requireFilled(t, database, "messages", length)
+			requireFilled(t, database, "comments", length)
 		})
 	}
 }

@@ -80,10 +80,8 @@ func TestEvidenceOfAnUnknownItemIsReadByNobody(t *testing.T) {
 	ctx := t.Context()
 	plant(t, database, "projects", map[string]any{"key": "HIDDEN", "visibility": "private", "owner": "alice"})
 	var run string
-	if err := database.Pool.QueryRow(ctx, `insert into going_requests (author, project, words, ends_at)
-		values ('{"kind":"user","id":"carol"}', '', 'unknown inputs', now()+interval '1 hour') returning id::text`).Scan(&run); err != nil {
-		t.Fatal(err)
-	}
+	facts.Row(t, database.Pool, &run, `insert into going_requests (author, project, words, ends_at)
+		values ('{"kind":"user","id":"carol"}', '', 'unknown inputs', now()+interval '1 hour') returning id::text`)
 	changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values
 		($1, 'unknown', 'retained-unknown'), ($1, 'document', 'malformed-uuid'), ($1, 'issue', 'MISSING-1')`, run)
 	changeRow(t, database, `insert into going_events (request_id, sequence, name, data) values

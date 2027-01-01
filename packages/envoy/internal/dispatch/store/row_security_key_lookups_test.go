@@ -99,12 +99,12 @@ var keyLookupCases = []keyLookupCase{
 		index: "embeddings_window_owner", searched: "split_part(", rowIndex: "embeddings_pkey",
 		key: "id",
 		insert: `insert into embeddings (kind, id, text_snapshot, content_hash)
-			select 'message_block', $1::text || '#' || $2::text || n, 'A window', 'hash' from generate_series(1, $3::int) n`,
+			select 'comment_block', $1::text || '#' || $2::text || n, 'A window', 'hash' from generate_series(1, $3::int) n`,
 		direct: `kind in ('document_block', 'comment_block', 'message_block', 'ask_part')
-			and kind = 'message_block' and split_part(id, '#', 1) = $1`,
-		call: "public.dispatch_embedding_window_keys('message_block', array[$1::text])",
-		rows: `select id from public.embeddings where kind = 'message_block' and id = any(array(
-			select found.id from public.dispatch_embedding_window_keys('message_block', array[$1::text]) found))`,
+			and kind = 'comment_block' and split_part(id, '#', 1) = $1`,
+		call: "public.dispatch_embedding_window_keys('comment_block', array[$1::text])",
+		rows: `select id from public.embeddings where kind = 'comment_block' and id = any(array(
+			select found.id from public.dispatch_embedding_window_keys('comment_block', array[$1::text]) found))`,
 		held: []string{"copied", "hidden", "open", "owned", "unfilled"},
 	},
 	{

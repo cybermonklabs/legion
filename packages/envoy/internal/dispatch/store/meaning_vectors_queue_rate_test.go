@@ -22,19 +22,15 @@ func TestMeaningVectorOwnerWritesQueueOnlyProjectChanges(t *testing.T) {
 		select 'LABL-'||n,'LABL',n,'new issue','{"kind":"user","id":"alice"}',lpad(n::text,8,'0') from generate_series(2,101) n`)
 	const artifact = "11111111-1111-4111-8111-111111111111"
 	const comment = "22222222-2222-4222-8222-222222222222"
-	const message = "33333333-3333-4333-8333-333333333333"
 	const ask = "44444444-4444-4444-8444-444444444444"
 	exec(`insert into artifacts(id,project_key,slug,name,kind,created_by) values($1::uuid,'LABL','doc','Document','doc','{"kind":"user","id":"alice"}')`, artifact)
 	exec(`insert into comments(id,issue_key,author,body) values($1::uuid,'LABL-2','{"kind":"user","id":"alice"}','comment')`, comment)
-	exec(`insert into messages(id,issue_key,author,body) values($1::uuid,'LABL-2','{"kind":"user","id":"alice"}','message')`, message)
 	exec(`insert into asks(id,issue_key,author,question) values($1::uuid,'LABL-2','{"kind":"user","id":"alice"}','question')`, ask)
 	exec(`update issues set title='edited',created_by='{"kind":"user","id":"alice"}',project_key=project_key where key like 'LABL-%'`)
 	exec(`update artifacts set name='Edited',project_key=project_key where id=$1::uuid`, artifact)
 	exec(`update comments set body='edited',author=author where id=$1::uuid`, comment)
-	exec(`update messages set body='edited',author=author where id=$1::uuid`, message)
 	exec(`update asks set question='edited',author=author where id=$1::uuid`, ask)
 	facts.ExecItems(t, db.Pool, `update comments set issue_key='LABL-7' where id=$1::uuid`, comment)
-	exec(`update messages set issue_key='LABL-7' where id=$1::uuid`, message)
 	facts.ExecItems(t, db.Pool, `update asks set issue_key='LABL-7' where id=$1::uuid`, ask)
 	var count int
 	if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs`).Scan(&count); err != nil {

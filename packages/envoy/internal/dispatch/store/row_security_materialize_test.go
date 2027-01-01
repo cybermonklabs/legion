@@ -245,7 +245,7 @@ func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
 	}
 	write("older")
 	for _, migration := range shippedMigrations(t) {
-		if migration.Version < first {
+		if migration.Version < first || migration.Version > lastWithMessages {
 			continue
 		}
 		migrateAbove(t, database, last, migration.Version)

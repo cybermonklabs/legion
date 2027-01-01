@@ -361,7 +361,8 @@ begin
         perform public.meaning_vectors_delete_copies(old.project_key, 'document_block', array[old.id::text], array[old.id::text]);
       end if;
     when 'comments' then
-      select coalesce(i.project_key, a.project_key), i.key is not null or a.id is not null into v_project, v_found
+      select coalesce(i.project_key, a.project_key), (old.issue_key is null and old.artifact_id is null) or i.key is not null or a.id is not null
+        into v_project, v_found
         from (select) s left join public.issues i on i.key = old.issue_key left join public.artifacts a on a.id = old.artifact_id;
       if v_project is not null or not v_found then
         perform public.meaning_vectors_delete_copies(v_project, 'comment_block', array[old.id::text], array['comment/' || old.id::text]);

@@ -32,7 +32,6 @@ func TestAHidingWriteDeletesItsOwnersCopiesInItsOwnTransaction(t *testing.T) {
 	const (
 		document = "51515151-5151-4515-8515-515151515151"
 		comment  = "52525252-5252-4525-8525-525252525252"
-		message  = "53535353-5353-4535-8535-535353535353"
 		ask      = "54545454-5454-4545-8545-545454545454"
 	)
 	cases := []struct {
@@ -51,12 +50,6 @@ func TestAHidingWriteDeletesItsOwnersCopiesInItsOwnTransaction(t *testing.T) {
 		{"a comment deleted", "comment_block", "comment/" + comment + "#b1", 2, comment,
 			`select count(*) from comments where id = '` + comment + `'`, "comments", "meaning_vectors_comment_hidden_delete",
 			`delete from comments where id = '` + comment + `'`},
-		{"a message soft-deleted", "message_block", "message/" + message + "#b1", 2, message,
-			`select count(*) from messages where id = '` + message + `' and deleted_at is null`, "messages", "meaning_vectors_message_hidden",
-			`update messages set deleted_at = now() where id = '` + message + `'`},
-		{"a message deleted", "message_block", "message/" + message + "#b1", 2, message,
-			`select count(*) from messages where id = '` + message + `'`, "messages", "meaning_vectors_message_hidden_delete",
-			`delete from messages where id = '` + message + `'`},
 		{"an ask deleted", "ask_part", "ask/" + ask + "#q", 2, ask,
 			`select count(*) from asks where id = '` + ask + `'`, "asks", "meaning_vectors_ask_hidden_delete",
 			`delete from asks where id = '` + ask + `'`},
@@ -85,7 +78,6 @@ func TestAHidingWriteDeletesItsOwnersCopiesInItsOwnTransaction(t *testing.T) {
 				exec("seed the document", `insert into artifacts (id, project_key, slug, name, kind, created_by)
 					values ($1::uuid, 'LABL', 'doc', 'Document', 'doc', '{"kind":"user","id":"alice"}')`, document)
 				exec("seed the comment", `insert into comments (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Comment')`, comment)
-				exec("seed the message", `insert into messages (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Message')`, message)
 				exec("seed the ask", `insert into asks (id, issue_key, author, question) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Question?')`, ask)
 				exec("seed the issue", `insert into issues (key, project_key, number, title, created_by, rank)
 					values ('LABL-9', 'LABL', 9, 'An issue', '{"kind":"user","id":"alice"}', '00000009')`)
@@ -157,33 +149,33 @@ func TestAHidingWriteDeletesItsOwnersCopiesInItsOwnTransaction(t *testing.T) {
 	}
 }
 
-// A deleted direct message, a message of no issue, has no copy in any partition, so its hiding
-// trigger (meaning_vectors_owner_hidden's messages branch) deletes from none: inside the deleting
+// A deleted direct post, a comment of no issue and no document, has no copy in any partition, so its
+// hiding trigger (meaning_vectors_owner_hidden's comments branch) deletes from none: inside the deleting
 // transaction, the deferred trigger fired (set constraints all immediate), the transaction holds a
-// lock on no partition of meaning_vectors. The control is a message deleted with its issue in one
+// lock on no partition of meaning_vectors. The control is a comment deleted with its issue in one
 // transaction: its project can no longer be read, so the trigger deletes from every partition and
 // holds a lock on each, which shows the probe sees a delete across the partitions.
-func TestADeletedDirectMessageDeletesFromNoPartition(t *testing.T) {
+func TestADeletedDirectPostDeletesFromNoPartition(t *testing.T) {
 	t.Parallel()
-	const message = "55555555-5555-4555-8555-555555555555"
+	const post = "55555555-5555-4555-8555-555555555555"
 	for _, row := range []struct {
 		name, seed, write string
 		everyPartition    bool
 	}{
-		{"a direct message deleted",
-			`insert into messages (id, author, body, target) values ('` + message + `', '{"kind":"user","id":"alice"}', 'Direct', 'session:s1')`,
-			`delete from messages where id = '` + message + `'`, false},
-		{"the control: a message deleted with its issue",
+		{"a direct post deleted",
+			`insert into comments (id, author, body, direct_session_id) values ('` + post + `', '{"kind":"user","id":"alice"}', 'Direct', 's1')`,
+			`delete from comments where id = '` + post + `'`, false},
+		{"the control: a comment deleted with its issue",
 			`insert into issues (key, project_key, number, title, created_by, rank)
 				values ('LABL-9', 'LABL', 9, 'An issue', '{"kind":"user","id":"alice"}', '00000009');
-			 insert into messages (id, issue_key, author, body) values ('` + message + `', 'LABL-9', '{"kind":"user","id":"alice"}', 'Message')`,
-			`delete from messages where id = '` + message + `'; delete from comments where id = '` + message + `'; delete from issues where key = 'LABL-9'`, true},
+			 insert into comments (id, issue_key, author, body) values ('` + post + `', 'LABL-9', '{"kind":"user","id":"alice"}', 'Comment')`,
+			`delete from comments where id = '` + post + `'; delete from issues where key = 'LABL-9'`, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			db := openLabelTestStore(t)
 			ctx := context.Background()
-			execFixture(t, ctx, db, "seed the message", row.seed)
+			execFixture(t, ctx, db, "seed the post", row.seed)
 			execFixture(t, ctx, db, "seed a second project", `insert into projects (key, name, default_assignee) values ('MSGP', 'Second', 'alice@d.example')`)
 			if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 				t.Fatal(err)
@@ -207,10 +199,10 @@ func TestADeletedDirectMessageDeletesFromNoPartition(t *testing.T) {
 				t.Fatal(err)
 			}
 			if row.everyPartition && locked != partitions {
-				t.Errorf("control: the message deleted with its issue left its transaction holding locks on %d of %d partitions, want every one", locked, partitions)
+				t.Errorf("control: the comment deleted with its issue left its transaction holding locks on %d of %d partitions, want every one", locked, partitions)
 			}
 			if !row.everyPartition && locked != 0 {
-				t.Errorf("the deleted direct message left its transaction holding locks on %d of %d partitions, want none: it has no copy", locked, partitions)
+				t.Errorf("the deleted direct post left its transaction holding locks on %d of %d partitions, want none: it has no copy", locked, partitions)
 			}
 		})
 	}

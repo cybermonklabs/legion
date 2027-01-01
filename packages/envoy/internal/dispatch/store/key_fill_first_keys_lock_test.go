@@ -83,21 +83,21 @@ func TestOnceItsFillHasBegunARowsFirstKeysCanCostOneWriterATry(t *testing.T) {
 	}
 }
 
-// A later table's fill could otherwise pass rows whose message still has no keys.
-func TestNoFillBelowMessagesBeginsWhileOneOfThemWaits(t *testing.T) {
+// A later table's fill could otherwise pass rows whose comment still has no keys.
+func TestNoFillBelowCommentsBeginsWhileOneOfThemWaits(t *testing.T) {
 	t.Parallel()
 	fills := rowSecurityKeyFills()
 	place := func(table string) int {
 		return slices.IndexFunc(fills, func(fill keyFill) bool { return fill.table == table })
 	}
-	held := map[string]bool{"messages": true}
+	held := map[string]bool{"comments": true}
 	RowSecurityClasses.holdDependents(held)
-	for _, table := range []string{"message_blocks", "going_request_sources", "going_requests"} {
-		if place(table) < place("messages") {
-			t.Errorf("%s is filled before messages", table)
+	for _, table := range []string{"comment_blocks", "going_request_sources", "going_requests"} {
+		if place(table) < place("comments") {
+			t.Errorf("%s is filled before comments", table)
 		}
 		if !held[table] {
-			t.Errorf("%s is filled although messages could not be finished", table)
+			t.Errorf("%s is filled although comments could not be finished", table)
 		}
 	}
 }

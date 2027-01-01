@@ -396,14 +396,11 @@ func TestAnOwnerDeletedAfterTheReadGetsNoCopyBack(t *testing.T) {
 	t.Parallel()
 	const beforeTheBatch, afterTheBatch, onceItHasWritten = "committed before the batch", "open during the batch", "committed once the batch has written"
 	const comment = `insert into comments (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Comment')`
-	const message = `insert into messages (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Message')`
 	for _, owner := range []struct{ name, kind, key, make, remove string }{
 		{"a document", "document_block", repairedDocument, `insert into artifacts (id, project_key, slug, name, kind, created_by) values ($1::uuid, 'LABL', 'doc', 'Document', 'doc', '{"kind":"user","id":"alice"}')`, `delete from artifacts where id = '` + repairedDocument + `'`},
 		{"a comment", "comment_block", "comment/" + repairedDocument, comment, `delete from comments where id = '` + repairedDocument + `'`},
 		{"a comment marked as deleted", "comment_block", "comment/" + repairedDocument, comment, `update comments set deleted_at = now() where id = '` + repairedDocument + `'`},
 		{"a document marked as deleted", "document_block", repairedDocument, `insert into artifacts (id, project_key, slug, name, kind, created_by) values ($1::uuid, 'LABL', 'doc', 'Document', 'doc', '{"kind":"user","id":"alice"}')`, `insert into artifact_deletions (artifact_id, deleted_at, deleted_by) values ('` + repairedDocument + `', now(), '{"kind":"user","id":"alice"}')`},
-		{"a message", "message_block", "message/" + repairedDocument, message, `delete from messages where id = '` + repairedDocument + `'`},
-		{"a message marked as deleted", "message_block", "message/" + repairedDocument, message, `update messages set deleted_at = now() where id = '` + repairedDocument + `'`},
 		{"an ask", "ask_part", "ask/" + repairedDocument, `insert into asks (id, issue_key, author, question) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Question?')`, `delete from asks where id = '` + repairedDocument + `'`},
 		{"an issue", "issue", "LABL-9", `insert into issues (key, project_key, number, title, created_by, rank) select 'LABL-9', 'LABL', 9, 'Issue ' || $1::text, '{"kind":"user","id":"alice"}', '00000009'`, `delete from issues where key = 'LABL-9'`},
 	} {

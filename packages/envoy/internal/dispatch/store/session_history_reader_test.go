@@ -83,12 +83,12 @@ func wantStoredText(t *testing.T, database *Store, statement, id, want string) {
 	}
 }
 
-func sendMessage(t *testing.T, q Queryer, viewer Viewer, author, target string, inReplyTo any) string {
+func sendPost(t *testing.T, q Queryer, viewer Viewer, author, session string, answers any) string {
 	t.Helper()
 	var id string
-	if err := q.QueryRow(WithViewer(t.Context(), viewer), `insert into messages (author, target, body, in_reply_to)
-		values ($1::jsonb, $2, 'Is this still running?', $3::uuid) returning id::text`, author, target, inReplyTo).Scan(&id); err != nil {
-		t.Fatalf("send a message by %s to %s: %v", author, target, err)
+	if err := q.QueryRow(WithViewer(t.Context(), viewer), `insert into comments (author, direct_session_id, body, answers, reply_to)
+		values ($1::jsonb, $2, 'Is this still running?', $3::uuid, $3::uuid) returning id::text`, author, session, answers).Scan(&id); err != nil {
+		t.Fatalf("send a post by %s to %s: %v", author, session, err)
 	}
 	return id
 }
@@ -115,19 +115,19 @@ func TestASessionsPersonIsAStoredReaderOnlyOnceItsHistoryIsComplete(t *testing.T
 			setSessionHistory(t, database, row.completeFrom)
 			changeRow(t, database, `insert into agent_sessions (id, person, first_at, seen_before) values ($1, $2, $3::timestamptz, $4)`,
 				row.name, row.person, row.firstAt, row.seenBefore)
-			message := sendMessage(t, request, Viewer{Person: "frank", Open: true}, `{"kind":"user","id":"frank"}`, "session:"+row.name, nil)
+			post := sendPost(t, request, Viewer{Person: "frank", Open: true}, `{"kind":"user","id":"frank"}`, row.name, nil)
 
-			sessionParties, messageParties := `{}`, `{person:frank}`
+			sessionParties, postParties := `{}`, `{person:frank}`
 			if row.reads {
-				sessionParties, messageParties = `{person:carol}`, `{person:carol,person:frank}`
+				sessionParties, postParties = `{person:carol}`, `{person:carol,person:frank}`
 			}
 			wantStoredText(t, database, `select parties::text from agent_sessions where id = $1`, row.name, sessionParties)
-			wantStoredText(t, database, `select parties::text from messages where id::text = $1`, message, messageParties)
+			wantStoredText(t, database, `select parties::text from comments where id::text = $1`, post, postParties)
 		})
 	}
 }
 
-func TestASessionGivesAMessageItsProjectOnlyWhereABrokerOrItsOneUserPlacedIt(t *testing.T) {
+func TestASessionGivesAPostItsProjectOnlyWhereABrokerOrItsOneUserPlacedIt(t *testing.T) {
 	t.Parallel()
 	database, request := openSessionHistoryStore(t)
 	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('PLACED', 'Placed', 'carol')`)
@@ -150,8 +150,8 @@ func TestASessionGivesAMessageItsProjectOnlyWhereABrokerOrItsOneUserPlacedIt(t *
 			setSessionHistory(t, database, row.completeFrom)
 			changeRow(t, database, `insert into agent_sessions (id, person, project_key, placed_by_broker, seen_before) values ($1, 'carol', 'PLACED', $2, $3)`,
 				row.name, row.byBroker, row.seenBefore)
-			message := sendMessage(t, request, Viewer{Person: "frank", Open: true, Sees: []string{"PLACED"}}, `{"kind":"user","id":"frank"}`, "session:"+row.name, nil)
-			requireRecipientMessage(t, database, message, row.want)
+			post := sendPost(t, request, Viewer{Person: "frank", Open: true, Sees: []string{"PLACED"}}, `{"kind":"user","id":"frank"}`, row.name, nil)
+			requireRecipientPost(t, database, post, row.want)
 		})
 	}
 }
@@ -170,42 +170,36 @@ func TestALaterMarkOrAnEarlierTimeTakesTheSessionsPersonOut(t *testing.T) {
 	}
 }
 
-func TestAMessageKeepsItsOtherReadersWithoutTheSessionsPerson(t *testing.T) {
+func TestAPostKeepsItsOtherReadersWithoutTheSessionsPerson(t *testing.T) {
 	t.Parallel()
 	database, request := openSessionHistoryStore(t)
 	setSessionHistory(t, database, "")
 	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('PLACED', 'Placed', 'carol')`)
 	changeRow(t, database, `insert into agent_sessions (id, person, project_key, placed_by_broker) values ('recipient', 'carol', null, null), ('writer', 'carol', 'PLACED', false)`)
-	messagesAlone(t, database)
-	root := sendMessage(t, request, Viewer{Person: "frank"}, `{"kind":"user","id":"frank"}`, "person:erin", nil)
+	root := sendPost(t, request, Viewer{Person: "erin"}, `{"kind":"user","id":"frank"}`, "recipient", nil)
 	for _, row := range []struct {
 		name    string
 		viewer  Viewer
 		author  string
-		target  string
 		answers any
 		parties string
 	}{
 		{
 			name: "from the credential of another person than its author", viewer: Viewer{Person: "grace", Open: true},
-			author: `{"kind":"user","id":"frank"}`, target: "session:recipient", parties: `{person:frank,person:grace}`,
+			author: `{"kind":"user","id":"frank"}`, parties: `{person:frank,person:grace}`,
 		},
 		{
 			name: "in a thread", viewer: Viewer{Person: "grace", Open: true}, answers: root,
-			author: `{"kind":"user","id":"grace"}`, target: "session:recipient", parties: `{person:erin,person:frank,person:grace}`,
-		},
-		{
-			name: "that names the same person", viewer: Viewer{Person: "grace"},
-			author: `{"kind":"user","id":"grace"}`, target: "person:carol", parties: `{person:carol,person:grace}`,
+			author: `{"kind":"user","id":"grace"}`, parties: `{person:erin,person:frank,person:grace}`,
 		},
 		{
 			name: "from a credential of no person, for a session that its one user placed", viewer: Viewer{Open: true},
-			author: `{"kind":"session","id":"writer"}`, target: "session:recipient", parties: `{}`,
+			author: `{"kind":"session","id":"writer"}`, parties: `{}`,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			message := sendMessage(t, request, row.viewer, row.author, row.target, row.answers)
-			wantStoredText(t, database, `select coalesce(project_key, 'no project') || ' ' || coalesce(parties::text, 'no parties') from messages where id::text = $1`, message, "no project "+row.parties)
+			post := sendPost(t, request, row.viewer, row.author, "recipient", row.answers)
+			wantStoredText(t, database, `select coalesce(project_key, 'no project') || ' ' || coalesce(parties::text, 'no parties') from comments where id::text = $1`, post, "no project "+row.parties)
 		})
 	}
 }

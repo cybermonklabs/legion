@@ -21,7 +21,8 @@ func TestAnInsertPassesKeysOnToABroadcastAlone(t *testing.T) {
 	database := openTestStore(t)
 	seedContentProjects(t, database)
 	changeRow(t, database, `insert into broadcasts (id, author, body, delivery) values ($1, `+passingWriter+`, 'to all', 'btw')`, passingBroadcast)
-	for _, name := range insertPassTables {
+	tables := slices.DeleteFunc(slices.Clone(insertPassTables), func(name string) bool { return slices.Contains(messageTables, name) })
+	for _, name := range tables {
 		changeRow(t, database, `create or replace function public.`+name+`_row_security_propagate() returns trigger language plpgsql as
 			$$ begin raise exception 'the propagation was called'; end $$`)
 	}
@@ -38,9 +39,8 @@ func TestAnInsertPassesKeysOnToABroadcastAlone(t *testing.T) {
 		"comments":  `insert into comments (id, issue_key, author, body) values ($1, 'KEYCASE-1', ` + passingWriter + `, 'a word')`,
 		"events": `insert into events (issue_key, seq, type, actor, payload, notify)
 			values ('KEYCASE-1', 1, 'comment.created', ` + passingWriter + `, jsonb_build_object('id', $1::text), false)`,
-		"messages": `insert into messages (id, issue_key, author, body) values ($1, 'KEYCASE-1', ` + passingWriter + `, 'a word')`,
 	}
-	for _, name := range insertPassTables {
+	for _, name := range tables {
 		if called(inserts[name], passingItem) {
 			t.Errorf("an insert into %s calls the propagation", name)
 		}
@@ -49,14 +49,14 @@ func TestAnInsertPassesKeysOnToABroadcastAlone(t *testing.T) {
 			t.Errorf("control: an update of %s does not call the propagation", name)
 		}
 	}
-	if !called(`insert into messages (author, body, target, broadcast_id, broadcast_position) values (`+passingWriter+`, 'to all', 'person:dave', $1, 0)`, passingBroadcast) {
-		t.Error("the insert of a broadcast's message does not call the propagation, so the broadcast takes nobody's keys")
+	if !called(`insert into comments (author, body, direct_session_id, broadcast_id, broadcast_position) values (`+passingWriter+`, 'to all', 'reader', $1, 0)`, passingBroadcast) {
+		t.Error("the insert of a broadcast's post does not call the propagation, so the broadcast takes nobody's keys")
 	}
 }
 
 // TestABroadcastToAnAgentOfAPrivateProjectIsClosedToOthers takes a writer without a project. The broadcast of a writer who
 // has one follows that project whatever its receivers are, so it would prove nothing. The control takes the insert's
-// trigger away, and the broadcast is then open to a reader who sees no message of it.
+// trigger away, and the broadcast is then open to a reader who sees no post of it.
 func TestABroadcastToAnAgentOfAPrivateProjectIsClosedToOthers(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -75,8 +75,8 @@ func TestABroadcastToAnAgentOfAPrivateProjectIsClosedToOthers(t *testing.T) {
 			returning id::text`).Scan(&broadcast); err != nil {
 			t.Fatal(err)
 		}
-		changeRow(t, database, `insert into messages (author, body, target, broadcast_id, broadcast_position)
-			values (`+passingWriter+`, 'private words', 'session:hidden-agent', $1, 0)`, broadcast)
+		changeRow(t, database, `insert into comments (author, body, direct_session_id, broadcast_id, broadcast_position)
+			values (`+passingWriter+`, 'private words', 'hidden-agent', $1, 0)`, broadcast)
 		if err := database.Pool.QueryRow(t.Context(), `select target_project_keys, `+admitsLink(t, RowSecurityClasses, "broadcasts", "{OPEN}")+`, `+
 			admitsLink(t, RowSecurityClasses, "broadcasts", "{HIDE,OPEN}")+` from broadcasts t where id = $1`, broadcast).
 			Scan(&seen.targets, &seen.outside, &seen.member); err != nil {
@@ -87,7 +87,7 @@ func TestABroadcastToAnAgentOfAPrivateProjectIsClosedToOthers(t *testing.T) {
 	if seen := send(); !slices.Equal(seen.targets, []string{"HIDE"}) || seen.outside || !seen.member {
 		t.Errorf("the broadcast is %+v, want the project HIDE, closed to a reader of OPEN and open to a member of HIDE", seen)
 	}
-	changeRow(t, database, WithoutInsertStepForTest("messages"))
+	changeRow(t, database, WithoutInsertStepForTest("comments"))
 	if seen := send(); len(seen.targets) != 0 || !seen.outside {
 		t.Errorf("control: without the insert's trigger the broadcast is %+v, want no project and open to a reader of OPEN", seen)
 	}

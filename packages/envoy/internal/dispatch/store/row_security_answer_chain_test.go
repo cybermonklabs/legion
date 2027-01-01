@@ -23,11 +23,11 @@ func storeOldChain(t *testing.T, database *Store, table string, length int, newe
 	if newestFirst {
 		order = "n desc"
 	}
-	insert := `insert into messages (id, target, author, body, created_at, in_reply_to, replies_to_quote)
-		select md5('chain-' || n)::uuid, 'session:chain-reader',
+	insert := `insert into comments (id, direct_session_id, author, body, created_at, reply_to, replies_to_quote)
+		select md5('chain-' || n)::uuid, 'chain-reader',
 			jsonb_build_object('kind', 'session', 'id', 'chain-writer', 'project', case n when 1 then 'SEEDB' else 'SEEDA' end),
-			'message ' || n, '2026-01-01'::timestamptz + n * interval '1 minute',
-			case when n > 1 then md5('chain-' || n - 1)::uuid end, case when n > 1 then 'message' end
+			'post ' || n, '2026-01-01'::timestamptz + n * interval '1 minute',
+			case when n > 1 then md5('chain-' || n - 1)::uuid end, case when n > 1 then 'post' end
 		from generate_series(1, $1::int) n order by ` + order
 	if table == "check_results" {
 		changeRow(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, ref_key)
@@ -72,7 +72,7 @@ func fillClock(t *testing.T, database *Store) *clocktest.Fake {
 func TestTheKeyFillFinishesAChainOfAnswersInWhateverOrderItIsStored(t *testing.T) {
 	t.Parallel()
 	const chainLength = 500
-	for _, table := range []string{"messages", "check_results"} {
+	for _, table := range []string{"comments", "check_results"} {
 		for _, newestFirst := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/newest first=%t", table, newestFirst), func(t *testing.T) {
 				t.Parallel()
@@ -104,20 +104,20 @@ func TestTheKeyFillFinishesAChainOfAnswersInWhateverOrderItIsStored(t *testing.T
 	}
 }
 
-// TestAReplyWrittenWhileTheFillRunsHasItsKeysBeforeTheFillIsDone: the message that it quotes has none when it is
+// TestAReplyWrittenWhileTheFillRunsHasItsKeysBeforeTheFillIsDone: the post that it quotes has none when it is
 // written, so its own insert cannot give it all of its keys.
 func TestAReplyWrittenWhileTheFillRunsHasItsKeysBeforeTheFillIsDone(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	fillClock(t, database)
 	seedContentProjects(t, database)
-	storeOldChain(t, database, "messages", 5, true)
+	storeOldChain(t, database, "comments", 5, true)
 	const reply = "9c000000-0000-4000-8000-000000000002"
 	written := false
 	around := func(ctx context.Context, batch func() (bool, error)) (bool, error) {
 		done, err := batch()
 		var began bool
-		if readErr := database.Pool.QueryRow(ctx, `select exists (select from key_fills where table_name = 'messages' and filled > 0)`).Scan(&began); readErr != nil {
+		if readErr := database.Pool.QueryRow(ctx, `select exists (select from key_fills where table_name = 'comments' and filled > 0)`).Scan(&began); readErr != nil {
 			t.Fatal(readErr)
 		}
 		if written || !began {
@@ -128,60 +128,60 @@ func TestAReplyWrittenWhileTheFillRunsHasItsKeysBeforeTheFillIsDone(t *testing.T
 			t.Fatal("the fill was done before the reply was written")
 		}
 		var unfilled bool
-		if readErr := database.Pool.QueryRow(ctx, `insert into messages (id, target, author, body, in_reply_to, replies_to_quote)
-			select $1, 'session:chain-reader', '{"kind":"session","id":"chain-writer","project":"SEEDA"}', 'late', quoted.id, 'message'
-			from messages quoted where quoted.target_project_keys is null order by quoted.created_at desc limit 1
+		if readErr := database.Pool.QueryRow(ctx, `insert into comments (id, direct_session_id, author, body, reply_to, replies_to_quote)
+			select $1, 'chain-reader', '{"kind":"session","id":"chain-writer","project":"SEEDA"}', 'late', quoted.id, 'post'
+			from comments quoted where quoted.target_project_keys is null order by quoted.created_at desc limit 1
 			returning target_project_keys is null`, reply).Scan(&unfilled); readErr != nil || !unfilled {
-			t.Fatalf("write a reply to a message without keys: unfilled=%t (%v)", unfilled, readErr)
+			t.Fatalf("write a reply to a post without keys: unfilled=%t (%v)", unfilled, readErr)
 		}
 		return done, err
 	}
-	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, []keyFill{{table: "messages", around: around}}); err != nil {
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, []keyFill{{table: "comments", around: around}}); err != nil {
 		t.Fatal(err)
 	}
 	if !written {
 		t.Fatal("no reply was written while the fill ran")
 	}
-	if filled, copying := chainKeys(t, database, "messages"); filled != 6 || copying != 5 {
+	if filled, copying := chainKeys(t, database, "comments"); filled != 6 || copying != 5 {
 		t.Errorf("%d rows have keys and %d hold the project of the first, want 6 and 5", filled, copying)
 	}
-	if record := readKeyFill(t, database, "messages"); !record.done {
+	if record := readKeyFill(t, database, "comments"); !record.done {
 		t.Errorf("the fill reads %+v, want done", record)
 	}
 }
 
 // TestAReplyWhoseSessionGetsItsProjectLaterLeavesTheFillAnEnd: the fill reads a direct reply again although it has its
-// keys, because its people follow the message above it, and its own update must find nothing left to change there.
+// keys, because its people follow the post above it, and its own update must find nothing left to change there.
 func TestAReplyWhoseSessionGetsItsProjectLaterLeavesTheFillAnEnd(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	fillClock(t, database)
 	seedContentProjects(t, database)
 	const question, reply = "9c000000-0000-4000-8000-000000000003", "9c000000-0000-4000-8000-000000000004"
-	changeRow(t, database, `insert into key_fills (table_name, started_at) values ('messages', now()) on conflict (table_name) do update set started_at = excluded.started_at`)
+	changeRow(t, database, `insert into key_fills (table_name, started_at) values ('comments', now()) on conflict (table_name) do update set started_at = excluded.started_at`)
 	changeRow(t, database, `insert into agent_sessions (id) values ('late session')`)
-	changeRow(t, database, `insert into messages (id, target, author, body) values ($1, 'session:late session', '{"kind":"user","id":"carol"}', 'Can this ship?')`, question)
-	changeRow(t, database, `insert into messages (id, target, author, body, in_reply_to) values ($1, 'person:carol', '{"kind":"session","id":"late session"}', 'Yes.', $2)`, reply, question)
-	const keys = `select to_jsonb(t) from messages t where id = $1`
+	changeRow(t, database, `insert into comments (id, direct_session_id, author, body) values ($1, 'late session', '{"kind":"user","id":"carol"}', 'Can this ship?')`, question)
+	changeRow(t, database, `insert into comments (id, direct_session_id, author, body, reply_to) values ($1, 'late session', '{"kind":"session","id":"late session"}', 'Yes.', $2)`, reply, question)
+	const keys = `select to_jsonb(t) from comments t where id = $1`
 	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), keys, reply), `{"project_key":null,"owner":"session:late session"}`)
 	changeRow(t, database, `update agent_sessions set project_key = 'SEEDB', placed_by_broker = true where id = 'late session'`)
 
 	batches := 0
 	around := func(_ context.Context, batch func() (bool, error)) (bool, error) {
 		if batches++; batches > 20 {
-			return false, errors.New("the fill of messages has not ended after 20 batches")
+			return false, errors.New("the fill of comments has not ended after 20 batches")
 		}
 		return batch()
 	}
-	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, []keyFill{{table: "messages", around: around}}); err != nil {
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, []keyFill{{table: "comments", around: around}}); err != nil {
 		t.Fatal(err)
 	}
 	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), keys, reply), `{"project_key":null,"owner":"session:late session"}`)
 }
 
-// TestAnEditOfAnOldMessageStampsNoneOfItsAnswers: while the fill is paused part way, a person's request writes the row that
+// TestAnEditOfAnOldPostStampsNoneOfItsAnswers: while the fill is paused part way, a person's request writes the row that
 // it changes and not the conversation below it. The control removes the condition and the first-key return.
-func TestAnEditOfAnOldMessageStampsNoneOfItsAnswers(t *testing.T) {
+func TestAnEditOfAnOldPostStampsNoneOfItsAnswers(t *testing.T) {
 	t.Parallel()
 	const length = 30
 	for _, guarded := range []bool{true, false} {
@@ -189,25 +189,25 @@ func TestAnEditOfAnOldMessageStampsNoneOfItsAnswers(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
 			seedContentProjects(t, database)
-			storeOldChain(t, database, "messages", length, false)
-			changeRow(t, database, `insert into key_fills (table_name, started_at) values ('messages', now()) on conflict (table_name) do update set started_at = excluded.started_at`)
+			storeOldChain(t, database, "comments", length, false)
+			changeRow(t, database, `insert into key_fills (table_name, started_at) values ('comments', now()) on conflict (table_name) do update set started_at = excluded.started_at`)
 			want := 1
 			if !guarded {
 				want = length
 				var installed string
-				if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.messages_row_security_propagate()'::regprocedure)`).Scan(&installed); err != nil {
+				if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.comments_row_security_propagate()'::regprocedure)`).Scan(&installed); err != nil {
 					t.Fatal(err)
 				}
-				unguarded := strings.ReplaceAll(installed, " and not ("+RowSecurityClasses.unfilledRow("messages", "p")+")", "")
+				unguarded := strings.ReplaceAll(installed, " and not ("+RowSecurityClasses.unfilledRow("comments", "p")+")", "")
 				if unguarded == installed {
-					t.Fatal("the installed propagation of messages holds no condition to remove")
+					t.Fatal("the installed propagation of comments holds no condition to remove")
 				}
 				changeRow(t, database, unguarded)
-				passFirstKeysOnAtOnce(t, database, "messages")
+				passFirstKeysOnAtOnce(t, database, "comments")
 			}
-			changeRow(t, database, `update messages set body = 'edited' where id = `+chainRow(1))
-			if filled, _ := chainKeys(t, database, "messages"); filled != want {
-				t.Errorf("the edit gave %d messages their keys, want %d", filled, want)
+			changeRow(t, database, `update comments set body = 'edited' where id = `+chainRow(1))
+			if filled, _ := chainKeys(t, database, "comments"); filled != want {
+				t.Errorf("the edit gave %d posts their keys, want %d", filled, want)
 			}
 		})
 	}

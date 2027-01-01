@@ -29,6 +29,7 @@ func TestTheBlockRefProbeRestatementAnswersWhatTheRestatementBeforeItAnswered(t 
 	}
 	defer tx.Rollback(ctx)
 	writeEveryGraphEdgesArm(t, tx)
+	writeMessageGraphEdgesArms(t, tx)
 	requireEveryGraphEdgesArmAnswers(t, tx)
 	migrated := graphEdgesInOrder(t, tx)
 	unheld := [5]string{"block", restatedStoredBlock, "mentions", "issue", "CORE-1"}

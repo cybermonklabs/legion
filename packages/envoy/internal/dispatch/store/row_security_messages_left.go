@@ -44,8 +44,9 @@ func readCommentsOfMessages(classes RowSecurityList) {
 		table := classes[name]
 		before := table
 		table.Parents, table.Targets, table.Changes = commentsIn(table.Parents), commentsIn(table.Targets), commentsIn(table.Changes)
-		if table.NobodyWhen != "" && table.NobodyWhen == noneOf(before.Parents) {
-			table.NobodyWhen = noneOf(table.Parents)
+		if lost := noneOf(before.Parents); len(before.Parents) != 0 {
+			table.EveryProjectWhen = strings.ReplaceAll(table.EveryProjectWhen, lost, noneOf(table.Parents))
+			table.NobodyWhen = strings.ReplaceAll(table.NobodyWhen, lost, noneOf(table.Parents))
 		}
 		if answered := commentsIn(from{table.Answered}); len(answered) == 1 {
 			table.Answered = answered[0]

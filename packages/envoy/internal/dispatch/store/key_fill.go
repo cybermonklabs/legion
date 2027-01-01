@@ -307,12 +307,13 @@ func (r errorReceipt) of(delivery, event string) string {
 	return r.ofAttempt(delivery, event) + " and " + event + ".payload ->> 'error' = " + delivery + ".error"
 }
 
-// ofAttempt joins the receipts of an attempt. The first receipts of messages name no target: a message has one alone.
+// ofAttempt joins the receipts of an attempt. The first receipts of messages name no target: each is of an attempt at the
+// party that the message was written to, and not of one at a party that an edit of the comment added.
 func (r errorReceipt) ofAttempt(delivery, event string) string {
 	on := event + ".type in (" + QuoteLiterals(r.events) + ") and coalesce(" + event + ".payload ->> 'comment_id', " + event + ".payload ->> 'message_id') = " + delivery + "." + r.post + "::text" +
 		" and " + event + ".payload ->> 'attempt' = " + delivery + ".attempt::text"
 	if r.post == "comment_id" {
-		on += " and coalesce(" + event + ".payload ->> 'target', " + delivery + ".target) = " + delivery + ".target"
+		on += " and coalesce(" + event + ".payload ->> 'target', " + targetOfMessage(delivery+".comment_id") + ") = " + delivery + ".target"
 	}
 	return on
 }

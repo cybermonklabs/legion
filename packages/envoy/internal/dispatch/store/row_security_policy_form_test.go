@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // projectRule is one text of the policies that compare a row with the reader's projects, the policies that hold it, the
@@ -237,7 +239,7 @@ func openPolicyFormStore(t *testing.T) *Store {
 	t.Helper()
 	database := openTestStore(t)
 	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('SEEN', 'Seen', 'alice@example.com'), ('OTHER', 'Other', 'alice@example.com')`)
-	changeRow(t, database, `insert into going_requests (id, author, project, words, ends_at) values ($1, '{"kind":"user","id":"writer"}', 'SEEN', 'words', now())`, formRun)
+	facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at) values ($1, '{"kind":"user","id":"writer"}', 'SEEN', 'words', now())`, formRun)
 	return database
 }
 
@@ -541,9 +543,9 @@ func TestPostgresExpectsAReaderToSeeRowsOfEveryTable(t *testing.T) {
 			t.Errorf("PostgreSQL expects %s to see %.2f%% of the rows under the rule of %v, want at least %.0f%%", reader.name, 100*share, rule.policies, 100*least)
 		}
 	}
-	control, projects := RowSecurityClasses["messages"], requestRowViewer.Projects+"::text[]"
+	control, projects := RowSecurityClasses["comments"], requestRowViewer.Projects+"::text[]"
 	contained := fmt.Sprintf("%q = any (%s) and %q <@ %s", control.KeyColumn(), projects, control.TargetColumn(), projects)
-	if share := expectedShare(t, database, reader, "messages", []string{contained}); share >= least {
-		t.Errorf("control: under a rule that only compares lists of projects PostgreSQL expects %.2f%% of the messages, so this test would miss it", 100*share)
+	if share := expectedShare(t, database, reader, "comments", []string{contained}); share >= least {
+		t.Errorf("control: under a rule that only compares lists of projects PostgreSQL expects %.2f%% of the comments, so this test would miss it", 100*share)
 	}
 }

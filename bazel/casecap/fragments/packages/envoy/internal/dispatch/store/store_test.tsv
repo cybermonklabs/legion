@@ -318,7 +318,6 @@
 ["TestSearchTableHoldsFixedValuesOnly"]	1800
 ["TestSearchTableKeepsADocumentsWholeVectorBesideItsName"]	1800
 ["TestSearchTableNormalizesNames"]	1800
-["TestSearchTableQueuesOnlyMessagesOnAnIssue"]	1800
 ["TestSearchTableReadsTextAsTodaysVectors"]	1800
 ["TestSearchTableWorkerWritesEveryItem"]	1800
 ["TestSearchTextKeepsEveryLexeme"]	1800
@@ -481,7 +480,6 @@
 ["TestUserThreadsCountAnAnswerAsAWrite"]	1800
 ["TestUserThreadsSeedMergesWithRowsTheTriggerWrote"]	1800
 ["TestUserThreadsSeedStartsReadAndTriggersKeepEachRow"]	1800
-["TestUserThreadsSeedStopsTheMessageWalkWhereTheTriggerDoes"]	1800
 ["TestWindowOwnerMigrationBuildsAValidPartialIndex"]	1800
 ["TestWindowOwnerMigrationDropsAnInvalidLeftoverAndRebuilds"]	1800
 ["TestWindowOwnerMigrationKeepsAnExistingValidPartialIndex"]	1800
