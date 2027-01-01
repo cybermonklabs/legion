@@ -185,35 +185,12 @@ func (t *takeoverTries) beforeTry(ctx context.Context, read store.RoleClaim) err
 	return nil
 }
 
-// narrowFormerHolder narrows former, the session a claim of role by claimant has just taken the
-// role from (takeoverTries.replaced), when role is a Legion controller role whose notice lane
-// former's consumer may filter on (bus.ControllerNoticeLane); a claim of any other role leaves
-// former's consumer alone, since no role lane is ever in a consumer filter. Its known-session
-// record is written from its stored row (recordFollowedTopics), and its consumer is filtered on
-// that row again (storedFilterWrite), as an unsubscribe does: the claim took the role's topic off
-// the row, and the filter built from it drops the lane, since the claim, read from the role
-// bucket stream's leader, names claimant now (storedRowFilter). The route runs it before it
-// answers, so a notice published once the claim is answered reaches the new holder alone.
-//
-// Both run within ctx's deadline, the claim route's budget (sendRequestBudget): the record
-// within ctx itself, and the filter on a context detached from the request, so a client that
-// hangs up does not cut the write short, bounded by that same deadline and by
-// sessionConsumerCallTimeout, the wait for former's session lock included (storedFilterWrite). So
-// the window in which a notice on the lane can still reach former runs from the claim's write to,
-// at the latest, the end of the claim route's budget, 3.5 s after the request arrived. Every end
-// that may leave the lane on former's consumer - the lock not free in time, the row or the claim
-// unread, a consumer call the server refused or did not answer, the fence ending on an older row -
-// is logged here at WARN, naming role, lane, former and claimant, since the lane then stays on
-// former's consumer until its next registration (a heartbeat, at most 90 s,
-// contracts.SessionHeartbeat) or its relay's restart. The filter write does not read former's
-// session entry, so a session this listener's cache does not hold is narrowed all the same, and a
-// session with no consumer is answered as having none to narrow.
 func narrowFormerHolder(ctx context.Context, d *listenerDeps, logger *logging.Logger, role, claimant, former string) {
+	recordFollowedTopics(ctx, d, former, sentSeries(d.checkCounters.RecordWrites, "term", "role_claim"), true, logger)
 	lane, controller := bus.ControllerNoticeLane(role)
 	if !controller {
 		return
 	}
-	recordFollowedTopics(ctx, d, former, sentSeries(d.checkCounters.RecordWrites, "term", "role_claim"), logger)
 	narrowCtx := context.WithoutCancel(ctx)
 	if deadline, bounded := ctx.Deadline(); bounded {
 		var cancel context.CancelFunc
@@ -455,7 +432,14 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		reads = bus.WithStreamReach(reads, last)
 	}
-	holder, _, err := readRoleClaimHolder(ctx, cfg, record.Role)
+	side := cfg.sides.of(record.Role)
+	switch {
+	case side.service() && !handover:
+		return setBack(passWaits, 0, 0)
+	case !side.service() && !side.listener():
+		return result, fmt.Errorf("read role %s's claim: %w", record.Role, cfg.sides.away(record.Role, side.away))
+	}
+	previousHolds, err := takenRoleHeldBy(ctx, cfg, side, record.Role, record.Previous)
 	if err != nil {
 		return result, fmt.Errorf("read role %s's claim: %w", record.Role, err)
 	}
@@ -465,7 +449,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	}
 	verdict := passCopies
 	switch {
-	case holder == record.Previous:
+	case previousHolds:
 		verdict = passWaits
 	case fence != nil:
 		if verdict, err = fence.judge(ctx); err != nil {
@@ -565,12 +549,17 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		switch kind {
 		case takenRoleCopy:
+			if side := cfg.sides.of(frame.Role()); side.service() {
+				break
+			} else if !side.listener() {
+				return stop(cfg.sides.away(frame.Role(), side.away))
+			}
 			result.mayHaveCopied = result.mayHaveCopied || frame.Role() == record.Role
 			item := frame.Envelope()
 			keep := takenFrameKeep(message.Keep, item, message.Time)
 			_, err := keepTakenRoleFrame(ctx, cfg, originCopyTakeover, frame.Role(), item, message.Sequence, keep)
 			if copyTooLarge(err) || errors.Is(err, bus.ErrInvalidKeptIdentity) {
-				ended := endedOriginCopy{path: originCopyTakeover, role: frame.Role(), origin: keep.Origin, sequence: message.Sequence, item: item, refusal: err}
+				ended := endedOriginCopy{path: originCopyTakeover, role: frame.Role(), origin: keep.Origin, subject: message.Subject, sequence: message.Sequence, item: item, refusal: err}
 				if err := ended.end(ctx, cfg); err != nil {
 					return stop(err)
 				}
@@ -587,7 +576,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			err := handOverDirectFrame(ctx, cfg, record.Previous, successor, frame, message)
 			if copyTooLarge(err) {
 				item := frame.Envelope()
-				ended := endedOriginCopy{path: originCopyHandover, replaced: record.Previous, origin: message.Keep.Origin, addressed: addressedSubject(message, item), sequence: message.Sequence, item: item, refusal: err}
+				ended := endedOriginCopy{path: originCopyHandover, replaced: record.Previous, origin: message.Keep.Origin, subject: message.Subject, addressed: addressedSubject(message, item), sequence: message.Sequence, item: item, refusal: err}
 				if err := ended.end(ctx, cfg); err != nil {
 					return stop(err)
 				}
@@ -625,6 +614,14 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			slog.Bool("finished", record.Finished))
 	}
 	return settle(record, reachedEnd, nil)
+}
+
+func takenRoleHeldBy(ctx context.Context, cfg listenerDeliveryHandlerConfig, side roleSide, role, sessionID string) (bool, error) {
+	if side.service() {
+		return cfg.sides.namesHolder(ctx, role, sessionID)
+	}
+	holder, _, err := readRoleClaimHolder(ctx, cfg, role)
+	return holder == sessionID, err
 }
 
 type passVerdict uint8
@@ -727,7 +724,7 @@ func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover
 		return copyrules.StoredFrame{}, takenForged
 	}
 	frame, kind := takeCheckedFrame(frame, record.Role, record.Previous, handover)
-	if kind == takenRoleCopy && message.Time.Before(base.Add(-keptCopyWindow(message))) {
+	if kind == takenRoleCopy && message.Time.Before(base.Add(-bus.KeptCopyWindow(message, listenerRoleKeepWindow))) {
 		return copyrules.StoredFrame{}, takenNone
 	}
 	return frame, kind
@@ -939,6 +936,19 @@ func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, str
 			slog.String("error", errors.Join(err, nakErr).Error()))
 		return roleFrameResult{handled: true, nakUntil: until}
 	}
+	side := m.cfg.sides.of(role)
+	if side.service() {
+		holds, err := m.cfg.sides.namesHolder(ctx, role, sessionID)
+		switch {
+		case err == nil && holds:
+			return roleFrameResult{}
+		case reserve != nil && !reserve():
+			return roleFrameResult{}
+		case err == nil:
+			err = errors.New("another session, or nobody, holds it there")
+		}
+		return giveBack("the role service serves its role and does not name this session as its holder", err)
+	}
 	holder, err := relayClaimHolder(ctx, m.cfg, role)
 	if err == nil && holder == sessionID {
 		return roleFrameResult{}
@@ -956,7 +966,7 @@ func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, str
 		stored, err = relayCopyFrame(ctx, m.cfg, role, item, msg.StreamSeq, keep)
 		uncopied = retainedCopyRefused(err)
 		if uncopied {
-			err = endedOriginCopy{path: originCopyRelay, role: role, origin: keep.Origin, sequence: msg.StreamSeq, item: item, refusal: err}.end(ctx, m.cfg)
+			err = endedOriginCopy{path: originCopyRelay, role: role, origin: keep.Origin, subject: msg.Subject, sequence: msg.StreamSeq, delivered: msg.Delivered, item: item, refusal: err}.end(ctx, m.cfg)
 		}
 		if err != nil {
 			return giveBack("its copy to the role's kept lane did not store", err)

@@ -440,11 +440,12 @@ func TestAReadThatGoesOnFailingHasOneRetryWaiting(t *testing.T) {
 	t.Parallel()
 	clock := testserver.NewStillHubClock()
 	inbox := core.NewHubInboxForTest(core.HubInboxFieldsForTest{Filled: make(chan struct{}, 1)})
-	events := func(heard *core.HubHeardForTest) { *core.HubHeardEventsForTest(heard) = true }
-	if !core.HubInboxRetryForTest(inbox, clock, "events", events) || core.HubInboxRetryForTest(inbox, clock, "events", events) {
+	asked := core.HubInboxHeardForTest(inbox)
+	events, changes := core.HubHeardEventsForTest(asked), core.HubHeardChangesForTest(asked)
+	if !core.HubInboxRetryForTest(inbox, clock, events) || core.HubInboxRetryForTest(inbox, clock, events) {
 		t.Fatal("two failed reads of the events must leave one retry waiting")
 	}
-	if !core.HubInboxRetryForTest(inbox, clock, "changes", func(heard *core.HubHeardForTest) { *core.HubHeardChangesForTest(heard) = true }) {
+	if !core.HubInboxRetryForTest(inbox, clock, changes) {
 		t.Fatal("a failed read of the changes has no retry, because one of the events waits")
 	}
 	clock.Advance(time.Second)
@@ -452,7 +453,7 @@ func TestAReadThatGoesOnFailingHasOneRetryWaiting(t *testing.T) {
 	if !*core.HubHeardEventsForTest(&heard) || !*core.HubHeardChangesForTest(&heard) {
 		t.Fatalf("a second after both reads failed the inbox asks for %+v, want a read of the events and one of the changes", heard)
 	}
-	if !core.HubInboxRetryForTest(inbox, clock, "events", events) {
+	if !core.HubInboxRetryForTest(inbox, clock, events) {
 		t.Fatal("a read that fails after its retry ran must have another")
 	}
 }
@@ -535,15 +536,16 @@ func TestASlowViewDelaysNoOther(t *testing.T) {
 		patchHubIssue(t, rig.Handler, pages[n].issue, map[string]any{"title": "Changed"})
 		committed[n] = time.Now()
 	}
+	heldUntil := time.Now().Add(heldFor)
 	time.AfterFunc(heldFor, release)
 	deltas := make([]core.DeliveryLiveDelta, len(pages))
 	for n := 1; n < len(pages); n++ {
 		delta, shown := pages[n].conn.DeltaSent(t, "t")
 		testwait.EndedOnTime(t, meter, "the change of view "+strconv.Itoa(n)+" beside a view whose read is held", committed[n], shown, hubActsWithin, 0)
+		if shown.After(heldUntil) {
+			t.Fatalf("view %d showed its change %v after the slow view's read could end", n, shown.Sub(heldUntil))
+		}
 		deltas[n] = delta
-	}
-	if held.Err() != nil {
-		t.Fatal("the slow view's read ended before the other views had shown their changes")
 	}
 	release()
 	for n := 1; n < len(pages); n++ {

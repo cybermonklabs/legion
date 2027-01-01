@@ -30,6 +30,10 @@ type writeWorkKey struct{}
 
 type writeWorkTracer struct{}
 
+func keepsASlowWriteAlive(statement string) bool {
+	return strings.Contains(statement, "idle_in_transaction_session_timeout")
+}
+
 func (writeWorkTracer) count(ctx context.Context, statements, rows int64) {
 	if work, counted := ctx.Value(writeWorkKey{}).(*writeWork); counted {
 		work.statements.Add(statements)
@@ -37,8 +41,10 @@ func (writeWorkTracer) count(ctx context.Context, statements, rows int64) {
 	}
 }
 
-func (tracer writeWorkTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	tracer.count(ctx, 1, 0)
+func (tracer writeWorkTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !keepsASlowWriteAlive(data.SQL) {
+		tracer.count(ctx, 1, 0)
+	}
 	return ctx
 }
 
@@ -153,6 +159,9 @@ func TestAWriteBesideThousandsOfAnchoredCommentsReadsEachOnceAndSendsNoStatement
 		writeCostParagraphs, none.statements.Load(), none.rows.Load(), none.nodes.Load(), writeCostComments, statements, rows, nodes, walks)
 	if none.statements.Load() == 0 || none.nodes.Load() == 0 {
 		t.Fatalf("the write sent %d statements and reached %d nodes, want both counted", none.statements.Load(), none.nodes.Load())
+	}
+	if read := beside.rows.Load(); read < writeCostComments {
+		t.Errorf("the statements of the write read %d rows beside %d anchored comments, want each comment counted", read, writeCostComments)
 	}
 	if statements > 0 {
 		t.Errorf("the write sends %d more statements beside %d anchored comments than beside none, want none more", statements, writeCostComments)

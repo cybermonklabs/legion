@@ -365,8 +365,6 @@ that version restores the approved text or when every change since that version 
   never the answer's words.
 - A reading an agent wrote, changed or removed inside a decision or an answered ask.
 - An attribute of an ask block that the server owns, which holds no answer.
-- What Dispatch's decisions step wrote when it moved answered asks and decisions into the spec's
-  `## Decisions` part.
 - A check block that gains the mark `subject`, the mark `program`, or both, only where its block at
   that version lacked each mark gained, while keeping every mark that block held.
 - The `run` of a check block that version holds, which says how the check is run, such as the name

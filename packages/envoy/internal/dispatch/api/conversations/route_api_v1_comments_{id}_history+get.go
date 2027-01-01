@@ -22,8 +22,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"COMMENT_NOT_FOUND.",
 		contracts.PostHistoryPageLimit,
 	),
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).getCommentHistory(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).getCommentHistory(arg0, arg1)
 	},
 	Successor:    core.SuccessorIs(http.MethodGet, "/comments/{id}/corrections"),
 	ID:           &core.IdRoute{Kind: "comment", NotFound: apicode.NotFound},

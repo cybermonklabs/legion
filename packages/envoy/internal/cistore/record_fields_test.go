@@ -412,8 +412,9 @@ func TestOnlyRearmingChangesClearTheSettledHash(t *testing.T) {
 			run := recordRunsCheck("build", 1, "completed", "success", "2026-11-22T00:05:00Z")
 			putRecord(t, s, h, func(st *State) {
 				st.Checks = map[string]Check{"build": {Name: run.CheckName, CheckRunID: 1, URL: run.URL, Status: run.Status, Conclusion: run.Conclusion, ObservedAt: run.ObservedAt}}
-				st.Suites = map[string]Suite{"suite": {ID: "suite", AppID: "15368", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T00:05:00Z"}}
+				st.Suites = map[string]Suite{"suite": {ID: "suite", AppID: "15368", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T00:05:00Z", LatestRuns: countedNoRuns}}
 				st.Statuses = map[string]Status{"ci/x": {Context: "ci/x", State: "success", CreatedAt: "2026-11-22T00:05:00Z"}}
+				st.RunsWhole = true
 				st.LastEventAt = fake.Now().UnixMilli()
 				st.SettledEmitted = true
 				st.SettledHash = st.Hash()
@@ -666,7 +667,7 @@ func TestSealRecordClearsSettledHashWhenAnExistingSnapshotMoves(t *testing.T) {
 			if tc.generationMoved {
 				st.Generation++
 			}
-			raw, err := sealRecord(verifyRecordKey, &st, tc.existing, hash, 7, maxRecordBytes)
+			raw, _, err := sealRecord(verifyRecordKey, &st, tc.existing && st.Hash() != hash, 7)
 			if err != nil {
 				t.Fatalf("seal the record: %v", err)
 			}

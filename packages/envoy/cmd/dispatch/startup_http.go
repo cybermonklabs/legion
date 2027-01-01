@@ -37,12 +37,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/listenfd"
 )
 
 func (state *startupState) startAccessLines() func() {
 	outcomes := accesslog.NewLineCounter(state.met, accesslog.LinesMetric, "Access lines")
-	state.accessLines = accesslog.NewLines(os.Stderr, outcomes, queuedWriteCap, queuedByteCap)
+	warn := logging.NewCloudHandler(os.Stderr).WithAttrs([]slog.Attr{slog.String("queue", "access")})
+	state.accessLines = accesslog.NewLines(os.Stderr, warn, outcomes, queuedWriteCap, queuedByteCap)
 	accesslog.SetOutput(state.accessLines)
 	return func() { closeAccessLines(state.accessLines, accessDrainBound) }
 }
@@ -189,7 +191,7 @@ func (state *startupState) prepareServer() {
 		}
 	}
 	if moved, refused, err := background.DeliveryChanges.Move(ctx); err != nil {
-		slog.Warn("dispatch: move the delivery changes left pending into the change log; the hub's and the facts consumer's moves take them", "error", err)
+		slog.Warn("dispatch: move the delivery changes left pending into the change log; the hub's moves take them", "error", err)
 	} else if moved > 0 || refused {
 		slog.Info("dispatch: moved the delivery changes left pending into the change log", "moved", moved, "rest_waits_for_the_lock", refused)
 	}
@@ -281,7 +283,6 @@ func (state *startupState) serve() {
 	waitKeepWarm := state.waitKeepWarm
 	sweeper := state.sweeper
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
-	decisionStep := state.decisionStep
 	var reads *gitHubReads
 	if gitHubReadCopy != nil {
 		reads = &gitHubReads{recordCopy: gitHubReadCopy, runs: map[githubreads.Read]bool{
@@ -300,8 +301,6 @@ func (state *startupState) serve() {
 	}
 	health := natsHealth{client: natsClient, outbox: outbox, presence: state.presence, roleDelivery: boot.RoleDelivery, access: state.natsAccess}
 	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, health, outboxPublisher, fileStore, buildCommit, announcer,
-		// kept for one release: decisions-step
-		decisionStep,
 		issuerHealth, reads)
 	if !boot.MigrateStep {
 		state.server = state.httpServer(handler, accesslog.NewObserver(met, mountedMethods()))
@@ -362,10 +361,6 @@ func (state *startupState) serve() {
 		}
 		state.startMeaningVectorIndexBuild()
 		state.startAnnouncer()
-		// kept for one release: decisions-step
-		if !boot.DecisionsStepHeld() {
-			runner.startJob(jobDecisionStep, func() { decisionStep.Run(ctx, decisionsStepInterval(boot)) })
-		}
 	}
 	var repairWorkers sync.WaitGroup
 	startBootRepairs(ctx, &repairWorkers, runner, leases.jobs[jobBootRepairs], &bootRepairDeps{
@@ -401,6 +396,7 @@ func (state *startupState) serve() {
 
 func (state *startupState) planShutdown(repairWorkers *sync.WaitGroup, deregister func()) shutdownPlan {
 	background := state.background
+	grace := shutdownGrace(state.boot)
 	return shutdownPlan{
 		progress: &state.stopping, server: state.server, documents: state.documentService, pool: state.database.Pool,
 		background: slices.Concat([]stopStep{
@@ -419,7 +415,8 @@ func (state *startupState) planShutdown(repairWorkers *sync.WaitGroup, deregiste
 			{jobs[jobPushSender].name, state.waitPush},
 		}),
 		intakes: state.intakes, stopAdmission: background.Stop, running: background.Running,
-		deregister: deregister, outboxStopped: state.outboxStopped, httpDrain: cmp.Or(state.boot.HTTPDrain, httpDrainBeforeDocuments),
+		deregister: deregister, outboxStopped: state.outboxStopped,
+		grace: grace, httpDrain: cmp.Or(state.boot.HTTPDrain, httpDrainWithin(grace)),
 		probes: shutdownProbes(state.boot.ShutdownProbe), lines: state.accessLines,
 	}
 }

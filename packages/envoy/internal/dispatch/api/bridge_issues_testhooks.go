@@ -17,13 +17,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
@@ -43,8 +41,6 @@ func ReplayRecoveredForTest[T core.RecoveryPoint](
 ) core.KeyedReplay {
 	return core.ReplayRecovered[T](s.Server, replay)
 }
-
-var ServerAskUsesForTest = func(s *server) *asking.Asks { return conversationkit.Of(s.Server).AskUses() }
 
 func ServerConfiguredNewIssueForTest(v *server, r *http.Request) (core.NewIssueSettings, error) {
 	return apiissues.ServerConfiguredNewIssueForTest(&apiissues.Server{Server: v.Server}, r)
@@ -137,8 +133,6 @@ var ServerScanIssueSummariesForTest = func(apiMoveServer *server, arg0 apiMoveCo
 var ServerShapeComponentsReasonsForTest = func(apiMoveServer *server, arg0 *apiMoveHttp.Request, arg1 []displaymodel.IssueSummary) {
 	(&apiissues.Server{Server: apiMoveServer.Server}).ShapeComponentsReasons(arg0, arg1)
 }
-
-var ServerSinceHorizonForTest = (*server).SinceHorizon
 
 var ServerWriteIssueForTest = func(s *server, ctx context.Context, call core.IssueWriteCall) (issuekit.IssueWriteResult, error) {
 	return issuekit.Of(s.Server).WriteIssue(ctx, call)

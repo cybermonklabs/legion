@@ -37,7 +37,7 @@ func newClockedCase(t *testing.T, url string, sessionOptions ...session.SessionR
 	start := time.Now().Add(10 * time.Minute).Truncate(time.Millisecond)
 	fake, timers := clocktest.New(start), clocktest.New(start)
 	var sessions atomic.Pointer[session.SessionRegistry]
-	touches := session.KnownSessionTouches{Sessions: func() []session.ListedSession {
+	touches := session.KnownSessionTouches{Sessions: func() []session.ListEntry {
 		if registry := sessions.Load(); registry != nil {
 			return knownTouchSessions(registry, "test-machine").Sessions()
 		}
@@ -81,9 +81,11 @@ func (c *clockedCase) reap(t *testing.T, s *causeSession) {
 	t.Helper()
 	delivery := c.a.deps.consumers
 	c.a.harness.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{
-		Known:          c.a.known,
-		KnownWrites:    c.a.deps.checkCounters.KnownSessionReapWrites,
-		DeleteConsumer: func(ctx context.Context, sessionID string) { delivery.deleteConsumer(ctx, c.a.deps, sessionID, nil) },
+		Known:       c.a.known,
+		KnownWrites: c.a.deps.checkCounters.KnownSessionReapWrites,
+		DeleteConsumer: func(ctx context.Context, sessionID string) {
+			delivery.deleteConsumer(ctx, c.a.deps, sessionID, nil, nil)
+		},
 	})
 	if _, err := c.a.harness.sessions.Get(s.id); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("the session reaper left the entry of %s: %v", s.id, err)

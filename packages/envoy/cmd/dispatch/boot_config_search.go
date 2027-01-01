@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -26,6 +27,7 @@ type searchBootConfig struct {
 	MeaningGraphBuild        store.GraphBuildBudget
 	MeaningVectorPrewarm     searchkit.MeaningVectorPrewarm
 	SearchCoverageWindow     embedqueue.CoverageWindow
+	Reranker                 core.SearchReranking
 }
 
 func collectBootSearchHedge(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
@@ -37,7 +39,7 @@ func collectBootSearchHedge(env settingValues, boot bootConfig, problems *settin
 
 func collectBootSearchMeaning(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	var err error
-	boot.MeaningVectorArms, err = meaningVectorArms(env)
+	boot.MeaningVectorArms, err = settingOn(env, "DISPATCH_MEANING_VECTOR_ARMS")
 	problems.invalid("DISPATCH_MEANING_VECTOR_ARMS", err)
 	if boot.MeaningVectorArms && boot.SearchHedgeAfter > 0 {
 		problems.group("conflict", errHedgeBesideTheArms, "DISPATCH_SEARCH_HEDGE_AFTER", "DISPATCH_MEANING_VECTOR_ARMS")
@@ -63,6 +65,11 @@ func collectBootSearchCore(env settingValues, boot bootConfig, problems *setting
 	boot.MeaningGraphBuild = meaningGraphBuildBudget(env, problems)
 	boot.MeaningVectorPrewarm = meaningVectorPrewarm(env, problems)
 	boot.SearchCoverageWindow = searchCoverageWindow(env, problems)
+	return boot
+}
+
+func collectBootSearchReranker(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	boot.Reranker = collectReranker(env, problems)
 	return boot
 }
 
