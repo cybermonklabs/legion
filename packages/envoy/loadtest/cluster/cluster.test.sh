@@ -981,7 +981,8 @@ job_line() { wc -l <"$FAKE_DIR/kubectl.log"; }
 # The scratch-instance tool's Jobs (manifests/scratch-sql.yaml), each kept by its name as
 # FAKE_DIR/sq.<name>.yaml from its create until a delete of it by name. scratch_args NAME: the
 # Job's args, one a line. scratch-sql-calls holds "LINE ARGS..." for each create, LINE its line in
-# kubectl.log, and scratch-sql-events "create|delete NAME LINE". A verb FAKE_SCRATCH_SQL_FAIL names
+# kubectl.log, and scratch-sql-events "create|delete NAME LINE". A set of the tier FAKE_SCRATCH_TIER_FAIL
+# fails, and FAKE_SCRATCH_TIER_KEPT is the tier that every answer names. A verb FAKE_SCRATCH_SQL_FAIL names
 # fails: its container ends with exit 1 and its log gives the reason. Any other completes, create,
 # FAKE_SCRATCH_CLONES_LOST=N: Cloud SQL takes each of the first N clones and leaves its instance FAILED;
 # FAKE_SCRATCH_LOG_LOST: no log of a tool's Job can be read;
@@ -989,6 +990,7 @@ job_line() { wc -l <"$FAKE_DIR/kubectl.log"; }
 # 10.9.8.7 and its login Secret <NAME>-login.
 scratch_args() { awk '$1 == "args:" { sub(/^ *args: */, ""); print; exit }' "$FAKE_DIR/sq.$1.yaml" | jq -r '.[]'; }
 scratch_failed() {
+  [ -z "${FAKE_SCRATCH_TIER_FAIL:-}" ] || [ "$(scratch_args "$1" | paste -sd' ' | cut -d' ' -f1,3,4)" != "set --tier $FAKE_SCRATCH_TIER_FAIL" ] || return 0
   [ ! -e "$FAKE_DIR/sq.$1.lost.yaml" ] || return 0
   [ -n "${FAKE_SCRATCH_SQL_FAIL:-}" ] && [ "$(scratch_args "$1" | head -n1)" = "$FAKE_SCRATCH_SQL_FAIL" ]
 }
@@ -2804,6 +2806,7 @@ case $verb in
         esac
         for a in "${sq[@]}"; do
           [ "$prev" != --tier ] || tier=$a
+          tier=${FAKE_SCRATCH_TIER_KEPT:-$tier}
           [ "$prev" != --edition ] || edition=$a
           [ "$prev" != --zone ] || zone=$a
           [ "$prev" != --storage-type ] || disk=$a
@@ -4205,7 +4208,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES FAKE_KILL_REPLACES CLUSTER_TEST_REFUSE \
   FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
-  FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_CLONES_LOST FAKE_SCRATCH_LOG_LOST FAKE_EXEC_DROPPED FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SESSIONS FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
+  FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_TIER_FAIL FAKE_SCRATCH_TIER_KEPT FAKE_SCRATCH_CLONES_LOST FAKE_SCRATCH_LOG_LOST FAKE_EXEC_DROPPED FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SESSIONS FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
   FAKE_NEIGHBOUR_DBS FAKE_DROP_HELD FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_GRAPH_UNMEASURED FAKE_FILL_STATE FAKE_SEARCH_BUILD FAKE_SEARCH_INDEX FAKE_SEARCH_LEFT \
   FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_SCRATCH_FLAGS FAKE_MAX_WAL_SIZE FAKE_WAL_COMPRESSION FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
@@ -11833,6 +11836,34 @@ grep -qF "the 1x reading on the clone $m1inst failed" "$tmp/out" && grep -qF 'ca
 [ ! -f "$fake/lock.json" ] || fail "prepare whose 1x reading failed did not run down"
 grep -qF -- "delete $inst" "$tmp/out" || fail "prepare whose 1x reading failed does not name the instance's delete command: $(cat "$tmp/out")"
 pass "a failed 1x reading deletes the clone once, stops prepare before the 10x count and the freeze, and leaves the instance with its delete command"
+}
+
+part_prepare_ready_tier() {
+
+local answer bad
+prepare_stop_setup "$tmp/root-prepare-ready-tier"
+for bad in "2-7680|--tier '2-7680' is not a Cloud SQL tier" "|--ready-tier '' names no tier"; do
+  refused_unchanged "prepare of the ready tier '${bad%%|*}'" "${bad#*|}" prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --ready-tier "${bad%%|*}"
+done
+run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --ready-tier db-custom-2-7680
+((RC == 0)) || fail "prepare with --ready-tier exited $RC: $(tail -n 5 "$tmp/out")"
+[ "$(scratch_verbs | tail -n 1)" = "set $inst --tier db-custom-2-7680" ] && grep -qF "the copy $inst waits for its clones at db-custom-2-7680" "$tmp/out" ||
+  fail "prepare did not set its finished copy to the ready tier with its last call of the tool, or did not say so: $(scratch_verbs)"
+in_order "freeze=$(kline 'VACUUM (FREEZE, ANALYZE)')" "job-files=$(kline 'sh -c cd /work/copy ')" \
+  "ready-tier=$(awk '$2 == "set" && $4 == "--tier" { print $1 }' "$fake/scratch-sql-calls")" "down=$(kline 'delete jobs -l dispatch-loadtest/run=' last)"
+answer=$(jq -r .instance.tier "$fake/runner/work/copy/prepare.json")
+[ "$answer" = db-custom-32-212992 ] || fail "prepare.json names the tier $answer, not the one that the copy was built on"
+
+prepare_stop_setup "$tmp/root-prepare-ready-tier-failed"
+FAKE_SCRATCH_TIER_FAIL=db-custom-2-7680 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --ready-tier db-custom-2-7680
+((RC == 0)) && grep -qF "the finished copy $inst was not brought to db-custom-2-7680" "$tmp/out" && [ ! -f "$fake/lock.json" ] ||
+  fail "a finished copy that could not be made smaller failed its prepare (exit $RC), or nothing says so: $(tail -n 5 "$tmp/out")"
+
+prepare_stop_setup "$tmp/root-prepare-ready-tier-kept"
+FAKE_SCRATCH_TIER_KEPT=db-custom-32-212992 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --ready-tier db-custom-2-7680
+((RC == 0)) && grep -qF "the finished copy $inst was not brought to db-custom-2-7680" "$tmp/out" && ! grep -qF "waits for its clones at" "$tmp/out" ||
+  fail "a finished copy that the tool answers at its old tier is said to be small, or failed its prepare (exit $RC): $(tail -n 5 "$tmp/out")"
+pass "prepare --ready-tier brings the finished copy to that tier once it is frozen and its records are in the log, keeps the tier of its build in prepare.json, and keeps the copy, saying so, where the tier could not be set or the tool answers another; a tier that is none is refused before anything is made"
 }
 
 part_prepare_copy_stops() {
