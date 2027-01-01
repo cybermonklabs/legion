@@ -69,6 +69,7 @@ def search(word, more):
     try:
         with r.urlopen(r.Request(f'http://127.0.0.1:{PORT}/api/v1/search?' + u.urlencode(dict(q=word, as_of=cut, **more))), timeout=900) as a: return a.status, a.read().decode(), a.headers
     except urllib.error.HTTPError as e: return e.code, e.read().decode(), e.headers
+WORDS_GOOD = {}
 def ask(name, turns, limits):
     good = 0
     for how, more in (('with meaning', {}), ('words alone', dict(keywords_only='true'))):
@@ -79,11 +80,11 @@ def ask(name, turns, limits):
             conns = list(dict.fromkeys(x[1] for x in steps))
             try: total = json.loads(text).get('total')
             except ValueError: total = None
-            good += code == 200; keep.write(json.dumps(dict(word=name, how=how, turn=turn, limits=limits, code=code, ms=heads.get('Z-Elapsed'), total=total, degraded='"degraded"' in text, spans=heads.get('Z-Spans'))) + '\n'); keep.flush()
+            good += code == 200; WORDS_GOOD[name] = (WORDS_GOOD.get(name, 0) if turn else 0) + (code == 200); keep.write(json.dumps(dict(word=name, how=how, turn=turn, limits=limits, code=code, ms=heads.get('Z-Elapsed'), total=total, degraded='"degraded"' in text, spans=heads.get('Z-Spans'))) + '\n'); keep.flush()
             print(f"PROGRAM {name}, {how}, {limits}, time {turn + 1}: {code} in {heads.get('Z-Elapsed')} ms, total {total}{', DEGRADED' if '"degraded"' in text else ''} | " + ', '.join(f'{k} {ms:,.0f} (from {at:,}, connection {conns.index(c) + 1})' for k, c, at, ms in steps), flush=True)
     return good, 2 * turns
-begin(True); ask('R', 1, 'its own limits, NOT COUNTED, memory just emptied'); good, of_ = ask('R', 4, 'its own limits'); print(f'CONTROL: the rare word was answered {good} times of {of_} within the limits', flush=True)
-if good < of_: stop('the program with its own limits does not even answer a rare word: wrong set-up, or the server is not at rest')
+begin(True); ask('R', 1, 'its own limits, NOT COUNTED, memory just emptied'); good, of_ = ask('R', 4, 'its own limits'); print(f"CONTROL: the rare word was answered {good} times of {of_} within the limits, and {WORDS_GOOD['R']} of 4 with words alone", flush=True)
+if WORDS_GOOD['R'] < 4: stop('the program with its own limits does not even answer a rare word with words alone: wrong set-up, or the server is not at rest')
 ask('P', 1, 'its own limits'); ask('L', 1, 'its own limits'); end()
 begin(False); good = [ask(name, int(opt.get('turns', 4)), 'no limits') for name in ASKS + ['R']]; end()
 g, n = sum(x[0] for x in good), sum(x[1] for x in good); print(f'WITHOUT LIMITS: {g} of {n} searches were answered'); sys.exit(0 if g == n else 2)
