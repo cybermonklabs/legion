@@ -18,9 +18,13 @@ PEERS_EVENT = ["TestAPeersEventOwesTheReadOfItsIssueOnlyWhereItCanChangeIt"]
 # keep
 WINDOW_READS = ["TestAWindowsReadAnswersWhatItsTwoReadsAnswer"]
 
-# Walks of every request path on two schedules, longer than a shard's minute on a loaded machine.
+# Walks of every request path on two schedules, longer than a shard's minute on a loaded machine:
+# the pass's paths, and the paths with closes, each in a part of its own.
 # keep
 BRANCH_READS = ["TestRepositoryBranchReadsStayWithinMains"]
+
+# keep
+CLOSE_BRANCH_READS = ["TestRepositoryBranchReadsOfClosesStayWithinMains"]
 
 # gazelle:build_tags testhooks
 
@@ -452,7 +456,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(WINDOW_UNREAD + WINDOW_CENSUS + WINDOW_READS + WALL_CLOCK + PEERS_EVENT + BRANCH_READS),
+        anchored(WINDOW_UNREAD + WINDOW_CENSUS + WINDOW_READS + WALL_CLOCK + PEERS_EVENT + BRANCH_READS + CLOSE_BRANCH_READS),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//bazel/tools:duckdb",  # keep
@@ -648,6 +652,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(BRANCH_READS),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["git"],
+)
+
+# keep
+go_test_part(
+    name = "delivery_close_branch_reads_test",
+    size = "small",
+    timeout = "short",
+    of = "delivery_test",
+    args = [
+        "-test.run",
+        anchored(CLOSE_BRANCH_READS),
     ],
     deadline = 60,
     shared = True,

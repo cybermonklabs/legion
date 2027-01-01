@@ -580,14 +580,13 @@ func mergesFrom(step int) func(int) bool {
 
 // Each path walks one day in steps of five minutes, once on this schedule and once on main's, against
 // the same GitHub answers, runs and merges. Main's schedule (mainsBranchReads) reads every recorded
-// branch an hour after its last read, and nothing makes a read owed sooner. On a close path, a
-// verified close follows each merge on this schedule and reads the branch while the merge waits
-// (ReadBranchForClose); main's close reads nothing. A path sends no more requests than main's
-// schedule, and a quieter one fewer, so a pass or close that reads every hour again fails it. learned
-// is the step at which the walk on this schedule records trunk, and -1 where it never does.
+// branch an hour after its last read, and nothing makes a read owed sooner. A path sends no more
+// requests than main's schedule, and a quieter one fewer, so a pass that reads every hour again fails
+// it. learned is the step at which the walk on this schedule records trunk, and -1 where it never
+// does. TestRepositoryBranchReadsOfClosesStayWithinMains walks the paths with closes.
 func TestRepositoryBranchReadsStayWithinMains(t *testing.T) {
 	t.Parallel()
-	for _, path := range []branchPath{
+	walkBranchPaths(t, []branchPath{
 		{name: "an answer that stays the same", answer: answering("main"), learned: -1, quieter: true},
 		{name: "a busy repository whose every answer differs", answer: answering("main"), busy: true, learned: -1, quieter: true},
 		{
@@ -622,6 +621,15 @@ func TestRepositoryBranchReadsStayWithinMains(t *testing.T) {
 			run:  runsFrom(13, "trunk"), answer: answeringAfter(13, answering("main"), refusing(http.StatusInternalServerError)), learned: -1, quieter: true,
 		},
 		{name: "a repository first named at step 100", namedAt: 100, answer: answering("main"), learned: -1, quieter: true},
+	})
+}
+
+// On a close path, a verified close follows each merge on this schedule and reads the branch while
+// the merge waits (ReadBranchForClose); main's close reads nothing. The walks and their bounds are
+// those of TestRepositoryBranchReadsStayWithinMains, so a close that reads every hour again fails it.
+func TestRepositoryBranchReadsOfClosesStayWithinMains(t *testing.T) {
+	t.Parallel()
+	walkBranchPaths(t, []branchPath{
 		{name: "a merge and its close before each pass", answer: answering("main"), merge: mergesFrom(0), close: true, learned: -1},
 		{
 			name: "a merge and its close before each pass while reads fail after the first answer", merge: mergesFrom(0), close: true,
@@ -635,24 +643,16 @@ func TestRepositoryBranchReadsStayWithinMains(t *testing.T) {
 			name:   "a new default branch at step 50 and a merge into the old one and its close before each pass",
 			answer: answeringAfter(50, answering("main"), answering("trunk")), merge: mergesFrom(0), close: true, learned: 60, quieter: true,
 		},
-	} {
+	})
+}
+
+func walkBranchPaths(t *testing.T, paths []branchPath) {
+	t.Helper()
+	for _, path := range paths {
 		t.Run(path.name, func(t *testing.T) {
 			t.Parallel()
-			var got, mains branchRequests
-			var learned, mainsLearned int
-			t.Run("walks", func(t *testing.T) {
-				t.Run("this schedule", func(t *testing.T) {
-					t.Parallel()
-					got, learned = walkBranchPath(t, path, repositoryBranchReads, path.close)
-				})
-				t.Run("main's schedule", func(t *testing.T) {
-					t.Parallel()
-					mains, mainsLearned = walkBranchPath(t, path, mainsBranchReads, false)
-				})
-			})
-			if t.Failed() {
-				return
-			}
+			got, learned := walkBranchPath(t, path, repositoryBranchReads, path.close)
+			mains, mainsLearned := walkBranchPath(t, path, mainsBranchReads, false)
 			t.Logf("%s: %d repository reads (%d answered 304), %d requests in all, %d charged, trunk recorded at step %d; "+
 				"main's schedule: %d reads (%d answered 304), %d requests, %d charged, trunk recorded at step %d (-1: never)",
 				path.name, got.reads, got.notModified, got.all, got.charged(), learned,
