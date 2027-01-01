@@ -77,14 +77,14 @@ func (s *Server) withUnsubscribeRequests(ctx context.Context, own Owner, subscri
 		if request.Open {
 			requested[request.SessionID] = Subscriber{
 				SessionID: request.SessionID, Topics: mergedTopics(requested[request.SessionID].Topics, request.Topics),
-				Removable: true, UnsubscribeRequested: true, requestedAt: request.RequestedAt.UnixMilli(),
+				Removable: true, UnsubscribeRequested: true,
 			}
 		}
 	}
 	for index := range subscribers {
 		row := &subscribers[index]
-		if request, open := requested[row.SessionID]; open {
-			row.UnsubscribeRequested, row.Removable, row.requestedAt = true, true, request.requestedAt
+		if _, open := requested[row.SessionID]; open {
+			row.UnsubscribeRequested, row.Removable = true, true
 			delete(requested, row.SessionID)
 		}
 	}

@@ -309,7 +309,7 @@ func TestSubscribersShowALimitedMembersTokenTheirOwnPodOnlyWhileNothingIsPrivate
 		return apitest.BearerTokenRequest(t, f.Rig.Handler, http.MethodGet, target, token, nil)
 	}
 	check(t, "the limited member while a project is private", atSignIn(), ofLimited)
-	check(t, "their token while a project is private", withToken(), "")
+	check(t, "their token while a project is private", withToken())
 	f.HiddenNoLonger(t)
 	check(t, "their token while nothing is private", withToken(), ofLimited)
 }

@@ -1626,6 +1626,9 @@ The four share one module, which pins their dependency versions, and one image; 
   A change that is already on its way to the listener can still take such a new follow out of the record: the program puts it back with its next heartbeat, at most 90 seconds later, and most messages published in between do not reach it.
   A request has no time limit, and only the program's report ends it, a `subscription.removed` event with `reported: true`; no page or route says "unsubscribed" before that.
   The events are the only record of a request: no table, setting or sweep holds a second copy, and `UnsubscribeRequests` (`internal/dispatch/api/core/unsubscribe_requests.go`) is the one definition of an open request, which the list, the removal, the program's question and its report all use.
+  The lists hold only the sessions that their reader may see, by the rule of the agents list, and the removal answers for any other as for one that follows nothing (`internal/dispatch/api/core/subscribers.go`).
+  The removal asks the listener first and its caller's sight after that, so that a failure of the listener looks the same for a hidden and an unknown id.
+  A person's own agent is no exception while it works in a project that the person may not see, as in the agents list; the agent's program can still end its subscriptions, since its own open requests and their report go by the agent's own credential.
 
 - A Dispatch process whose roles include `worker` runs the push sender, under one renewable hold, woken by event commits and a timer.
   It records waiting asks and their deliveries together, then checks the Inbox rule again before sending to a device.

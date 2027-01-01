@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
@@ -764,9 +765,10 @@ func TestAnUnsubscribeStoresOneRequestAndTheListKeepsTheSessionMarked(t *testing
 	}
 }
 
-func TestTheListTellsNothingOfASessionThatItsReaderMayNotSee(t *testing.T) {
+func TestASessionThatTheReaderMayNotSeeIsNoSubscriber(t *testing.T) {
 	t.Parallel()
-	rig := newUnsubscribeRig(t, testserver.TestServerOptions{})
+	tokens := ciphertokentest.NewStubBroker(t)
+	rig := newUnsubscribeRig(t, testserver.TestServerOptions{BrokerTokens: apitest.StubBrokerTokens(t, tokens)})
 	rig.register("ses_following", "Private work", 1000)
 	rig.register("ses_leaving", "Private notes", 950)
 	rig.register("ses_registered", "Private plan", 900)
@@ -780,7 +782,7 @@ func TestTheListTellsNothingOfASessionThatItsReaderMayNotSee(t *testing.T) {
 	apitest.SeedExec(t, rig.database, "the sessions act", `
 		insert into session_projects (session_id, project_key)
 		values ('ses_following', 'HIDDEN'), ('ses_leaving', 'HIDDEN'), ('ses_registered', 'HIDDEN'), ('ses_stopped', 'HIDDEN'),
-			('ses_seen', 'TEST')
+			('ses_wider', 'HIDDEN'), ('ses_seen', 'TEST')
 	`)
 	apitest.SeedExec(t, rig.database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	apitest.SeedExec(t, rig.database, "make HIDDEN private", `update projects set owner = 'alice', visibility = 'private' where key = 'HIDDEN'`)
@@ -824,13 +826,84 @@ func TestTheListTellsNothingOfASessionThatItsReaderMayNotSee(t *testing.T) {
 			if rows, want := rig.rowsAs(t, place, "alice"), []core.SubscriberForTest{following, leaving, registered, stopped, seen}; !reflect.DeepEqual(rows, want) {
 				t.Errorf("a member of the private project reads %+v, want %+v", rows, want)
 			}
-			asked := newest.UnixMilli()
-			hidden := []core.SubscriberForTest{
-				listed("ses_leaving", asked, true), row("ses_registered", asked), row("ses_stopped", asked), seen, listed("ses_following", 0, false),
+			if rows, want := rig.rowsAs(t, place, "bob"), []core.SubscriberForTest{seen}; !reflect.DeepEqual(rows, want) {
+				t.Errorf("a reader outside the private project reads %+v, want %+v", rows, want)
 			}
-			if rows := rig.rowsAs(t, place, "bob"); !reflect.DeepEqual(rows, hidden) {
-				t.Errorf("a reader outside the private project reads %+v, want %+v", rows, hidden)
+		})
+	}
+
+	apitest.SeedExec(t, rig.database, "a session of another person", `insert into session_owners (session_id, login) values ('ses_following', 'alice')`)
+	token := testserver.PersonalTokenOwnedBy(t, rig.database, "bob", model.ScopePerson)
+	callers := []struct {
+		name string
+		send func(t *testing.T, path string) *httptest.ResponseRecorder
+	}{
+		{"at a browser", func(t *testing.T, path string) *httptest.ResponseRecorder {
+			t.Helper()
+			return apitest.DispatchRequest(t, rig.handler, http.MethodDelete, path, nil, "bob")
+		}},
+		{"with a personal token", func(t *testing.T, path string) *httptest.ResponseRecorder {
+			t.Helper()
+			return apitest.AgentRequest(t, rig.handler, http.MethodDelete, path, map[string]any{}, token)
+		}},
+	}
+	stored := func(t *testing.T) int64 {
+		t.Helper()
+		return apitest.CountRows(t, rig.database, `select count(*) from events`)
+	}
+	for _, place := range rig.places {
+		rig.Follow("ses_wider", place.broader)
+		for _, state := range []struct {
+			name    string
+			refuse  func(w http.ResponseWriter)
+			refusal apicode.Code
+		}{
+			{"a listener that answers", nil, apicode.SubscriberNotFound},
+			{"a listener that is unavailable", func(w http.ResponseWriter) {
+				http.Error(w, "listener restarting", http.StatusServiceUnavailable)
+			}, apicode.EnvoyUnavailable},
+		} {
+			for _, caller := range callers {
+				t.Run(place.name+"/"+state.name+"/"+caller.name, func(t *testing.T) {
+					rig.answerInterest(state.refuse)
+					defer rig.answerInterest(nil)
+					unknown := caller.send(t, place.removePath+"/ses_unknown")
+					if refused := apitest.DecodeBody[core.ErrorBodyForTest](t, unknown); unknown.Code != state.refusal.Status() || refused.Code != state.refusal.Name() {
+						t.Fatalf("the end of an unknown session's subscription: status=%d body=%s, want %d %s",
+							unknown.Code, unknown.Body.String(), state.refusal.Status(), state.refusal.Name())
+					}
+					events, asked := stored(t), rig.attempts()
+					for _, session := range []string{"ses_following", "ses_leaving", "ses_registered", "ses_stopped", "ses_wider"} {
+						hidden := caller.send(t, place.removePath+"/"+session)
+						if hidden.Code != unknown.Code || hidden.Body.String() != unknown.Body.String() {
+							t.Errorf("the end of hidden %s's subscription: status=%d body=%s, want the answer of an unknown session: status=%d body=%s",
+								session, hidden.Code, hidden.Body.String(), unknown.Code, unknown.Body.String())
+						}
+					}
+					if written, calls := stored(t)-events, rig.attempts()-asked; written != 0 || calls != 0 {
+						t.Errorf("the refused requests wrote %d events and asked the listener to end %d subscriptions, want none", written, calls)
+					}
+				})
 			}
+		}
+		for _, caller := range callers {
+			rig.Follow("ses_seen", place.topic)
+			rig.requireUnsubscribeTaken(t, caller.name+", the end of a subscription that the reader sees", place, "ses_seen", caller.send(t, place.removePath+"/ses_seen"))
+		}
+		rig.requireUnsubscribeTaken(t, "the end of a hidden session's subscription by a member of its project", place, "ses_following", rig.press(t, place, "ses_following"))
+		rig.Follow("ses_following", topics...)
+	}
+
+	own, proof := testserver.NewBrokerCaller(t), "a-token-of-ses_following"
+	answer := apitest.LiveNamedToken(own.Jkt)
+	answer.Session, answer.Person, answer.Projects = "ses_following", "alice", []string{"TEST"}
+	tokens.Says(proof, answer)
+	for _, place := range rig.places {
+		t.Run(place.name+"/a session that works in a project that it may not see ends its own subscription", func(t *testing.T) {
+			rig.Follow("ses_following", place.topic)
+			ended := httptest.NewRecorder()
+			rig.handler.ServeHTTP(ended, own.Presenting(t, http.MethodDelete, place.removePath+"/ses_following", proof, nil))
+			rig.requireUnsubscribeTaken(t, "the end of its own subscription", place, "ses_following", ended)
 		})
 	}
 }

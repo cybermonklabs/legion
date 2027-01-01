@@ -31,8 +31,6 @@ type Subscriber struct {
 	Removable            bool     `json:"removable"`
 	Via                  string   `json:"via,omitempty"`
 	UnsubscribeRequested bool     `json:"unsubscribe_requested,omitempty"`
-
-	requestedAt int64
 }
 
 // EventSubject builds the subject of an event of one issue or document from the event's type.
@@ -134,7 +132,7 @@ func (s *Server) OwnerSubscribers(w http.ResponseWriter, r *http.Request, own Ow
 	}
 	subscribers, err := s.withUnsubscribeRequests(r.Context(), own, listed)
 	if err == nil {
-		err = bareUnseenSubscribers(r.Context(), subscribers, visibleSessions)
+		subscribers, err = seenSubscribers(r.Context(), subscribers, visibleSessions)
 	}
 	if err != nil {
 		s.WriteEnvoyError(w, r, err)
@@ -144,24 +142,16 @@ func (s *Server) OwnerSubscribers(w http.ResponseWriter, r *http.Request, own Ow
 	return subscribers, true
 }
 
-func bareUnseenSubscribers(ctx context.Context, subscribers []Subscriber, visibleSessions func(context.Context, []string) (map[string]bool, error)) error {
+func seenSubscribers(ctx context.Context, subscribers []Subscriber, visibleSessions func(context.Context, []string) (map[string]bool, error)) ([]Subscriber, error) {
 	ids := make([]string, len(subscribers))
 	for index, row := range subscribers {
 		ids[index] = row.SessionID
 	}
 	visible, err := visibleSessions(ctx, ids)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for index, row := range subscribers {
-		if !visible[row.SessionID] {
-			subscribers[index] = Subscriber{
-				SessionID: row.SessionID, Topics: row.Topics, Removable: row.Removable, Via: row.Via,
-				UnsubscribeRequested: row.UnsubscribeRequested, LastSeen: row.requestedAt,
-			}
-		}
-	}
-	return nil
+	return slices.DeleteFunc(subscribers, func(row Subscriber) bool { return !visible[row.SessionID] }), nil
 }
 
 func sortSubscribers(subscribers []Subscriber) {
@@ -260,7 +250,7 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	case caller.Credential.Holds(model.ScopePerson):
 		acting, err := s.actingPersonFrom(r, caller)
 		if err == nil {
-			err = PathSessionPersonRefusal(r.Context(), s.Database(), acting, r.PathValue("session_id"))
+			err = s.refuseSeenSessionOfAnotherPerson(r.Context(), acting, r.PathValue("session_id"))
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -271,6 +261,14 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 		s.WriteHandlerError(w, r, errRemoverNotAdmitted)
 		return model.Actor{}, false
 	}
+}
+
+func (s *Server) refuseSeenSessionOfAnotherPerson(ctx context.Context, acting model.Actor, sessionID string) error {
+	seen, err := s.SeesAgent(ctx, sessionID)
+	if err != nil || !seen {
+		return err
+	}
+	return PathSessionPersonRefusal(ctx, s.Database(), acting, sessionID)
 }
 
 var errRemoverNotAdmitted = errors.New("api: a subscriber removal reached its handler with neither a person nor a credential that proves the path's session, which its caller rule refuses")
@@ -316,7 +314,7 @@ func (s *Server) listedTopics(ctx context.Context, sessionID string, subjects ..
 		matched = mergedTopics(matched, interest.Topics)
 	}
 	if len(matched) == 0 {
-		return nil, Errorf(apicode.SubscriberNotFound, "session is not subscribed")
+		return nil, errNotSubscribed()
 	}
 	slices.Sort(matched)
 	exact = exactTopics(matched, subjects...)
@@ -327,9 +325,25 @@ func (s *Server) listedTopics(ctx context.Context, sessionID string, subjects ..
 	return exact, nil
 }
 
+func errNotSubscribed() error {
+	return Errorf(apicode.SubscriberNotFound, "session is not subscribed")
+}
+
 func namesNoTopicToRemove(err error) bool {
 	refused, ok := errors.AsType[*apicode.Refused](err)
 	return ok && (refused.Code == apicode.SubscriberNotFound || refused.Code == apicode.NotRemovable)
+}
+
+func (s *Server) refuseUnseenSubscriber(ctx context.Context, sessionID string, refusal error) error {
+	seen, err := s.SeesAgent(ctx, sessionID)
+	switch {
+	case err != nil || seen:
+		return err
+	case refusal == nil || namesNoTopicToRemove(refusal):
+		return errNotSubscribed()
+	default:
+		return refusal
+	}
 }
 
 func (s *Server) recordUnsubscribeRequest(
@@ -394,6 +408,10 @@ func (s *Server) UnsubscribeSession(
 	}
 	sessionID := r.PathValue("session_id")
 	listed, refusal := s.listedTopics(r.Context(), sessionID, subjects...)
+	if err := s.refuseUnseenSubscriber(r.Context(), sessionID, refusal); err != nil {
+		s.WriteEnvoyError(w, r, err)
+		return
+	}
 	request, err := s.recordUnsubscribeRequest(r.Context(), actor, own, sessionID, listed, refusal)
 	if err != nil {
 		s.WriteEnvoyError(w, r, err)

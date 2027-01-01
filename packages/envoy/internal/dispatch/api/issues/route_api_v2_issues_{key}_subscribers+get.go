@@ -15,8 +15,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the issue that Envoy still knows, for every authenticated " +
 			"caller that sees the issue's project: unsubscribe_requested true only for a session with such a request, " +
 			"removable false where only a broader topic matches and no such request is open, and via the first " +
-			"broader topic that matches, also beside one of the issue's own. A session the caller may not see has " +
-			"no title and no state, is not live, and has as last_seen the time of its newest such request, else 0. " + core.SessionOrderText +
+			"broader topic that matches, also beside one of the issue's own. A session the caller may not see is not " +
+			"listed. " + core.SessionOrderText +
 			"limit 1 to 200 (default 50) and offset; {items, total, limit, offset}. 503 ENVOY_UNAVAILABLE or ENVOY_REFILLING when the listener cannot answer; 404 ISSUE_NOT_FOUND " +
 			"for an issue that does not exist or is of a project the caller does not see.",
 		Handler:  (&Server{Server: s}).listIssueSubscribersV2,
