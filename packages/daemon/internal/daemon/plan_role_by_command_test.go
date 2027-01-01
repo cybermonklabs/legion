@@ -122,7 +122,8 @@ func TestARoleOfAPlanTakesTheProgramOfTheRoleThatItServesAs(t *testing.T) {
 	}
 }
 
-// A process that died can start again before its task is ordered again.
+// A message can start an agent whose task is over. The daemon then reads the role from the repository or
+// from a plan that it stored.
 func TestAStartWithoutATaskKeepsTheProgramOfAPlansRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -147,6 +148,20 @@ func TestAStartWithoutATaskKeepsTheProgramOfAPlansRole(t *testing.T) {
 				t.Errorf("the start serves as %q with the agent program %q, want %q", spec.ServesAs, spec.AgentProgram, tc.want)
 			}
 		})
+	}
+}
+
+func TestAStartWithoutATaskIsRefusedForARoleThatOnlyItsTaskDefines(t *testing.T) {
+	t.Parallel()
+	for _, role := range []claim.Role{"scout", "retro"} {
+		for _, last := range []claim.Role{"", claim.RoleImplementer} {
+			_, err := planRoleSpecs(t, "s1", claim.RolesByCommand, claim.RolesByCommand).SpawnSpec(t.Context(),
+				supervise.Claim{Token: mustClaimToken(t, "S1-2", role), Issue: "S1-2", Tree: "S1-1", Role: role,
+					SessionRun: supervise.SessionRun{ServesAs: last}})
+			if err == nil || !strings.Contains(err.Error(), "does not define the role "+string(role)) {
+				t.Errorf("a start of %s without its task after a start as %q: %v, want the refusal that names the role", role, last, err)
+			}
+		}
 	}
 }
 
