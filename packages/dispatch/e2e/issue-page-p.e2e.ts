@@ -325,7 +325,9 @@ test("the header shows issue properties and opens its controls @phone", async ({
         assigneeTrigger(page, seeded.key),
         `Details draws no assignee at ${width} px`
       ).toBeVisible();
-      await expect(assigneeTrigger(page, seeded.key)).toHaveText("alice");
+      await expect(
+        assigneeTrigger(page, seeded.key).getByText("alice", { exact: true })
+      ).toBeVisible();
       for (const [name, at, heard] of [
         [
           "the children's progress",
@@ -494,9 +496,9 @@ test("the approval entries in Details' Review read the document each step approv
       approvalEntry(page, "spec").getByRole("button", { exact: true, name: "Approve" })
     ).toHaveCount(0);
     await expect(
-      review.getByRole("button", { exact: true, name: "Request changes" }),
-      "Details' Review draws Request changes with no request waiting"
-    ).toHaveCount(0);
+      reviewActions(review),
+      "Details' Review does not keep only Request changes on the approved primary document"
+    ).toHaveText(["Request changes"]);
 
     const verification = await createIssueArtifact(root.key, {
       content: "# Verification\n\nOne check.\n",
@@ -514,8 +516,8 @@ test("the approval entries in Details' Review read the document each step approv
     }
     await expect(
       reviewActions(approvalEntry(page, "spec")),
-      "the spec's entry carries actions though no request of it waits"
-    ).toHaveCount(0);
+      "the spec's entry, on the primary document, does not keep only Request changes while no request of it waits"
+    ).toHaveText(["Request changes"]);
     await expect(waitingCount(page)).toHaveText(waitingWords(1));
     await waitingCount(page).click();
     await expect(page).toHaveURL(dashboardAddress(root.key));
@@ -531,7 +533,14 @@ test("the approval entries in Details' Review read the document each step approv
     await expect
       .poll(async () => (await getArtifact(verification.artifact.id)).approval?.state)
       .toBe("approved");
-    await expect(reviewActions(review)).toHaveCount(0);
+    await expect(
+      reviewActions(approvalEntry(page, "criteria")),
+      "the Verification document's entry still draws an action once its request was answered"
+    ).toHaveCount(0);
+    await expect(
+      reviewActions(review),
+      "Details' Review does not keep only the primary document's Request changes"
+    ).toHaveText(["Request changes"]);
 
     await expect(steps.locator("[data-approval-step]")).toHaveCount(2);
     const plain = await createIssue({ project: "PLAIN", spec: "The plan.", title: "Plain root" });
@@ -611,8 +620,8 @@ test("the approval entries in Details' Review read the document each step approv
     ).toBeVisible();
     await expect(
       reviewActions(review),
-      "Details' Review draws an action with no request waiting"
-    ).toHaveCount(0);
+      "Details' Review does not keep Approve and Request changes on the primary document with no request waiting"
+    ).toHaveText(["Approve", "Request changes"]);
   });
 });
 
@@ -2675,8 +2684,8 @@ test("an answer elsewhere that takes Approve away in Details' Review leaves the 
     await reviewArtifact(seeded.specArtifactId, { state: "approved" }, { login: "bob" });
     await expect(
       reviewActions(review),
-      "Details' Review still draws an action once bob answered the request"
-    ).toHaveCount(0);
+      "Details' Review does not keep only Request changes once bob answered the request"
+    ).toHaveText(["Request changes"]);
     await framesDrawn(page, 2);
     const focus = await focusNow(page);
     await expect(
@@ -2739,7 +2748,10 @@ test("the approval chip's a approves the document whose request waits, and a els
     expect(reviewed, "a on the chip sent other reviews than the spec's one").toEqual([
       seeded.specArtifactId,
     ]);
-    await expect(reviewActions(review), "Details' Review still draws an action").toHaveCount(0);
+    await expect(
+      reviewActions(review),
+      "Details' Review does not keep only Request changes once the spec is approved"
+    ).toHaveText(["Request changes"]);
     await framesDrawn(page, 2);
     await expect(chip, "the approval left the focus off the chip").toBeFocused();
     await page.keyboard.press("a");
@@ -3024,7 +3036,7 @@ test("a change request sent from Details' Review leaves the focus in the Review 
   await phase(browser, seedHeader, async (page, seeded) => {
     const review = reviewGroup(page);
     const dialog = page.getByRole("dialog", { name: "Request changes" });
-    for (const [from, open] of [
+    for (const [from, open, backOn] of [
       [
         "its Request changes by Enter",
         async () => {
@@ -3032,6 +3044,7 @@ test("a change request sent from Details' Review leaves the focus in the Review 
           await button.focus();
           await page.keyboard.press("Enter");
         },
+        "Request changes",
       ],
       [
         "Shift+R from its Approve",
@@ -3040,6 +3053,7 @@ test("a change request sent from Details' Review leaves the focus in the Review 
           await button.focus();
           await page.keyboard.press("Shift+R");
         },
+        "Approve",
       ],
     ] as const) {
       await requestApproval(seeded.specArtifactId, { summary: "Read it." });
@@ -3067,13 +3081,24 @@ test("a change request sent from Details' Review leaves the focus in the Review 
           message: `the change request sent from ${from} was not recorded`,
         })
         .toBe("changes_requested");
-      await expect(reviewActions(review), "Details' Review still draws an action").toHaveCount(0);
+      await expect(
+        review.getByRole("button", { name: "Changes requested" }),
+        `the change request sent from ${from} is not drawn in Details' Review`
+      ).toBeVisible();
+      await expect(
+        reviewActions(review),
+        "Details' Review does not keep Approve and Request changes on the primary document"
+      ).toHaveText(["Approve", "Request changes"]);
       await framesDrawn(page, 2);
       const focus = await focusNow(page);
       expect(
         focus.onBody || !focus.inReview,
         `the change request sent from ${from} left the focus on ${focus.what}`
       ).toBe(false);
+      await expect(
+        review.getByRole("button", { exact: true, name: backOn }),
+        `the change request sent from ${from} left the focus on ${focus.what}, not on ${backOn}`
+      ).toBeFocused();
     }
   });
 });
@@ -3120,7 +3145,7 @@ test("a key typed into Request changes in its first frame presses no Approve beh
 
 // SLOW(>=2s): an issue page load after an approval request, a real edit that Dispatch must have saved
 // while the review is held, and the page loaded again.
-test("a written review refused for a newer version keeps its reason in Pending changes when that version takes Details' review actions away", async ({
+test("a written review refused for a newer version that is the agent's to answer for keeps its reason in Pending changes while Details' Review keeps its actions", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -3132,6 +3157,7 @@ test("a written review refused for a newer version keeps its reason in Pending c
     await expectOpeningLanded(page);
     await expectHeaderDrawn(page);
     const group = await openReview(page);
+    await expect(waitingCount(page)).toHaveText(waitingWords(3));
     await group.getByRole("button", { exact: true, name: "Request changes" }).click();
     const dialog = page.getByRole("dialog", { name: "Request changes" });
     await dialog.getByRole("textbox", { name: "Reason" }).fill(reason);
@@ -3147,9 +3173,13 @@ test("a written review refused for a newer version keeps its reason in Pending c
       asAgent
     );
     await expect(
+      waitingCount(page),
+      "the page did not draw the newer version that is the agent's to answer for"
+    ).toHaveText(waitingWords(2));
+    await expect(
       reviewActions(group),
-      "Details' Review still draws an action once the newer version is the agent's to answer for"
-    ).toHaveCount(0);
+      "Details' Review does not keep Approve and Request changes on the primary document once the newer version is the agent's to answer for"
+    ).toHaveText(["Approve", "Request changes"]);
     review.release();
     await refused;
 
@@ -3213,7 +3243,10 @@ test("Approve by Enter in Details' Review leaves the focus on the approved chip"
         message: "Approve by Enter recorded no approval",
       })
       .toBe("approved");
-    await expect(reviewActions(group), "Details' Review still draws an action").toHaveCount(0);
+    await expect(
+      reviewActions(group),
+      "Details' Review does not keep only Request changes once the spec is approved"
+    ).toHaveText(["Request changes"]);
     await framesDrawn(page, 2);
     const focus = await focusNow(page);
     await expect(
@@ -3258,14 +3291,17 @@ test("an approval that lands after a live update took away the control the reade
         message: "Approve by Enter recorded no approval",
       })
       .toBe("approved");
-    await expect(reviewActions(group), "Details' Review still draws an action").toHaveCount(0);
+    await expect(
+      reviewActions(group),
+      "Details' Review does not keep only Request changes once the spec is approved"
+    ).toHaveText(["Request changes"]);
     await expectStillOnBody(page, offsets, before, "the approval landed");
   });
 });
 
 // SLOW(>=2s): 2,048 ms in one of three one-worker runs, Job e2e-rows-2chx9 at 2e3f0319 (1,602 and
 // If this test fails because it is brittle, delete it.
-test("a change request sent from Details' Request changes leaves the focus on its chip", async ({
+test("a change request sent from Details' Request changes leaves the focus on Request changes, which stays on the primary document", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -3295,19 +3331,26 @@ test("a change request sent from Details' Request changes leaves the focus on it
         message: "the change request was not recorded",
       })
       .toBe("changes_requested");
-    await expect(reviewActions(group), "Details' Review still draws an action").toHaveCount(0);
+    await expect(
+      group.getByRole("button", { name: "Changes requested" }),
+      "the change request is not drawn in Details' Review"
+    ).toBeVisible();
+    await expect(
+      reviewActions(group),
+      "Details' Review does not keep Approve and Request changes on the primary document"
+    ).toHaveText(["Approve", "Request changes"]);
     await framesDrawn(page, 2);
     const focus = await focusNow(page);
     await expect(
-      approvalChip(page, seeded.specArtifactId),
-      `the change request left the focus on ${focus.what}, not on the spec's chip`
+      requestChanges,
+      `the change request left the focus on ${focus.what}, not on Request changes`
     ).toBeFocused();
   });
 });
 
 // SLOW(>=2s): 2,002 ms (one worker, Job e2e-rows-rdf2g at 43949bc0): one load, the dialog
 // If this test fails because it is brittle, delete it.
-test("a change request sent after Details' review actions went leaves the focus on its chip", async ({
+test("a change request sent after an answer elsewhere took Approve away leaves the focus on Request changes", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -3333,8 +3376,8 @@ test("a change request sent after Details' review actions went leaves the focus 
     await reviewArtifact(seeded.specArtifactId, { state: "approved" }, { login: "bob" });
     await expect(
       reviewActions(group),
-      "Details' Review still draws an action once bob answered the request"
-    ).toHaveCount(0);
+      "Details' Review does not keep only Request changes once bob answered the request"
+    ).toHaveText(["Request changes"]);
     await expect(dialog, "bob's answer shut the Request changes dialog").toBeVisible();
 
     const submit = dialog.getByRole("button", { exact: true, name: "Request changes" });
@@ -3347,12 +3390,19 @@ test("a change request sent after Details' review actions went leaves the focus 
         message: "the change request was not recorded",
       })
       .toBe("changes_requested");
-    await expect(reviewActions(group), "Details' Review draws an action again").toHaveCount(0);
+    await expect(
+      group.getByRole("button", { name: "Changes requested" }),
+      "the change request is not drawn in Details' Review"
+    ).toBeVisible();
+    await expect(
+      reviewActions(group),
+      "Details' Review does not draw Approve again beside Request changes once the change request is drawn"
+    ).toHaveText(["Approve", "Request changes"]);
     await framesDrawn(page, 2);
     const focus = await focusNow(page);
     await expect(
-      approvalChip(page, seeded.specArtifactId),
-      `the change request left the focus on ${focus.what}, not on the spec's chip`
+      requestChanges,
+      `the change request left the focus on ${focus.what}, not on Request changes`
     ).toBeFocused();
   });
 });
@@ -3412,7 +3462,10 @@ test("Approve pressed again by Enter before its approval is drawn sends no secon
     ).toBe(false);
 
     reads.release();
-    await expect(reviewActions(group), "Details' Review still draws an action").toHaveCount(0);
+    await expect(
+      reviewActions(group),
+      "Details' Review does not keep only Request changes once the approval is drawn"
+    ).toHaveText(["Request changes"]);
     await framesDrawn(page, 2);
     const drawn = await focusNow(page);
     expect(
@@ -3473,8 +3526,12 @@ test("Request changes in its dialog pressed again by Enter before the change req
       })
       .toBeGreaterThan(0);
     await expect(
-      group.getByRole("button", { exact: true, name: "Approve" }),
+      group.getByRole("button", { name: "Awaiting approval" }),
       "Details drew the change request while its reads were held"
+    ).toBeVisible();
+    await expect(
+      group.getByRole("button", { exact: true, name: "Approve" }),
+      "Details' Approve went while the change request's reads were held"
     ).toBeVisible();
     await framesDrawn(page, 2);
     const pressedOn = await focusNow(page);
@@ -3496,7 +3553,14 @@ test("Request changes in its dialog pressed again by Enter before the change req
       dialog,
       `the dialog is open once the change request was drawn: the Enter in the gap was on ${where}`
     ).toHaveCount(0);
-    await expect(reviewActions(group), "Details' Review still draws an action").toHaveCount(0);
+    await expect(
+      group.getByRole("button", { name: "Changes requested" }),
+      "Details did not draw the change request once its reads were released"
+    ).toBeVisible();
+    await expect(
+      reviewActions(group),
+      "Details' Review does not keep Approve and Request changes on the primary document"
+    ).toHaveText(["Approve", "Request changes"]);
     await framesDrawn(page, 2);
     const drawn = await focusNow(page);
     expect(
