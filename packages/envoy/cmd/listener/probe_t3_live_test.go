@@ -294,6 +294,9 @@ func TestProbeTheWordOfTheToken(t *testing.T) {
 			p.wants(t, "only the paths cannot be read: a record that names the new side", l, "ses_p_gone", onlyOld, 503, "path_elsewhere", topics...)
 			p.wants(t, "only the paths cannot be read: a record without a change", l, "ses_p_given_up", onlyOld, 200, "", topics...)
 		}
+		p.records.put(t, "ses_p_given_up_plain", closedWithoutAChange)
+		p.wants(t, "unknown: a record without a change", l, "ses_p_given_up_plain", says{StoredPath: "unknown"}, 503, "path_unknown")
+		p.none(t, "ses_p_given_up_plain")
 		p.wants(t, "unknown: the record names the old side", l, "ses_p_back", says{StoredPath: "unknown"}, 200, "")
 		p.wants(t, "unknown: the record names the new side", l, "ses_p_gone", says{StoredPath: "unknown"}, 503, "path_elsewhere")
 		p.wants(t, "no token: the record names the new side", l, "ses_p_gone", noToken, 503, "path_elsewhere")
@@ -315,6 +318,11 @@ func TestProbeTheWordOfTheToken(t *testing.T) {
 		p.hears(t, session, "goes on")
 		p.wants(t, "its record is not returned: on the new path, a registration", l, fresh, isNative, 503, "path_unknown|path_elsewhere")
 		p.none(t, fresh)
+		const anonymous = "ses_p_listed_anonymous"
+		p.records.put(t, anonymous, moveEnded(native.SideNative, false))
+		p.unread.Fail(bustest.LastRead, testnats.KVSubject(native.TransfersBucket, anonymous), -1)
+		p.wants(t, "its record is not returned: on the new path, a registration without a token", l, anonymous, noToken, 503, "path_unknown")
+		p.none(t, anonymous)
 		p.unread.Heal()
 	})
 	t.Run("a record that cannot be decoded, with a delivery running", func(t *testing.T) {
@@ -574,6 +582,9 @@ func TestProbeCreatesThatGetNoAnswer(t *testing.T) {
 		t.Logf("the place was %d, and the note is %s", floor, note.Data)
 		if !strings.Contains(string(note.Data), fmt.Sprintf(`"floor":%d`, floor)) {
 			t.Errorf("WRONG the note %s does not name the place %d", note.Data, floor)
+		}
+		if strings.Contains(string(note.Data), "restart") {
+			t.Errorf("WRONG the note %s is the one that the restart wrote before its delete, and not the one of the move", note.Data)
 		}
 		p.silent(t, session, "ses_p_witness", "after the move")
 	})
