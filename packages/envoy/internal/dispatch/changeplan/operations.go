@@ -130,8 +130,7 @@ type chooser struct {
 
 func (c chooser) choose() ([]string, []string, error) {
 	found, err := c.decide(map[string]agentloop.Question{
-		"route":   c.choice(c.options(nil, noWrite, writesNothing), "%s%sWhich write in Dispatch does `request` ask the assistant to make? When it asks for several writes, choose the first.", askedOn, writeRules),
-		"several": noul("%s%s", askedOn, severalQuestion),
+		"route": c.choice(c.options(nil, noWrite, writesNothing), "%s%sWhich write in Dispatch does `request` ask the assistant to make? When it asks for several writes, choose the first.", askedOn, writeRules),
 	})
 	if err != nil {
 		return nil, nil, err
@@ -141,19 +140,17 @@ func (c chooser) choose() ([]string, []string, error) {
 		return nil, nil, nil
 	}
 	changes := []string{route}
-	if found["several"].Noul > perhaps {
-		questions := map[string]agentloop.Question{}
-		for number := 2; number <= maxWrites; number++ {
-			questions[changeID(number)] = c.choice(c.options(changes, noRoute, fmt.Sprintf(fewerChanges, number)), "%s%s"+changeQuestion, askedOn, writeRules, c.listed(changes), number)
-		}
-		later, err := c.decide(questions)
-		if err != nil {
-			return nil, nil, err
-		}
-		for number := 2; number <= maxWrites; number++ {
-			if next := later.pick(changeID(number)); next != noRoute {
-				changes = append(changes, next)
-			}
+	questions := map[string]agentloop.Question{}
+	for number := 2; number <= maxWrites; number++ {
+		questions[changeID(number)] = c.choice(c.options(changes, noRoute, fmt.Sprintf(fewerChanges, number)), "%s%s"+changeQuestion, askedOn, writeRules, c.listed(changes), number)
+	}
+	later, err := c.decide(questions)
+	if err != nil {
+		return nil, nil, err
+	}
+	for number := 2; number <= maxWrites; number++ {
+		if next := later.pick(changeID(number)); next != noRoute {
+			changes = append(changes, next)
 		}
 	}
 	var chosen []string
