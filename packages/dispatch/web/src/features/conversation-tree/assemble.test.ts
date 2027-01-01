@@ -840,6 +840,7 @@ test("the map and a row's first line read a link to another row of the tree as t
     ["[`a` `b`](https://example.com/a) first.", "a b first."],
     ["[a\\\n*b*](https://example.com/a) first.", "a b first."],
     ["See [` ` ` `](https://example.com/a).", "See https://example.com/a."],
+    ["[Start ![a](a) ![b](b) end](https://example.com/a) first.", "Start end first."],
   ] as const) {
     expect(firstLineIn(tree, worded(text)), text).toBe(line);
   }
