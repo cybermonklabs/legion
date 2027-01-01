@@ -23,6 +23,7 @@ import { newSendKey } from "../../lib/send-key";
 import { loadDraftParties, loadedDraftPartyReader } from "../refs/draft-party-reader";
 import { partyReferenceCandidates } from "../refs/party-references";
 import {
+  type Attempt,
   keyExpired,
   retriesUnderItsKey,
   SendExpiredError,
@@ -430,7 +431,7 @@ export function editAttempt(
   edit: GuardedEdit,
   request: WriteRequest,
   sent: Pick<SentRequest, "draft" | "trimsBody">
-): (bounds: WriteBounds) => Promise<unknown> {
+): Attempt<unknown> {
   return (bounds) =>
     edit.save(edit.id, async () => {
       try {
@@ -490,7 +491,7 @@ export function isSessionSend(sent: SentRequest): sent is SentRequest & {
   return sent.owner.kind === "session" && sent.edit === undefined && sent.kind !== "ask";
 }
 
-export function sendAttempt(sent: SentRequest): (bounds: WriteBounds) => Promise<unknown> {
+export function sendAttempt(sent: SentRequest): Attempt<unknown> {
   const { edit, messageSource, owner, replyTo } = sent;
   if (edit !== undefined) {
     if (edit.olderBuild === true) {

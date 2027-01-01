@@ -3567,7 +3567,16 @@ test("the Inbox's Type list draws no count for any type while the thread read is
           });
         }
       });
+      const threadRead = page.waitForRequest(
+        (request) => request.method() === "GET" && inboxRead(new URL(request.url()))
+      );
       await navigateInApp(page, "/");
+      await threadRead;
+      if (how === "refused") {
+        await expect(
+          main.getByRole("alert").filter({ hasText: "Could not load your replies." })
+        ).toBeVisible();
+      }
       await expect(rows).toHaveCount(2);
       expect(await typeOptions(), `thread read ${how}`).toEqual([
         "Question",
