@@ -906,8 +906,8 @@ describe("DispatchClient", () => {
 
     for (const request of requests) {
       const headers = request.init.headers as Record<string, string>;
-      expect(headers.Authorization).toBe("Bearer secret");
-      expect(headers.Accept).toBe("application/json");
+      expect(headers["Authorization"]).toBe("Bearer secret");
+      expect(headers["Accept"]).toBe("application/json");
       if (request.init.method === "GET") expect(headers["Idempotency-Key"]).toBeUndefined();
       else expect(headers["Idempotency-Key"]).toBeString();
     }
@@ -3361,7 +3361,7 @@ describe("a broker token Dispatch says is not live", () => {
   }
 
   const presented = (requests: readonly RecordedRequest[]) =>
-    requests.map((request) => (request.init.headers as Record<string, string>).Authorization);
+    requests.map((request) => (request.init.headers as Record<string, string>)["Authorization"]);
 
   test("a read is sent once more with a fresh token", async () => {
     const listed = [{ key: "DSP-1", title: "DSP-1", status: "todo" }];

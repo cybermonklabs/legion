@@ -179,6 +179,7 @@ go_library(
         "routes_shapes.go",
         "routes_shapes_testhooks.go",
         "routes_table.go",
+        "routing_names.go",
         "safe_delete_test_hooks.go",
         "schema.go",
         "server_documents_state.go",

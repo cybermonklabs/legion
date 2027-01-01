@@ -30,16 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func requireAnswersRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) {
-	t.Helper()
-	if response.Code != status {
-		t.Fatalf("%s: status=%d body=%s, want %d %s", what, response.Code, response.Body.String(), status, code)
-	}
-	if body := apitest.DecodeBody[core.ErrorBodyForTest](t, response); body.Code != code {
-		t.Fatalf("%s: code %q (%s), want %s", what, body.Code, body.Error, code)
-	}
-}
-
 func TestAFullReadCarriesACursorAtTheHorizon(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAnswersFixture(t)
@@ -78,7 +68,9 @@ func TestALegacyAnswersCursorAnswers409WithWholeListRecovery(t *testing.T) {
 
 	for _, cursor := range []string{legacy, legacy + "." + fmt.Sprint(createdAt.UnixMicro())} {
 		response := f.AnswersRead(t, apitest.AnswersSession, "?after="+url.QueryEscape(cursor))
-		requireAnswersRefusal(t, "legacy cursor "+cursor, response, http.StatusConflict, "ANSWERS_CURSOR_STALE")
+		t.Run("legacy cursor "+cursor, func(t *testing.T) {
+			apitest.RequireRefused(t, response, http.StatusConflict, "ANSWERS_CURSOR_STALE")
+		})
 		if body := apitest.DecodeBody[core.ErrorBodyForTest](t, response); !strings.Contains(body.Error, "read the whole list again, with no after") {
 			t.Errorf("the legacy cursor refusal %q gives no whole-list recovery instruction", body.Error)
 		}
@@ -93,8 +85,10 @@ func TestMalformedAnswersCursorsAnswer400(t *testing.T) {
 		"r1:", "r1:41", "r1:41.x", "r1:01.5", "r1:41.5.0", "r1:41.5.6.7", "r1:r1:41.5", "r2:41.5",
 		"r1:9223372036854775808.5", "r1:41.9223372036854775808", "r1:41.5.9223372036854775808",
 	} {
-		requireAnswersRefusal(t, "cursor "+cursor, f.AnswersRead(t, apitest.AnswersSession, "?after="+url.QueryEscape(cursor)),
-			http.StatusBadRequest, "INVALID_QUERY")
+		response := f.AnswersRead(t, apitest.AnswersSession, "?after="+url.QueryEscape(cursor))
+		t.Run("cursor "+cursor, func(t *testing.T) {
+			apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_QUERY")
+		})
 	}
 }
 
@@ -320,7 +314,7 @@ func TestAProjectGainedWhileAnAnswersReadWaitsForItsHorizonIsNotMissed(t *testin
 					cursor := requireAnswersChanged(t, "the after read that bob was named during", response)
 					response = answersReadBy(t, f, "bob@example.com", "?after="+url.QueryEscape(cursor))
 				}
-				requireAnswersRefusal(t, "the after read past the event that named bob", response, http.StatusConflict, "ANSWERS_CURSOR_STALE")
+				apitest.RequireRefused(t, response, http.StatusConflict, "ANSWERS_CURSOR_STALE")
 				return
 			}
 			if response.Code != http.StatusOK {
@@ -481,8 +475,7 @@ func TestACursorTheLogNoLongerHoldsAnswers409(t *testing.T) {
 	`, floor); err != nil {
 		t.Fatalf("reset the log below event %d: %v", floor, err)
 	}
-	requireAnswersRefusal(t, "a cursor above the reset log's newest event", f.AnswersRead(t, apitest.AnswersSession, "?after="+url.QueryEscape(full.Cursor)),
-		http.StatusConflict, "ANSWERS_CURSOR_STALE")
+	apitest.RequireRefused(t, f.AnswersRead(t, apitest.AnswersSession, "?after="+url.QueryEscape(full.Cursor)), http.StatusConflict, "ANSWERS_CURSOR_STALE")
 
 	for written := 0; ; written++ {
 		if id, _ := f.NewestEvent(t); id >= cursor.ID {
@@ -493,8 +486,7 @@ func TestACursorTheLogNoLongerHoldsAnswers409(t *testing.T) {
 		}
 		f.Comment(t, map[string]any{"body": "Written after the reset."}, "alice")
 	}
-	requireAnswersRefusal(t, "a cursor whose id names an event written after the reset", f.AnswersRead(t, apitest.AnswersSession, "?after="+url.QueryEscape(full.Cursor)),
-		http.StatusConflict, "ANSWERS_CURSOR_STALE")
+	apitest.RequireRefused(t, f.AnswersRead(t, apitest.AnswersSession, "?after="+url.QueryEscape(full.Cursor)), http.StatusConflict, "ANSWERS_CURSOR_STALE")
 }
 
 // after reads what changed since a full read, so it names neither the start of a window nor a
@@ -513,7 +505,10 @@ func TestAfterWithMaxCharsIs400(t *testing.T) {
 		"?after=",
 		"?" + after + "&" + after,
 	} {
-		requireAnswersRefusal(t, "a read with "+query, f.AnswersRead(t, apitest.AnswersSession, query), http.StatusBadRequest, "INVALID_QUERY")
+		response := f.AnswersRead(t, apitest.AnswersSession, query)
+		t.Run("a read with "+query, func(t *testing.T) {
+			apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_QUERY")
+		})
 	}
 }
 
@@ -659,8 +654,10 @@ func TestAnAfterReadNamesACatchUpRowBeforeItsFullReadsStart(t *testing.T) {
 			id := apitest.CommentEventID(t, f.Database, comment)
 			apitest.Unmark(t, f.Database, id)
 			earlier := time.Now().Add(-2 * time.Hour).UTC().Truncate(time.Microsecond)
-			apitest.SeedExec(t, f.Database, "date the comment and its published event two hours back",
-				`update events set created_at = $2, published_at = $2 where id = $1`, id, earlier)
+			apitest.SeedExec(t, f.Database, "date the comment's event two hours back",
+				`update events set created_at = $2 where id = $1`, id, earlier)
+			apitest.SeedExec(t, f.Database, "date the event's publication two hours back",
+				`update event_delivery_state set published_at = $2 where id = $1`, id, earlier)
 			apitest.SeedExec(t, f.Database, "date the comment two hours back",
 				`update comments set created_at = $2 where id = $1::uuid`, comment, earlier)
 			apitest.SeedExec(t, f.Database, "clear the catch-up cursor", `delete from event_recipients_catch_up`)

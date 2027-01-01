@@ -474,7 +474,7 @@ const kept: Readonly<Record<string, Kept>> = {
   duty_holds: {
     class: "server",
     reason:
-      "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
+      "a live process's leases: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go), and the claim on a read of GitHub, which the read deletes when it ends, and which lapses after 35 seconds if its process dies first",
   },
   duty_lease_generations: {
     class: "server",
@@ -651,7 +651,7 @@ const keptIfPresent: Readonly<Record<string, Kept>> = {
   agent_sessions: {
     class: "server",
     reason:
-      "each session's project and users (migration 20261229080001): a live server remembers in memory that it recorded a use, so a session whose row is deleted and that repeats the same use gets no row again (internal/dispatch/api/session_use.go)",
+      "each session's project and users (migration 20261229080001): a live server remembers in memory that it recorded a use, so a session whose row is deleted and that repeats the same use gets no row again (internal/dispatch/api/core/session_use.go)",
   },
   key_fills: {
     class: "server",
