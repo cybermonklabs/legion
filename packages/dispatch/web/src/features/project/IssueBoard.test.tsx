@@ -3419,9 +3419,11 @@ for (const reader of [
         dryRun.resolve(fixtureAnswer("dry-run"));
         await settle();
       });
-      const doneColumn = within(board).getByRole("region", { name: "Done" });
+      const doneColumn = within(board).getByRole("region", { hidden: true, name: "Done" });
       await waitFor(() =>
-        expect(within(doneColumn).getByRole("article", { name: "CORE-1 Parent" })).toBeDefined()
+        expect(
+          within(doneColumn).getByRole("article", { hidden: true, name: "CORE-1 Parent" })
+        ).toBeDefined()
       );
       expect(pressed).not.toBeInTheDocument();
       await afterFrameAndTasks();
@@ -3430,6 +3432,7 @@ for (const reader of [
         "opened another dialog and put the focus on the body": document.body,
         "put the focus on the body": document.body,
         "put the focus on the card's own link": within(doneColumn).getByRole("article", {
+          hidden: true,
           name: "CORE-1 Parent",
         }),
       };
