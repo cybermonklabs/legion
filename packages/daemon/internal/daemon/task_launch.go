@@ -917,7 +917,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		c := supervise.Claim{Token: worker, Project: w.projectID, Issue: issue, Tree: tree,
 			Role: role, State: supervise.StateQueued}
-		if err := w.bootStore.AdmitTaskClaim(ctx, c); err != nil {
+		if err := w.bootStore.AdmitTaskClaim(ctx, c, w.dispatchProject); err != nil {
 			return err
 		}
 		m, unpin, exists, err = sup.MachineOf(ctx, worker)

@@ -642,9 +642,51 @@ func (s *Store) TaskClaimsHeld(ctx context.Context, tokens []claim.Token) (map[c
 	})
 }
 
-func (s *Store) AdmitTaskClaim(ctx context.Context, c supervise.Claim) error {
-	_, err := s.PutClaim(ctx, c)
+// TaskClaimTreeMovedError is a stub of a test control: it exists so that the fence test builds.
+type TaskClaimTreeMovedError struct{ Issue, Claimed, Recorded string }
+
+func (e *TaskClaimTreeMovedError) Error() string {
+	return fmt.Sprintf("the task claim of %s was built in tree %s, and the issue is recorded in tree %s", e.Issue, e.Claimed, e.Recorded)
+}
+
+func (e *TaskClaimTreeMovedError) Unwrap() error { return ErrTaskCustodyChanged }
+
+type MovingIssueClaim struct {
+	Token claim.Token
+	Issue string
+	Tree  string
+	State supervise.ClaimState
+	Over  bool
+}
+
+// AdmitTaskClaim is a stub of a test control: it keeps the insert path from before the fence and does not read
+// recordProject.
+func (s *Store) AdmitTaskClaim(ctx context.Context, c supervise.Claim, recordProject string) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return s.admitTaskClaim(ctx, tx, c, recordProject)
+	})
+}
+
+func (s *Store) admitTaskClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, _ string) error {
+	_, err := s.putClaim(ctx, tx, c)
 	return err
+}
+
+// LockMovingIssueClaims is a stub of a test control: it reads the claims of the issues and takes no lock on the
+// issues' rows.
+func LockMovingIssueClaims(ctx context.Context, tx pgx.Tx, _, claimProject string, issues []string) ([]MovingIssueClaim, error) {
+	rows, err := tx.Query(ctx, `select token, issue, tree, coalesce(state, ''), over from claims
+		where project = $1 and issue = any($2) order by token for update`, claimProject, issues)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (MovingIssueClaim, error) {
+		var found MovingIssueClaim
+		var token, state string
+		err := row.Scan(&token, &found.Issue, &found.Tree, &state, &found.Over)
+		found.Token, found.State = claim.Token(token), supervise.ClaimState(state)
+		return found, err
+	})
 }
 
 func TaskDeliveryHeld(ctx context.Context, pool *Pool, launch claim.TaskLaunch, proof claim.TaskLaunchProof, token claim.Token, generation uint64, session string) (bool, error) {

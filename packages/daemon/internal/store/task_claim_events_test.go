@@ -96,7 +96,7 @@ func TestAClaimATaskLaunchHoldsQueuesWhatEveryOtherClaimQueues(t *testing.T) {
 		}},
 		{"a claim a task launch holds", func(t *testing.T, s *Store, c supervise.Claim) error {
 			launchTask(t, s, c)
-			return s.AdmitTaskClaim(t.Context(), c)
+			return s.AdmitTaskClaim(t.Context(), c, "")
 		}},
 	} {
 		t.Run(held.name, func(t *testing.T) {

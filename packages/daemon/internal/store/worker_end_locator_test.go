@@ -80,7 +80,7 @@ func TestATaskProcessStoppedWithItsLocatorKeptEndsItsSessionOnce(t *testing.T) {
 				queued := stateClaim(t, taskClaimIssue, claim.RoleImplementer, supervise.StateQueued)
 				if admission.task {
 					launchTask(t, s, queued)
-					if err := s.AdmitTaskClaim(ctx, queued); err != nil {
+					if err := s.AdmitTaskClaim(ctx, queued, ""); err != nil {
 						t.Fatalf("admit the task's claim: %v", err)
 					}
 				} else if _, err := s.AdmitClaim(ctx, queued); err != nil {
