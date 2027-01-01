@@ -186,10 +186,13 @@ func (r *outbox) publishKept(ctx context.Context, row record.OutboxRow, topic, m
 }
 
 func (r *outbox) sendAttempt(ctx context.Context, row record.OutboxRow, topic, message string, payload any, keep bool, roles []claim.Role, launch uint64) (notify.Published, error) {
-	return r.sendAttemptTo(ctx, row, topic, message, payload, keep, roles, launch, record.TaskNoticeTarget{})
+	return r.sendAttemptTo(ctx, row, topic, message, payload, keep, roles, launch, record.TaskNoticeTarget{}, nil)
 }
 
-func (r *outbox) sendAttemptTo(ctx context.Context, row record.OutboxRow, topic, message string, payload any, keep bool, roles []claim.Role, launch uint64, target record.TaskNoticeTarget) (notify.Published, error) {
+func (r *outbox) sendAttemptTo(ctx context.Context, row record.OutboxRow, topic, message string, payload any, keep bool, roles []claim.Role, launch uint64, target record.TaskNoticeTarget, selected *record.TaskCheckFailure) (notify.Published, error) {
+	if selected != nil {
+		row.TaskCheckFailure = selected
+	}
 	key, err := r.sendKey(ctx, row)
 	if err != nil {
 		return notify.Published{}, err
@@ -199,13 +202,16 @@ func (r *outbox) sendAttemptTo(ctx context.Context, row record.OutboxRow, topic,
 	}
 	first, payload, err := r.firstPublish(ctx, row, record.FirstPublish{
 		Message: message, DedupeKey: key, Launch: launch, TaskNoticeTarget: target,
-	}, payload, nil)
+	}, payload, nil, selected)
 	if err != nil {
 		return notify.Published{}, err
 	}
 	published, err := r.sendPublication(ctx, row, topic, first, payload, keep, roles)
 	if first.TaskNoticeTarget.Session != "" && (errors.Is(err, notify.ErrNoHolder) || errors.Is(err, notify.ErrRefused)) {
 		if clearErr := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if first.TaskNoticeTarget.Attempt == "" {
+				return record.ClearFirstTaskNoticePublish(ctx, tx, row)
+			}
 			return record.ClearTaskNoticeTarget(ctx, tx, row)
 		}); clearErr != nil {
 			return published, clearErr
@@ -278,8 +284,7 @@ func (r *outbox) sendKey(ctx context.Context, row record.OutboxRow) (string, err
 	if err != nil {
 		return "", err
 	}
-	if message, ok := payload.(record.RoleMessage); ok && message.CheckFailure != nil && message.CheckFailure.Attempt != "" {
-		check := message.CheckFailure
+	if check := row.TaskCheckFailure; check != nil && check.Attempt != "" {
 		identity := strings.Join([]string{"task-ci-failure", row.Issue, strings.ToLower(check.Repository), check.Head, check.Check}, "\x00")
 		return "task-ci:" + uuid.NewSHA1(uuid.NameSpaceOID, []byte(identity)).String(), nil
 	}
@@ -319,11 +324,11 @@ func (r *outbox) countAttempt(ctx context.Context, row record.OutboxRow) error {
 	})
 }
 
-func (r *outbox) firstPublish(ctx context.Context, row record.OutboxRow, composed record.FirstPublish, payload any, withholding *record.Withholding) (record.FirstPublish, any, error) {
+func (r *outbox) firstPublish(ctx context.Context, row record.OutboxRow, composed record.FirstPublish, payload any, withholding *record.Withholding, choice *record.TaskCheckFailure) (record.FirstPublish, any, error) {
 	if first := row.FirstPublish; first != nil && (composed.TaskNoticeTarget.Session == "" || first.TaskNoticeTarget.Session != "") {
 		return *first, json.RawMessage(first.Payload), nil
 	}
-	kept, same, err := r.keepFirstPublish(ctx, row, composed, payload, withholding)
+	kept, same, err := r.keepFirstPublish(ctx, row, composed, payload, withholding, choice)
 	if err != nil {
 		return record.FirstPublish{}, nil, err
 	}
@@ -333,7 +338,7 @@ func (r *outbox) firstPublish(ctx context.Context, row record.OutboxRow, compose
 	return kept, payload, nil
 }
 
-func (r *outbox) keepFirstPublish(ctx context.Context, row record.OutboxRow, composed record.FirstPublish, payload any, withholding *record.Withholding) (record.FirstPublish, bool, error) {
+func (r *outbox) keepFirstPublish(ctx context.Context, row record.OutboxRow, composed record.FirstPublish, payload any, withholding *record.Withholding, choice *record.TaskCheckFailure) (record.FirstPublish, bool, error) {
 	if r.pool == nil || r.records == nil {
 		return record.FirstPublish{}, false, fmt.Errorf("outbox row %d: the outbox has no store to keep its first publish in", row.ID)
 	}
@@ -346,6 +351,11 @@ func (r *outbox) keepFirstPublish(ctx context.Context, row record.OutboxRow, com
 	keeping, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
 	defer cancel()
 	if err := store.Transact(keeping, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if choice != nil {
+			if err := record.KeepTaskCheckFailureRecipient(ctx, tx, row, choice); err != nil {
+				return err
+			}
+		}
 		var err error
 		kept, err = r.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, composed, withholding)
 		return err
@@ -2716,7 +2726,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
 		return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, err)
 	}
-	first, sent, err := r.firstPublish(ctx, row, record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: dedupeKey}, notice, withholding)
+	first, sent, err := r.firstPublish(ctx, row, record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: dedupeKey}, notice, withholding, nil)
 	if err != nil {
 		return err
 	}
@@ -2740,26 +2750,25 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		return r.conflictRoleMessage(ctx, row, payload)
 	}
 	originalRole := payload.Role
-	check := payload.CheckFailure
-	legacy := check == nil || check.Check == ""
-	replayRolePublish := legacy && row.FirstPublish != nil && row.FirstPublish.Launch == 0 &&
-		(check == nil || check.LegacySession == "")
+	check := row.TaskCheckFailure
+	legacy := check == nil
+	replayRolePublish := legacy && row.FirstPublish != nil && row.FirstPublish.Launch == 0
 	if legacy {
 		if parsed, ok := workflow.ReadTaskCheckFailureMessage(row.Issue, payload.Body); ok {
 			check = &parsed
-		} else if payload.WaitForHolder || check != nil {
-			return nil
 		}
 	}
 	if first := row.FirstPublish; first != nil && first.TaskNoticeTarget.Session != "" {
 		target := first.TaskNoticeTarget
 		var targetReleased bool
-		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			targetReleased, err = releaseTaskNoticeTarget(ctx, tx, row, target)
-			return err
-		}); err != nil {
-			return err
+		if target.Attempt != "" {
+			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				targetReleased, err = releaseTaskNoticeTarget(ctx, tx, row, target)
+				return err
+			}); err != nil {
+				return err
+			}
 		}
 		if !targetReleased {
 			if check == nil {
@@ -2773,6 +2782,9 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 				// The listener can refuse this retry before it looks up the earlier send's key.
 				return fmt.Errorf("retry CI notice to %s: %v", target.Session, err)
 			}
+			if target.Attempt == "" {
+				return nil
+			}
 			return finishTaskNotice(row, target)
 		}
 		released := *first
@@ -2780,13 +2792,19 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		row.FirstPublish = &released
 	}
 	var launch store.SavedTaskLaunch
+	var selected *record.TaskCheckFailure
+	chooseRecipient := !legacy && check.Attempt == "" && row.FirstPublish == nil
 	if check != nil {
 		var err error
 		payload.Role, launch, err = r.taskCheckFailureDelivery(ctx, row, originalRole, *check, legacy)
 		if err != nil {
 			return err
 		}
-		payload.CheckFailure = check
+		if chooseRecipient && launch.Attempt != "" {
+			choice := *check
+			choice.Task, choice.Attempt = launch.Task, launch.Attempt
+			selected = &choice
+		}
 	}
 	var heldBy int64
 	var recipientRole claim.Role
@@ -2794,7 +2812,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		var older bool
 		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			older, err = r.records.OlderRoleMessageQueued(ctx, tx, row.Issue, payload, row.ID, launch.Session)
+			older, err = r.records.OlderRoleMessageQueued(ctx, tx, row.Issue, payload.Role, check, row.ID, launch.Session)
 			return err
 		}); err != nil {
 			return err
@@ -2836,9 +2854,21 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 				return finishTaskNotice(row, target)
 			}
 		}
+	} else if chooseRecipient {
+		holder, err := r.notices.RoleHolder(ctx, payload.Role)
+		if err != nil {
+			return err
+		}
+		if holder.State == notify.StateUnresponsive {
+			return wait.Errorf("%s's role message for %s waits for its unresponsive holder: %w", row.Issue, payload.Role, notify.ErrHolderUnresponsive)
+		}
+		if holder.Session == "" || holder.State != notify.StateLive || holder.Gone {
+			return wait.Routine(wait.Errorf("%s's role message for %s waits for its holder: %w", row.Issue, payload.Role, notify.ErrNoHolder))
+		}
+		target = record.TaskNoticeTarget{Session: holder.Session, Role: payload.Role}
 	}
 	taken, err := r.sendAttemptTo(ctx, row, notify.RoleTopicPrefix+payload.Role, payload.Body, payload.Body,
-		false, []claim.Role{recipientRole}, launch.Launch, target)
+		false, []claim.Role{recipientRole}, launch.Launch, target, selected)
 	if _, over := unreadEnd(taken, err); over {
 		return nil
 	}
@@ -2885,7 +2915,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	if err != nil {
 		return fmt.Errorf("publish %s's message to role %s: %w", row.Issue, payload.Role, err)
 	}
-	if target.Session != "" {
+	if target.Attempt != "" {
 		return finishTaskNotice(row, target)
 	}
 	return nil
@@ -3021,7 +3051,10 @@ func (r *outbox) taskCheckFailureDelivery(ctx context.Context, row record.Outbox
 	role := oldRole
 	switch {
 	case !legacy && check.Attempt == "":
-		return role, launch, nil
+		if row.FirstPublish != nil || snapshot.Plan == nil || taskMergeOrRetroRuns(snapshot, pull) {
+			return role, launch, nil
+		}
+		_, launch, err = selectTaskCheckFailureRecipient(ctx, r.pool, r.notices, snapshot, pull, check.Check)
 	case !legacy && taskCheckAttemptCurrent(snapshot, check):
 		launch, _, err = store.LatestTaskLaunch(ctx, r.pool, row.Issue, check.Task, check.Attempt)
 		if launch.Attempt == "" && err == nil {
@@ -3372,7 +3405,7 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	if err = r.heldBack(ctx, topic, key); err == nil {
 		var first record.FirstPublish
 		var sent any
-		first, sent, err = r.firstPublish(ctx, row, record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: key}, marked, nil)
+		first, sent, err = r.firstPublish(ctx, row, record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: key}, marked, nil, nil)
 		if err == nil {
 			if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, []byte(first.Payload), r.now()); err != nil {
 				return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)

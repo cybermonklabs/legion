@@ -241,6 +241,31 @@ func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, le
 	return first, nil
 }
 
+// KeepTaskCheckFailureRecipient saves the selected recipient in the first publication's transaction.
+func KeepTaskCheckFailureRecipient(ctx context.Context, tx pgx.Tx, row OutboxRow, check *TaskCheckFailure) error {
+	tag, err := tx.Exec(ctx, `update outbox set task_check_failure = $3 where id = $1 and `+heldUnder("$2")+`
+		and first_publish is null`, row.ID, row.LeaseToken, check)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("keep the selected CI notice recipient for outbox row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
+}
+
+// ClearFirstTaskNoticePublish lets an unattempted recipient be chosen after a definite refusal.
+func ClearFirstTaskNoticePublish(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	tag, err := tx.Exec(ctx, `update outbox set first_publish = null where id = $1 and `+heldUnder("$2"), row.ID, row.LeaseToken)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("clear the first CI notice publish for outbox row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
+}
+
 func (s *Postgres) KeepFirstReading(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, reading int64) (int64, error) {
 	var kept *int64
 	err := tx.QueryRow(ctx, `select first_reading from outbox where id = $1 and `+heldUnder("$2")+` for no key update`, id, leaseToken).Scan(&kept)

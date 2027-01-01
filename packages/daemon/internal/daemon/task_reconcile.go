@@ -3761,12 +3761,12 @@ func queueTaskCheckFailure(ctx context.Context, tx pgx.Tx, records record.Store,
 		return false, err
 	}
 	row, err := record.NewOutboxRow(issue.Key, record.RoleMessage{Role: string(worker),
-		CheckFailure: &record.TaskCheckFailure{Repository: pull.Repository, Pull: pull.Number, Head: pull.Head,
-			Check: check, Task: launched.Task, Attempt: launched.Attempt},
 		Body: workflow.CheckFailureMessage(issue.Key, pull.Repository, pull.Number, check, pull.Head)}, now)
 	if err != nil {
 		return false, err
 	}
+	row.TaskCheckFailure = &record.TaskCheckFailure{Repository: pull.Repository, Pull: pull.Number, Head: pull.Head,
+		Check: check, Task: launched.Task, Attempt: launched.Attempt}
 	return true, records.Enqueue(ctx, tx, row)
 }
 

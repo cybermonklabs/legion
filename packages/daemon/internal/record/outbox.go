@@ -254,23 +254,24 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 }
 
 type OutboxRow struct {
-	ID             int64
-	Kind           OutboxKind
-	Issue          string
-	Payload        json.RawMessage
-	Attempts       int
-	NextAt         time.Time
-	LastError      string
-	CreatedAt      time.Time
-	LeaseToken     string
-	LeaseUntil     *time.Time
-	HeldByPause    int64
-	AwaitsPodSince *time.Time
-	Refusals       int
-	StateSeq       int64
-	StateAt        time.Time
-	StateTx        int64
-	FirstPublish   *FirstPublish
+	ID               int64
+	Kind             OutboxKind
+	Issue            string
+	Payload          json.RawMessage
+	Attempts         int
+	NextAt           time.Time
+	LastError        string
+	CreatedAt        time.Time
+	LeaseToken       string
+	LeaseUntil       *time.Time
+	HeldByPause      int64
+	AwaitsPodSince   *time.Time
+	Refusals         int
+	StateSeq         int64
+	StateAt          time.Time
+	StateTx          int64
+	FirstPublish     *FirstPublish
+	TaskCheckFailure *TaskCheckFailure
 }
 
 // FirstPublish is a row's first publication, which each later attempt sends again. Launch is the launch of the role

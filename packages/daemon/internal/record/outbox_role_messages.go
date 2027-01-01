@@ -9,23 +9,20 @@ import (
 )
 
 type RoleMessage struct {
-	Role          string            `json:"role"`
-	Body          string            `json:"body"`
-	Conflict      *ConflictDelivery `json:"conflict,omitempty"`
-	WaitForHolder bool              `json:"waitForHolder,omitempty"`
-	CheckFailure  *TaskCheckFailure `json:"checkFailure,omitempty"`
+	Role     string            `json:"role"`
+	Body     string            `json:"body"`
+	Conflict *ConflictDelivery `json:"conflict,omitempty"`
 }
 
 func (RoleMessage) OutboxKind() OutboxKind { return OutboxKindRoleMessage }
 
 type TaskCheckFailure struct {
-	Repository    string `json:"repository"`
-	Pull          int    `json:"pull"`
-	Head          string `json:"head"`
-	Check         string `json:"check,omitempty"`
-	Task          string `json:"task,omitempty"`
-	Attempt       string `json:"attempt,omitempty"`
-	LegacySession string `json:"session,omitempty"`
+	Repository string `json:"repository"`
+	Pull       int    `json:"pull"`
+	Head       string `json:"head"`
+	Check      string `json:"check,omitempty"`
+	Task       string `json:"task,omitempty"`
+	Attempt    string `json:"attempt,omitempty"`
 }
 
 type ConflictDelivery struct {

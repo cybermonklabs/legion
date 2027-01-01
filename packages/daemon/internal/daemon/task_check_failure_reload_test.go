@@ -554,12 +554,12 @@ func TestACIFailureReachesItsReturningCheckerOnce(t *testing.T) {
 				r.publish(event)
 				return event
 			}
-			countRows := func(unsettledOnly bool) int {
+			countRows := func(waitingWithoutPublish bool) int {
 				var count int
 				if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from outbox
 					where issue = $1 and kind = 'role_message' and starts_with(payload->>'body', 'The CI job for check')
-					  and (not $2 or refusals = 0 or lease_token <> '')`,
-					issue, unsettledOnly).Scan(&count); err != nil {
+					  and (not $2 or (attempts > 0 and lease_token = '' and first_publish is null and refusals = 0))`,
+					issue, waitingWithoutPublish).Scan(&count); err != nil {
 					t.Fatal(err)
 				}
 				return count
@@ -590,8 +590,13 @@ func TestACIFailureReachesItsReturningCheckerOnce(t *testing.T) {
 				}
 			}
 			held.release(issue)
-			if !testwait.Holds(15*time.Second, testwait.Poll, func() bool { return countRows(loseHolder) == 0 }) {
-				t.Fatalf("the outbox did not finish attempting the first notice:\n%s", r.logs.String())
+			if !testwait.Holds(15*time.Second, testwait.Poll, func() bool {
+				if loseHolder {
+					return countRows(true) == 1
+				}
+				return countRows(false) == 0
+			}) {
+				t.Fatalf("the outbox did not settle the first send or wait without a publication:\n%s", r.logs.String())
 			}
 			message, _, _ := strings.Cut(workflow.CheckFailureMessage(issue, liveRepo, reloadFailurePull, reloadFailureCheck, reloadFailureHead), "\n")
 			if loseHolder {
@@ -873,11 +878,7 @@ func TestAReplacementBeforeNoticeSettlementLearnsOfTheCheckInItsBrief(t *testing
 			if row.Issue != issue || row.Kind != record.OutboxKindRoleMessage {
 				return nil
 			}
-			payload, err := record.DecodeOutboxPayload(row)
-			if err != nil {
-				return err
-			}
-			if check := payload.(record.RoleMessage).CheckFailure; check != nil && check.Attempt == attempt.ID {
+			if check := row.TaskCheckFailure; check != nil && check.Attempt == attempt.ID {
 				pause.Do(func() {
 					close(atFinish)
 					<-continueFinish
@@ -1440,7 +1441,7 @@ func TestALegacyCIFailureRowSettlesBeforeRoutingAgain(t *testing.T) {
 			publishCIFailureReceipt(r, issue, reloadFailureHead)
 			waitCIFailureRows(t, r, issue, reloadFailureHead, 1)
 			var legacyID int64
-			if err := r.st.Pool().QueryRow(t.Context(), `update outbox set payload = payload - 'checkFailure'
+			if err := r.st.Pool().QueryRow(t.Context(), `update outbox set task_check_failure = null
 				where issue = $1 and kind = 'role_message' and strpos(payload->>'body', $2) > 0 returning id`,
 				issue, reloadFailureHead).Scan(&legacyID); err != nil {
 				t.Fatal(err)
@@ -1491,7 +1492,7 @@ func TestAnAcceptedLegacyCIFailureIsHeardOnceAfterRestart(t *testing.T) {
 			var id int64
 			var created time.Time
 			var message string
-			if err := r.st.Pool().QueryRow(t.Context(), `update outbox set payload = payload - 'checkFailure'
+			if err := r.st.Pool().QueryRow(t.Context(), `update outbox set task_check_failure = null
 				where issue = $1 and kind = 'role_message' and strpos(payload->>'body', $2) > 0 returning id, created_at, payload->>'body'`,
 				issue, reloadFailureHead).Scan(&id, &created, &message); err != nil {
 				t.Fatal(err)
@@ -1667,7 +1668,7 @@ func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 						var waiting bool
 						if err := st.Pool().QueryRow(ctx, `select first_publish->'task_notice_target'->>'session',
 							coalesce(send_fault ? 'waiting_for_brief', false) from outbox
-							where issue = $1 and payload->'checkFailure'->>'check' = 'build'`, custodyTestIssue).Scan(&pinned, &waiting); err != nil {
+							where issue = $1 and task_check_failure->>'check' = 'build'`, custodyTestIssue).Scan(&pinned, &waiting); err != nil {
 							return err
 						}
 						if pinned != m.Target || waiting {
@@ -1694,7 +1695,7 @@ func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 			}
 			var id int64
 			if tc.replay == "role" {
-				if err := st.Pool().QueryRow(ctx, `update outbox set payload = payload - 'checkFailure'
+				if err := st.Pool().QueryRow(ctx, `update outbox set task_check_failure = null
 					where issue = $1 and kind = 'role_message' returning id`, custodyTestIssue).Scan(&id); err != nil {
 					t.Fatal(err)
 				}
@@ -1707,7 +1708,7 @@ func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 				body := workflow.CheckFailureMessage(custodyTestIssue, liveRepo, pull.Number, "build", pull.Head)
 				if _, _, err := runner.firstPublish(ctx, row, record.FirstPublish{
 					Message: body, DedupeKey: record.OutboxPublishKey(row.ID, row.CreatedAt),
-				}, body, nil); err != nil {
+				}, body, nil, nil); err != nil {
 					t.Fatal(err)
 				}
 				answer = uncertain
@@ -1796,7 +1797,7 @@ func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 						t.Fatal("another failed check did not queue its notice")
 					}
 					var key int64
-					if err := st.Pool().QueryRow(ctx, `select id from outbox where issue = $1 and payload->'checkFailure'->>'check' = 'lint'`,
+					if err := st.Pool().QueryRow(ctx, `select id from outbox where issue = $1 and task_check_failure->>'check' = 'lint'`,
 						custodyTestIssue).Scan(&key); err != nil {
 						t.Fatal(err)
 					}
@@ -2136,7 +2137,7 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 		r.handled(r.publish(event))
 		if tc.lintInBrief {
 			testwait.WithinPolling(t, 12*time.Second, testwait.Poll, "the fresh lint notice to be queued", func() bool {
-				return ciFailureReceiptRows(t, r, issue, " and payload->'checkFailure'->>'check' = 'lint' and first_publish is null") == 1
+				return ciFailureReceiptRows(t, r, issue, " and task_check_failure->>'check' = 'lint' and first_publish is null") == 1
 			})
 			holdRetry.Store(false)
 		} else {
