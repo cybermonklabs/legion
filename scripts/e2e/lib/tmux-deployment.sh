@@ -118,7 +118,7 @@ read_role_apps() {
 
 write_role_apps() {
   case $github_route in
-    key) write_github_apps --key-dir "$work/app-key" implement review ;;
+    key) write_github_apps --key-dir "$secrets/app-key" implement review ;;
     proxy) write_github_apps --proxy "$repo" implement review ;;
     *) fail "write_role_apps: read_role_apps has chosen no GitHub route" ;;
   esac
@@ -133,6 +133,12 @@ note_github_route() {
     *) roles="the implement role acts as $implement_app_login (app id $implement_app_id) through the broker's release of its github-app secret $implement_app_secret (${implement_app_secret}_READ for a read-only request), the review role as $review_app_login (app id $review_app_id) through its private key from LEGION_E2E_REVIEW_APP_KEY_COMMAND" ;;
   esac
   note "GitHub, on the $github_route route: $roles; the proof human $proof_human acts $human"
+}
+
+make_state_dir() {
+  (umask 077 && mkdir -p "$state" "$secrets/daemon")
+  chmod 0700 "$state"
+  ln -s "$secrets/daemon" "$state/secrets"
 }
 
 start_listener() {

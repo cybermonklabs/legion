@@ -37,12 +37,16 @@ const (
 	bucketNATSTaskURN       = resource.URN("urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:ecs/taskDefinition:TaskDefinition::nats-task")
 )
 
-func constructListenerWithBucketTask(t *testing.T, natsURLs ...string) *pulumitest.Mocks {
+func constructListenerWithBucketTask(t *testing.T, tokenMode bool, natsURLs ...string) *pulumitest.Mocks {
 	t.Helper()
 	in := listenerInputs(t, fromUpstream)
 	in["bucketsSeedSecretArn"] = property.New(bucketSeedArn).WithDependencies([]resource.URN{resource.URN(bucketSecretURN)})
 	in["natsServiceArn"] = property.New(bucketNATSService).WithDependencies([]resource.URN{natsService})
 	in["natsTaskDefinitionArn"] = property.New(bucketNATSTask).WithDependencies([]resource.URN{bucketNATSTaskURN})
+	if tokenMode {
+		delete(in, "seedSecretArn")
+		in["natsAudience"] = property.New("fixture-nats-login")
+	}
 	if len(natsURLs) > 0 {
 		urls := make([]property.Value, len(natsURLs))
 		for i, url := range natsURLs {
@@ -73,7 +77,7 @@ func TestWebhookListenerConstructWaitsForBucketTask(t *testing.T) {
 	}}).Render(nil)
 	require.NoError(t, err)
 	_, uri := testnats.StartConfig(t, conf, []string{"-js"}, false)
-	m := constructListenerWithBucketTask(t, uri, "nats://unused.example:4222")
+	m := constructListenerWithBucketTask(t, true, uri, "nats://unused.example:4222")
 	children := listenerRegistrationChildren(t, m)
 	requireWaitsFor(t, children, "example-listener-service", bucketCreateName)
 	requireWaitsFor(t, children, bucketCreateName, bucketTaskName)
@@ -94,8 +98,15 @@ func TestWebhookListenerConstructWaitsForBucketTask(t *testing.T) {
 	require.Equal(t, filepath.Base(binary), filepath.Base(containers[0].EntryPoint[0]))
 	require.Len(t, containers[0].Secrets, 1)
 	require.Equal(t, bucketSeedArn, containers[0].Secrets[0].ValueFrom)
+	require.Equal(t, "NATS_NKEY_SEED", containers[0].Secrets[0].Name)
+	require.False(t, task.Inputs["taskRoleArn"].HasValue(), "only the listener task can mint role tokens")
 	listenerTask := children["example-listener-task"]
 	require.NotContains(t, listenerTask.Inputs["containerDefinitions"].StringValue(), bucketSeedArn)
+	listener := listenerTaskContainers(t, m)["envoy-listener"]
+	require.NotEmpty(t, listener.env(t)["NATS_SERVICE_TOKEN_FILE"])
+	for _, secret := range listener.Secrets {
+		require.NotEqual(t, "NATS_NKEY_SEED", secret.Name)
+	}
 	cmd := exec.CommandContext(testwait.Context(t), binary, append(containers[0].EntryPoint[1:], containers[0].Command...)...)
 	cmd.Env = []string{containers[0].Secrets[0].Name + "=" + operatorSeed}
 	output, err := cmd.CombinedOutput()
@@ -117,17 +128,23 @@ func TestWebhookListenerConstructWaitsForBucketTask(t *testing.T) {
 
 func TestWebhookListenerBucketTaskWaitsForHealthyNATSDeployment(t *testing.T) {
 	t.Parallel()
-	m := constructListenerWithBucketTask(t)
+	m := constructListenerWithBucketTask(t, false)
 	command := m.Named(t, bucketCreateCommandType, bucketCreateName)
 	script := command.Inputs["create"].StringValue()
 	require.Equal(t, script, command.Inputs["update"].StringValue())
 	for _, tc := range []struct {
 		name, taskExit, diagnostic string
+		waits                      string
 		exit                       int
 		launch                     bool
 	}{
 		{name: "stale healthy deployment then new healthy deployment", taskExit: "0", launch: true},
 		{name: "last NATS poll returns healthy after the deadline", taskExit: "0", launch: true},
+		{name: "accepted launch loses its reply", taskExit: "0", launch: true},
+		{name: "ECS refused the launch", exit: 1, diagnostic: "AccessDeniedException"},
+		{name: "task status read loses its reply", taskExit: "0", launch: true, waits: "read\nread\n"},
+		{name: "task status read is denied", exit: 254, diagnostic: "AccessDeniedException", launch: true, waits: "read\n"},
+		{name: "task stays running for the first read", taskExit: "0", launch: true, waits: "read\nread\n"},
 		{name: "bucket command failed after readiness", taskExit: "1", exit: 1, launch: true},
 		{name: "bucket task returned no exit code", taskExit: "None", exit: 1, launch: true},
 		{name: "ECS read failed", exit: 70, diagnostic: "connection to ECS failed"},
@@ -159,7 +176,20 @@ case "$1 $2" in
     esac ;;
   'ecs describe-tasks')
     if [ "$6" = arn:example:task/created ]; then
-      if [ -f "$STATE/nats-ready-at-launch" ]; then printf '%s\n' "$TASK_EXIT"; else printf '1\n'; fi
+      first_read=no
+      if [ ! -f "$STATE/waits" ]; then first_read=yes; fi
+      printf 'read\n' >> "$STATE/waits"
+      if [ "$MODE" = "task status read is denied" ]; then
+        echo 'An error occurred (AccessDeniedException) when calling DescribeTasks' >&2
+        exit 254
+      fi
+      if [ "$first_read" = yes ]; then
+        case "$MODE" in
+          'task status read loses its reply') echo 'Failed to connect to proxy URL' >&2; exit 255 ;;
+          'task stays running for the first read') printf 'RUNNING\tNone\n'; exit 0 ;;
+        esac
+      fi
+      if [ -f "$STATE/nats-ready-at-launch" ]; then printf 'STOPPED\t%s\n' "$TASK_EXIT"; else printf 'STOPPED\t1\n'; fi
     elif [ "$6" = arn:example:task/nats-old ] && [ "$4" = "$NATS_CLUSTER" ]; then
       printf 'ecs-svc/old\tRUNNING\tRUNNING\tHEALTHY\n'
     elif [ "$6" = arn:example:task/nats-new ] && [ "$4" = "$NATS_CLUSTER" ]; then
@@ -171,19 +201,44 @@ case "$1 $2" in
       exit 98
     fi ;;
   'ecs run-task')
+    printf 'attempt\n' >> "$STATE/launch-attempts"
+    if [ "$MODE" = "ECS refused the launch" ]; then
+      echo "An error occurred (AccessDeniedException) when calling RunTask" >&2
+      exit 254
+    fi
+    if [ "$MODE" = "accepted launch loses its reply" ]; then
+      token=
+      previous=
+      for arg do
+        if [ "$previous" = --client-token ]; then token=$arg; break; fi
+        previous=$arg
+      done
+      if [ -f "$STATE/launch-token" ]; then
+        if [ -z "$token" ] || [ "$token" != "$(cat "$STATE/launch-token")" ]; then
+          echo "RunTask would create a second task with a different token" >&2
+          exit 2
+        fi
+        printf 'arn:example:task/created\n'
+        exit 0
+      fi
+      printf '%s\n' "$token" > "$STATE/launch-token"
+    fi
     printf 'launched\n' >> "$STATE/launches"
     if [ -f "$STATE/nats-ready" ]; then : > "$STATE/nats-ready-at-launch"; fi
+    if [ "$MODE" = "accepted launch loses its reply" ]; then
+      echo 'Failed to connect to proxy URL' >&2
+      exit 255
+    fi
     printf 'arn:example:task/created\n' ;;
-  'ecs wait') [ "$3 $7" = 'tasks-stopped arn:example:task/created' ] ;;
   *) exit 99 ;;
 esac
 `), 0700))
 			bashEnv := filepath.Join(dir, "clock")
 			require.NoError(t, os.WriteFile(bashEnv, []byte(`if [ "$MODE" = "last NATS poll returns healthy after the deadline" ]; then
-  trap 'if [ -f "$STATE/nats-healthy-result" ]; then SECONDS=$(( SECONDS + 10000 )); fi' DEBUG
+  trap 'if [ -f "$STATE/nats-healthy-result" ] && [ ! -f "$STATE/launches" ]; then SECONDS=$(( SECONDS + 10000 )); fi' DEBUG
 fi
 sleep() {
-  if [ -f "$STATE/nats-described" ]; then
+  if [ -f "$STATE/nats-described" ] && [ ! -f "$STATE/launches" ]; then
     if [ "$MODE" = "NATS did not become healthy" ]; then
       SECONDS=$(( SECONDS + 10000 ))
     else
@@ -215,6 +270,20 @@ sleep() {
 				require.FileExists(t, filepath.Join(dir, "nats-ready-at-launch"))
 			} else {
 				require.ErrorIs(t, err, os.ErrNotExist, "the command launched the bucket task without confirming NATS readiness")
+			}
+			if tc.name == "accepted launch loses its reply" || tc.name == "ECS refused the launch" {
+				attempts, err := os.ReadFile(filepath.Join(dir, "launch-attempts"))
+				require.NoError(t, err)
+				want := "attempt\n"
+				if tc.launch {
+					want += "attempt\n"
+				}
+				require.Equal(t, want, string(attempts))
+			}
+			if tc.waits != "" {
+				waits, err := os.ReadFile(filepath.Join(dir, "waits"))
+				require.NoError(t, err)
+				require.Equal(t, tc.waits, string(waits))
 			}
 		})
 	}

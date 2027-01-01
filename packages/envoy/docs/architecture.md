@@ -1830,6 +1830,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   Nor does the walk: what lies at or before the floor that such a session's consumer starts from is read, and what lies after it is owed (`sessionRelays.expiryStartFloor`).
   The walk does ask about a live session that has no relay yet.
   A front gap goes out with the first frame, under its own key, and the write of the record runs beside it.
+  A registration that tells that gap alone has the same key on its answer, whichever of the two comes first and on whichever listener, so a client shows the gap once ("Gap notices", below, says when it has another key).
   Where the session answers that frame before the write ends, the wait for a further notice is over with it.
   A notice that is ready only after the session's one waiting message went out is told by its next registration.
 
@@ -1953,8 +1954,14 @@ A new consumer starts at the place that the listener gives it, which can lie pas
 Such a registration still writes the session's record once, and that write ends the notice that `delivery.confirmed_gap` names.
 For a client that confirms, it also keeps a gap of the stream's front, which the answer leaves out and a later notice tells under its key.
 
-Its key is `report` and the revision of the record that the notice was written over: `delivery.gap_key` on the answer, and `Envoy-Gap-Stream-Id` with `Envoy-Gap-Stream-Seq` on a frame.
-One write lands over a revision, so no two notices of a session share a key, which matters since a client shows nothing for a key it has confirmed.
+Its key is `delivery.gap_key` on the answer, and `Envoy-Gap-Stream-Id` with `Envoy-Gap-Stream-Seq` on a frame.
+A gap of the stream's front has the front's own key, `front:` and the stream's identity with the last sequence that had left the stream, where that gap tells of each loss in the notice as well.
+Every other notice has `report` and the revision of the record that it was written over.
+One write lands over a revision, so no two notices share such a key, which matters since a client shows nothing for a key it has confirmed.
+A front's key can come to a session a second time, where the record missed its confirmation.
+So a front gap with a loss that came after it goes out under `report`, and on a record that was replaced unread so does each front gap that a registration tells, until the session confirms a front there.
+A frame's front gap on such a record stands for no loss and no other notice, and those are told after it.
+A gap of the front that lies behind a later one, which the session was told of and has not confirmed, gets no notice: the later one covers it (`KnownExpiry.Notice`).
 A client compares keys for equality and never for order.
 The record holds what each notice covers: a lost message by its stream identity and sequence, a loss known from the front under `after:`, the front's own gap under `front:` with the last sequence that had left the stream at the telling, a start that the relay chose after a loss under `front:start:` with the microsecond at which its consumer was made, and a record that was replaced unread under `damaged` with the revision that was replaced.
 The listener logs one INFO line for each new notice, `listener tells a session of missing messages`, whose `known_by` is `message` where the record names a lost message, and `front` where only the front says that something left.
@@ -1962,7 +1969,10 @@ The line also names the lowest number of a lost message (`stream_seq`, 0 for `fr
 A `stream_seq` below `consumer_start` is a message that this consumer never sent, and one at or above `stream_first_seq` was deleted from the middle of the stream.
 
 - A client that sends `delivery.confirms_gap` is told the same key at each registration, across restarts of either side, until it sends that key back as `delivery.confirmed_gap`.
-  The confirmation clears exactly what the notice covered, so a loss that came later, or was permitted later, has a notice of its own.
+  The confirmation clears exactly what the notice covered, so a loss that came later has a notice of its own.
+  So has a loss that was permitted later, with one exception.
+  Where the client showed the front's gap while the session could not read a message lost before it, the report of that loss can have the front's key, and the client shows nothing for it.
+  That is no untold loss: the notice names no message, and the client showed it after that message had gone.
   The key of a confirmed front gap also counts as the session's position, from the registration that confirms it on, in the comparison with the stream's front alone: it settles no recorded loss, not even one before it.
   The key of such a start is only a sign that the session was told, and moves no position.
   A front gap has a notice of its own beside one that is silent.
@@ -2005,7 +2015,7 @@ The frame's floor comparison can still tell the gap.
 
 A registration can run several passes, the unchanged path's and then each of the full path's, and each may compute a gap; the answer's gap counts once, where its 200 is written (`answerRegistration`, or the unchanged path's own 200 in `subscribeHandler`).
 The client reads an answer's gap and the next frame's gap as one notice when the answer arrives first: `answered` sets `gapTold` (`packages/envoy-client/src/consumer-delivery.ts`), and the next frame clears it.
-Where the frame arrives first, the client tells the frame's gap, clears `gapTold`, and tells the answer's gap again: two notices on the client for what the listener counts as one.
+Where the frame arrives first, the client tells the frame's gap, clears `gapTold`, and tells the answer's gap again, unless both have one key and the client confirms: two notices on the client for what the listener counts as one.
 The listener counts the pair once, through a mark it keeps by session, set before the entry's write, since the run can send its first frame before the answer is written:
 
 | Mark | Event | Count | Mark after |
@@ -2037,7 +2047,7 @@ A pass cancelled with `relayCancelTermEnded` retires nothing, and pending and fr
 Across a binding hand-over, an answered mark follows the same bind rule as a move mark.
 It remains valid unless an acquisition read after the answer found another process holding the binding; an earlier holder read cannot invalidate it when the bind completes later.
 Where the binding passes between processes of the machine between the answer and the next frame, this process-local pairing can be off by one: the pair can count as two notices, or the pairing can join notices the session shows apart.
-The session shows one notice when the answer comes first, and two when a gapped frame arrives before the answer.
+The session shows one notice when the answer comes first, or where both have one key and the client confirms, and two when a gapped frame arrives before an answer under another key.
 
 A gap does not see two removals.
 One is an unframed message deleted inside the stream, which moves neither the stream's first sequence nor a consumer's floor.
@@ -4838,10 +4848,12 @@ A repeat reads no stored copy for its wake key; `requestRecord.held` identifies 
 The key is never the message's own stream message id (`bus.ForwardMsgID`): the wake subjects and the agent subjects are one stream, which would drop the wake as a duplicate of the message.
 The event id of every report is made of its key (`id.Keyed`).
 
-Every wake subject is under `notifications.legion.>`, a private stream subject, so no session may register an interest reaching one (`bus.ReachesPrivateStreamSubject`), and a project copy causes no delivery and no wake in a listener whose durable reads it, as the shared copy causes none.
+Every wake subject that the listener reports on is under `notifications.legion.>`, a private stream subject, so no session may register an interest reaching one (`bus.ReachesPrivateStreamSubject`), and a project copy causes no delivery and no wake in a listener whose durable reads it, as the shared copy causes none.
+The stream also takes a private project's wake subject, `private.<KEY>.notifications.legion.wake` (`bus.PrivateLegionWakeSubjects`), where the role service alone publishes: it stores the wake of a private project's role there, and on no other subject.
+No session follows it, since a registration stores no topic outside `notifications.` (`sessionFilter`), and the durable acknowledges a message on it unread, without a delivery or a wake (`durableEndsUnread`).
 Each Legion daemon reads the shared subject, its project's public subject, `notifications.legion.<project token>.wake`, and its project's private one, `private.<KEY>.notifications.legion.wake`, each through a durable of its own.
 It applies a wake once by its event id, whichever of them it reads the wake on.
-A daemon that reads `notifications.legion.wake` alone gets every wake too.
+A daemon that reads `notifications.legion.wake` alone gets every wake that a listener reports too.
 The publish route refuses every wake subject to its callers (`bus.IsLegionWakeSubject`, "Listener API" above).
 
 ### Followed-topic wakes

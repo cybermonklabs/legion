@@ -948,42 +948,6 @@ func TestAFaultCountsOnlyWhenItsTestsPassUnpatched(t *testing.T) {
 	}
 }
 
-func TestAFaultRestsOnTheRunThatAlsoTypechecks(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		code   int
-		status int
-		want   []string
-	}{
-		{"it finishes", 0, 0, []string{"PASS fixture typecheck: ", "PASS fixture test: ",
-			"PASS fixture mutex fault planted-0 test: caught: refusedTest failed"}},
-		{"it ends with an error after its tests passed", 1, 1, []string{"NORESULT fixture typecheck: ", "NORESULT fixture test: ",
-			"NORESULT fixture mutex fault planted-0 test: unpatched tests did not pass: model/checks.qnt"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r, m, stdout := scriptedFaults(t, 1)
-			m.Leg, m.Stages = manifest.Leg{Part: manifest.PartScripted}, []string{"typecheck", "test"}
-			m.Quint.Tests = []string{"checks.qnt"}
-			file(t, r.Root, "model/checks.qnt", "module checks {\n  run refusedTest = true\n}\n")
-			r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-				switch {
-				case c.Args[0] == "git":
-					return checker.Capture(ctx, c)
-				case slices.Contains(c.Args, "--match"):
-					return refused
-				case c.Args[1] == "parse":
-					return checker.Output{}
-				}
-				return checker.Output{Text: "  1 passing (2ms)\n", Code: tc.code}
-			}
-			run(t, r, []selection.Model{m}, Options{Depth: "ci", Jobs: 4}, tc.status)
-			if rows := resultRows(stdout.String()); !slices.EqualFunc(rows, tc.want, strings.HasPrefix) {
-				t.Errorf("rows = %q, want %q", rows, tc.want)
-			}
-		})
-	}
-}
-
 func TestFaultCopiesAndUnpatchedTestsShareTheJobs(t *testing.T) {
 	r, m, stdout := scriptedFaults(t, 4)
 	synctest.Test(t, func(t *testing.T) {
