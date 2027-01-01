@@ -227,7 +227,7 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 // If this test fails because it is brittle, delete it.
 func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutScenarioCounts(), cutReadsCorpusOptions{unindexed: true})
+	built := newCutReadsCorpus(t, cutScenarioCounts, cutReadsCorpusOptions{unindexed: true})
 	database, cut := built.database, built.cut
 	args := searchMeaningArgumentsAtACut(t, database, cut, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: built.project, Limit: searchkit.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}), true, (&apitest.FakeEmbedder{}).Identity())
@@ -256,7 +256,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // is among the hundred of its kind that a page can show. The rest reach the page as a number.
 func TestASearchAtACutOfManyTextsOfOneRankAnswersAsMainDoes(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsFewerCounts(), cutReadsCorpusOptions{})
+	built := newCutReadsCorpus(t, cutReadsFewerCounts, cutReadsCorpusOptions{})
 	ctx, database := t.Context(), built.database
 	var at time.Time
 	if err := database.Pool.QueryRow(ctx, `select percentile_disc(0.85) within group (order by created_at) from corpus.events`).Scan(&at); err != nil {
@@ -420,8 +420,8 @@ func holdCrossingCut(t *testing.T, every int) {
 	t.Helper()
 	t.Run(cutScenarioName(true), func(t *testing.T) {
 		rawByProject := make(map[string]map[string]map[string]int, 1)
-		counts := cutScenarioCounts().scaled(0.15)
-		counts.projects = cutReadsCounts.projects
+		counts := cutScenarioCounts.scaled(0.15)
+		counts.projects = cutScenarioCounts.projects
 		database := newCutReadsCorpus(t, counts, cutReadsCorpusOptions{ties: true, compact: true}).database
 		written := fillCutScenario(t, database, true, every)
 		if every > 0 {
@@ -566,15 +566,20 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 	}
 }
 
-func cutScenarioCounts() asOfSyntheticCounts {
-	counts := cutReadsCounts
-	counts.issues, counts.issueWindows = 700, 700
-	counts.documents, counts.issueComments = 400, 600
-	return counts
+var cutScenarioCounts = asOfSyntheticCounts{
+	projects: 2, issues: 700,
+	documents: 400, files: 1, images: 1, versions: 1, versionedDocuments: 1,
+	issueComments: 600, documentComments: 20,
+	messages: 900, messageAnswers: 50,
+	asks: 600, askAnswers: 100, askEdits: 50, askResolutions: 50,
+	issueUpdates: 500, issueCloses: 100, issueClaims: 50, issueReleases: 20,
+	results: 50, childStatuses: 20, handoffs: 20,
+	issueWindows: 700, documentWindows: 320, commentWindows: 320,
+	messageWindows: 1_800, askWindows: 1_800,
 }
 
 func cutScenarioFilled(t *testing.T) storetest.Filled {
-	whole := cutScenarioCounts()
+	whole := cutScenarioCounts
 	counts := whole.scaled(0.25)
 	counts.projects, counts.messageWindows, counts.askWindows = whole.projects, whole.messageWindows, whole.askWindows
 	corpus := cutReadsCorpusFilled(t, counts, cutReadsCorpusOptions{ties: true, unindexed: true})

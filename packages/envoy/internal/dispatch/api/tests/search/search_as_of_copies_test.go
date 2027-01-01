@@ -30,7 +30,7 @@ type copiedSearch struct {
 
 func newCopiedSearch(t *testing.T) *copiedSearch {
 	t.Helper()
-	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{unindexed: true})
+	built := newCutReadsCorpus(t, cutScenarioCounts, cutReadsCorpusOptions{unindexed: true})
 	sql, err := asof.Bind(searchkit.SearchAsOfMeaningQueryForTest(store.TextVersions{Cut: built.cut.Time()}, false, 0), built.cut)
 	if err != nil {
 		t.Fatal(err)

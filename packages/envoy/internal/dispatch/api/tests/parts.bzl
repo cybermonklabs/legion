@@ -193,7 +193,6 @@ _PARTS = {
         "condition_words",
         "cut_asks_messages",
         "cut_candidate_reads",
-        "cut_copies",
         "cut_few_items",
         "cut_nearest_items",
         "cut_task_comments",
@@ -299,6 +298,11 @@ _PARTS = {
         ["cut_bounds"],
         check = _SKIPS_CHECK,
         tags = ["resources:memory:1400"],
+    ),
+    "cut_copies_test": _part(
+        ["cut_copies"],
+        check = _SKIPS_CHECK,
+        parallel = 3,
     ),
     "dependency_deadlocks_test": _part(
         ["dependency_deadlocks"],

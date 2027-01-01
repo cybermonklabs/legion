@@ -45,22 +45,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var cutReadsCounts = asOfSyntheticCounts{
-	projects: 2, issues: 1_600,
-	documents: 1_400, files: 1, images: 1, versions: 1, versionedDocuments: 1,
-	issueComments: 1_500, documentComments: 20,
-	messages: 900, messageAnswers: 50,
-	asks: 600, askAnswers: 100, askEdits: 50, askResolutions: 50,
-	issueUpdates: 500, issueCloses: 100, issueClaims: 50, issueReleases: 20,
-	results: 50, childStatuses: 20, handoffs: 20,
-	issueWindows: 1_600, documentWindows: 320, commentWindows: 320,
-	messageWindows: 1_800, askWindows: 1_800,
-}
-
-func cutReadsFewerCounts() asOfSyntheticCounts {
-	counts := cutReadsCounts.scaled(0.25)
-	counts.projects, counts.asks = cutReadsCounts.projects, cutReadsCounts.asks/2
-	return counts
+var cutReadsFewerCounts = asOfSyntheticCounts{
+	projects: 2, issues: 400,
+	documents: 350, files: 1, images: 1, versions: 1, versionedDocuments: 1,
+	issueComments: 375, documentComments: 5,
+	messages: 225, messageAnswers: 13,
+	asks: 300, askAnswers: 25, askEdits: 13, askResolutions: 13,
+	issueUpdates: 125, issueCloses: 25, issueClaims: 13, issueReleases: 5,
+	results: 13, childStatuses: 5, handoffs: 5,
+	issueWindows: 400, documentWindows: 80, commentWindows: 80,
+	messageWindows: 450, askWindows: 450,
 }
 
 const cutReadsWindowStream = 3 << 32
@@ -75,7 +69,7 @@ func searchPlanAtTheCut(t *testing.T, database *store.Store, statement explainte
 // comparison, but the comparison would read every project's vectors for a search of one.
 func TestTheComparisonOfOneProjectReadsNoTextOfAnother(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsFewerCounts(), cutReadsCorpusOptions{})
+	built := newCutReadsCorpus(t, cutReadsFewerCounts, cutReadsCorpusOptions{})
 	for _, project := range []*string{nil, &built.project} {
 		var answered, wanted, others int
 		if err := built.database.Pool.QueryRow(t.Context(), `
@@ -102,7 +96,7 @@ func TestTheComparisonOfOneProjectReadsNoTextOfAnother(t *testing.T) {
 // versions lack their ends, looks for a newer version of each text of every project.
 func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsFewerCounts(), cutReadsCorpusOptions{})
+	built := newCutReadsCorpus(t, cutReadsFewerCounts, cutReadsCorpusOptions{})
 	at := store.TextVersions{Cut: built.cut.Time()}
 	_, vocabulary := asOfSyntheticItems()
 	text := strings.Join(vocabulary[:100], " OR ")
@@ -184,7 +178,7 @@ func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 
 func newCutIssuesCorpus(t *testing.T) cutReadsCorpus {
 	t.Helper()
-	counts := cutReadsCounts.scaled(0.25)
+	counts := cutReadsFewerCounts
 	counts.issueWindows, counts.documentWindows, counts.commentWindows, counts.messageWindows, counts.askWindows = 1, 1, 1, 1, 1
 	return newCutReadsCorpus(t, counts, cutReadsCorpusOptions{})
 }
@@ -378,7 +372,7 @@ func TestTextsAtOneDistanceAreComparedInTheOrderOfTheirIDs(t *testing.T) {
 
 func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsFewerCounts(), cutReadsCorpusOptions{})
+	built := newCutReadsCorpus(t, cutReadsFewerCounts, cutReadsCorpusOptions{})
 	at := store.TextVersions{Cut: built.cut.Time()}
 	identity := (&apitest.FakeEmbedder{}).Identity()
 	walked := func(statement explaintest.Statement) []string {
@@ -453,7 +447,7 @@ func (d *wordsAhead) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data p
 
 func TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsFewerCounts(), cutReadsCorpusOptions{})
+	built := newCutReadsCorpus(t, cutReadsFewerCounts, cutReadsCorpusOptions{})
 	for _, c := range []struct {
 		name, page string
 		failure    error
@@ -1272,7 +1266,7 @@ func searchStatementSent(t *testing.T, statements *apitest.StatementCounter, han
 
 func TestASearchAtACutWhoseWordsRunOutOfTimeRecordsItsShape(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsFewerCounts(), cutReadsCorpusOptions{})
+	built := newCutReadsCorpus(t, cutReadsFewerCounts, cutReadsCorpusOptions{})
 	for name, failure := range map[string]error{"the query is embedded": nil, "the embedding fails": errors.New("the model service refused the query")} {
 		t.Run(name, func(t *testing.T) {
 			trace := &apitest.StatementTrace{}
