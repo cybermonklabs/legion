@@ -45,25 +45,27 @@ type taskwayRuns struct {
 	telling sync.Mutex
 	late    sync.Map // The keys of the late reports whose notice is saved or on its way.
 
-	mu          sync.RWMutex
-	agents      *taskway.Agents
-	runs        *taskway.Registry
-	post        func(claim.Token, supervise.Event) bool
-	log         *slog.Logger
-	recorder    taskwayRunRecorder
-	now         func() time.Time
-	launches    claimLaunchReader
-	shorten     func(claim.Token)
-	reread      func(issue string)
-	readIssues  func(claim.Token)
-	waiting     map[claim.Token]agentStateOfPod
-	started     map[claim.Token]startedTask
-	endsAtExit  map[claim.Token]string
-	unsaved     map[claim.Token]unsavedOfRun
-	tellUnsaved func(claim.Token, shimwire.LauncherUnsaved)
-	refusals    *taskCustodyRefusals
-	decideClaim func(ctx context.Context, token claim.Token, ev supervise.Event) error
-	opening     agentOpening
+	mu            sync.RWMutex
+	agents        *taskway.Agents
+	runs          *taskway.Registry
+	post          func(claim.Token, supervise.Event) bool
+	log           *slog.Logger
+	recorder      taskwayRunRecorder
+	now           func() time.Time
+	launches      claimLaunchReader
+	shorten       func(claim.Token)
+	reread        func(issue string)
+	readIssues    func(claim.Token)
+	waiting       map[claim.Token]agentStateOfPod
+	started       map[claim.Token]startedTask
+	endsAtExit    map[claim.Token]string
+	unsaved       map[claim.Token]unsavedOfRun
+	tellUnsaved   func(claim.Token, shimwire.LauncherUnsaved)
+	tellCancelled func(context.Context, claim.Token, shimwire.LauncherTurnEnd) error
+	limits        shimwire.LauncherCallLimits
+	refusals      *taskCustodyRefusals
+	decideClaim   func(ctx context.Context, token claim.Token, ev supervise.Event) error
+	opening       agentOpening
 }
 
 // agentOpening is what follows when the daemon registers the conversation of an agent and says that it is
@@ -435,6 +437,9 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 	if saved {
 		t.readsIssuesOf(token)
 	}
+	if err := t.cancelledCall(ctx, token, ended.End); err != nil {
+		return err
+	}
 	if err := t.silent(ctx, token, ended); err != nil {
 		return err
 	}
@@ -744,6 +749,7 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 		w.dispatchProject, time.Now, w.log)
 	notices.refusals = &w.custodyRefusals
 	p.agentRuns.tellsUnsaved(w.unsavedConversations(st).tell)
+	p.agentRuns.tellsCancelledCalls(w.cancelledCalls(st))
 	p.agentRuns.tellAgain(notices.shorten)
 	if w.taskIssues != nil {
 		p.agentRuns.rereads(w.taskIssues.retryTold)

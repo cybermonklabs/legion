@@ -50,8 +50,8 @@ func requireTypeSupertag(t *testing.T, database *store.Store, typ, address strin
 	switch {
 	case !held:
 		t.Errorf("the %s block %s has no node, want one of supertag %s", typ, address, typ)
-	case node.Supertag != typ:
-		t.Errorf("the %s block %s's node has supertag %s, want %s", typ, address, node.Supertag, typ)
+	case node.Type.Supertag() != typ:
+		t.Errorf("the %s block %s's node has supertag %s, want %s", typ, address, node.Type.Supertag(), typ)
 	}
 }
 
@@ -60,7 +60,7 @@ func shapedRowNode(t *testing.T, database *store.Store, artifactID, target strin
 	if err := database.Pool.QueryRow(context.Background(), `
 		select coalesce(node_kind, ''), coalesce(node_address, '') from block_refs
 		where artifact_id = $1::uuid and block_id = 'a1' and kind = $2 and to_kind = $3 and to_id = $4
-	`, artifactID, refs.TupleShaped, refs.BlockNodeKind, target).Scan(&kind, &address); err != nil {
+	`, artifactID, graphstore.TupleShaped, refs.BlockNodeKind, target).Scan(&kind, &address); err != nil {
 		t.Fatalf("read the block_refs row of a1's shaped to %s: %v", target, err)
 	}
 	return kind, address
@@ -124,11 +124,11 @@ func TestAnEditMovesAShapedTieAnEarlierBuildHungOnTheAskBlockToTheAsk(t *testing
 		{"the block_refs row of a1's shaped", `
 			update block_refs set node_kind = $1, node_address = $2
 			where artifact_id = $3::uuid and block_id = 'a1' and kind = $4 and to_kind = $1 and to_id = $5
-		`, []any{refs.BlockNodeKind, askBlock, spec.Id, refs.TupleShaped, requirement}},
+		`, []any{refs.BlockNodeKind, askBlock, spec.Id, graphstore.TupleShaped, requirement}},
 		{"the shaped tuple of a1", `
 			update graph_tuples set from_kind = $1, from_id = $2
 			where from_kind = $3 and from_id = $4 and kind = $5 and to_kind = $1 and to_id = $6
-		`, []any{refs.BlockNodeKind, askBlock, graphstore.KindAsk, askID, refs.TupleShaped, requirement}},
+		`, []any{refs.BlockNodeKind, askBlock, graphstore.KindAsk, askID, graphstore.TupleShaped, requirement}},
 	} {
 		if tag, err := seed.Exec(ctx, statement.sql, statement.args...); err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("hang %s on the ask's block node %s: %d rows (%v), want one", statement.what, askBlock, tag.RowsAffected(), err)
@@ -140,10 +140,10 @@ func TestAnEditMovesAShapedTieAnEarlierBuildHungOnTheAskBlockToTheAsk(t *testing
 	if kind, address := shapedRowNode(t, database, spec.Id, requirement); kind != refs.BlockNodeKind || address != askBlock {
 		t.Fatalf("the seeded row of a1's shaped names the node (%s, %s), want the ask's block node (%s, %s)", kind, address, refs.BlockNodeKind, askBlock)
 	}
-	if held := apitest.CurrentTies(t, database, askBlock, refs.TupleShaped); len(held) != 1 || held[0].ToID != requirement {
+	if held := apitest.CurrentTies(t, database, askBlock, graphstore.TupleShaped); len(held) != 1 || held[0].ToID != requirement {
 		t.Fatalf("the seed states the shaped %s out of the ask's block node %s, want one, to %s", apitest.TuplesText(held), askBlock, requirement)
 	}
-	if history, err := graphstore.History(ctx, database.Pool, graphstore.KindAsk, askID, refs.TupleShaped); err != nil || len(history) != 0 {
+	if history, err := graphstore.History(ctx, database.Pool, graphstore.KindAsk, askID, graphstore.TupleShaped); err != nil || len(history) != 0 {
 		t.Fatalf("the seed leaves the shaped %s (%v) on the ask's node %s, want none", apitest.TuplesText(history), err, askID)
 	}
 
@@ -160,10 +160,10 @@ func TestAnEditMovesAShapedTieAnEarlierBuildHungOnTheAskBlockToTheAsk(t *testing
 	}
 	event := apitest.VersionEvent(t, database, spec.Id, version.Number)
 
-	for _, tuple := range apitest.CurrentTies(t, database, askBlock, refs.TupleShaped) {
+	for _, tuple := range apitest.CurrentTies(t, database, askBlock, graphstore.TupleShaped) {
 		t.Fatalf("the shaped tuple from the ask's block node %s to %s still stands after this build's edit", askBlock, tuple.ToID)
 	}
-	history, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, askBlock, refs.TupleShaped)
+	history, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, askBlock, graphstore.TupleShaped)
 	if err != nil {
 		t.Fatalf("read the shaped history of the ask's block node %s: %v", askBlock, err)
 	}

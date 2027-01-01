@@ -148,6 +148,7 @@ func TestSessionMoveIsExactly(t *testing.T) {
 			"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
 			"$JS.API.STREAM.MSG.GET.KV_envoy_interests",
 			"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions",
+			"envoy.catchup.v1.move_end.tool.*",
 		},
 		Subscribe: []string{"_INBOX_envoy._session_move.>"},
 	}, natsgrant.SessionMove())
@@ -565,11 +566,11 @@ func topologyPublish(t *testing.T) []string {
 		}
 	}
 	publish = append(publish, "$JS.API.STREAM.INFO.KV_envoy_privacy_answer")
-	return append(publish, fanoutLogReaderCalls()...)
+	return append(publish, topologyLogCalls()...)
 }
 
-func fanoutLogReaderCalls() []string {
-	calls := []string{"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"}
+func topologyLogCalls() []string {
+	calls := []string{"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS"}
 	for slice := range 8 {
 		for _, reader := range []string{"fanout-log-", "fanout-oldlog-"} {
 			durable := "ENVOY_NOTIFICATIONS." + reader + strconv.Itoa(slice)
@@ -580,7 +581,7 @@ func fanoutLogReaderCalls() []string {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
+func TestTheTopologyGrantChangesOnlyTheDeclaredStreamsAndTheLog(t *testing.T) {
 	grant := natsgrant.Topology()
 	require.Equal(t, "_INBOX_envoy._topology", natsgrant.TopologyInbox)
 	require.Equal(t, topologyPublish(t), grant.Publish, "Topology() publish")
@@ -598,10 +599,9 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 			log = append(log, entry)
 		}
 	}
-	require.Equal(t, fanoutLogReaderCalls(), log, "what Topology() may do on the notification stream")
+	require.Equal(t, topologyLogCalls(), log, "what Topology() may do on the notification stream")
 	forbidden := []string{
 		"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS",
-		"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS",
 		"$JS.API.STREAM.INFO.KV_envoy_interests",
 		"$JS.API.STREAM.CREATE.KV_envoy_interests",
 		"$JS.API.STREAM.UPDATE.KV_envoy_interests",
@@ -1169,8 +1169,8 @@ func listenerStreamOwners() []string {
 // grantTable that holds such a call (undeclaredStreamChanges), the cut that removes stream creates
 // and updates from serving grants in production and in the grant table. The held operator keeps
 // those calls: after the cut it alone makes and changes such a stream, inside a writer hold that
-// refuses every other client. Topology() keeps its stream calls too, and is walked and holds none of
-// these, since each names a declared stream, and Host() holds none at all
+// refuses every other client. Topology() keeps its stream calls too. Of these it holds the log's update
+// alone, for the lanes that it adds, and it reads no message of any stream. Host() holds none at all
 // (TestOnlyAStreamsOwnersMayCreateUpdateOrRestoreIt). So a grant that gains such a call, or one that
 // loses its last, fails here, naming it. It asserts no read: whether a read through such a source
 // succeeds is no claim of it. The control is the reader itself: a wildcard over the JetStream API or
@@ -1186,8 +1186,9 @@ func TestEachGrantThatCanSourceADeclaredStreamNamesTheCutThatRemovesIt(t *testin
 	const (
 		cut  = "dispatch://INFRA-8495's cut in production; dispatch://INFRA-7052's task s-grant-cut in natsgrant"
 		kept = "no cut: after it the held operator alone makes and changes such a stream, inside a writer hold, and R7 excepts it"
+		job  = "no cut: the topology Job adds lanes to the log and reads no message"
 	)
-	want := map[string]string{"Operator(held)": kept, "OperatorHeldIn(ENVOY_NOTIFICATIONS)": kept}
+	want := map[string]string{"Operator(held)": kept, "OperatorHeldIn(ENVOY_NOTIFICATIONS)": kept, "Topology()": job}
 	for _, name := range listenerStreamOwners() {
 		want[name] = cut
 	}
@@ -1200,7 +1201,7 @@ func TestEachGrantThatCanSourceADeclaredStreamNamesTheCutThatRemovesIt(t *testin
 			got[name] = found
 		}
 	}
-	require.Empty(t, got["Topology()"], "Topology() creates or updates a stream outside topology.Declared()")
+	require.Equal(t, []string{"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS"}, got["Topology()"], "what Topology() creates or updates outside topology.Declared()")
 	for name, entries := range got {
 		_, named := want[name]
 		require.True(t, named, "%s creates or updates a stream outside topology.Declared() (%q), and this inventory names no cut that removes it", name, entries)
@@ -1241,6 +1242,9 @@ func operatorReleased() []string {
 		publish = append(publish, "$JS.API.STREAM.INFO.KV_"+b)
 	}
 	return append(publish,
+		"envoy.catchup.v1.report.operator",
+		"envoy.catchup.v1.give_again.operator",
+		"envoy.catchup.v1.set_place.operator",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
 		"$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS",
 		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",

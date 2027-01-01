@@ -3,6 +3,7 @@ package githubapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -924,12 +925,60 @@ func TestATokenMintedBeforeARefreshStaysUnderItsInstallationsLimit(t *testing.T)
 	}
 }
 
-// Two callers that find no token for an installation at once both mint, and each token is under
-// the installation's limit: the second mint to land does not drop the first's scope. GitHub holds
-// the first mint until the second arrives, however late a loaded machine starts the second, so
-// A's calls end at the shared wait's give-up (githubtest.RequestDeadlineAtTheGiveUp), not at
-// RequestTimeout, which would end the held mint as GitHub's failure.
-func TestTwoConcurrentFirstMintsForOneInstallationAreBothUnderItsLimit(t *testing.T) {
+func TestAClientMintsOneTokenForConcurrentColdReadsOfAnInstallation(t *testing.T) {
+	t.Parallel()
+	_, pemText := githubtest.Key(t)
+	synctest.Test(t, func(t *testing.T) {
+		fake, _, client := inMemoryLimitedClient(t, pemText)
+		fake.holdMints(2)
+		type answer struct {
+			token string
+			err   error
+		}
+		answers := make(chan answer, 2)
+		for range 2 {
+			go func() {
+				token, err := client.Token(t.Context(), 7)
+				answers <- answer{token, err}
+			}()
+		}
+		synctest.Wait()
+		ctx, cancel := context.WithCancel(t.Context())
+		canceled := make(chan error, 1)
+		go func() {
+			_, err := client.Token(ctx, 7)
+			canceled <- err
+		}()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		select {
+		case err := <-canceled:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("a canceled waiter returned %v before the mint answered, want context cancellation", err)
+			}
+		default:
+			t.Error("a canceled waiter did not return while the shared mint was still in flight")
+		}
+		fake.mu.Lock()
+		if fake.mintsArrived != nil {
+			close(fake.mintsArrived)
+			fake.mintsArrived = nil
+		}
+		fake.mu.Unlock()
+		first, second := <-answers, <-answers
+		if first.err != nil || second.err != nil {
+			t.Fatalf("both token reads must succeed: first %v, second %v", first.err, second.err)
+		}
+		if mints := fake.count("POST /app/installations/7/access_tokens"); mints != 1 || first.token == "" || first.token != second.token {
+			t.Fatalf("two concurrent cold reads reached GitHub with %d mints and received the same token: %t; want one mint and one shared token",
+				mints, first.token == second.token)
+		}
+	})
+}
+
+// Two clients mint their own tokens at the same time. Each must obey the shared installation limit.
+func TestTwoClientsThatMintConcurrentlyObeyTheSameInstallationLimit(t *testing.T) {
 	fake := startLimitGitHub(t)
 	_, a, b := twoProcesses(t, fake, WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	ctx := context.Background()
@@ -937,36 +986,33 @@ func TestTwoConcurrentFirstMintsForOneInstallationAreBothUnderItsLimit(t *testin
 	tokens := make([]string, 2)
 	errs := make([]error, 2)
 	var minting sync.WaitGroup
-	for i := range tokens {
-		minting.Go(func() { tokens[i], errs[i] = a.Token(ctx, 7) })
+	clients := []*Client{a, b}
+	for i, client := range clients {
+		minting.Go(func() { tokens[i], errs[i] = client.Token(ctx, 7) })
 	}
 	minted := make(chan struct{})
 	go func() {
 		minting.Wait()
 		close(minted)
 	}()
-	testwait.Receive(t, "both of A's concurrent mints to answer, which GitHub holds until two have arrived", minted)
+	testwait.Receive(t, "both clients' concurrent mints to answer, which GitHub holds until two have arrived", minted)
 	for i, err := range errs {
 		if err != nil {
-			t.Fatalf("A's concurrent mint %d: %v", i, err)
+			t.Fatalf("client %d's mint: %v", i, err)
 		}
 	}
 	if got := fake.count("POST /app/installations/7/access_tokens"); got != 2 {
 		t.Fatalf("mints that reached GitHub = %d, want both callers' (tokens %q)", got, tokens)
 	}
-	tokenB, err := b.Token(ctx, 7)
-	if err != nil {
-		t.Fatalf("B's token: %v", err)
-	}
-
 	fake.limit("/repos/acme/web/pulls/1")
-	if _, status, _, err := b.Read(ctx, tokenB, "/repos/acme/web/pulls/1"); err != nil || status != http.StatusForbidden {
+	if _, status, _, err := b.Read(ctx, tokens[1], "/repos/acme/web/pulls/1"); err != nil || status != http.StatusForbidden {
 		t.Fatalf("B's limited read: status %d, %v; want GitHub's 403", status, err)
 	}
-	for _, token := range tokens {
-		_, _, _, err = a.Read(ctx, token, "/repos/acme/web/issues/2")
-		requireHeld(t, err, "A's read under the token "+token)
-		if got := fake.count("Bearer " + token); got != 0 {
+	for i, client := range clients {
+		token := tokens[i]
+		_, _, _, err := client.Read(ctx, token, "/repos/acme/web/issues/2")
+		requireHeld(t, err, fmt.Sprintf("client %d's read under its token", i))
+		if got := fake.count("/repos/acme/web/issues/2", "Bearer "+token); got != 0 {
 			t.Fatalf("GitHub got %d requests under %s inside the installation's limit, want none", got, token)
 		}
 	}

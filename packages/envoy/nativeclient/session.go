@@ -394,6 +394,10 @@ func (s *Session) stayConnected() {
 		ctx, cancel := s.clock.WithTimeout(s.ctx, s.times.Dial)
 		conn, err := s.cfg.Dial(ctx, rights, events)
 		cancel()
+		if errors.Is(err, ErrOldPath) {
+			s.leavesThePath()
+			return
+		}
 		if err != nil {
 			if s.ctx.Err() == nil {
 				s.log.Warn("the session cannot connect", "error", err)
@@ -424,6 +428,20 @@ func (s *Session) stayConnected() {
 			tries++
 		}
 	}
+}
+
+func (s *Session) leavesThePath() {
+	s.log.Info("the session is on the old path, so it opens no connection any more")
+	for _, h := range s.holders() {
+		h.post(func() { h.given(false) })
+	}
+	if s.mail != nil {
+		s.mail.post(func() {
+			s.mail.given(false)
+			s.mail.isOnOldPath = true
+		})
+	}
+	s.tell(Word{Kind: WordOldPath})
 }
 
 func (s *Session) await(lost <-chan error, d time.Duration) (err error, broken bool) {

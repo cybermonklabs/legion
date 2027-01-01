@@ -9835,7 +9835,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestADeleteRestoresTheConsumerWithTheTopicItsCacheHasNotHeardOf"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_8","go",["TestADeleteRestoresTheConsumerWithTheTopicItsCacheHasNotHeardOf"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestADeleteThatRacesARegistrationLeavesTheConsumerWithTheTopicItAnswered"]	270	-
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestADeletedSessionsConsumerIsNotBroughtBackByTheRelaysRetry"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_2","go",["TestADeletedSessionsConsumerIsNotBroughtBackByTheRelaysRetry"]]
-//packages/envoy/cmd/listener:listener_group1_test	go	["TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_3","go",["TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestADeniedPublishIsRefusedPermanentlyAndNotRecordedAsBusUnavailable"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_4","go",["TestADeniedPublishIsRefusedPermanentlyAndNotRecordedAsBusUnavailable"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestADeregistrationAnswersWhileItsConsumerDeleteWaits"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_5","go",["TestADeregistrationAnswersWhileItsConsumerDeleteWaits"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotAReadPerClaim"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_6","go",["TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotAReadPerClaim"]]
@@ -10364,6 +10363,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestThermoOpsListenerConfigAllowsExplicitWidening"]	270	-
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestThermoOpsListenerConfigDefaultsToLoopback"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_2","go",["TestThermoOpsListenerConfigDefaultsToLoopback"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestTopicPrefix"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_3","go",["TestTopicPrefix"]]
+//packages/envoy/cmd/listener:listener_group1_test	go	["TestTwoDistinctDeliveryExceptionsAreBothStoredAndAnOversizedOneLogsOneError"]	270	["//packages/envoy/cmd/listener:listener_group1_test","go",["TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestTwoReMarksOfOneSessionDoNotRunAtOnce"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_4","go",["TestTwoReMarksOfOneSessionDoNotRunAtOnce"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestUnplaceableDeferralsStopAtTheirCap"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_5","go",["TestUnplaceableDeferralsStopAtTheirCap"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestUnplaceableRetryWindowFitsTheBoundsItDependsOn"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_6","go",["TestUnplaceableRetryWindowFitsTheBoundsItDependsOn"]]
@@ -11895,7 +11895,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/access:access_test	go	["TestATokensTieAnnouncesItself"]	900	["//packages/envoy/internal/dispatch/access:access_test","go",["TestATokensTieAndListedReachAnnounceThemselves"]]
 //packages/envoy/internal/dispatch/access:access_test	go	["TestAccessWritesRefuseWhatTheRuleCannotHold"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestAnExpiredListenerRecordListsNoProjectsForTheContentRule"]	900	-
-//packages/envoy/internal/dispatch/access:access_test	go	["TestAnExpiredListenerRecordStillRecordsTheProjectsItReached"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestAnOpenViewerReadsNoOtherSessionWhileTheFillIsUnfinished"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestCredentialCoversDecidesOnlyPrivateProjects"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestCredentialSeesAgreesWithTheSQLRule"]	900	-
@@ -11922,9 +11921,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/access:access_test	go	["TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestTheFillMarkerIsReadOncePerStatement"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestTheListRuleIsOneInGoAndSQL"]	900	-
-//packages/envoy/internal/dispatch/access:access_test	go	["TestTheListenerRecordUsesItsPrimaryKey"]	900	-
-//packages/envoy/internal/dispatch/access:access_test	go	["TestTheListenerTriggerWritesPublicsTablesWhateverTheWritersSearchPath"]	900	-
-//packages/envoy/internal/dispatch/access:access_test	go	["TestTheMadePrivateTriggerIsTheBodyGoRenders"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestTheMembershipAnswerReadsTheRule"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestTheReadsNameWhoHasNotSignedInYet"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestTheRuleFunctionsReadTheirTablesWhateverTheCallersSearchPath"]	900	-
@@ -17622,7 +17618,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestPgVersionedConformance"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_35","go",["TestPgVersionedConformance"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestPlacementAdviceChecksAGuardsTokensOnTheTreeTheRequestRead"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_39","go",["TestPlacementAdviceChecksAGuardsTokensOnTheTreeTheRequestRead"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestPlacementAdviceChecksATableBatchsGuardTokensBeforeTheStamp"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_37","go",["TestPlacementAdviceChecksATableBatchsGuardTokensBeforeTheStamp"]]
-//packages/envoy/internal/dispatch/docs:docs_test	go	["TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_27","go",["TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestPlacementAdviceDoesNotRecordDroppedAnsweredAsks"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_31","go",["TestPlacementAdviceDoesNotRecordDroppedAnsweredAsks"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestPlacementAdviceJudgesATableBatchsGuardOnTheStampedTree"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_36","go",["TestPlacementAdviceJudgesATableBatchsGuardOnTheStampedTree"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestPlacementAdviceNamesNoAnchorTheWriterRefuses"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_30","go",["TestPlacementAdviceNamesNoAnchorTheWriterRefuses"]]
@@ -21112,8 +21107,8 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/reviewer:reviewer_test	go	["TestAskSubjectReadsAStoredAsk"]	300	-
 //packages/envoy/internal/dispatch/reviewer:reviewer_test	go	["TestAuthor"]	300	-
 //packages/envoy/internal/dispatch/reviewer:reviewer_test	go	["TestBlockQuestionReadsTheDecisionBlocksMarkdown"]	300	-
-//packages/envoy/internal/dispatch/reviewer:reviewer_test	go	["TestBuildRecordReadsEachThread"]	300	-
 //packages/envoy/internal/dispatch/reviewer:reviewer_test	go	["TestBuildRecordReadsTheRecordBeforeTheText"]	300	-
+//packages/envoy/internal/dispatch/reviewer:reviewer_test	go	["TestBuildRecordReadsTheSubjectsDocument"]	300	["//packages/envoy/internal/dispatch/reviewer:reviewer_test","go",["TestBuildRecordReadsEachThread"]]
 //packages/envoy/internal/dispatch/reviewer:reviewer_test	go	["TestDefineAsksForTheWordsBeforeTheirMeaning"]	300	-
 //packages/envoy/internal/dispatch/reviewer:reviewer_test	go	["TestDefineDefinesEachSelection"]	300	-
 //packages/envoy/internal/dispatch/reviewer:reviewer_test	go	["TestDefineOfNothing"]	300	-
