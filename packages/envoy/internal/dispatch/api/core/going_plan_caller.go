@@ -342,7 +342,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		}
 		mutation.Sequence = &issue.LastSeq
 	}
-	lostInWrite := false
+	var words goingWordsGuard
 	autoReviewed := row.Review != nil && row.Review.Outcome == goingplan.ReviewPassed
 	var waitsAgain string
 	var storing sync.Mutex
@@ -388,11 +388,8 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 			return err
 		}
 		if worded {
-			if lostInWrite, err = reader.hidesWordsOf(ctx, request.Run); err != nil {
+			if err := words.lostIn(ctx, reader, request.Run); err != nil {
 				return err
-			}
-			if lostInWrite {
-				return GoingAgentRefusal(apicode.AgentRowSkipped, goingRowWordsLost)
 			}
 		}
 		if autoReviewed {
@@ -425,7 +422,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 			return none, nil
 		}
 	}
-	if lostInWrite {
+	if words.lost.Load() {
 		return skip(goingRowWordsLost)
 	}
 	if waitsAgain != "" {
