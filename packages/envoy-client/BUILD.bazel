@@ -151,6 +151,7 @@ _CONNECTION_TESTS = glob(
 ) + ["src/token-file-credential.test.ts"]
 
 _DELIVERY_TESTS = [
+    "src/__tests__/consumer-delivery-admission.test.ts",
     "src/__tests__/consumer-delivery-follows.test.ts",
     "src/__tests__/consumer-delivery-gap.test.ts",
     "src/__tests__/consumer-delivery.test.ts",
