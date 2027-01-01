@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import type { MyReplyRow } from "../../api/types";
 import { agentRow, replyRow } from "../threads/replies-fixture";
 import { answerEntry, answeredAsk, dismissedAskThread } from "./done-fixture";
-import { type InboxListRow, rowId, rowType } from "./list-row";
+import { type InboxListRow, rowId, rowStatus, rowType } from "./list-row";
 
 function threadRow(thread: MyReplyRow): InboxListRow {
   return { kind: "thread", thread };
@@ -56,5 +56,31 @@ test.each(["question", "decision", "approval"] as const)(
     };
     expect(rowType(row)).toBe(type);
     expect(rowId(row)).toBe(`reply:${id}`);
+  }
+);
+
+test.each([
+  ["an issue's thread", threadRow(replyRow("t", { issue_status: "testing" })), "testing"],
+  ["a direct message thread", threadRow(agentRow("t")), undefined],
+  [
+    "an answered question with its thread",
+    {
+      answered: answeredAsk(
+        [answerEntry({ ask_id: "a" })],
+        dismissedAskThread("a", "2026-10-08T06:00:00Z", { issue_status: "done" })
+      ),
+      kind: "answered",
+    },
+    "done",
+  ],
+  [
+    "an answered question with no thread",
+    { answered: answeredAsk([answerEntry({ ask_id: "a" })]), kind: "answered" },
+    undefined,
+  ],
+] satisfies [string, InboxListRow, string | undefined][])(
+  "the row of %s has its issue's status, or none: %p",
+  (_name, row, status) => {
+    expect(rowStatus(row)).toBe(status);
   }
 );
