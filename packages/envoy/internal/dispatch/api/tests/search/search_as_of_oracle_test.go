@@ -326,7 +326,9 @@ func TestASearchAtACutOfManyTextsOfOneRankAnswersAsMainDoes(t *testing.T) {
 // another project with one ask on it (cutReadsEventlessIssue). one_message_crosses_cap runs with no
 // item, one in twenty and one in two changed after the cut, each for every reader and for a reader who
 // may see few. original runs with no item changed for every reader, and with one in two changed for
-// each reader. There each reader's case is a test of its own, since both readers' searches
+// each reader. The graph nodes that hide items from a reader of few are written with the triggers off
+// whose marks no search reads (cutReadsWriteNodes: backlinks, question revisions, comment lists).
+// In original each reader's case is a test of its own, since both readers' searches
 // together exceed the 60 s case cap on a busy machine, over a corpus of a quarter of cutScenarioCounts
 // with every message and ask window kept: those two arms must hold more windows than their limit.
 // The cases of one_message_crosses_cap run one after another to fit a test server's 3 GiB: each
@@ -972,8 +974,6 @@ var (
 	}
 )
 
-// cutReadsWriteNodes runs write with the triggers off whose marks no search reads: backlinks,
-// question revisions and comment lists.
 func cutReadsWriteNodes(t *testing.T, database *store.Store, write func()) {
 	t.Helper()
 	setTableTriggers(t, t.Context(), database, "graph_nodes", "disable", slices.Concat(cutReadsNodeMarks, cutReadsNodeMarksAlways)...)
