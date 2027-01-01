@@ -15,7 +15,6 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
-
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
