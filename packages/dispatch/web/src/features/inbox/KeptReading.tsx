@@ -3,6 +3,7 @@ import { Component, type ReactNode, type RefObject } from "react";
 import { PANE_CONTENT_SELECTOR } from "../../components/list-pane/ReadingView";
 import { type HeldLine, holdTheLine, lineInTheMiddle } from "../doc/held-line";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
+import { recordSectionPlacement } from "./pane-placement";
 
 const THREAD_SELECTOR = "[data-ask-thread]";
 
@@ -15,8 +16,10 @@ function keepWhileItGrows(
   let left = column.scrollTop;
   const hold = () => {
     const kept = held.find(({ element }) => element.isConnected && column.contains(element));
+    const before = column.scrollTop;
     if (kept !== undefined) held = holdTheLine(column, held, kept);
     left = column.scrollTop;
+    recordSectionPlacement(column, before);
   };
   hold();
   if (thread === null) return () => {};
