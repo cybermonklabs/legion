@@ -616,7 +616,7 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 	}
 	if changesTaskPlanGraph(write.previous, selected.ID, selected.Tasks) {
 		if _, err := tx.Exec(ctx, `select check_states_owe($1) where exists (
-			select from workflow_task_attempt_inputs where issue_key = $1 and not attests)`, write.issue); err != nil {
+			select from workflow_task_attempt_inputs where issue_key = $1)`, write.issue); err != nil {
 			return nil, nil, err
 		}
 	}

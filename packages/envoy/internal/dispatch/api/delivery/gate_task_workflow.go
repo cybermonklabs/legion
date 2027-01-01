@@ -209,7 +209,7 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 		from pull_request_heads h
 		join merge_window_repositories b on b.repo = lower(h.repo) and b.default_branch = h.base_ref
 		where h.issue_key = $1 and h.state in ('open', 'merged') and h.attribution_complete
-		  and exists (select from workflow_task_attempt_inputs i where i.issue_key = $1 and not i.attests)
+		  and exists (select from workflow_task_attempt_inputs i where i.issue_key = $1)
 		order by h.repo, h.number`, issue)
 	if err != nil {
 		return err
