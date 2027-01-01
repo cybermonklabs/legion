@@ -578,3 +578,5 @@ func TestStringsEndsAtItsDepthBoundOnACycleOfPointersHoldingNUL(t *testing.T) {
 		}
 	}
 }
+
+// tester19718
