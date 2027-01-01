@@ -48,7 +48,7 @@
   If your issue's change deletes or rewrites production data, or must land after another change, hold its pull request before any approval, or at once if it is already approved: send the holder of the Envoy role `_.infra-7964-train` the line `hold #<number> until <condition>`, and record the line, exactly and in backticks, and the train's answer in the issue's comments.
   The train answers a hold with one line, `hold #<number> recorded`.
   Send the hold again only if no answer comes within 10 minutes.
-  End the hold with `READY #<number> <full head>` once the condition is met at the current head.
+  End the hold with `READY #<number> <full head>` once the condition is met at the current head and the issue's comments give no other reason to wait.
   The train takes a `READY` for that head alone: after each later push, the merger or you send a new one for the new head.
   The issue's architect, merger or implementer may send the hold or the `READY`, and the train follows the latest line from the issue: the merger's `READY` also ends a hold that you sent.
   Nobody holds another owner's pull request, and nobody holds a family of pull requests by branch prefix without the word of each owner.
