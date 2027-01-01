@@ -2489,7 +2489,7 @@ test("a refresh that fails while Show more waits keeps its line, Retry and no re
 for (const [refresh, older, retries] of [
   ["refused", "answered", 0],
   ["failed", "refused", 1],
-  ["refused", "failed", 1],
+  ["refused", "failed", 0],
 ] as const) {
   test(`after a refresh of the cached list that was ${refresh} and an older page that was ${older}, the line ${retries === 1 ? "offers" : "offers no"} Retry`, async () => {
     const answers = { failed: unavailable, refused: absent };

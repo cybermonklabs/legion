@@ -433,12 +433,12 @@ export function useIssueThreads(
   const loadingMore = reads.some((read) => read.isFetchingNextPage);
   const moreFailed = !loadingMore && reads.some((read) => read.isFetchNextPageError);
   const lost = reads.filter(lostRead).length + (handoffsLost ? 1 : 0);
-  const readKeys = new Map<PostRead, QueryKey>([
+  const readKeys = new Map<unknown, QueryKey>([
     [comments, commentRead.queryKey],
     [messages, messageRead.queryKey],
     [asks, askRead.queryKey],
   ]);
-  const firstPageError = (read: PostRead) => {
+  const firstPageError = (read: unknown) => {
     const queryKey = readKeys.get(read);
     return queryKey === undefined ? undefined : lostFirstPages.get(hashKey(queryKey));
   };
@@ -500,11 +500,7 @@ export function useIssueThreads(
     closed,
     detailFailed: rootReads.some((read) => read.isError && read.data === undefined),
     error: failed,
-    failure: errorWorthRetry(
-      [...reads.map(firstPageError), ...failedReads.map((read) => read.error)].filter(
-        (error) => error != null
-      )
-    ),
+    failure: errorWorthRetry(failedReads.map((read) => firstPageError(read) ?? read.error)),
     left: olderUnread ? undefined : drawnLeft,
     loadingMore: loadingMore || (paged.wanting && !moreFailed),
     moreFailed,
