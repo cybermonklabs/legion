@@ -153,6 +153,49 @@ func TestStagingReadyAtConclusionRefusesAnUnreadDefaultBranch(t *testing.T) {
 	}
 }
 
+func TestGitHubRunConclusionKeepsAPassingStagingWhenMainMoves(t *testing.T) {
+	t.Parallel()
+	for _, review := range []string{"APPROVED", "REVIEW_REQUIRED"} {
+		t.Run(review, func(t *testing.T) {
+			r := newStagingRig(t)
+			r.b.Modes[stagingRepo] = mergebot.ModeLand
+			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+			r.step(t)
+			staged := r.first(t)
+			if staged.Verdict != "" || len(staged.Pushes) != 1 || staged.Pushes[0].Run != 100 {
+				t.Fatalf("expected the original GitHub test to be running: %+v", staged)
+			}
+
+			s := &r.readiness.Snapshot
+			s.BaseSHA = "moved-main"
+			for _, p := range s.PullRequests {
+				p.GitHubReadiness.Base = s.BaseSHA
+			}
+			p := s.PullRequests[1]
+			o := p.GitHubReadiness
+			o.Conflict, o.Review, o.MergeCommit, o.MergeChecks = mergewindow.MergeableConflicting, review, "", nil
+			e := &r.readiness.Evaluation
+			e.Admissions = slices.DeleteFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == p.Number })
+			e.Heads = []mergewindow.HeadVerdict{{Head: p.Head, PullRequests: []mergewindow.PullRequestVerdict{{Number: p.Number, Kind: mergewindow.Free}}}}
+			r.g.jobs[100] = greenStagingJobs()
+			r.step(t)
+
+			want := mergebot.StagingPassed
+			if review == "REVIEW_REQUIRED" {
+				want = mergebot.StagingNotReady
+			}
+			if got := r.first(t); got.ID != staged.ID || got.Verdict != want || len(got.Pushes) != 1 || got.Pushes[0].Run != 100 {
+				t.Fatalf("after main moved, GitHub run 100 ended %q, want %q on its original staging; %s", got.Verdict, want, r.logs.String())
+			}
+			if review == "REVIEW_REQUIRED" {
+				if got := departures(t, r, staged.ID)[p.Number].test; got != "not_approved" {
+					t.Fatalf("departure = %q, want not_approved", got)
+				}
+			}
+		})
+	}
+}
+
 func TestStagingMovedHeadAtConclusionKeepsItsExistingVerdict(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
