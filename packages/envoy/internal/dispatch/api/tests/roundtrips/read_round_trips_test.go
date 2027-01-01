@@ -75,7 +75,7 @@ var (
 )
 
 var roundTripRoutes = []roundTripRoute{
-	{http.MethodGet, apitest.SingleAskRoute, "", true, []apitest.ReadStage{slices.Concat(apitest.ReadStage{"asks.One", "store.LocalSettingSQL"}, apitest.AskDetailsStage, apitest.ReadStage{"store.LocalSettingSQL"}, apitest.AnsweredThreadStage), apitest.ReadReplySides}},
+	{http.MethodGet, apitest.SingleAskRoute, "", true, []apitest.ReadStage{slices.Concat(apitest.ReadStage{"asks.One", "store.SavePlanCacheMode", "store.LocalSettingSQL"}, apitest.AskDetailsStage, apitest.ReadStage{"store.RestorePlanCacheMode"}, apitest.AnsweredThreadStage), apitest.ReadReplySides}},
 	{http.MethodGet, v2AskRoute, "", true, []apitest.ReadStage{slices.Concat(apitest.ReadStage{"asks.One"}, apitest.AskDetailsStage)}},
 	{http.MethodGet, v2AskRoute, "include=thread", true, []apitest.ReadStage{slices.Concat(apitest.ReadStage{"asks.One"}, apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides}},
 	{http.MethodGet, apitest.IssueAsksRoute, "", true, []apitest.ReadStage{{"asks.OfIssue"}, apitest.AskDetailsStage}},
@@ -319,7 +319,8 @@ func (r roundTripRoute) atCut() (status int, code string, stages []apitest.ReadS
 		for _, statement := range stage {
 			switch statement {
 			case "store.SaveStatementTimeout", "store.StatementTimeoutConfig", "refs.QueueAskBacklinkCounts",
-				"store.RestoreStatementTimeout", "refs.AskPartRowsStatement", "asks.Rewordings", "store.LocalSettingSQL":
+				"store.RestoreStatementTimeout", "refs.AskPartRowsStatement", "asks.Rewordings", "store.LocalSettingSQL",
+				"store.SavePlanCacheMode", "store.RestorePlanCacheMode":
 				continue
 			case "inboxsql.GateOpenAsks":
 				statement = "inboxsql.GateOpenAsksAtCut"

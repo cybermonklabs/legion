@@ -961,6 +961,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	})
 	switch {
 	case parts.blocks && !atCut:
+		restore := store.QueuePlanCacheMode(first, "force_generic_plan")
 		first.Queue(issueBlocksAndPlanNeedsStatement, []string{key}, parts.planNeeds).QueryRow(func(row pgx.Row) error {
 			var needs, neededBy []workflowstore.QualifiedNeedEdge
 			if err := row.Scan(&read.blocks, &needs, &neededBy); err != nil {
@@ -974,6 +975,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			read.planNeededBy = &incoming
 			return nil
 		})
+		restore()
 	case parts.blocks:
 		first.Queue(issueBlocksStatementAtCut, key).QueryRow(func(row pgx.Row) error {
 			return row.Scan(&read.blocks)

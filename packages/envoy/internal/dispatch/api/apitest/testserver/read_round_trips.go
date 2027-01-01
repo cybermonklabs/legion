@@ -124,6 +124,8 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	add("resolveSessionTitlesQuery", probe.Sql)
 	add("access.VisibleProjectsSQL", access.VisibleProjectsSQL)
 	add("store.LocalSettingSQL", store.LocalSettingSQL)
+	add("store.SavePlanCacheMode", store.SavePlanCacheMode)
+	add("store.RestorePlanCacheMode", store.RestorePlanCacheMode)
 	return names, descriptions
 }
 

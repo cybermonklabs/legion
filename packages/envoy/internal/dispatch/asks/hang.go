@@ -82,8 +82,9 @@ func (r *Reads) hang(ctx context.Context, b *pgx.Batch, who model.Actor, ids []s
 		beside.Reworded = map[string]model.TextRewrite{}
 		r.queueRewordings(b, ids, beside.Reworded)
 	}
+	restoreMode := func() {}
 	if planned {
-		store.QueueLocalSetting(b, "plan_cache_mode", "force_generic_plan")
+		restoreMode = store.QueuePlanCacheMode(b, "force_generic_plan")
 	}
 	var refused error
 	if hangs >= mentioned {
@@ -93,9 +94,7 @@ func (r *Reads) hang(ctx context.Context, b *pgx.Batch, who model.Actor, ids []s
 	if hangs >= parted {
 		beside.Parts = refs.QueueAskPartRows(b, ids)
 	}
-	if planned {
-		store.QueueLocalSetting(b, "plan_cache_mode", "auto")
-	}
+	restoreMode()
 	return func(asks []*Ask) error {
 		if refused != nil {
 			return refused
