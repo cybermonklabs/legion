@@ -110,7 +110,27 @@ func uncertainOver(uncertain, ended error) error {
 	if ended == nil || errors.Is(ended, ErrPublishUncertain) {
 		return uncertain
 	}
-	return fmt.Errorf("%w: %w", uncertain, ended)
+	return &uncertainBeside{uncertain: uncertain, ended: ended}
+}
+
+// uncertainBeside is an uncertain outcome of a send that also ended without its answer for another
+// reason, ended: a timeout, or the loss of its connection.
+type uncertainBeside struct {
+	uncertain error
+	ended     error
+}
+
+func (e *uncertainBeside) Error() string { return e.uncertain.Error() + ": " + e.ended.Error() }
+
+func (e *uncertainBeside) Unwrap() []error { return []error{e.uncertain, e.ended} }
+
+// endedBesideUncertain is the other reason an uncertain outcome ended without its answer
+// (uncertainBeside), or nil where the refusal alone made it uncertain.
+func endedBesideUncertain(err error) error {
+	if beside, ok := errors.AsType[*uncertainBeside](err); ok {
+		return beside.ended
+	}
+	return nil
 }
 
 // openPublishes holds the bus's sends that are open on a connection: their publish is on its way or
@@ -129,13 +149,23 @@ type openPublish struct {
 	heard   chan struct{}
 
 	// Guarded by openPublishes.mu.
+	armed     bool
 	closed    bool
 	subject   string
 	violation error
 }
 
-// openPublishOn opens a send on conn whose publishes go to subjects matches accepts. Open it before
-// the publish and close it once the send has its answer. A send with no connection hears nothing.
+// openPublishOn opens a send on conn whose publishes go to subjects matches accepts, and
+// openArmedOn opens one whose publish goes to nats.go at once. Open it before the publish, arm it as
+// the bus gives its publish to nats.go, and close it once the send has its answer. A send hears a
+// refusal only once it is armed: a refusal that came before its publish went to nats.go is not its
+// own, and stops nothing. A send with no connection hears nothing.
+func openArmedOn(conn *nats.Conn, matches func(subject string) bool) *openPublish {
+	p := openPublishOn(conn, matches)
+	p.arm()
+	return p
+}
+
 func openPublishOn(conn *nats.Conn, matches func(subject string) bool) *openPublish {
 	p := &openPublish{conn: conn, matches: matches, heard: make(chan struct{})}
 	if conn == nil || matches == nil {
@@ -162,6 +192,21 @@ func subjectIn(subjects []string) func(string) bool {
 
 func subjectIs(subject string) func(string) bool {
 	return func(refused string) bool { return refused == subject }
+}
+
+// arm starts the send's hearing: the bus gives its publish to nats.go now.
+func (p *openPublish) arm() {
+	if p == nil {
+		return
+	}
+	openPublishes.mu.Lock()
+	defer openPublishes.mu.Unlock()
+	p.armed = true
+}
+
+// armOpenPublish arms the send open in ctx (withOpenPublish), if any.
+func armOpenPublish(ctx context.Context) {
+	openPublishIn(ctx).arm()
 }
 
 // close stops the send's hearing. A refusal it heard before stays its own.
@@ -203,7 +248,7 @@ func hearPublishRefusal(nc *nats.Conn, err error) {
 	openPublishes.mu.Lock()
 	defer openPublishes.mu.Unlock()
 	for p := range openPublishes.on[nc] {
-		if p.matches(subject) {
+		if p.armed && p.matches(subject) {
 			p.hearLocked(subject, err)
 		}
 	}
@@ -214,7 +259,7 @@ func hearPublishRefusal(nc *nats.Conn, err error) {
 func (p *openPublish) hear(subject string, violation error) {
 	openPublishes.mu.Lock()
 	defer openPublishes.mu.Unlock()
-	if !p.closed && p.matches(subject) {
+	if !p.closed && p.armed && p.matches(subject) {
 		p.hearLocked(subject, violation)
 	}
 }
@@ -377,11 +422,20 @@ func refusedBy[T any](owner *Client, subjects []string, send func() (T, error)) 
 	return refusedByMatch(owner, owner.connectionOf(), subjectIn(subjects), send, nil, subjects...)
 }
 
-// refusedByMatch is refusedBy for a call on conn whose subjects matches accepts. release takes a value
-// the call answers after the refusal ended it.
+// refusedByMatch is refusedBy for a call on conn whose subjects matches accepts. The call gives its
+// publishes to nats.go as it starts. release takes a value the call answers after the refusal ended it.
 func refusedByMatch[T any](owner *Client, conn *nats.Conn, matches func(string) bool, send func() (T, error), release func(T), cleared ...string) (T, error) {
+	return refusedWhenArmed(owner, conn, matches, func(arm func()) (T, error) {
+		arm()
+		return send()
+	}, release, cleared...)
+}
+
+// refusedWhenArmed is refusedByMatch for a call that calls arm as it gives its publish to nats.go: a
+// refusal before that is not the call's and stops nothing.
+func refusedWhenArmed[T any](owner *Client, conn *nats.Conn, matches func(string) bool, send func(arm func()) (T, error), release func(T), cleared ...string) (T, error) {
 	if conn == nil {
-		value, err := send()
+		value, err := send(func() {})
 		return value, owner.afterAnswer(cleared, err, true)
 	}
 	p := openPublishOn(conn, matches)
@@ -392,7 +446,7 @@ func refusedByMatch[T any](owner *Client, conn *nats.Conn, matches func(string) 
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		value, err := send()
+		value, err := send(p.arm)
 		answered <- answer{value: value, err: err}
 	}()
 	select {
@@ -423,16 +477,17 @@ func refusedAfter[T any](owner *Client, conn *nats.Conn, subjects func() []strin
 		return send()
 	}
 	named := subjects()
-	p := openPublishOn(conn, subjectIn(named))
+	p := openArmedOn(conn, subjectIn(named))
 	defer p.close()
 	value, err := send()
 	return value, owner.afterAnswer(named, outcomeBeside(p, err), false)
 }
 
 // refusedByContext runs send on conn, open to refusals of subjects, with a context that a refusal of
-// one of them ends. The context carries the open send, so a flush within send tells it what it showed
-// (flushRead). A send whose answer a refusal ended, or that went unanswered after one, is uncertain; an
-// answer that came first wins.
+// one of them ends. The context carries the open send: send arms it as it gives its publish to nats.go
+// (armOpenPublish; publishConfirmedWith does so), so a refusal before that stops nothing, and a flush
+// within send tells it what it showed (flushRead). A send whose answer a refusal ended, or that went
+// unanswered after one, is uncertain; an answer that came first wins.
 func refusedByContext[T any](owner *Client, ctx context.Context, conn *nats.Conn, subjects func() []string, send func(ctx context.Context) (T, error)) (T, error) {
 	if conn == nil {
 		return send(ctx)
@@ -500,11 +555,13 @@ func answeredDefinitely[T any](ctx context.Context, owner *Client, value T, err 
 	return answer, definite
 }
 
-// definiteCall runs call on a connection of its own, which carries call's publishes alone, so each
-// refusal of a publish on it is call's: the error callback reports it at once, and a call that ends
-// unanswered is asked once more after a flush, since the server answers one connection's commands in
-// order and nats.go keeps a refusal as the connection's last error before the flush returns. The
-// connection closes when call ends. A ctx with no deadline waits definiteAnswerWait.
+// definiteCall runs call on a connection of its own, which carries call's one publish alone, so a
+// refusal of a publish on it is call's. A refusal is returned only after the answer to a PING behind the
+// publish (refusalOn), also where the error callback reported it first: the server answers one
+// connection's commands in order, writes a refusal's log line before it reads the connection's next
+// command, and nats.go keeps the refusal as the connection's last error before the flush returns. The
+// connection closes when call ends. A ctx with no deadline waits definiteAnswerWait; no wait runs past
+// ctx.
 func definiteCall[T any](ctx context.Context, owner *Client, call func(context.Context, *nats.Conn) (T, error)) (T, error) {
 	var none T
 	if err := ctx.Err(); err != nil {
@@ -545,7 +602,7 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 			return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, got.err)
 		}
 		return got.value, got.err
-	case violation := <-refused:
+	case <-refused:
 		select {
 		case got := <-answered:
 			if got.err == nil {
@@ -553,16 +610,18 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 			}
 		default:
 		}
-		subject, _ := publishRefusalOf(violation)
-		return none, deniedPublishError(subject, violation)
+		if denial := refusalOn(ctx, nc); denial != nil {
+			return none, denial
+		}
+		return none, fmt.Errorf("%w: the server refused the publish, and the flush after it answered nothing within the caller's budget", errNoDefiniteAnswer)
 	}
 }
 
-// refusalOn is the refusal of a publish on nc, a connection of definiteCall, that a flush shows.
+// refusalOn is the refusal of a publish on nc, a connection of definiteCall, that a flush within ctx
+// shows. The server answers the flush's PING after it wrote the refusal's log line, and nats.go keeps
+// the refusal as nc's last error before the flush returns.
 func refusalOn(ctx context.Context, nc *nats.Conn) error {
-	flushing, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushWait)
-	defer cancel()
-	if nc.FlushWithContext(flushing) != nil {
+	if nc.FlushWithContext(ctx) != nil {
 		return nil
 	}
 	last := nc.LastError()
@@ -671,24 +730,24 @@ func publishDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg) (*nats
 
 // sendsSafelyTwice reports whether msg has the outcome of one send when it goes out twice, so a
 // definite answer may send it again (answeredDefinitely): a JetStream read (account, stream and
-// consumer info, names and lists, message and direct gets), a request that sets a stream's or a
-// consumer's configuration to the one it carries, and a publish that a stream stores under a message id
-// with no expected last sequence, subject sequence or message id and outside a batch, whose second copy
-// the stream drops by that id. A publish with no message id, a delete, a purge and a key-value write are
-// not: the first send can have been taken, and a second one would then be taken again or refused for
-// that reason alone.
+// consumer info, names and lists, message and direct gets), the create of a named consumer, whose
+// second copy carries the same name and configuration, and a publish outside $ that a stream stores
+// under a message id with no expected last sequence, subject sequence or message id and outside a
+// batch, whose second copy the stream drops by that id. The rest are not: a publish with no message id,
+// a key-value write, a delete, a purge, a stream create or update, which can overwrite a newer
+// configuration, and the create of a consumer with no name, which can make a second consumer.
 func sendsSafelyTwice(msg *nats.Msg) bool {
 	if rest, ok := strings.CutPrefix(msg.Subject, "$JS.API."); ok {
 		if rest == "INFO" || rest == "STREAM.NAMES" || rest == "STREAM.LIST" {
 			return true
 		}
-		for _, prefix := range []string{"STREAM.INFO.", "CONSUMER.INFO.", "CONSUMER.NAMES.", "CONSUMER.LIST.", "STREAM.MSG.GET.", "DIRECT.GET.",
-			"CONSUMER.CREATE.", "CONSUMER.DURABLE.CREATE.", "STREAM.CREATE.", "STREAM.UPDATE."} {
+		for _, prefix := range []string{"STREAM.INFO.", "CONSUMER.INFO.", "CONSUMER.NAMES.", "CONSUMER.LIST.", "STREAM.MSG.GET.", "DIRECT.GET.", "CONSUMER.DURABLE.CREATE."} {
 			if strings.HasPrefix(rest, prefix) {
 				return true
 			}
 		}
-		return false
+		named, ok := strings.CutPrefix(rest, "CONSUMER.CREATE.")
+		return ok && strings.Contains(named, ".")
 	}
 	if strings.HasPrefix(msg.Subject, "$") || msg.Header.Get(nats.MsgIdHdr) == "" {
 		return false
