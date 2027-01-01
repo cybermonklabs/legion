@@ -58,6 +58,18 @@ func (s *Service) TextWithSchemaVersion(ctx context.Context, artifactID string) 
 }
 
 func (s *Service) latestText(ctx context.Context, artifactID string, withToken bool) (versions.Stored, string, error) {
+	type latestRead struct {
+		stored versions.Stored
+		token  string
+	}
+	read, err := underOneSchema(ctx, func(ctx context.Context, _ pmdoc.Schema) (latestRead, error) {
+		stored, token, err := s.latestTextUnder(ctx, artifactID, withToken)
+		return latestRead{stored: stored, token: token}, err
+	})
+	return read.stored, read.token, err
+}
+
+func (s *Service) latestTextUnder(ctx context.Context, artifactID string, withToken bool) (versions.Stored, string, error) {
 	stored, token, served, err := s.storedText(ctx, artifactID)
 	if err != nil || served {
 		return stored, token, err

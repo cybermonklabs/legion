@@ -45,6 +45,27 @@ func (s Schema) Digest() string {
 	return s.manifest.digest
 }
 
+// Version is the declared version of this captured schema, or zero for the zero Schema.
+func (s Schema) Version() int {
+	if s.manifest == nil {
+		return 0
+	}
+	return s.manifest.schema.Version
+}
+
+// DisplaySumDomain separates schema-qualified display keys from ordinary text sums.
+const DisplaySumDomain = "dispatch.display-tree.schema.v1:"
+
+// DisplaySum qualifies a text sum with the digest of this schema, so a display tree is found
+// only under the schema that made it.
+func (s Schema) DisplaySum(sum [32]byte) [32]byte {
+	var input [len(DisplaySumDomain) + 64 + 32]byte
+	at := copy(input[:], DisplaySumDomain)
+	at += copy(input[at:], s.Digest())
+	copy(input[at:], sum[:])
+	return sha256.Sum256(input[:])
+}
+
 // UnderOneSchema runs work under the schema served when it starts, and answers what work made
 // with that schema once the schema is still served when work returns, so nothing work read was
 // read under two schemas. Work that an install overtakes runs again under the installed schema,
@@ -64,6 +85,11 @@ func UnderOneSchema[T any](ctx context.Context, work func(Schema) (T, error)) (T
 			return zero, Schema{}, err
 		}
 	}
+}
+
+func readUnderOneSchema[T any](read func(Schema) T) (T, Schema) {
+	made, schema, _ := UnderOneSchema(context.Background(), func(schema Schema) (T, error) { return read(schema), nil })
+	return made, schema
 }
 
 var manifestSerials atomic.Uint64
