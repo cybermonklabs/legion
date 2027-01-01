@@ -119,9 +119,9 @@ func TestWithoutTheCutTheMovedLegacyConnectionsActUntilTheirLoginsEndAndThePodCo
 	forTheList, tryAgain := refused[refusedForItsList], refused[refusedToTryAgain]
 	delete(refused, refusedForItsList)
 	delete(refused, refusedToTryAgain)
-	if forTheList == 0 || forTheList+tryAgain != float64(pod.refused) || !maps.Equal(refused, map[string]float64{endedToken: refusedMeanwhile}) {
+	if forTheList == 0 || forTheList+tryAgain != float64(pod.refused) || !maps.Equal(refused, map[string]float64{"token_not_live": refusedMeanwhile}) {
 		t.Errorf("the copies refused %v sign-ins %s, %v %s and %v else since the take; want the pod's %d refusals %s, or %s after a slow read, and %v %s for the legacy token",
-			forTheList, refusedForItsList, tryAgain, refusedToTryAgain, refused, pod.refused, refusedForItsList, refusedToTryAgain, refusedMeanwhile, endedToken)
+			forTheList, refusedForItsList, tryAgain, refusedToTryAgain, refused, pod.refused, refusedForItsList, refusedToTryAgain, refusedMeanwhile, "token_not_live")
 	}
 	if pod.refused == 0 || !pod.began.After(lastEnd) || pod.at.Before(over) {
 		t.Errorf("the pod's try that the hub let in began at %s after %d refusals, the last legacy login ended at %s, and the legacy list was over at %s; want it refused until after both",
@@ -307,11 +307,11 @@ func (s *legacyMoveStand) requireNotLive(t *testing.T, p pathSession, token stri
 	var since map[string]float64
 	if !testwait.Holds(5*time.Second, 50*time.Millisecond, func() bool {
 		since = s.refusalsSince(t, before)
-		return since[endedToken] >= float64(len(urls))
-	}) || since[endedToken] != float64(len(urls)) {
-		t.Errorf("the copies counted the refusals %v since the legacy token of %s was tried at %v, want %d %s", since, p.name, urls, len(urls), endedToken)
+		return since["token_not_live"] >= float64(len(urls))
+	}) || since["token_not_live"] != float64(len(urls)) {
+		t.Errorf("the copies counted the refusals %v since the legacy token of %s was tried at %v, want %d %s", since, p.name, urls, len(urls), "token_not_live")
 	}
-	return since[endedToken]
+	return since["token_not_live"]
 }
 
 // refusals counts the sign-ins that the copies that answer the hub refused, by reason.
