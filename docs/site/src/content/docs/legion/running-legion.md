@@ -2520,6 +2520,11 @@ alerts for the first ten facts of each kind, using the same event key across boo
 deduplicate them. One alert keyed `<kind>/more` reports any remaining facts. The ERROR lines
 name each one. File a fact that fails at each boot with the alert's text and the daemon's log.
 
+A `conversation-unsaved` alert says that the conversation of the project's controller is not saved
+outside its pod, where `acp_roles` names the controller. The architect of an issue hears this for an
+agent of the issue, and the controller has no architect. Its key names the agent and the first save
+that failed. An agent causes at most one such alert an hour.
+
 A failure that is the store's and not the fact's is not one of these. One the store may clear (a
 failover, a deadlock or serialization failure, a server starting or stopping, a write pgx knows
 never reached the server) is tried again live until it lands, and each failed attempt is logged

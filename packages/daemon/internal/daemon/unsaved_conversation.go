@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -73,24 +75,23 @@ type unsavedConversations struct {
 	now     func() time.Time
 	wake    func(issue string, kind record.OutboxKind)
 	log     *slog.Logger
+	project string
+	alert   func(context.Context, alertline.Alert) error
 
 	mu   sync.Mutex
 	told map[claim.Token]time.Time
 
-	keeping sync.Mutex
+	keeping, raising sync.Mutex
 }
 
 func (w *workflowRuntime) unsavedConversations(st *store.Store) *unsavedConversations {
 	return &unsavedConversations{life: w.lifetime(), pool: st.Pool(), records: record.NewStore(), now: w.clockNow,
-		wake: w.wakeOutbox, log: w.log, told: map[claim.Token]time.Time{}}
+		wake: w.wakeOutbox, log: w.log, project: w.dispatchProject, alert: w.alerts.Deliver,
+		told: map[claim.Token]time.Time{}}
 }
 
 func (u *unsavedConversations) tell(token claim.Token, unsaved shimwire.LauncherUnsaved) {
 	issue, ofIssue := token.IssueKey()
-	if !ofIssue {
-		u.log.Warn("the conversation of an agent of no issue is not saved outside its pod", "claim", token, "since", unsaved.Since, "error", unsaved.Error)
-		return
-	}
 	u.mu.Lock()
 	taken := u.told[token].Equal(unsaved.Since)
 	u.told[token] = unsaved.Since
@@ -98,8 +99,12 @@ func (u *unsavedConversations) tell(token claim.Token, unsaved shimwire.Launcher
 	if taken {
 		return
 	}
-	go retryUntilApplied(u.life, u.log, alertRetryFirst, alertRetryMost, "tell the architect of a conversation that is not saved", func(ctx context.Context) error {
-		held, err := u.keep(ctx, issue, token, unsaved)
+	what, send := "tell the architect of a conversation that is not saved", func(ctx context.Context) (bool, error) { return u.keep(ctx, issue, token, unsaved) }
+	if !ofIssue {
+		what, send = "raise the alert of a conversation that is not saved", func(ctx context.Context) (bool, error) { return u.raise(ctx, token, unsaved) }
+	}
+	go retryUntilApplied(u.life, u.log, alertRetryFirst, alertRetryMost, what, func(ctx context.Context) error {
+		held, err := send(ctx)
 		if err == nil && held {
 			u.mu.Lock()
 			if u.told[token].Equal(unsaved.Since) {
@@ -109,6 +114,52 @@ func (u *unsavedConversations) tell(token claim.Token, unsaved shimwire.Launcher
 		}
 		return err
 	})
+}
+
+func (u *unsavedConversations) raise(ctx context.Context, token claim.Token, unsaved shimwire.LauncherUnsaved) (held bool, err error) {
+	u.raising.Lock()
+	defer u.raising.Unlock()
+	event := unsavedEvent(token, unsaved)
+	told := false
+	if err := store.Transact(ctx, u.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
+		told, held, err = u.heard(ctx, tx, token, event)
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("read the alerts of the unsaved conversation of %s: %w", token, err)
+	}
+	if told || held {
+		return held, nil
+	}
+	slot, _ := token.Slot()
+	since := unsaved.Since.UTC()
+	if err := u.alert(ctx, alertline.Alert{Project: u.project, Kind: unsavedNoticeSource, Issue: u.project, Role: string(slot),
+		Key: unsavedNoticeSource + "/" + event, Text: fmt.Sprintf(
+			"The conversation of the %s (agent %s) is not saved outside its pod. Each save since %s failed. The agent works on. "+
+				"If the pod ends before a save succeeds, the next agent starts without the turns since then. The error of the last save: %s",
+			slot, token, since.Format(time.RFC3339), storetext.FarSideError(unsaved.Error))}); err != nil && !errors.Is(err, alertline.ErrNoTopic) {
+		return false, err
+	}
+	if err := store.Transact(ctx, u.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := u.records.MarkProcessed(ctx, tx, unsavedNoticeSource, event)
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("keep that the alert of the unsaved conversation of %s was raised: %w", token, err)
+	}
+	return false, nil
+}
+
+func unsavedEvent(token claim.Token, unsaved shimwire.LauncherUnsaved) string {
+	return string(token) + "/" + unsaved.Since.UTC().Format(time.RFC3339Nano)
+}
+
+func (u *unsavedConversations) heard(ctx context.Context, tx pgx.Tx, token claim.Token, event string) (told, held bool, err error) {
+	if told, err = u.records.Processed(ctx, tx, unsavedNoticeSource, event); err != nil || told {
+		return told, false, err
+	}
+	err = tx.QueryRow(ctx, `select exists (select 1 from processed_events
+		where source = $1 and starts_with(event_id, $2) and processed_at > now() - $3::interval)`,
+		unsavedNoticeSource, string(token)+"/", unsavedNoticesApart).Scan(&held)
+	return false, held, err
 }
 
 func (u *unsavedConversations) keep(ctx context.Context, issue string, token claim.Token, unsaved shimwire.LauncherUnsaved) (held bool, err error) {
@@ -126,15 +177,10 @@ func (u *unsavedConversations) keep(ctx context.Context, issue string, token cla
 	defer u.keeping.Unlock()
 	kept := false
 	if err := store.Transact(ctx, u.pool, func(ctx context.Context, tx pgx.Tx) error {
-		held, kept = false, false
-		event := string(token) + "/" + since.Format(time.RFC3339Nano)
-		told, err := u.records.Processed(ctx, tx, unsavedNoticeSource, event)
-		if err != nil || told {
-			return err
-		}
-		if err := tx.QueryRow(ctx, `select exists (select 1 from processed_events
-			where source = $1 and starts_with(event_id, $2) and processed_at > now() - $3::interval)`,
-			unsavedNoticeSource, string(token)+"/", unsavedNoticesApart).Scan(&held); err != nil || held {
+		kept = false
+		event, told := unsavedEvent(token, unsaved), false
+		var err error
+		if told, held, err = u.heard(ctx, tx, token, event); err != nil || told || held {
 			return err
 		}
 		if kept, err = u.records.MarkProcessed(ctx, tx, unsavedNoticeSource, event); err != nil || !kept {
