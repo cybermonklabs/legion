@@ -628,9 +628,15 @@ test("Enter pressed twice on one row's Discard takes that change away and sends 
 
 test("a Retry refused again sends again at once, and another row's Discard waits out the second for a like press alone", async () => {
   await onPageOnFakeClock(async (user, writes) => {
-    const { attempts, row } = await twoRefusedRows(writes, () => Promise.reject(verdict));
+    const { attempts, row } = await twoRefusedRows(
+      writes,
+      () => new Promise((_, reject) => setTimeout(() => reject(verdict), 150))
+    );
     act(() => row(ONE).getByRole("button", { name: "Retry" }).focus());
     await user.keyboard("{Enter}");
+    await settle();
+    expect(screen.queryByText(new RegExp(ONE))).not.toBeInTheDocument();
+    await tick(150);
     await settle();
     act(() => row(ONE).getByRole("button", { name: "Retry" }).focus());
     await tick(150);

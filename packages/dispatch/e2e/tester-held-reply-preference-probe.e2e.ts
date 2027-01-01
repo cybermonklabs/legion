@@ -4,6 +4,7 @@
 import { createComment, createIssue, createProject } from "./api";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { issuePage } from "./issue-page";
+import { viewPanel } from "./issue-views";
 import { answeredPost, WRITE_REFUSED, WRITE_REFUSED_TEXT } from "./sends";
 import { settingsDrawn } from "./settings-drawn";
 import { expect, test } from "./test";
@@ -25,7 +26,7 @@ test("tester probe returning to today's issue page through another tab's stored 
     await page.goto(`/issues/${issue.key}/conversation`);
     await expect(page.getByTestId("issue-header")).toContainText("A reply whose composer remounts");
     await expect(issuePage(page)).toHaveCount(0);
-    const composer = page.locator("#issue-conversation-panel").getByRole("form", {
+    const composer = viewPanel(page, "All").getByRole("form", {
       exact: true,
       name: "Comment composer",
     });

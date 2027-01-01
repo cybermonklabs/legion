@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strconv"
 	"time"
@@ -52,9 +53,7 @@ func measure(ctx context.Context, serverURL string) (record calibration.Record, 
 		return record, nil, errors.New("the set holds no baseline")
 	}
 	record.Baseline = baseline.Name
-	if record.Set.Files, err = store.MigrationCount(); err != nil {
-		return record, nil, err
-	}
+	record.Set.Files = migrationCount(set)
 	err = onScratch(ctx, serverURL, func(scratch testdb.Scratch) (err error) {
 		if record.Set.Time, err = migrate(ctx, scratch.URL(), func(s *store.Store) error { return s.Migrate(ctx) }); err != nil {
 			return err
@@ -74,9 +73,14 @@ func measure(ctx context.Context, serverURL string) (record calibration.Record, 
 		return record, nil, fmt.Errorf("the set without its baselines holds %d files, and a calibration replays its newest %d after the rest, so it needs more", len(files), tailFiles)
 	}
 	record.Replay.Files, record.Newest.Files = len(files), tailFiles
-	through := files[len(files)-tailFiles-1].Version
+	through := func(version int) func(*store.Store) error {
+		return func(s *store.Store) error {
+			_, err := s.MigrateLoaded(ctx, func() ([]pgmigrate.Migration, error) { return pgmigrate.LoadBuilt(replay, "migrations") }, pgmigrate.Through(version))
+			return err
+		}
+	}
 	err = onScratch(ctx, serverURL, func(scratch testdb.Scratch) (err error) {
-		first, err := migrate(ctx, scratch.URL(), func(s *store.Store) error { return s.MigrateSetThrough(ctx, replay, through) })
+		first, err := migrate(ctx, scratch.URL(), through(files[len(files)-tailFiles-1].Version))
 		if err != nil {
 			return err
 		}
@@ -84,7 +88,7 @@ func measure(ctx context.Context, serverURL string) (record calibration.Record, 
 		if err != nil {
 			return err
 		}
-		if record.Newest.Time, err = migrate(ctx, scratch.URL(), func(s *store.Store) error { return s.MigrateSet(ctx, replay) }); err != nil {
+		if record.Newest.Time, err = migrate(ctx, scratch.URL(), through(math.MaxInt)); err != nil {
 			return err
 		}
 		if record.Replay.Blocks, err = blocksOf(ctx, serverURL, scratch.Name); err != nil {

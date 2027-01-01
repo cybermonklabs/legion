@@ -328,6 +328,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockHNSWFreezeWork(mode)
 	case &ClickHouseMigration:
 		return LockClickHouseMigration()
+	case &MigrationRun:
+		return LockMigrationRun()
 	case &DeferredIndexBuild:
 		return LockDeferredIndexBuild()
 	case &BacklinkCountsExpansion:

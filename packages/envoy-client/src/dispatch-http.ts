@@ -69,7 +69,6 @@ import type {
   IssueRead,
   IssueReferencesAnswer,
   IssueRouteStatus,
-  IssueSteps,
   IssueSummary,
   IssueSummaryPage,
   ItemBlocks,
@@ -163,6 +162,7 @@ import {
   type AskWriteV2,
   type CredentialPendingRow,
   type FinishedIssue,
+  type IssueListItemV2,
   type IssueTreeRead,
   type MeInbox,
   type MergeBotShadowV2,
@@ -174,9 +174,12 @@ import {
   type PageOfArtifactV2,
   type PageOfFinishedIssue,
   type PageOfHandoffV2,
+  type PageOfReferenceRowV2,
   type PrioritiesV2,
   type ProjectV2,
+  type ReferenceSummaryV2,
   type ResolveAskStateInput,
+  type StepTask,
   type WorkflowRunReportInput,
   type WorkflowRunReportReceipt,
   WorkflowRunReportReceiptSchema,
@@ -613,10 +616,10 @@ const LIST_PAGE = 200;
 
 const LIST_READINGS = 3;
 
-function listMoved(path: readonly string[]): Error {
-  return new Error(
+export function listMoved(path: readonly string[]): string {
+  return (
     `The list /${path.join("/")} changed during each of ${LIST_READINGS} readings, ` +
-      "so this command did not read all of it. Run the command again."
+    "so this command did not read all of it. Run the command again."
   );
 }
 
@@ -681,6 +684,10 @@ export interface DocumentRead extends AsOfRead {
   retired?(): void;
 }
 
+interface RequestRead extends DocumentRead {
+  readonly noRouteStands?: boolean;
+}
+
 export type CutlessRead = Omit<AsOfRead, "asOf"> & { readonly asOf?: never };
 
 export interface ArtifactListOptions {
@@ -688,6 +695,10 @@ export interface ArtifactListOptions {
 }
 
 export type DocumentArtifact = Artifact | ArtifactV2;
+
+function newestVersionsOf(read: AsOfRead): { readonly versions?: "latest" } {
+  return read.asOf === undefined ? { versions: "latest" } : {};
+}
 
 export interface ProjectDocumentListOptions extends ArtifactListOptions {
   readonly reference?: string | undefined;
@@ -817,6 +828,12 @@ export type GraphReferencesQuery = ({ readonly to: string } | { readonly from: s
   readonly since?: number;
 };
 
+export interface IssueMentionsQuery {
+  readonly relation: "mentions_in" | "mentions_out";
+  readonly limit: number;
+  readonly offset: number;
+}
+
 export interface IssueReadOptions {
   readonly events?: number | "all" | undefined;
 }
@@ -875,6 +892,8 @@ export const DISPATCH_WRITE_RETRY: DispatchWriteRetry = {
   runPauseMs: 10_000,
   runWithinMs: IDEMPOTENCY_RUN_LIMIT_MS + IDEMPOTENCY_LEASE_MS,
 };
+
+const LAST_ASKS_PAUSE_MIN_MS = 100;
 
 export interface DispatchRunWait {
   readonly key: string;
@@ -1007,6 +1026,7 @@ interface WriteCall {
   readonly commitsStepsFirst: boolean;
   readonly refusals: readonly RefusalWording[];
   readonly prefer: string | undefined;
+  readonly saysWait: boolean;
 }
 
 interface ProxyTransport {
@@ -1159,6 +1179,16 @@ function missingIssueRefusal(issue: string, error: string): RefusalWording {
     answered: { code: "ISSUE_NOT_FOUND", error: `no issue ${issue}` },
     printed: { code: "NOT_FOUND", error },
   };
+}
+
+function missingMessageRefusals(id: string): readonly RefusalWording[] {
+  return [
+    {
+      answered: { code: "MESSAGE_NOT_FOUND", error: `no message has the id ${id}` },
+      printed: { code: "NOT_FOUND", error: "not found" },
+    },
+    { answered: { code: "MESSAGE_NOT_FOUND" }, printed: { code: "NOT_FOUND" } },
+  ];
 }
 
 function inWords(refusal: DispatchRefusal, words: readonly RefusalWording[]): DispatchRefusal {
@@ -1470,6 +1500,7 @@ interface WriteOptions {
   readonly refusals?: readonly RefusalWording[] | undefined;
   readonly signal?: AbortSignal | undefined;
   readonly prefer?: string | undefined;
+  readonly saysWait?: boolean | undefined;
 }
 
 export const DISPATCH_ANSWER_LOST = "ANSWER_LOST";
@@ -1778,7 +1809,7 @@ export class DispatchClient {
   ): Promise<Artifact[]> {
     return this.#read(
       ["api", "v1", "issues", await this.#resolveIssue(issue, read), "artifacts"],
-      includeDeleted ? { include_deleted: "true" } : undefined,
+      { ...(includeDeleted ? { include_deleted: "true" } : {}), ...newestVersionsOf(read) },
       read
     );
   }
@@ -1888,6 +1919,14 @@ export class DispatchClient {
     throw new ProjectDocumentsMovedError(project);
   }
 
+  async projectIssues(project: string, status: string): Promise<readonly IssueListItemV2[]> {
+    return this.#everyRow<IssueListItemV2>(
+      ["api", "v2", "projects", project, "issues"],
+      ({ key }) => key,
+      { status }
+    );
+  }
+
   async projectArtifact(
     project: string,
     input: CreateArtifactInput,
@@ -1968,7 +2007,7 @@ export class DispatchClient {
   async getIssue(issue: string, read: AsOfRead = {}): Promise<IssueDetails> {
     return this.#read(
       ["api", "v1", "issues", await this.#resolveIssue(issue, read)],
-      { referenced_by_count: "none" },
+      { referenced_by_count: "none", ...newestVersionsOf(read) },
       read
     );
   }
@@ -2514,11 +2553,13 @@ export class DispatchClient {
     issue: string,
     input: CreateMessageInput
   ): Promise<WithWriteRecipients<Advised<Message>>> {
+    const key = await this.#resolveIssue(issue);
     return this.#write(
       "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "messages"],
+      ["api", "v2", "issues", key, "messages"],
       WRITE_ROWS.message,
-      input
+      input,
+      { refusals: [missingIssueRefusal(key, "not found")] }
     );
   }
 
@@ -2528,7 +2569,7 @@ export class DispatchClient {
   ): Promise<WithWriteRecipients<Message>> {
     return this.#write(
       "POST",
-      ["api", "v1", "agents", sessionId, "messages"],
+      ["api", "v2", "agents", sessionId, "messages"],
       WRITE_ROWS.agentMessage,
       input
     );
@@ -2600,11 +2641,19 @@ export class DispatchClient {
     id: string,
     input: { readonly body: string; readonly actor: Actor }
   ): Promise<WithWriteRecipients<Message>> {
-    return this.#write("PATCH", ["api", "v1", "messages", id], WRITE_ROWS.editMessage, input);
+    return this.#write("PATCH", ["api", "v2", "messages", id], WRITE_ROWS.editMessage, input, {
+      refusals: missingMessageRefusals(id),
+    });
   }
 
   async deleteMessage(id: string, actor: Actor): Promise<WithWriteRecipients<Message>> {
-    return this.#json("DELETE", ["api", "v1", "messages", id], { actor });
+    return this.#write(
+      "DELETE",
+      ["api", "v2", "messages", id],
+      WRITE_ROWS.deleteMessage,
+      { actor },
+      { refusals: missingMessageRefusals(id) }
+    );
   }
 
   async messageHistory(
@@ -2648,7 +2697,7 @@ export class DispatchClient {
       ["api", "v1", "messages", id, "deliveries", String(attempt), "accept"],
       WRITE_ROWS.acceptMessageDelivery,
       timing === undefined ? body : { ...body, ...timing },
-      { beforeSend, key: proof?.key ?? retainedKey }
+      { beforeSend, key: proof?.key ?? retainedKey, saysWait: proof !== undefined }
     );
   }
 
@@ -2677,7 +2726,7 @@ export class DispatchClient {
         ...timing,
         ...(proof === undefined ? {} : { first_handling: proof.token }),
       },
-      { beforeSend, key: proof?.key ?? retainedKey }
+      { beforeSend, key: proof?.key ?? retainedKey, saysWait: proof !== undefined }
     );
   }
 
@@ -2829,15 +2878,6 @@ export class DispatchClient {
 
   async commentBlocks(id: string): Promise<ItemBlocks> {
     return this.#json("GET", ["api", "v1", "comments", id, "blocks"]);
-  }
-
-  async messageBlocks(id: string, session?: string): Promise<ItemBlocks> {
-    return this.#json(
-      "GET",
-      ["api", "v1", "messages", id, "blocks"],
-      undefined,
-      session === undefined ? undefined : { session }
-    );
   }
 
   async docEdit(
@@ -3392,8 +3432,15 @@ export class DispatchClient {
     );
   }
 
-  async listSteps(issue: string): Promise<IssueSteps> {
-    return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(issue), "steps"]);
+  async listSteps(
+    issue: string
+  ): Promise<{ readonly issue: string; readonly tasks: readonly StepTask[] }> {
+    const key = await this.#resolveIssue(issue);
+    const tasks = await this.#everyRow<StepTask>(
+      ["api", "v2", "issues", key, "step-tasks"],
+      ({ task }) => task
+    );
+    return { issue: key, tasks };
   }
 
   async listIssueSubscribers(issue: string): Promise<Subscriber[]> {
@@ -3423,6 +3470,23 @@ export class DispatchClient {
       ["api", "v1", "issues", await this.#resolveIssue(issue), "references"],
       undefined,
       { versions: "latest" }
+    );
+  }
+
+  async getIssueReferenceSummary(issue: string): Promise<ReferenceSummaryV2> {
+    return this.#read(
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "reference-summary"],
+      undefined,
+      { noRouteStands: true }
+    );
+  }
+
+  async getIssueMentions(issue: string, query: IssueMentionsQuery): Promise<PageOfReferenceRowV2> {
+    return this.#json(
+      "GET",
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "references"],
+      undefined,
+      query
     );
   }
 
@@ -3540,11 +3604,7 @@ export class DispatchClient {
     keyOf: (row: T) => string,
     query: Readonly<Record<string, string>> = {}
   ): Promise<T[]> {
-    for (let reading = 1; reading <= LIST_READINGS; reading++) {
-      const rows = await this.#readRows(path, keyOf, query);
-      if (rows !== undefined) return rows;
-    }
-    throw listMoved(path);
+    return everyRow(({ offset }) => this.#listPage<T>(path, query, offset), keyOf, listMoved(path));
   }
 
   async #everySubscriber(path: readonly string[]): Promise<Subscriber[]> {
@@ -3564,40 +3624,11 @@ export class DispatchClient {
         }
       }
     }
-    throw listMoved(path);
+    throw new Error(listMoved(path));
   }
 
   #listPage<T>(path: readonly string[], query: Readonly<Record<string, string>>, offset: number) {
-    return this.#json<{ readonly items: readonly T[] | null; readonly total: number }>(
-      "GET",
-      path,
-      undefined,
-      { ...query, limit: LIST_PAGE, offset }
-    );
-  }
-
-  async #readRows<T>(
-    path: readonly string[],
-    keyOf: (row: T) => string,
-    query: Readonly<Record<string, string>>
-  ): Promise<T[] | undefined> {
-    const rows: T[] = [];
-    let listed: number | undefined;
-    for (;;) {
-      const last = rows.at(-1);
-      const offset = last === undefined ? 0 : rows.length - 1;
-      const { items, total } = await this.#listPage<T>(path, query, offset);
-      listed ??= total;
-      if (total !== listed) return undefined;
-      const page = items ?? [];
-      if (last !== undefined && (page[0] === undefined || keyOf(page[0]) !== keyOf(last))) {
-        return undefined;
-      }
-      rows.push(...(last === undefined ? page : page.slice(1)));
-      if (page.length < LIST_PAGE) {
-        return rows.length === total && new Set(rows.map(keyOf)).size === total ? rows : undefined;
-      }
-    }
+    return this.#json<ListPage<T>>("GET", path, undefined, { ...query, limit: LIST_PAGE, offset });
   }
 
   async specCheckResults(
@@ -3663,7 +3694,7 @@ export class DispatchClient {
     body?: unknown,
     query?: object,
     signal?: AbortSignal,
-    read: DocumentRead = {},
+    read: RequestRead = {},
     headers?: Readonly<Record<string, string>>
   ): Promise<T> {
     const { method, writes } = UNKEYED_REQUESTS[request];
@@ -3671,7 +3702,7 @@ export class DispatchClient {
     const encoded: EncodedBody | undefined =
       body === undefined ? undefined : { content: JSON.stringify(body), type: "application/json" };
     const repeat: ReadRepeat | undefined = writes ? undefined : { spent: false };
-    return this.#noRoute(async () => {
+    const attempt = async (): Promise<T> => {
       const { answer: response } = await this.#send(
         method,
         url,
@@ -3685,13 +3716,14 @@ export class DispatchClient {
       return this.#answerAtCut(url, response, read, () =>
         this.#response<T>(method, url, response, writes)
       );
-    }, signal);
+    };
+    return read.noRouteStands ? attempt() : this.#noRoute(attempt, signal);
   }
 
   async #read<T>(
     path: readonly string[],
     query: object | undefined,
-    read: DocumentRead,
+    read: RequestRead,
     signal?: AbortSignal,
     headers?: Readonly<Record<string, string>>
   ): Promise<T> {
@@ -3776,7 +3808,8 @@ export class DispatchClient {
       refusals = [],
       prefer,
       commitsStepsFirst = false,
-    }: Pick<WriteOptions, "key" | "refusals" | "prefer" | "commitsStepsFirst">
+      saysWait = false,
+    }: Pick<WriteOptions, "key" | "refusals" | "prefer" | "commitsStepsFirst" | "saysWait">
   ): WriteCall {
     return {
       key: key ?? crypto.randomUUID(),
@@ -3786,6 +3819,7 @@ export class DispatchClient {
       progress: { sent: 0, running: false, toldRunning: false },
       prefer,
       commitsStepsFirst,
+      saysWait,
     };
   }
 
@@ -4245,7 +4279,13 @@ export class DispatchClient {
         response = await this.#attempt(
           url,
           method,
-          requestHeaders(headers, presented, this.#userAgent),
+          requestHeaders(
+            write.saysWait
+              ? { ...headers, Prefer: `wait=${Math.floor(this.#msLeft() / 1000)}` }
+              : headers,
+            presented,
+            this.#userAgent
+          ),
           body,
           silenceMs,
           limit,
@@ -4402,7 +4442,15 @@ export class DispatchClient {
             scheduled = pausesMs[paced - 1];
             latest = Math.min(started + withinMs, lastAsk);
           }
-          const wait = Math.max(scheduled ?? 0, last.heard?.retryAfterMs ?? 0);
+          let retryAfter = last.heard?.retryAfterMs ?? 0;
+          if (write.saysWait && scheduled !== undefined) {
+            const lastPause = Math.max(LAST_ASKS_PAUSE_MIN_MS, this.#msLeft() / 2);
+            scheduled = Math.min(scheduled, lastPause);
+            if (last.event === "in-flight") {
+              retryAfter = Math.min(retryAfter, lastPause);
+            }
+          }
+          const wait = Math.max(scheduled ?? 0, retryAfter);
           const again = scheduled !== undefined && now + wait <= latest;
           if (!again) {
             event = "exhausted";
@@ -4446,6 +4494,10 @@ export class DispatchClient {
     const now = performance.now();
     this.#deadlineAt = Math.max(this.#deadlineAt, now + spanMs);
     this.#signal = requestSignal(this.#stop, Math.max(0, this.#deadlineAt - now));
+  }
+
+  #msLeft(): number {
+    return Math.max(0, this.#deadlineAt - performance.now());
   }
 
   #now(): number {

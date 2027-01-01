@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -194,7 +195,7 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer gate.Rollback(context.Background())
-				if err := apiMoveCore.LockDeploymentIssueDependenciesForTest(context.Background(), gate); err != nil {
+				if err := issuekit.LockDeploymentIssueDependenciesForTest(context.Background(), gate); err != nil {
 					t.Fatal(err)
 				}
 				responses := make(chan *httptest.ResponseRecorder, len(writes))
@@ -257,7 +258,7 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
 		createProject := func(key string) {
 			t.Helper()
-			response := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": key})
+			response := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": key, "name": key})
 			if response.Code != http.StatusCreated {
 				t.Fatalf("create project %s: status=%d body=%s", key, response.Code, response.Body.String())
 			}
@@ -475,7 +476,7 @@ func TestAnAcceptanceWriteTakesTheDependencyLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gate.Rollback(context.Background())
-	if err := apiMoveCore.LockDeploymentIssueDependenciesForTest(context.Background(), gate); err != nil {
+	if err := issuekit.LockDeploymentIssueDependenciesForTest(context.Background(), gate); err != nil {
 		t.Fatal(err)
 	}
 	plain := make(chan *httptest.ResponseRecorder, 1)
@@ -643,7 +644,7 @@ func TestAProjectScopedCallerNamesAParentOrABlockedByTargetOfAnotherProject(t *t
 			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{DuplicateBound: apitest.NearCopyVerdictBound(t), Settle: time.Hour})
 			caller := testserver.NewBrokerCaller(t)
 			for _, project := range []string{"ALPHA", "BETA"} {
-				if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
+				if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
 					t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
 				}
 			}
@@ -738,7 +739,7 @@ func TestAProjectScopedCallerRecordsAndRetractsOnAnotherProjectsCheck(t *testing
 	rig := testserver.NewBrokerTokenRig(t)
 	caller := testserver.NewBrokerCaller(t)
 	for _, project := range []string{"ALPHA", "BETA"} {
-		if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
+		if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
 		}
 	}
@@ -797,7 +798,7 @@ func TestInheritedValuesStopAtTheProjectEdge(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	for _, project := range []string{"ALPHA", "BETA"} {
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 			"key": project, "name": project,
 		}, "alice"); response.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, response.Code, response.Body.String())

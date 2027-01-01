@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -184,6 +185,8 @@ type recorder struct {
 	hijacked                                         bool
 	flushed                                          bool
 	cut                                              CutSource
+	answer                                           *AnswerObservation
+	answerLine                                       answerLine
 	refusal                                          string
 	timing                                           Timing
 	commit                                           string
@@ -262,7 +265,7 @@ func (rec *recorder) log() *slog.Logger {
 // the stored copy (api's readRouteRoster), the work a request hands to the background, which is a
 // broadcast's delivery, a question's answering run and the store of display trees (api's
 // detachedFrom, each on a context that masks the request's line), and a websocket's credential
-// checks of its caller, once a second (api's whileCallerResolves, api.Deps.CredentialCheck). Each
+// checks of its caller, once a second (api's WhileCallerResolves, api.Deps.CredentialCheck). Each
 // add is atomic: statements a request runs side by side each add their own time, so db_ms can
 // pass elapsed_ms.
 // The time is the real clock's, whatever clock elapsed_ms is read on (HandlerOn), but for
@@ -487,6 +490,9 @@ func (rec *recorder) FlushError() error {
 		rec.stream.firstByte = rec.clock.Now()
 	}
 	rec.sent()
+	if err != nil {
+		rec.browserTimingID = ""
+	}
 	return err
 }
 
@@ -579,8 +585,11 @@ func (rec *recorder) Unwrap() http.ResponseWriter { return rec.ResponseWriter }
 // aborts with http.ErrAbortHandler) still writes its line, marked aborted=true, as the panic
 // passes on to net/http, unless the request was marked closed by its client (MarkClosedByClient):
 // that line reads 499 and carries no aborted, whether the handler ended its body by panicking or
-// not. The line's address is the caller's as Dispatch keys it (auth.ForwardedAddress). Each
-// request's database time is charged to its caller on shares (Shares), nil charging nothing.
+// not. Under the answer boundary (httpanswer), the line reads the answer's one outcome
+// (AnswerObservation.Outcome): a write-deadline cut and an unexpected panic that the boundary
+// recovered outrank that mark, and the line keeps the status sent and reads aborted=true. The
+// line's address is the caller's as Dispatch keys it (auth.ForwardedAddress). Each request's
+// database time is charged to its caller on shares (Shares), nil charging nothing.
 //
 // Each request is timed on clk, nil being clock.Real(). Its line goes to logger, nil being the
 // line's output as it is when the line is written (SetOutput, else stderr), and the one debug line
@@ -612,10 +621,12 @@ func HandlerFuncOn(route string, next http.HandlerFunc, clk clock.Clock, logger 
 // route's handler ever sees it. Its route is RefusedRoute, and its address is the connection's
 // own: the header that would name another is the one refused.
 func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc, shares *Shares) {
-	serveLogged(w, r, RefusedRoute, peerAddress, refuse, clock.Real(), nil, shares)
+	serveLogged(w, r, RefusedRoute, auth.PeerAddress, refuse, clock.Real(), nil, shares)
 }
 
-const bufferBeforeChunkingSize = 2048
+// BufferBeforeChunkingSize is how many body bytes net/http buffers before it chunks an answer: an
+// answer that ends within them goes out whole, with a Content-Length.
+const BufferBeforeChunkingSize = 2048
 
 type commitKey struct{}
 
@@ -636,6 +647,14 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 	if !resolved {
 		caller = callerFacts{kind: KindAnonymous}
 	}
+	bounded := boundaryOf(w)
+	var answer *AnswerObservation
+	if bounded != nil {
+		answer = bounded.AnswerObservation()
+	}
+	if answer != nil && answer.Route == "" {
+		answer.Route = route
+	}
 	rec := &recorder{
 		ResponseWriter: w,
 		route:          route,
@@ -646,6 +665,7 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 		clock:          clk,
 		start:          start,
 		logger:         logger,
+		answer:         answer,
 		commit:         commitOf(r.Context()),
 	}
 	if observer := observerOf(r.Context()); observer != nil {
@@ -654,15 +674,25 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 	completed := false
 	defer func() {
 		returned := clk.Now()
-		rec.write(r, address(r), returned.Sub(start), returned, !completed, shares)
+		aborted := !completed
+		peer := address(r)
+		if answer != nil && answer.complete == nil {
+			rec.answerLine = answerLine{recorder: rec, request: r, address: peer, elapsed: returned.Sub(start), returned: returned, aborted: aborted, shares: shares}
+			answer.complete = &rec.answerLine
+			return
+		}
+		rec.write(r, peer, returned.Sub(start), returned, aborted, shares)
 	}()
 	next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), callerKey{}, rec)))
 	if rec.browserTiming && rec.status == 0 {
 		rec.startResponse(http.StatusOK)
 	}
-	if rec.hijacked || (!rec.flushed && rec.written <= bufferBeforeChunkingSize) {
+	if rec.hijacked || (!rec.flushed && rec.written <= BufferBeforeChunkingSize) {
 		completed = true
 		return
+	}
+	if bounded != nil {
+		bounded.BeginLastFlush()
 	}
 	err := rec.FlushError()
 	if err == nil || errors.Is(err, http.ErrNotSupported) || rec.closedByClient.Load() || MarkClosedByClient(rec) {
@@ -702,6 +732,16 @@ func Note(ctx context.Context, kind, id string) {
 	caller.kind, caller.id = kind, id
 	caller.tokenID, caller.actingSession = "", ""
 	rec.mu.Unlock()
+}
+
+// Arrived answers when the request of ctx reached its route, before anything read its caller or its
+// body, on the clock the route is logged on. It is false for a request no route logs.
+func Arrived(ctx context.Context) (time.Time, bool) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return time.Time{}, false
+	}
+	return rec.start, true
 }
 
 // NoteDirectSend records the message and, when present, its settled attempt's Envoy envelope.
@@ -798,7 +838,7 @@ func NoteActingSession(ctx context.Context, session string) {
 // the one a personal or service-account token, or the shared token, acts for, as NoteActingSession
 // or a Note of KindSession put it there, and the one a broker token proved, where NoteActingSession
 // noted that the request names it as well. It is "" for a broker token's request that names no
-// session, and for any other caller. It is cut as the line and Shares cut it (Clip), since a
+// session, and for any other caller. It is cut as Shares cuts it (ClipID), since a
 // request may name an id as long as its body. The keyed layer stores it with a request's key when
 // the request commits a write and when its answer is stored. From then on, each answer of the key
 // to a repeat whose content it has matched, sent with a personal token, a service-account token or
@@ -817,16 +857,16 @@ func ActingSession(ctx context.Context) string {
 	}
 	switch credentialKind, _, _ := strings.Cut(credential, ":"); credentialKind {
 	case KindToken, KindService, KindSharedToken:
-		return Clip(id)
+		return ClipID(id)
 	case KindBrokerToken:
 		if rec.caller.namedSession == id {
-			return Clip(id)
+			return ClipID(id)
 		}
 	}
 	return ""
 }
 
-// ChargedSession is the session the request's line is charged to, cut as the line cuts it (Clip):
+// ChargedSession is the session the request's line is charged to, cut as Shares cuts it (ClipID):
 // the session a broker token proved, whether or not the request names it, or for a delegated token
 // the session that acts for it, the one a token acts for (NoteActingSession), or the one a Note of
 // KindSession named. It is "" for a line charged to no session, and for a context no request made.
@@ -844,11 +884,11 @@ func ChargedSession(ctx context.Context) string {
 	if kind != KindSession {
 		return ""
 	}
-	return Clip(id)
+	return ClipID(id)
 }
 
-// ProvedSession is the session a broker token proved (ciphertoken.Caller.Session), cut as the line
-// cuts it (Clip). For a delegated token it is the session the token acts for, where ChargedSession
+// ProvedSession is the session a broker token proved (ciphertoken.Caller.Session), cut as Shares
+// cuts it (ClipID). For a delegated token it is the session the token acts for, where ChargedSession
 // is the session that sends the request. It is "" for any other caller, also once a later Note
 // replaces the broker token.
 func ProvedSession(ctx context.Context) string {
@@ -861,7 +901,7 @@ func ProvedSession(ctx context.Context) string {
 	if rec.caller.kind != KindBrokerToken {
 		return ""
 	}
-	return Clip(rec.caller.provedSession)
+	return ClipID(rec.caller.provedSession)
 }
 
 // WithCaller is ctx for a request the server makes itself for a caller it already resolved, such
@@ -875,13 +915,13 @@ func WithCaller(ctx context.Context, kind, id string) context.Context {
 
 // Caller is whom the authentication layer noted on ctx's request (Note, NoteToken,
 // NoteBrokerToken): the kind and the id of the last noting, the id as it was noted, before the
-// line's cut (Clip). A search's record reads it, so a broker token whose proved session was noted
-// through NoteBrokerToken still reports (KindBrokerToken, writer) here, and a token whose acting
-// session NoteActingSession noted still reports its own kind and id, until a later Note replaces
-// the caller, keeping search_records' person-visibility rule intact while the access line and
-// Shares name the session. A request nothing was noted on, a context no request made and
-// one Detached masks answer KindAnonymous and "", which is what the line of a request nothing was
-// noted on names.
+// line masks and cuts it (shownID). A search's record reads it, so a broker token whose proved
+// session was noted through NoteBrokerToken still reports (KindBrokerToken, writer) here, and a
+// token whose acting session NoteActingSession noted still reports its own kind and id, until a
+// later Note replaces the caller, keeping search_records' person-visibility rule intact while the
+// access line and Shares name the session. A request nothing was noted on, a context no request
+// made and one Detached masks answer KindAnonymous and "", which is what the line of a request
+// nothing was noted on names.
 func Caller(ctx context.Context) (kind, id string) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -980,7 +1020,7 @@ func MarkClientEnded(ctx context.Context) {
 
 // Detached returns ctx with its request's recorder and its socket's end masked (ClientEnded), so a
 // caller resolved on it names no one on the line. A connection that resolves its caller again on its credential check
-// (api.whileCallerResolves: the document socket and the live socket, every api.Deps.CredentialCheck)
+// (usecases.WhileCallerResolves: the document socket and the live socket, every api.Deps.CredentialCheck)
 // does so on it: the line names the caller the request was admitted as, and a check that resolves
 // only the bearer's credential would otherwise replace the session the request named.
 func Detached(ctx context.Context) context.Context {
@@ -1253,7 +1293,7 @@ func NoteCut(ctx context.Context, source CutSource) {
 // of its request's answer and not that answer, and nor does a writer this package did not wrap
 // and that hides what it wraps (a buffer, httptest.ResponseRecorder), whose answer is not sent as
 // the request's. A RefusalHolder is handed the name and the walk goes no further. The last call
-// wins. The line cuts name to fieldBytes (Clip).
+// wins. The line masks name and cuts it to fieldBytes (ClipShown).
 func NoteRefusal(w http.ResponseWriter, name string) {
 	for {
 		switch layer := w.(type) {
@@ -1379,7 +1419,7 @@ func (s Stream) End(cause string) {
 
 // NoteStreamEnd records why an answer's body ended before its last byte (StreamEndDatabase,
 // StreamEndTimeout or StreamEndWrite) on ctx's request's line without marking the answer as a
-// streamed listing: compressAnswers calls it when a gzip trailer fails on any route, so the line
+// streamed listing: CompressAnswers calls it when a gzip trailer fails on any route, so the line
 // names stream_end beside aborted=true without adding stream_fetches to a non-stream route. On a
 // streamed answer, Stream.End and NoteStreamEnd write the same field, and a cancel at or after
 // the stream's deadline still names StreamEndTimeout.
@@ -1571,7 +1611,7 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 	for {
 		switch layer := w.(type) {
 		case *recorder:
-			if !errors.Is(layer.request.Err(), context.Canceled) {
+			if layer.answer.outranksClientClose() || !errors.Is(layer.request.Err(), context.Canceled) {
 				return nil
 			}
 			return layer
@@ -1605,7 +1645,8 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 // body it has begun when its client closes panics with http.ErrAbortHandler
 // after it marks the request closed, so net/http drops the connection and a client that only
 // half-closed does not read the cut body as whole; the line of a marked request reads 499 and
-// never aborted.
+// carries no aborted, unless the answer boundary recorded an outcome that outranks it
+// (AnswerObservation.Outcome).
 func MarkClosedByClient(w http.ResponseWriter) bool {
 	return markClosedByClient(w) != nil
 }
@@ -1614,10 +1655,13 @@ func markClosedByClient(w http.ResponseWriter) *recorder {
 	for {
 		switch layer := w.(type) {
 		case *recorder:
-			if !errors.Is(layer.request.Err(), context.Canceled) || layer.timedOut() {
+			if layer.answer.outranksClientClose() || !errors.Is(layer.request.Err(), context.Canceled) || layer.timedOut() {
 				return nil
 			}
 			layer.closedByClient.Store(true)
+			if layer.answer != nil {
+				layer.answer.Record(ClientClosed)
+			}
 			return layer
 		case Part:
 			return closedRecorder(layer.PartOf())
@@ -1702,13 +1746,13 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 	attrs = append(attrs,
 		slog.String(fieldMethod, http.MethodGet),
 		slog.String(fieldRoute, route),
-		slog.String(fieldPath, Clip(path)),
+		slog.String(fieldPath, ClipShown(path)),
 		slog.String(fieldCallerKind, kind),
-		slog.String(fieldCaller, Clip(id)),
-		slog.String(fieldHost, Clip(r.Host)),
-		slog.String(fieldAddress, Clip(auth.ForwardedAddress(r))),
-		slog.String(fieldPeer, peerAddress(r)),
-		slog.String(fieldUserAgent, Clip(r.UserAgent())),
+		slog.String(fieldCaller, shownID(id)),
+		slog.String(fieldHost, ClipShown(r.Host)),
+		slog.String(fieldAddress, ClipShown(auth.ForwardedAddress(r))),
+		slog.String(fieldPeer, ClipShown(auth.PeerAddress(r))),
+		slog.String(fieldUserAgent, ClipShown(r.UserAgent())),
 		slog.Int(fieldStatus, status),
 		slog.Int64(fieldElapsedMS, elapsed.Milliseconds()),
 		slog.Int(fieldBytesWritten, written),
@@ -1794,6 +1838,8 @@ const (
 
 	fieldCut = "cut"
 
+	fieldWriteMS = "write_ms"
+
 	fieldWebBuild = "web_build"
 
 	fieldQueryKeys = "query_keys"
@@ -1816,6 +1862,8 @@ const (
 	fieldEditServersWaitMS = "edit_servers_wait_ms"
 	fieldEditDocumentOpen  = "edit_document_open"
 	fieldEditHistoryBytes  = "edit_history_bytes"
+	fieldEditOperations    = "edit_operations"
+	fieldEditDocumentBytes = "edit_document_bytes"
 
 	fieldRequestID = "request_id"
 
@@ -1876,9 +1924,31 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	edit := rec.edit
 	overloadRefusal := rec.overloadRefusal
 	rec.mu.Unlock()
-	status, closed := rec.status, rec.closedByClient.Load()
+	closedByClient, deadlineCut := rec.closedByClient.Load(), false
+	writeMS := int64(0)
+	hasWriteMS := false
+	if rec.answer != nil {
+		if closedByClient {
+			rec.answer.Record(ClientClosed)
+		}
+		outcome := rec.answer.Outcome
+		closedByClient, deadlineCut = outcome == ClientClosed, outcome == DeadlineCut
+		aborted = outcome != Answered && !closedByClient
+		if rec.answer.Status != 0 {
+			rec.status = rec.answer.Status
+		}
+		if rec.answer.FixedBody != 0 {
+			rec.written = rec.answer.FixedBody
+		}
+		if rec.answer.Whole && !rec.answer.CommittedAt.IsZero() {
+			ended := cmp.Or(rec.answer.ReturnedAt, returned)
+			writeMS = max(ended.Sub(rec.answer.CommittedAt).Milliseconds(), 0)
+			hasWriteMS = true
+		}
+	}
+	status := rec.status
 	switch {
-	case closed:
+	case closedByClient:
 		status = StatusClientClosed
 	case status == 0:
 		status = http.StatusOK
@@ -1888,7 +1958,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	if rec.observer != nil && !rec.observed {
 		observedEnd, observed := cmp.Or(rec.lastWrite, returned), status
-		if aborted && !closed {
+		if aborted && !closedByClient {
 			observed = http.StatusInternalServerError
 		}
 		rec.observer.observe(rec.method, rec.route, observed, observedEnd.Sub(rec.start))
@@ -1907,15 +1977,15 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	lineKind, lineID, lineCredential := caller.lineFields()
 	attrs := make([]slog.Attr, 0, 28)
 	attrs = append(attrs,
-		slog.String(fieldMethod, Clip(r.Method)),
+		slog.String(fieldMethod, ClipShown(r.Method)),
 		slog.String(fieldRoute, rec.route),
-		slog.String(fieldPath, Clip(r.URL.EscapedPath())),
+		slog.String(fieldPath, ClipShown(r.URL.EscapedPath())),
 		slog.String(fieldCallerKind, lineKind),
-		slog.String(fieldCaller, Clip(lineID)),
-		slog.String(fieldHost, Clip(r.Host)),
-		slog.String(fieldAddress, Clip(address)),
-		slog.String(fieldPeer, peerAddress(r)),
-		slog.String(fieldUserAgent, Clip(r.UserAgent())),
+		slog.String(fieldCaller, shownID(lineID)),
+		slog.String(fieldHost, ClipShown(r.Host)),
+		slog.String(fieldAddress, ClipShown(address)),
+		slog.String(fieldPeer, ClipShown(auth.PeerAddress(r))),
+		slog.String(fieldUserAgent, ClipShown(r.UserAgent())),
 		slog.Int(fieldStatus, status),
 		slog.Int64(fieldElapsedMS, elapsed.Milliseconds()),
 		slog.Int64(fieldBytesWritten, rec.written),
@@ -1966,11 +2036,16 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		attrs = append(attrs, slog.Int(fieldCIHeadsWhole, ciHeads.Whole), slog.Int(fieldCIHeadsNotWhole, ciHeads.NotWhole),
 			slog.Int(fieldCIHeadsUnknown, ciHeads.Unknown), slog.Int(fieldCIHeadsFailed, ciHeads.Failed))
 	}
-	if word := cut.word(); word != "" {
+	if deadlineCut {
+		attrs = append(attrs, slog.String(fieldCut, "write_deadline"))
+	} else if word := cut.word(); word != "" {
 		attrs = append(attrs, slog.String(fieldCut, word))
 	}
+	if hasWriteMS {
+		attrs = append(attrs, slog.Int64(fieldWriteMS, writeMS))
+	}
 	if build := pageBuild(rec.route, r); build != "" {
-		attrs = append(attrs, slog.String(fieldWebBuild, Clip(build)))
+		attrs = append(attrs, slog.String(fieldWebBuild, ClipShown(build)))
 	}
 	var query url.Values
 	if r.Method == http.MethodGet && r.URL.RawQuery != "" && slices.Contains(issueListRoutes, rec.route) {
@@ -1988,7 +2063,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		attrs = append(attrs, slog.String(fieldStreamEnd, rec.stream.end))
 	}
 	attrs = edit.attrs(attrs)
-	if rec.browserTimingID != "" && caller.kind == KindUser && !aborted && !closed && rec.request.Err() == nil {
+	if rec.browserTimingID != "" && caller.kind == KindUser && !aborted && !closedByClient && rec.request.Err() == nil {
 		attrs = append(attrs, slog.String(fieldRequestID, rec.browserTimingID))
 	}
 	if logID != "" {
@@ -2023,16 +2098,16 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		}
 	}
 	if refusal != "" {
-		attrs = append(attrs, slog.String(fieldCode, Clip(refusal)))
+		attrs = append(attrs, slog.String(fieldCode, ClipShown(refusal)))
 	}
-	if aborted && !closed {
+	if aborted && !closedByClient {
 		attrs = append(attrs, slog.Bool(fieldAborted, true))
 	}
 	if page := continuationPage(rec.route, query); page != "" {
 		attrs = append(attrs, slog.String(fieldContinuation, page))
 	}
-	kind, key := caller.chargeKey(address)
-	shares.charge(kind, key, database)
+	kind, id := caller.charged(address)
+	shares.charge(kind, id, database)
 	attrs = appendRequestStart(attrs, r)
 	if rec.stream.stopWatch != nil {
 		rec.stream.stopWatch()
@@ -2108,13 +2183,6 @@ func wantsBrowserTiming(r *http.Request, route string) bool {
 	return contracts.AllowsDispatchTiming(r.Method, route)
 }
 
-func peerAddress(r *http.Request) string {
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return Clip(r.RemoteAddr)
-}
-
 func pageBuild(route string, r *http.Request) string {
 	if build := r.Header.Get(contracts.DispatchWebBuildHeader); build != "" || route != LiveSocketRoute {
 		return build
@@ -2122,14 +2190,30 @@ func pageBuild(route string, r *http.Request) string {
 	return r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
 }
 
-// Clip cuts caller-written text to fieldBytes, dropping a rune the cut splits. It is the line's
-// cut of every field a caller wrote, exported so a store that keeps such text beside the line (a
-// search's record: its caller id and its client) keeps what the line names: byte for byte for text
-// a database column can store, and with each run of bytes that are not UTF-8, and each U+0000,
-// replaced before the cut (searchorigin).
-func Clip(text string) string {
-	if len(text) <= fieldBytes {
-		return text
+// ClipID cuts an id that a caller wrote to fieldBytes, dropping a rune the cut splits. Whatever tells
+// callers apart takes it: the share a request is charged to, and a search's record, whose caller id
+// and session say whose search it is. It masks nothing, since a mask gives two ids that hold a
+// credential's form one text. The record keeps the id byte for byte for text a database column can
+// store, and with each run of bytes that are not UTF-8, and each U+0000, replaced before the cut
+// (searchorigin).
+func ClipID(id string) string {
+	if len(id) <= fieldBytes {
+		return id
 	}
-	return strings.ToValidUTF8(text[:fieldBytes], "")
+	return strings.ToValidUTF8(id[:fieldBytes], "")
+}
+
+// ClipShown masks each credential of a known form in a text that a caller wrote and then cuts it to
+// fieldBytes, for a text that is only shown: each such field of the line, and the client of a search's
+// record.
+func ClipShown(text string) string {
+	text, _ = credentialform.MaskCut(text, fieldBytes)
+	return text
+}
+
+func shownID(id string) string {
+	if len(id) == fieldBytes {
+		return credentialform.MaskCutAgain(id, fieldBytes)
+	}
+	return ClipShown(id)
 }

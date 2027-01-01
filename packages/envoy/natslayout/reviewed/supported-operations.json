@@ -38,6 +38,12 @@
   {
     "kind": "listener",
     "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.for.5.cursor.r1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
     "subject": "notifications.envoy.kept.expired.r1",
     "crosses": true
   },
@@ -572,6 +578,12 @@
   {
     "kind": "webhook-listener",
     "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.for.5.cursor.r1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
     "subject": "notifications.envoy.kept.expired.r1",
     "crosses": true
   },
@@ -977,6 +989,12 @@
     "kind": "dispatch",
     "operation": "stored-publish",
     "subject": "notifications.envoy.kept.cursor.r1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.for.5.cursor.r1",
     "crosses": true
   },
   {
@@ -1808,12 +1826,6 @@
     "crosses": true
   },
 
-  {
-    "kind": "daemon",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
-    "crosses": true
-  },
   {
     "kind": "daemon",
     "operation": "request",
@@ -2742,5 +2754,17 @@
     "operation": "stored-publish",
     "subject": "notifications.envoy.mailbox.role.hold.barrier",
     "crosses": false
+  },
+  {
+    "kind": "catchup-store",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_presence",
+    "crosses": true
+  },
+  {
+    "kind": "catchup-store",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_presence",
+    "crosses": true
   }
 ]

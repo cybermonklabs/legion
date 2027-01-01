@@ -124,7 +124,7 @@ func (w *workflowRuntime) taskWorkHold(ctx context.Context, issue string) (taskW
 	if err != nil {
 		return taskWorkUnread, err
 	}
-	if found && release.EndedAt.IsZero() {
+	if found && release.Runs() {
 		return taskWorkReleased, nil
 	}
 	_, paused, err := w.bootStore.OpenPause(ctx, w.dispatchProject)
@@ -492,6 +492,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				}
 				if observed.Cause.Kind == runtime.DeathMissingCheckout && launch.Session == "" {
 					launch.ProcessGeneration = 0
+				}
+			} else if outsideTask && !supervise.IsGone(c.State) && !supervise.ClaimOver(&c) && !c.StopHolds() {
+				// The task waits for the end of this start, and nothing asks for that end.
+				if err := w.noticeUnprovedTaskEnd(ctx, launch, fmt.Errorf("its process is %s: %s", observed.Kind, observed.Detail)); err != nil {
+					return err
 				}
 			}
 		}
@@ -1188,13 +1193,15 @@ func (w *workflowRuntime) taskStartDue(c supervise.Claim) {
 
 // waitsForTheSamePod says whether the claim's start waits for the update round of the issue's pod, and that pod
 // is still the issue's live pod: a pod gets its slots when it is built, so a start now meets the same refusal.
+// A start that only the pod's unsent reports hold back waits for no round: it replaces the pod itself, once they
+// have an answer.
 func waitsForTheSamePod(rt runtime.Runtime, m *supervise.Machine, c supervise.Claim) bool {
 	if c.State != supervise.StateQueued || c.Locator != nil && c.ProcessEndedAt().IsZero() {
 		return false
 	}
 	awaited, _ := m.AwaitsPod()
 	pods, ok := rt.(runtime.IssuePodReader)
-	if awaited == nil || !ok {
+	if awaited == nil || !ok || m.AwaitsReports() {
 		return false
 	}
 	live, read := pods.IssuePod(c.Issue)
@@ -1936,6 +1943,9 @@ func (w *workflowRuntime) issueStoppedBetween(ctx context.Context, issue string,
 
 func (w *workflowRuntime) releaseTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, team, releaseID string) error {
 	if slot.ClosedAt == nil {
+		if slot.Cancelled {
+			return nil
+		}
 		closed, err := client.CloseTaskRelease(ctx, snapshot.Issue, slot.Key, dispatch.TaskReleaseClose{
 			TeamRun: team, Attempt: slot.Attempt, ReleaseID: releaseID,
 		})

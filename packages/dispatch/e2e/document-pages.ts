@@ -62,9 +62,9 @@ function issueDocument(name: string, tab?: string) {
 }
 
 export const DOCUMENT_PAGES = [
-  { name: "Spec tab", seed: seedSpec },
-  { name: "Plan tab", seed: issueDocument("plan.md", "plan") },
-  { name: "Verification tab", seed: issueDocument("verification.md", "verification") },
+  { name: "Spec view", seed: seedSpec },
+  { name: "Plan view", seed: issueDocument("plan.md", "plan") },
+  { name: "Verification view", seed: issueDocument("verification.md", "verification") },
   { name: "issue document", seed: issueDocument("notes.md") },
   {
     name: "project document",

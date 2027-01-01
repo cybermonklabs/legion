@@ -6,7 +6,8 @@ import os
 import re
 import subprocess
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -179,10 +180,18 @@ class SetArtifacts:
         return None
 
 
+def issue_path(key, include=None):
+    """The read of one issue, without its artifacts member, which no step takes from an issue answer.
+    An item's issue read and the existence check then cost Dispatch the issue's row and its links;
+    the walk of the reference set's issues also reads their children."""
+    asked = f"include={include}&" if include else ""
+    return f"/api/v2/issues/{quote(key, safe='')}?{asked}exclude=artifacts"
+
+
 def require_issue(client, issue):
     """Refuse an issue that Dispatch does not hold."""
     try:
-        client.get(f"/api/v2/issues/{quote(issue, safe='')}")
+        client.get(issue_path(issue))
     except DispatchRefused as error:
         if error.status == 404 and not program_wrong(error):
             raise SetRefused(f"{issue}: no such issue") from error
@@ -196,7 +205,7 @@ def reference_tree(client, root=REFERENCE_SET_ISSUE):
         key = pending.pop()
         if key in seen:
             continue
-        answer = client.get(f"/api/v2/issues/{quote(key, safe='')}?include=children")
+        answer = client.get(issue_path(key, "children"))
         seen.add(key)
         pending.extend(child["key"] for child in answer["children"] or [])
     return seen
@@ -229,6 +238,7 @@ class ItemReads:
         self.cache = Path(cache)
         self._known = {}
         self._rows = {}
+        self._rows_lock = threading.Lock()
         self._gone = {}
 
 
@@ -277,9 +287,12 @@ class ItemReads:
         return self._gone[key]
 
     def prefetch(self, keys, workers=PREFETCH_WORKERS):
-        """Read the items several at a time, so that the reads that follow come from memory or
-        the cache. A read that fails here is made again, in order, by the caller that needs it."""
+        """Read the items several at a time, or one at a time when the client has a pace, so that
+        the reads that follow come from memory or the cache. A read that fails here is made again,
+        in order, by the caller that needs it."""
         pending = [key for key in dict.fromkeys(keys) if key not in self._gone]
+        if getattr(self.client, "pace", 0) > 0:
+            workers = 1
         with ThreadPoolExecutor(max_workers=workers) as pool:
             list(pool.map(self._prefetch_one, pending))
 
@@ -299,6 +312,8 @@ class ItemReads:
         kind, _, identifier = key.partition(":")
         if kind not in self._routes or not identifier:
             raise SetRefused(f"{key}: unknown item key")
+        if kind == "issue":
+            return issue_path(identifier)
         return f"/api/v2/{self._routes[kind]}/{quote(identifier, safe='')}"
 
     def _cache_path(self, *parts):
@@ -306,9 +321,28 @@ class ItemReads:
         return self.cache / f"{digest}.json"
 
     def _row(self, path):
-        if path not in self._rows:
-            self._rows[path] = self.client.get(path)
-        return self._rows[path]
+        """The answer at path, read once for the whole run. Threads that ask for one path while it is
+        read wait for that read and share its answer or failure. A refusal that means the item is
+        unavailable is kept for the run, and each later caller gets a copy of it; after any other
+        failure the next caller reads again."""
+        with self._rows_lock:
+            row = self._rows.get(path)
+            reader = row is None
+            if reader:
+                row = self._rows[path] = Future()
+        if reader:
+            try:
+                row.set_result(self.client.get(path))
+            except BaseException as error:
+                if not (isinstance(error, DispatchRefused) and _item_unavailable(error)):
+                    with self._rows_lock:
+                        del self._rows[path]
+                row.set_exception(error)
+                raise
+        error = row.exception()
+        if isinstance(error, DispatchRefused):
+            raise DispatchRefused(error.status, error.body, error.code) from error
+        return row.result()
 
     def _load(self, key):
         kind, _, identifier = key.partition(":")

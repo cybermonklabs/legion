@@ -417,7 +417,7 @@ func (r *ciRig) newLane(durable string) (*CIIntake, *envoybustest.Client) {
 	r.t.Cleanup(client.Close)
 	intake := newCILane(r.tuning, client, r.pool, deliveryTestLeases(r.t, r.pool), r.registry, testnatsstream.NotificationsStream, durable, durable)
 	met := metrics.New()
-	intake.metrics = registerCIIntakeMetrics(met, intake.heldCount, func() map[string]int { return nil })
+	intake.metrics = registerCIIntakeMetrics(met, func() map[string]int { return nil })
 	intake.windowFailures = ciIntakeWindowFailures(met)
 	return intake, client
 }
@@ -595,14 +595,14 @@ func TestACIIntakeWhosePositionMovedSinceItsReadChangesNothing(t *testing.T) {
 
 func TestAWatchOfTheCIIntakeRecordsNothingOnAnOldAnswerAboutTheStream(t *testing.T) {
 	t.Parallel()
-	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{})
+	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{noDurable: true})
 	ctx := t.Context()
-	_, stop := r.start()
+	stop := r.startRepairLane()
 	var last uint64
 	for i := range 3 {
-		last = r.publishDelivery(ciTestKind, fmt.Sprintf("handled-%d", i), `{}`)
+		last = r.publishDelivery(contracts.GithubCIRepair, fmt.Sprintf("handled-%d", i), repairOfARead)
 	}
-	r.awaitApplied(last)
+	r.awaitRepairFloor(last)
 	stop()
 	issue := seedHeadIssue(t, ctx, r.pool, 44)
 	at := time.Now()
@@ -615,14 +615,14 @@ func TestAWatchOfTheCIIntakeRecordsNothingOnAnOldAnswerAboutTheStream(t *testing
 	}
 	copies := r.throughThreeCopies()
 	copies.NameTrueEnd()
-	intake, _ := r.newLane(ciRigDurable)
+	intake, _ := r.newLane(cievidence.NotificationsDurable)
 	if err := intake.watch(ctx); err != nil {
 		t.Fatalf("control: the watch on the true end: %v", err)
 	}
 	if _, err := r.pool.Exec(ctx, `delete from check_states_owed`); err != nil {
 		t.Fatal(err)
 	}
-	before := r.lanePosition(ciRigDurable)
+	before := r.lanePosition(cievidence.NotificationsDurable)
 	owed := func() (n int) {
 		if err := r.pool.QueryRow(ctx, `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&n); err != nil {
 			t.Fatal(err)
@@ -633,17 +633,17 @@ func TestAWatchOfTheCIIntakeRecordsNothingOnAnOldAnswerAboutTheStream(t *testing
 	if err := intake.watch(ctx); err != nil {
 		t.Fatalf("the watch on the old end 1: %v", err)
 	}
-	if got, gaps := r.lanePosition(ciRigDurable), r.gapRows(); got != before || len(gaps) != 0 || owed() != 0 {
+	if got, gaps := r.lanePosition(cievidence.NotificationsDurable), r.gapRows(); got != before || len(gaps) != 0 || owed() != 0 {
 		t.Errorf("the watch on the old end 1 left the position %+v, the gaps %+v and %d owed heads, want %+v and neither", got, gaps, owed(), before)
 	}
-	if got := errorLines(loggedRecords(r.logs), ciRigDurable, map[string]uint64{"fetched_seq": last, "stream_last_seq": 1}); got != 1 {
+	if got := errorLines(loggedRecords(r.logs), cievidence.NotificationsDurable, map[string]uint64{"fetched_seq": last, "stream_last_seq": 1}); got != 1 {
 		t.Errorf("the watch wrote %d ERROR lines that name the position %d and the end 1, want 1: %s", got, last, r.logs.String())
 	}
 	copies.NameTrueEnd()
 	if err := intake.watch(ctx); err != nil {
 		t.Fatalf("the watch once the true end is named: %v", err)
 	}
-	if got, gaps := r.lanePosition(ciRigDurable), r.gapRows(); got.fetchedSeq != last || got.lastAppliedSeq != last || len(gaps) != 0 || owed() != 0 {
+	if got, gaps := r.lanePosition(cievidence.NotificationsDurable), r.gapRows(); got.fetchedSeq != last || got.lastAppliedSeq != last || len(gaps) != 0 || owed() != 0 {
 		t.Errorf("once the true end was named the watch left the position %+v, the gaps %+v and %d owed heads, want %d and neither", got, gaps, owed(), last)
 	}
 }

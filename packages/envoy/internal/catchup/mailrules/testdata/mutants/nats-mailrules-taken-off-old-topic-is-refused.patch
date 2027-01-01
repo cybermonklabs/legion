@@ -5,13 +5,13 @@
 # must fail: TestALaterWholeListTakesNoOldTopic/reason_saved
 --- a/packages/envoy/internal/catchup/mailrules/list.go
 +++ b/packages/envoy/internal/catchup/mailrules/list.go
-@@ -299,9 +299,6 @@
+@@ -303,9 +303,6 @@
  			out.Later = append(out.Later, topic)
  			continue
  		}
--		if reasonSaid(topic) {
+-		if said[topic] {
 -			continue
 -		}
- 		verdict := verdictOn(verdicts, topic)
+ 		verdict := verdictOn[topic]
  		if verdict == nil {
  			return false

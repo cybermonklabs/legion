@@ -32,52 +32,81 @@ function watchScroll(): () => boolean {
   };
 }
 
-export function useFirstNewRow<List extends HTMLElement>(
-  rows: readonly string[],
-  stopOf: (row: HTMLElement) => HTMLElement,
-  stays: (list: List | null) => HTMLElement | null
-): { readonly list: RefObject<List | null>; readonly moreLeft: RefCallback<HTMLElement> } {
+function watchSight(control: HTMLElement): () => boolean {
+  let inSight = true;
+  const observer = new IntersectionObserver((entries) => {
+    for (const { isIntersecting } of entries) inSight = isIntersecting;
+  });
+  const watch = () => observer.observe(control);
+  control.addEventListener("focus", watch, { once: true });
+  return () => {
+    control.removeEventListener("focus", watch);
+    observer.disconnect();
+    return inSight;
+  };
+}
+
+export function useFirstNewRow<List extends HTMLElement>({
+  busy = false,
+  onShow,
+  rows,
+  stays,
+  stopOf,
+}: {
+  readonly busy?: boolean;
+  readonly onShow: () => void;
+  readonly rows: readonly string[];
+  readonly stays: (list: List | null) => HTMLElement | null;
+  readonly stopOf: (row: HTMLElement) => HTMLElement;
+}): {
+  readonly control: {
+    readonly busy: boolean;
+    readonly onShow: () => void;
+    readonly ref: RefCallback<HTMLElement>;
+  };
+  readonly list: RefObject<List | null>;
+} {
   const list = useRef<List>(null);
-  const drawn = useRef(rows);
   const drawnSincePress = useRef(new Set(rows));
-  const endScrollWatch = useRef<(() => boolean) | undefined>(undefined);
-  const scrolledSincePress = useRef(false);
+  const scrolledSincePress = useRef<(() => boolean) | undefined>(undefined);
+  const pageMoves = useRef(true);
+  const endPress = useCallback(() => {
+    const scrolled = scrolledSincePress.current?.();
+    scrolledSincePress.current = undefined;
+    return scrolled;
+  }, []);
   const handOff = useFocusHandOff(() => {
-    if (!focusLost() || scrolledSincePress.current) return null;
+    if (!focusLost()) return null;
     const firstNew = rows.findIndex((row) => !drawnSincePress.current.has(row));
     const row = list.current?.children[firstNew];
     const landing = row instanceof HTMLElement ? row : stays(list.current);
     if (landing === null) return null;
-    bringOnScreen(landing);
+    if (pageMoves.current) bringOnScreen(landing);
     return landing === row ? stopOf(landing) : landing;
   });
   useLayoutEffect(() => {
-    drawn.current = rows;
     for (const row of rows) drawnSincePress.current.add(row);
+    if (!busy) endPress();
   });
-  const moreLeft = useCallback(
+  const ref = useCallback(
     (button: HTMLElement | null) => {
       const left = handOff(button);
       if (button === null || typeof left !== "function") return left;
-      const listening = new AbortController();
-      button.addEventListener(
-        "click",
-        () => {
-          if (button.getAttribute("aria-disabled") === "true") return;
-          endScrollWatch.current?.();
-          endScrollWatch.current = watchScroll();
-          drawnSincePress.current = new Set(drawn.current);
-        },
-        { signal: listening.signal }
-      );
+      const endSight = watchSight(button);
       return () => {
-        listening.abort();
-        scrolledSincePress.current = endScrollWatch.current?.() === true;
-        endScrollWatch.current = undefined;
+        const inSight = endSight();
+        const scrolled = endPress();
+        pageMoves.current = scrolled === undefined ? inSight : !scrolled;
         left();
       };
     },
-    [handOff]
+    [endPress, handOff]
   );
-  return { list, moreLeft };
+  const press = () => {
+    endPress();
+    scrolledSincePress.current = watchScroll();
+    drawnSincePress.current = new Set(rows);
+    onShow();
+  };
+  return { control: { busy, onShow: press, ref }, list };
 }

@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, ToolbarButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
 
@@ -340,28 +340,22 @@ function ProjectPageContent({
               ))}
             </fieldset>
             {issueView === "board" ? (
-              <button
+              <ToolbarButton
                 aria-pressed={showEdges}
-                className={`min-h-11 shrink-0 rounded-xl border px-3 text-sm font-medium md:min-h-9 md:px-2 ${borderDefault} ${
-                  showEdges ? surfaceMutedStrongBg : surfaceMutedBg
-                } ${textSecondaryOnCanvas}`}
+                label={showEdges ? "Hide Icebox and Done" : "Show Icebox and Done"}
                 onClick={() => setShowEdges(!showEdges)}
-                type="button"
-              >
-                {showEdges ? "Hide Icebox and Done" : "Show Icebox and Done"}
-              </button>
+                size="compact"
+                tone={showEdges ? "pressed" : "quiet"}
+              />
             ) : null}
             {issueView === "board" ? (
-              <button
+              <ToolbarButton
                 aria-pressed={lanes}
-                className={`min-h-11 shrink-0 rounded-xl border px-3 text-sm font-medium md:min-h-9 md:px-2 ${borderDefault} ${
-                  lanes ? surfaceMutedStrongBg : surfaceMutedBg
-                } ${textSecondaryOnCanvas}`}
+                label={lanes ? "Hide lanes" : "Show lanes"}
                 onClick={() => setLanes(!lanes)}
-                type="button"
-              >
-                {lanes ? "Hide lanes" : "Show lanes"}
-              </button>
+                size="compact"
+                tone={lanes ? "pressed" : "quiet"}
+              />
             ) : null}
           </div>
         ) : null}
