@@ -460,7 +460,7 @@ func (m *ownMail) looksUp(r native.SessionReadOneRequest) {
 			return
 		}
 		if a.Result != nil {
-			m.pace.brings("the event " + b.lookup.tries[number])
+			m.pace.brings("the event " + b.lookup.tries[number].key)
 		}
 		b.lookedUp(number, a, m.now())
 		m.hears(native.SessionCallVerbRead, a.Refusal, b.lookup.beat)
