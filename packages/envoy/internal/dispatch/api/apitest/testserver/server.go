@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -210,6 +211,7 @@ type TestServerOptions struct {
 	GoingStreamPollClock   clock.Clock
 	BodyDrainClock         clock.Clock
 	HorizonClock           clock.Clock
+	CheckInClock           checkins.Clock
 	routeRequests          *apitest.RouteRequests
 	LiveKinds              map[string]core.LiveKindForTest
 	DashboardEntry         string
@@ -431,6 +433,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	deps.GoingStreamPollClock = options.GoingStreamPollClock
 	deps.BodyDrainClock = options.BodyDrainClock
 	deps.HorizonClock = options.HorizonClock
+	if options.CheckInClock != nil {
+		deps.CheckInClock = options.CheckInClock
+	}
 	test, isTest := t.(*testing.T)
 	relaying := isTest && options.Relay && options.Notices == nil
 	var notices *apitest.NoticeHub

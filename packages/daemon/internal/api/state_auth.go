@@ -7,10 +7,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-const stateClaimHeader = "Legion-Claim"
+const StateClaimHeader = "Legion-Claim"
 
 const invalidStateReader = "Invalid state read credential: present the operator's bearer, the daemon's read-only bearer " +
-	"(state_token_file), or a registered session's secret as the bearer with its claim token in Legion-Claim"
+	"(state_token_file), or a registered session's secret, or the one that the project's present controller was started with, as the bearer with its claim token in Legion-Claim"
 
 func (s *server) stateReader(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -27,7 +27,7 @@ func (s *server) readsState(r *http.Request) bool {
 	if !bearer || given == "" {
 		return false
 	}
-	token := claim.Token(r.Header.Get(stateClaimHeader))
+	token := claim.Token(r.Header.Get(StateClaimHeader))
 	switch {
 	case token == "":
 		return s.operatorAuthorized(r) || (s.stateTokenSet && secureBearerEqual(s.stateTokenHash, given))
@@ -35,12 +35,12 @@ func (s *server) readsState(r *http.Request) bool {
 		if s.controller == nil {
 			return false
 		}
-		stored, found, err := s.controller.Controller(r.Context(), s.project)
+		stored, current, err := s.controllerStartedWith(r.Context(), given)
 		if err != nil {
 			s.logRequestFailure(r, err, "api: read the controller record for a state read")
 			return false
 		}
-		return found && controllerSecretHeld(stored, given)
+		return current || controllerSecretHeld(stored, given)
 	case s.supervisor != nil:
 		_, _, ok := s.authenticated(token, given)
 		return ok

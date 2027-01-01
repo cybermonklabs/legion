@@ -54,6 +54,7 @@ import type {
   PriorityAct,
   PriorityRow,
   ReferenceTarget,
+  ShownArtifact,
 } from "./types";
 import { WALKS, wholeList } from "./whole-list";
 
@@ -484,8 +485,14 @@ export const myRepliesKey = ["me", "replies"] as const;
 
 export const artifactQueryOptions = (artifactId: string) =>
   queryOptions({
-    queryFn: () => api.getArtifact(artifactId),
+    queryFn: () => api.getArtifactWithVersions(artifactId),
     queryKey: ["artifact", artifactId],
+  });
+
+export const artifactRowQuery = (artifactId: string) =>
+  queryOptions({
+    queryFn: (): Promise<ShownArtifact> => api.getArtifact(artifactId),
+    queryKey: ["artifact", artifactId, "row"],
   });
 
 export const askThreadQuery = (threadId: string) =>

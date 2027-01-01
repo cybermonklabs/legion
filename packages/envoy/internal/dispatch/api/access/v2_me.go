@@ -105,8 +105,8 @@ func missingAgentTokenV2(id string) error {
 	return core.Errorf(apicode.AgentTokenNotFound, "you hold no agent token %s", id)
 }
 
-func (s *Server) authorizeStoredAgentTokenV2(w http.ResponseWriter, r *http.Request, _ []byte) bool {
-	return s.authorizeStoredAgentToken(w, r, missingAgentTokenV2(r.PathValue("id")))
+func (s *Server) authorizeStoredAgentTokenV2(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+	return stored, s.authorizeStoredAgentToken(w, r, missingAgentTokenV2(r.PathValue("id")))
 }
 
 func (s *Server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
@@ -174,8 +174,8 @@ func (s *Server) tokenRevokeRule(r *http.Request) (store.OwnerRule, agentTokenRe
 	return store.OwnerManagesPersonalTokens, reach, err
 }
 
-func (s *Server) authorizeStoredTokenRevokeV2(w http.ResponseWriter, r *http.Request, _ []byte) bool {
-	return s.authorizeTokenRevokeKeyV2(w, r)
+func (s *Server) authorizeStoredTokenRevokeV2(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+	return stored, s.authorizeTokenRevokeKeyV2(w, r)
 }
 
 func (s *Server) authorizeTokenRevokeKeyV2(w http.ResponseWriter, r *http.Request) bool {

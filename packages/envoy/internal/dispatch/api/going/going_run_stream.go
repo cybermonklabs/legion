@@ -265,8 +265,13 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 
 const goingRunMissingWords = "run not found"
 
+func goingRunNotFound() *apicode.Refused {
+	return core.Errorf(apicode.GoingRunNotFound, "%s", goingRunMissingWords)
+}
+
 func writeGoingRunNotFound(w http.ResponseWriter, r *http.Request) {
-	core.WriteError(w, r, apicode.GoingRunNotFound, goingRunMissingWords)
+	refused := goingRunNotFound()
+	core.WriteError(w, r, refused.Code, refused.Message)
 }
 
 func (s *Server) callGoingRun(w http.ResponseWriter, r *http.Request) (string, model.Actor, bool) {
@@ -282,12 +287,19 @@ func (s *Server) callGoingRun(w http.ResponseWriter, r *http.Request) (string, m
 }
 
 func parseGoingRunID(w http.ResponseWriter, r *http.Request) (string, bool) {
-	parsed, err := uuid.Parse(r.PathValue("id"))
+	id, err := pathRunID(r)
 	if err != nil {
 		writeGoingRunNotFound(w, r)
-		return "", false
 	}
-	return parsed.String(), true
+	return id, err == nil
+}
+
+func pathRunID(r *http.Request) (string, error) {
+	parsed, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		return "", goingRunNotFound()
+	}
+	return parsed.String(), nil
 }
 
 func (s *Server) getGoingRun(w http.ResponseWriter, r *http.Request) {
@@ -336,14 +348,14 @@ func (s *Server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 	s.writeGoingRun(w, r, id, caller)
 }
 
-func (s *Server) replayGoingStop(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+func (s *Server) replayGoingStop(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
 	id, caller, ok := s.callGoingRun(w, r)
 	if !ok {
-		return false
+		return nil, false
 	}
 	answer, ok := s.readGoingRunWithPlan(w, r, id, caller)
 	if !ok {
-		return false
+		return nil, false
 	}
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	reader.Text(&answer.WordsTree, answer.Words)
@@ -351,40 +363,50 @@ func (s *Server) replayGoingStop(w http.ResponseWriter, r *http.Request, stored 
 	encoded, err := json.Marshal(answer)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return false
+		return nil, false
 	}
+
 	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	var held struct {
 		Recipients *model.WriteRecipients `json:"write_recipients"`
 	}
 	if json.Unmarshal(stored, &held) != nil || held.Recipients == nil {
 		core.WriteJSON(w, http.StatusOK, answer)
-		return false
+		return nil, false
 	}
 	core.WriteJSON(w, http.StatusOK, core.RecipientJSON{Body: encoded, Recipients: s.ReplayedWriteRecipients(r.Context(), held.Recipients)})
-	return false
+	return nil, false
 }
 
 func (s *Server) requireOwnGoingRun(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) (goingrun.Run, bool) {
-	stop := core.AuthTimeOf(r.Context()).Span()
-	run, err := goingrun.Read(r.Context(), s.Deps.Store.Pool, id, caller)
-	stop()
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		writeGoingRunNotFound(w, r)
-	case err != nil:
+	run, err := s.readOwnGoingRun(r.Context(), id, caller)
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 	}
 	return run, err == nil
 }
 
+func (s *Server) ownGoingRun(ctx context.Context, id string, caller model.Actor) error {
+	_, err := s.readOwnGoingRun(ctx, id, caller)
+	return err
+}
+
+func (s *Server) readOwnGoingRun(ctx context.Context, id string, caller model.Actor) (goingrun.Run, error) {
+	stop := core.AuthTimeOf(ctx).Span()
+	run, err := goingrun.Read(ctx, s.Deps.Store.Pool, id, caller)
+	stop()
+	if errors.Is(err, pgx.ErrNoRows) {
+		return run, goingRunNotFound()
+	}
+	return run, err
+}
+
 // RequireStartedRun refuses the kept answer of a start as a read of the run would, once the caller may not read it. The
 // read resolves what the caller sees itself, and leaves out nothing for a full member while every project is public.
 func (s *Server) RequireStartedRun(r *http.Request, stored []byte) error {
-	missing := core.Errorf(apicode.GoingRunNotFound, "%s", goingRunMissingWords)
 	var started goingrun.Run
 	if json.Unmarshal(stored, &started) != nil || uuid.Validate(started.ID) != nil {
-		return missing
+		return goingRunNotFound()
 	}
 	ctx := r.Context()
 	caller, _, admitted := core.AdmittedCallerOf(r)
@@ -396,12 +418,7 @@ func (s *Server) RequireStartedRun(r *http.Request, stored []byte) error {
 		return err
 	}
 	person.Credential = caller.Credential
-	defer core.AuthTimeOf(ctx).Span()()
-	if _, err := goingrun.Read(ctx, s.Deps.Store.Pool, started.ID, person); errors.Is(err, pgx.ErrNoRows) {
-		return missing
-	} else {
-		return err
-	}
+	return s.ownGoingRun(ctx, started.ID, person)
 }
 
 func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
