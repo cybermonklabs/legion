@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -47,8 +48,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusAccepted, Response: askroutes.AskRewriteAnswer{}},
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: askroutes.AskRewriteInput{}, Optional: true},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI,
-		GoingExempt: core.GoingWriteNoToolYet,
-		IDs:         v2AskIDs(),
+		Going: goingapi.Declared{LeftOut: "it asks a model to rewrite an ask"},
+		IDs:   v2AskIDs(),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ActingSessionMismatchRefusal, graphkit.TestModelRefusal, rewriteModelRefusal,
 			rewriteNotOpenRefusal, rewriteApprovalRefusal, core.DocumentDeletedRefusal, core.ValuePastBoundRefusal,
