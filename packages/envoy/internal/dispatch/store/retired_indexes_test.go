@@ -148,8 +148,8 @@ func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
 func TestABoundedIndexRetirementUnlockEndsOnItsClock(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	if _, err := database.Pool.Exec(t.Context(), "drop index "+strings.Join(narrowIndexes, ", ")); err != nil {
-		t.Fatalf("remove the narrow indexes from the unlock test database: %v", err)
+	if _, err := database.Pool.Exec(t.Context(), "drop index "+strings.Join(withNarrowIndexes(), ", ")); err != nil {
+		t.Fatalf("remove the other retired indexes from the unlock test database: %v", err)
 	}
 	gate := &holdSearchIndexUnlock{started: make(chan context.Context, 1), release: make(chan struct{})}
 	traced := storeWithPool(t, database.Pool.Config().ConnString(), func(config *pgxpool.Config) {
