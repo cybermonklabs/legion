@@ -66,7 +66,7 @@ func (c *Client) Admit(ctx context.Context, holdID string, req Request, inputs m
 			d.Complete = false
 		}
 		err = c.writeJournal(ctx, holdID, gen, d)
-		if err == nil || !moved(err) || attempt == maxJournalWrites {
+		if err == nil || !c.again(ctx, err) || attempt == maxJournalWrites {
 			return d.Workflow, err
 		}
 	}
@@ -149,20 +149,15 @@ func (c *Client) appendEntry(ctx context.Context, holdID, command string, change
 		if latest != StateIntent {
 			return wrap(ErrNoIntent, fmt.Sprintf("%s's latest entry is %q", command, latest))
 		}
-		row, err := c.Row(ctx)
+		row, err := c.HoldRow(ctx, holdID)
 		if err != nil {
 			return err
-		}
-		if row.HoldID == holdID {
-			if err := c.bindRow(row); err != nil {
-				return err
-			}
 		}
 		if err := change(&d, row); err != nil {
 			return err
 		}
 		err = c.writeJournal(ctx, holdID, gen, d)
-		if err == nil || !moved(err) || attempt == maxJournalWrites {
+		if err == nil || !c.again(ctx, err) || attempt == maxJournalWrites {
 			return err
 		}
 	}
@@ -182,7 +177,16 @@ func (c *Client) writeJournal(ctx context.Context, holdID string, expectedGen ui
 	return err
 }
 
-func moved(err error) bool {
+func (c *Client) again(ctx context.Context, err error) bool {
 	var refusal *RouteError
-	return errors.As(err, &refusal) && refusal.Code == codeGenMismatch
+	switch {
+	case !errors.As(err, &refusal):
+		return false
+	case refusal.Code == codeHoldGenMismatch:
+		row, readErr := c.Row(ctx)
+		c.seenMu.Lock()
+		defer c.seenMu.Unlock()
+		return readErr == nil && row.same(c.sent)
+	}
+	return refusal.Code == codeGenMismatch
 }

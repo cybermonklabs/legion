@@ -169,22 +169,30 @@ func (c *Client) recordHoldGen(ctx context.Context, holdID string) (uint64, erro
 	if bound.Gen != 0 && bound.HoldID == holdID && sent.Gen <= bound.Gen {
 		return bound.Gen, nil
 	}
-	row, err := c.Row(ctx)
-	if err != nil {
-		return 0, err
-	}
-	if row.HoldID == holdID {
-		err = c.bindRow(row)
-	}
+	row, err := c.HoldRow(ctx, holdID)
 	return row.Gen, err
 }
 
+// HoldRow is Row for a run of hold holdID, which calls it before it reads anything else of the hold.
+// A row of that hold is then the one that the run began at: once another run has moved it, HoldRow
+// and each later write of a record or a cutover row in that hold answer ErrTakenOver.
+func (c *Client) HoldRow(ctx context.Context, holdID string) (Row, error) {
+	row, err := c.Row(ctx)
+	if err == nil && row.HoldID == holdID {
+		err = c.bindRow(row)
+	}
+	return row, err
+}
+
 // MoveRow moves the hold row from expectedGen to phase, one gen above it. From held to held it takes
-// the hold over: the broker then refuses every record write of a run that was at expectedGen.
+// the hold over: the broker then stores no record and no cutover row of a run that was at
+// expectedGen. It still deletes the cohort's records for that run, because DeleteCohort names no gen
+// of the row.
 //
 // c writes a hold's records at the gen of the row that c itself last wrote for that hold, or, before
-// it wrote one, at the gen it first reads for a write. It never follows another run's move: each
-// later write in that hold is refused with ErrTakenOver.
+// it wrote one, at the gen it first read with HoldRow. It never follows another run's move: each
+// later write of a record is refused with ErrTakenOver. A cutover row is signed over the row's gen,
+// so the broker refuses one that a takeover overtakes with bad_signature.
 func (c *Client) MoveRow(ctx context.Context, expectedGen uint64, phase natsgrant.OperatorPhase, holdID, reason string) (Row, error) {
 	if err := rowPhase(phase); err != nil {
 		return Row{}, err
@@ -276,6 +284,11 @@ func (c *Client) restore(ctx context.Context, gen uint64, phase natsgrant.Operat
 	var route *RouteError
 	if json.Unmarshal(data, &refusal) == nil && refusal.Error == codeGenMismatch && refusal.RestoreGen != nil && errors.As(refused, &route) {
 		return Row{}, &RestoreGenError{RestoreGen: *refusal.RestoreGen, Route: route}
+	}
+	if errors.As(refused, &route) && route.Status/100 == 4 {
+		c.seenMu.Lock()
+		c.sent = Row{}
+		c.seenMu.Unlock()
 	}
 	return Row{}, refused
 }
@@ -376,14 +389,9 @@ func (c *Client) PutCutover(ctx context.Context, family, state, holdID string) (
 	if len(c.cfg.SigningKey) == 0 {
 		return CutoverRow{}, errNoSigningKey
 	}
-	current, err := c.Row(ctx)
+	current, err := c.HoldRow(ctx, holdID)
 	if err != nil {
 		return CutoverRow{}, err
-	}
-	if current.HoldID == holdID {
-		if err := c.bindRow(current); err != nil {
-			return CutoverRow{}, err
-		}
 	}
 	sig, err := signedrecord.Sign(c.cfg.SigningKey, signedrecord.Cutover(family, state, holdID, current.Gen))
 	if err != nil {

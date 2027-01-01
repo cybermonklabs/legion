@@ -3,8 +3,10 @@ body: |-
   A run of a held command whose hold another run took over can no longer write to that hold's
   records. `PUT /v1/nats-hold/records` requires `expected_hold_gen`, the generation of the hold row
   that the writing run is at. The broker compares it with the row in the write's own transaction, and
-  answers 409 `hold_gen_mismatch` and stores nothing where they differ. `PUT /v1/nats-hold` now moves
-  a `held` row to `held` for the same hold id, one generation up, which is how a run takes a hold over.
+  answers 409 `hold_gen_mismatch` and stores nothing where they differ. Each command of a hold reads
+  the row first, and writes at that row's generation until it moves the row itself.
+  `PUT /v1/nats-hold` now moves a `held` row to `held` for the same hold id, one generation up, which
+  is how a run takes a hold over.
   Deploy the broker before a client that writes these records: an older broker refuses the new field,
   and this one refuses a write without it.
 time: 2026-12-29T17:30:00Z

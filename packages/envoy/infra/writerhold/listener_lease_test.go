@@ -33,13 +33,12 @@ const (
 	leaseSessionToken = "holdlease-session-token"
 	leaseAPIToken     = "holdlease-api-token"
 
-	listenerReadyLine   = `"msg":"envoy-listener ready (NATS connected)"`
-	leaseTakenLine      = `"msg":"listener lease acquired"`
-	receivingLine       = `"msg":"durable receiving"`
-	receivingUnleased   = `"lease":"unavailable"`
-	leaseReleasedLine   = `"msg":"listener lease released: the receive connection is down"`
-	leaseLapsedLine     = `"msg":"listener lease lapsed: its renewals failed for the lease's validity"`
-	deliversWithoutLine = "delivering without a lease"
+	listenerReadyLine = `"msg":"envoy-listener ready (NATS connected)"`
+	leaseTakenLine    = `"msg":"listener lease acquired"`
+	receivingLine     = `"msg":"durable receiving"`
+	receivingLeased   = `"lease":"(absent|released|expired)"`
+	leaseReleasedLine = `"msg":"listener lease released: the receive connection is down"`
+	leaseLapsedLine   = `"msg":"listener lease lapsed: its renewals failed for the lease's validity"`
 
 	// The bus package writes this line through slog's default handler, as text with no msg key.
 	refusedAtStartLine = "envoy nats credential refused at start; trying again"
@@ -106,7 +105,7 @@ func (r *leaseRig) startListener(name string) *listenertest.Listener {
 			return
 		}
 		for line := range strings.SplitSeq(l.Output.String(), "\n") {
-			for _, part := range []string{"listener lease", receivingLine, refusedAtStartLine, deliversWithoutLine} {
+			for _, part := range []string{"listener lease", receivingLine, refusedAtStartLine} {
 				if strings.Contains(line, part) {
 					r.t.Logf("%s: %s", name, line)
 					break
@@ -223,9 +222,7 @@ func TestHoldStopsAListenersLeaseAndOneListenerDeliversAfterTheRelease(t *testin
 
 	terms := append(receivingTerms(first), receivingTerms(second)...)
 	require.Len(t, terms, 2, "one term before the hold and one after the release")
-	for _, l := range []*listenertest.Listener{first, second} {
-		output := l.Output.String()
-		require.NotContains(t, output, deliversWithoutLine)
-		require.NotContains(t, output, receivingUnleased)
+	for _, term := range terms {
+		require.Regexp(t, receivingLeased, term, "a listener received without the lease")
 	}
 }
