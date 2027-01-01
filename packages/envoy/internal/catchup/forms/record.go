@@ -29,6 +29,11 @@ type maybeUpTo struct {
 	Seq       uint64 `json:"seq"`
 }
 
+type formerHandled struct {
+	LogID  string `json:"log_id"`
+	LogSeq uint64 `json:"log_seq"`
+}
+
 type unseenCopy struct {
 	Seq  uint64 `json:"seq"`
 	By   string `json:"by,omitempty"`
@@ -61,6 +66,13 @@ func Numbers(session string, record stores.Session) (mailrules.MailboxNumbers, e
 			return fail("maybe_up_to", err)
 		}
 		numbers.MaybeUpTo = mailrules.MailboxSeq(stored)
+	}
+	if record.FormerHandled != nil {
+		var stored formerHandled
+		if _, err := jsonobject.DecodeInto(record.FormerHandled, &stored); err != nil {
+			return fail("former_handled", err)
+		}
+		numbers.FormerHandled = mailrules.LogPosition(stored)
 	}
 	if record.GivenAgain != nil {
 		var stored givenAgain
@@ -136,6 +148,12 @@ func PutNumbers(record *stores.Session, numbers mailrules.MailboxNumbers) error 
 	if numbers.MaybeUpTo != (mailrules.MailboxSeq{}) {
 		if out.MaybeUpTo, err = putObject(record.MaybeUpTo, maybeUpTo(numbers.MaybeUpTo)); err != nil {
 			return unwritten("maybe_up_to", err)
+		}
+	}
+	out.FormerHandled = nil
+	if numbers.FormerHandled != (mailrules.LogPosition{}) {
+		if out.FormerHandled, err = putObject(record.FormerHandled, formerHandled(numbers.FormerHandled)); err != nil {
+			return unwritten("former_handled", err)
 		}
 	}
 	out.GivenAgain = nil
