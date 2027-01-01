@@ -216,7 +216,7 @@ type callerWorld struct {
 	appKey                         string
 	armed                          []string
 	note                           func(state sidebyside.State)
-	aroundSocket                   func(t *testing.T, open func())
+	socketServed                   func(t *testing.T)
 }
 
 type callerFakes struct {
@@ -455,7 +455,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 	}
 	routes := map[string]core.ApiRouteForTest{}
 	for _, route := range testserver.ServedRoutes(served) {
-		if core.ApiRouteV2BoundForTest(route) || strings.HasPrefix(route.Pattern, "/api/v2/_test/") {
+		if testserver.Toured(route) || strings.HasPrefix(route.Pattern, "/api/v2/_test/") {
 			routes[route.Method+" "+route.Pattern] = route
 		}
 	}

@@ -459,6 +459,10 @@ func ServerRequestKeyLeaseForTest(v *server) *time.Duration { return &v.RequestK
 
 func ServerRequestKeyRenewalForTest(v *server) *time.Duration { return &v.RequestKeyRenewal }
 
+var ServerReplayThroughForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 int64, arg2 int64, arg3 apiMoveTime.Time, arg4 bool, arg5 int) ([]int64, int64, bool, error) {
+	return apiaccess.ReplayThroughForTest(&apiaccess.Server{Server: apiMoveServer.Server}, arg0, arg1, arg2, arg3, arg4, arg5)
+}
+
 var ServerRequestReaderForTest = (*server).RequestReader
 
 var ServerRequestViewerForTest = (*server).RequestViewer
@@ -480,6 +484,10 @@ var ServerRouteHandlerForTest = (*server).routeHandler
 func ServerRouteIndexForTest(v *server) []core.RouteIndexEntry { return v.RouteIndex }
 
 func ServerRouteIndexV2ForTest(v *server) []core.RouteIndexV2Entry { return v.RouteIndexV2 }
+
+func ServerMountedRoutesForTest(v *server) int {
+	return len(v.RouteIndex) + len(v.RouteIndexV2) + len(requestkit.ServedInternally(v.routes()))
+}
 
 var ServerRouteRowsForTest = (*server).routeRows
 
@@ -512,6 +520,8 @@ var ServerSettleRelayIntentForTest = func(apiMoveServer *server, arg0 apiMoveCon
 var ServerSettleRequestKeyForTest = func(s *server, ctx apicontext.Context, r *apihttp.Request, claim apicore.RequestKeyClaim, answer *apicore.KeyedAnswer, settlement apicore.KeySettlement) {
 	apirequestkit.Of(s.Server).SettleRequestKey(ctx, r, claim, answer, settlement)
 }
+
+var ServerSinceHorizonForTest = (*server).SinceHorizon
 
 func ServerSlotWaitForTest(v *server) *time.Duration { return &v.SlotWait }
 

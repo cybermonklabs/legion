@@ -99,7 +99,7 @@ func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, e
 	if failed, err := m.chargeRelaunch(ctx, o); failed {
 		return err
 	}
-	if charging && Charges(o) && m.awaitingRecord.empty() {
+	if charging && Charges(o) && m.awaitingRecord.emptyButFailures() {
 		return errors.Join(m.persist(ctx), m.relaunchFailed(ctx, true, place, ending))
 	}
 	return m.relaunchFailed(ctx, true, place, ending)
@@ -165,19 +165,8 @@ func (m *Machine) chargeLaunch(o runtime.Outcome) bool {
 	}
 	m.claim.Budgets.LaunchFailures++
 	m.recordLaunchFailure()
-	m.tellRepeatedFailure()
+	m.startFailed(o)
 	return m.launchBudgetSpent()
-}
-
-func (m *Machine) tellRepeatedFailure() {
-	limit := m.deps.Limits.LaunchFailures
-	if m.exhausts() || limit <= 0 || m.claim.Budgets.LaunchFailures%limit != 0 || m.deps.ArchitectLaunchesFailing == nil {
-		return
-	}
-	failing := m.current()
-	m.log.Warn("supervise: the architect's launches keep failing; its issue's failure is handed to ArchitectLaunchesFailing, and the daemon keeps launching it",
-		"launchFailures", m.claim.Budgets.LaunchFailures, "limit", limit, "cause", m.claim.lastLaunchFailureCause())
-	m.awaitRecord(afterRecord{failing: &failing})
 }
 
 const launchFailureWindow = time.Hour
@@ -698,8 +687,6 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 	} else if last {
 		m.recordEnd(ctx, endRetired, "", false, false, false)
 	} else {
-		// A retirement is a stop, and the start after it is checked as any relaunch is (checkLaunch, which first admits
-		// a claim its tree's lifecycle never bound).
 		if err := m.checkLaunch(ctx); err != nil {
 			return fmt.Errorf("retire %s after %d prompt failures: %w", m.claim.Token, failures, err)
 		}

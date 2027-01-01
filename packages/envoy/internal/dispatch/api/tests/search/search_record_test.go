@@ -61,6 +61,16 @@ func oneSearchRecord(t *testing.T, database *store.Store, where string, args ...
 	return records[0]
 }
 
+// A wait for all of the server's background work would also wait for each search still running,
+// since a search holds a place there from its start for the record it stores at its end.
+func awaitSearchRecord(t *testing.T, database *store.Store, what, id string) testserver.StoredSearchRecord {
+	t.Helper()
+	return testwait.Until(t, what+"'s own search record (the records of its id)", func() ([]testserver.StoredSearchRecord, bool) {
+		records := testserver.SearchRecordsWhere(t, database, "id = $1::uuid", id)
+		return records, len(records) == 1
+	})[0]
+}
+
 func searchStepNames(steps []searchkit.SearchStepForTest) []string {
 	names := make([]string, 0, len(steps))
 	for _, step := range steps {
@@ -1414,7 +1424,7 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 		{"a search at a cut", "codex-envoy/1.4.0 (steps-at-a-cut)", url.Values{"q": {"keeper"}, "keywords_only": {"true"}, core.AsOfParameter: {cut.String()}},
 			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepPageForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
 		{"a search by meaning at a cut", "dispatch/1.4.0 (steps-meaning-at-a-cut)", url.Values{"q": {"lighthouse"}, core.AsOfParameter: {cut.String()}},
-			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepEmbedForTest, core.SearchStepWordsReadForTest, searchkit.SearchStepEmbedWaitForTest,
+			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepEmbedForTest, core.SearchStepSecondConnForTest, core.SearchStepWordsReadForTest, searchkit.SearchStepEmbedWaitForTest,
 				searchkit.SearchStepPageForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
 		{"comments alone at a cut", "dispatch/1.4.0 (steps-comments-at-a-cut)", url.Values{"q": {"keeper"}, "kind": {"comment"}, core.AsOfParameter: {cut.String()}},
 			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepPageForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
@@ -1449,8 +1459,12 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 				t.Errorf("the steps are %v, want %v", names, row.steps)
 			}
 			for _, step := range record.Steps {
-				if step.Outcome != core.SearchOutcomeOKForTest {
-					t.Errorf("the step %s ended %s, want ok", step.Name, step.Outcome)
+				want := core.SearchOutcomeOKForTest
+				if step.Name == core.SearchStepSecondConnForTest {
+					want = core.SearchOutcomeTimedOutForTest
+				}
+				if step.Outcome != want {
+					t.Errorf("the step %s ended %s, want %s", step.Name, step.Outcome, want)
 				}
 				if step.Name == searchkit.SearchStepEmbedForTest && (record.EmbedUS == nil || *record.EmbedUS != step.US) {
 					t.Errorf("the embedding took %d us and embed_us is %v, want the step's", step.US, record.EmbedUS)

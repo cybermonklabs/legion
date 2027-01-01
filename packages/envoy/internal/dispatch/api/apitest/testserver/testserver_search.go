@@ -26,6 +26,7 @@ func searchTestDeps(options apitest.SearchTestOptions, deps *core.Deps) {
 
 func searchTestServed(options apitest.SearchTestOptions, served *api.ServerForTest) {
 	(*api.ServerCutStatementBoundForTest(served)) = options.CutStatementBound
+	(*api.ServerSearchBesideWaitForTest(served)) = apitest.OnOneConnection
 	(*api.ServerSlotWaitForTest(served)) = options.SlotWait
 	(*api.ServerEmbedBudgetForTest(served)) = cmp.Or(options.EmbedBudget, apitest.PastTheRun)
 	(*api.ServerWriteSearchBudgetForTest(served)) = cmp.Or(options.WriteSearchBudget, apitest.PastTheRun)

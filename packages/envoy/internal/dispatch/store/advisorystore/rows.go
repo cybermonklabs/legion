@@ -607,8 +607,8 @@ var (
 	}
 	LegionObservations = Row{
 		Name: "legion-observations", Key: pair(literal(int64(ObservationsLockKey)), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
-		Guards:        "The commit order of observation IDs so that a reader paging by ID does not skip a row.",
-		Why:           "All projects draw from one observation sequence and the reader pages across projects, so a higher ID must not commit ahead of a lower one.",
+		Guards:        "The commit order of observation IDs so that a reader that pages by ID does not skip a row.",
+		Why:           "All projects draw from one observation sequence, and the worker of the Legion facts in a server of an earlier release pages it across projects, so a higher ID must not commit ahead of a lower one. No server of this build pages it. The lock can go only once no process of such a release can serve beside this build and no rollback can start one.",
 		KeyCapturedAt: "fbf8cf6f",
 		Statements:    []Statement{{Exclusive, Transaction, legionObservationsSQL}},
 	}

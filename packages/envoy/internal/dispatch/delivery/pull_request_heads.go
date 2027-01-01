@@ -3272,7 +3272,7 @@ func recordAnsweredRepositoryID(ctx context.Context, pool *store.Pool, payloads 
 // branch answer with it (UpsertPullRequestHead). It answers how many rows it wrote, and stops at
 // the first write that fails.
 func StoreCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls) (int, error) {
-	ctx = store.AsideFromRequest(ctx)
+	ctx = store.WithBackgroundPass(store.AsideFromRequest(ctx))
 	written := 0
 	for _, head := range pulls.Heads {
 		if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {

@@ -32,6 +32,7 @@ const PHONE_BOX_BELOW = 640;
 
 export interface ColumnFit {
   readonly most?: number;
+  readonly phoneOnly?: boolean;
 }
 
 export interface LayoutColumns extends StoredColumns {
@@ -168,7 +169,7 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     const { fitted, headerFloors } = measured;
     const widths: ColumnSizingState = Object.fromEntries(
       ids.flatMap((id): [string, number][] => {
-        const fit = fitted[id]?.width;
+        const fit = columns.fits?.[id]?.phoneOnly === true ? undefined : fitted[id]?.width;
         const width = sizing[id] ?? fit ?? sizes[id];
         return width === undefined ? [] : [[id, Math.max(minimums[id] ?? 0, fit ?? 0, width)]];
       })
@@ -217,7 +218,9 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
       pinned.reduce((sum, id) => sum + (widths[id] ?? 0), 0);
     const flexibleWidth = widths[flexible];
     if (!desktop) {
-      Object.assign(widths, phone.widths);
+      for (const [id, width] of Object.entries(phone.widths)) {
+        widths[id] = Math.max(width, fitted[id]?.width ?? 0);
+      }
       const room = Math.min(boxWidth * phone.share, Math.floor(boxWidth - boxEdge));
       const spare = room - covered(phone.columns.filter((id) => id !== flexible));
       if (flexibleWidth !== undefined)

@@ -24,8 +24,10 @@ import { whatScrolls } from "../doc/readers-place";
 import { askOptionForKey } from "../inbox/option-digits";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { REF_PICKER_TEXT_MAX, type RefPickerRow } from "../refs/ref-picker";
+import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
 import { TreeRowWordsHeld } from "../refs/tree-row-words";
 import { takesText } from "../shell/keymap";
+import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import { quoteBlocks } from "../threads/quote-reply";
 import {
   answerRowId,
@@ -42,9 +44,10 @@ import {
   treeMap,
   wroteBy,
 } from "./assemble";
-import { type ConversationNode, conversationTreeKey } from "./conversation-wire";
+import { type ConversationNode, conversationTreeKey, nodeAddress } from "./conversation-wire";
 import { useKeepTreePlace } from "./keep-tree-place";
 import { rowLineKey } from "./kept-lines";
+import { ROW_ATTRIBUTE } from "./row-name";
 import { useNodesWithSentAnswers } from "./sent-answers";
 import type { BulletAct, BulletItem } from "./TreeBulletMenu";
 
@@ -58,14 +61,7 @@ import { TreeCrumbs } from "./TreeCrumbs";
 import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
 import { TreeRefreshLine } from "./TreeRefreshLine";
-import {
-  READING_PAPER,
-  ROW_ATTRIBUTE,
-  type RowAct,
-  type RowHands,
-  rowDomId,
-  TreeRowItem,
-} from "./TreeRow";
+import { READING_PAPER, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
 import {
   drawnItems,
   editedRow,
@@ -97,13 +93,11 @@ import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { askAgain, commentAgain } from "./tree-remake";
 import { keepStanding } from "./tree-standing";
 import { TREE_WORDS } from "./tree-words";
-import { crumbTrail, zoomedItems } from "./tree-zoom";
+import { crumbTrail, crumbWords, zoomedItems } from "./tree-zoom";
 import { useConversationTree } from "./useConversationTree";
 import { type NodePlace, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
-
-const NODE_LINK = /^dispatch:\/\/(requirement|check)\/([^/?#\s]+)$/u;
 
 const TAP_TWICE = "(max-width: 79.99rem)";
 
@@ -423,7 +417,7 @@ function ReadersTree({
         target !== null && tree.rows.has(target) ? target : hereOf(tree, reader, maySettle);
       if (id !== undefined) {
         setSelected(id);
-        focusRowSoon(id, true);
+        focusRowSoon(id, !theReaderCameBack());
       }
     }
   }, [
@@ -447,7 +441,7 @@ function ReadersTree({
     }
     if (!visible || target === shownTarget.current || !tree.rows.has(target)) return;
     shownTarget.current = target;
-    showRow(target);
+    if (!theReaderCameBack()) showRow(target);
   }, [showRow, target, tree.rows, visible]);
 
   const changesAnswer = useCallback(
@@ -822,7 +816,7 @@ function ReadersTree({
       const row = tree.rows.get(id);
       if (row?.address === undefined) continue;
       if (row.kind !== "requirement" && row.kind !== "check") continue;
-      words.set(row.address, firstLineIn(tree, row.text, REF_PICKER_TEXT_MAX));
+      words.set(row.address, firstLineIn(tree, row, REF_PICKER_TEXT_MAX));
     }
     return words;
   }, [tree]);
@@ -838,7 +832,7 @@ function ReadersTree({
             detail: TREE_WORDS.kinds[row.kind],
             id: `ref-picker-node-${row.address}`,
             kind: row.kind,
-            label: firstLineIn(tree, row.text, REF_PICKER_TEXT_MAX),
+            label: firstLineIn(tree, row, REF_PICKER_TEXT_MAX),
             reference: row.address,
           },
         ];
@@ -1202,10 +1196,10 @@ function ReadersTree({
       return;
     }
     const cited = target.closest<HTMLElement>("[data-dispatch-ref]");
-    const address = cited?.getAttribute("data-dispatch-ref")?.match(NODE_LINK);
-    if (address != null) {
+    const route = parseDispatchReference(cited?.getAttribute("data-dispatch-ref") ?? "");
+    if (isTreeNodeRoute(route)) {
       event.preventDefault();
-      const id = tree.byAddress.get(`dispatch://${address[1]}/${address[2]}`);
+      const id = tree.byAddress.get(nodeAddress(route));
       if (id !== undefined) showRow(id);
       return;
     }
@@ -1276,7 +1270,7 @@ function ReadersTree({
       const id = tree.byAddress.get(address);
       const served = id === undefined ? undefined : tree.rows.get(id);
       if (served === undefined || served.id === row.parent) return [];
-      return [{ id: served.id, words: firstLineIn(tree, served.text, 60) }];
+      return [{ id: served.id, words: firstLineIn(tree, served, 60) }];
     });
   const places = siblingPlaces(items);
   const menuItemsFor = (row: TreeRow): readonly BulletItem[] => {
@@ -1350,12 +1344,7 @@ function ReadersTree({
                   )}
                   {crumbs.length === 0 ? null : (
                     <TreeCrumbs
-                      here={
-                        zoom === null
-                          ? ""
-                          : firstLineIn(tree, tree.rows.get(zoom)?.text ?? "", 40) ||
-                            TREE_WORDS.kinds[tree.rows.get(zoom)?.kind ?? "post"]
-                      }
+                      here={zoom === null ? "" : crumbWords(tree, zoom)}
                       key={zoom}
                       onZoom={zoomTo}
                       trail={crumbs}

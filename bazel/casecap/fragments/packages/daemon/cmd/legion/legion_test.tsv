@@ -524,12 +524,12 @@
 ["TestWaitingLineReasonIsPrintedUnderTheAdmissionCounts"]	300
 ["TestWithGitHubUseHTTPPathAddsToGitsConfiguration"]	300
 ["TestWorkerShimBridgesTheChildAndExitsWithItsStatus"]	300
-["TestWorkerShimDoesNotRepairAfterAShimKilledMidBuild"]	300
 ["TestWorkerShimHostAnswersEachOp"]	300
 ["TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline"]	300
 ["TestWorkerShimHostEndsItsGroupWhenItsInputCloses"]	300
 ["TestWorkerShimLetsAnInFlightWarmUpReleaseItsLeaseBeforeItExits"]	300
 ["TestWorkerShimRefusesBeforeDialOrSpawn"]	300
+["TestWorkerShimRepairsOnceAfterAShimKilledMidBuild"]	300
 ["TestWorkerShimSetsPathAndDirectoryBeforeTheAgent"]	300
 ["TestWorkerShimStartsAPodsAgentOnTheBaselineAndAPanesAsBefore"]	300
 ["TestWorkerShimStopsOnSIGHUP"]	300

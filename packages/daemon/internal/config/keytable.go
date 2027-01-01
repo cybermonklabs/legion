@@ -387,7 +387,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "pod_update_grace_minutes", Default: "`30`", RequiredBy: "no",
-			Description: "How many minutes a pod's update round waits for its roles after it opens; decimals allowed. After that bound their answers, turns and background work do not hold the replacement. A suspension that holds or a repository cache that is not ready can still keep the pod.",
+			Description: "How many minutes a project release waits for the roles of each pod before it cuts the turns that still run, unless `legion release --bound` names another bound; decimals allowed. Pod update rounds do not read it: a round waits, with no time limit, until nothing holds its pod.",
 			Read:        reads(readMinutes, func(f *fileConfig, v *time.Duration) { f.PodUpdateGrace = v }),
 		},
 		{

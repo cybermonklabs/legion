@@ -29,10 +29,14 @@ type StoreSource struct {
 	beforeID       string
 	window         *CommentWindow
 	artifactOrders map[string]string
+	placed         map[branchOwner]bool
 }
 
+type branchOwner struct{ kind, id string }
+
 func NewStoreSource(q store.Queryer, issue string, who model.Actor, viewer model.Viewer) *StoreSource {
-	return &StoreSource{q: q, issue: issue, actor: refs.VisibilityArg(who), reads: viewer, viewer: access.VisibilityArgument(viewer)}
+	return &StoreSource{q: q, issue: issue, actor: refs.VisibilityArg(who), reads: viewer, viewer: access.VisibilityArgument(viewer),
+		placed: map[branchOwner]bool{}}
 }
 
 func (s *StoreSource) ArtifactOrderID(order string) (string, bool) {
@@ -149,7 +153,52 @@ func (s *StoreSource) ResolveBranch(ctx context.Context, id string) (Position, e
 		}
 		return Position{}, err
 	}
+	s.placed[branchOwner{kind, id}] = true
 	return Position{Kind: kind, ID: id}, nil
+}
+
+var placedIssue = `select exists(select from issues i where i.key=$1 and ` + visibleIssue("i", "$2", "$3") + `)`
+
+var placedOwners = `select p.kind,p.id from unnest($1::text[],$2::text[]) p(kind,id) where ` + visiblePlacement("p.kind", "p.id", "$3", "$4", "$5")
+
+// place decides, once for the source's snapshot, whether each position stands in the reader's
+// visible tree. A row that a placed branch lists is placed by that listing. Children answers a
+// position that is not placed with no rows, and arguments sends it with no kind, which no arm of
+// candidates reads.
+func (s *StoreSource) place(ctx context.Context, positions []Position) error {
+	defer access.Span(ctx)()
+	var kinds, ids []string
+	for _, p := range positions {
+		owner := branchOwner{p.Kind, p.ID}
+		if _, known := s.placed[owner]; known {
+			continue
+		}
+		if p.Kind == "issue" && p.ID == s.issue {
+			var placed bool
+			if err := s.q.QueryRow(ctx, placedIssue, s.issue, s.actor, s.viewer).Scan(&placed); err != nil {
+				return fmt.Errorf("read the visible issue of a tree: %w", err)
+			}
+			s.placed[owner] = placed
+			continue
+		}
+		s.placed[owner] = false
+		kinds, ids = append(kinds, p.Kind), append(ids, p.ID)
+	}
+	if len(kinds) == 0 {
+		return nil
+	}
+	rows, err := s.q.Query(ctx, placedOwners, kinds, ids, s.issue, s.actor, s.viewer)
+	if err != nil {
+		return fmt.Errorf("read the visible branches of a tree: %w", err)
+	}
+	var owner branchOwner
+	if _, err := pgx.ForEachRow(rows, []any{&owner.kind, &owner.id}, func() error {
+		s.placed[owner] = true
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read the visible branches of a tree: %w", err)
+	}
+	return nil
 }
 
 func (s *StoreSource) Documents(ctx context.Context) (*displaymodel.IssueTreeDocuments, []displaymodel.IssueTreeDocumentNode, error) {
@@ -197,13 +246,16 @@ func eligibleBlock(alias, actor string) string {
 const typedBlock = `('requirement','check','plan_task','decision','ask','criteria','criterion','reading','result','callout','constraint','risk','finding','lens')`
 const roleDocument = `(a.is_primary or coalesce(a.role,'') in ('verification','plan','decisions') or a.slug in ('verification-md','plan-md','decisions-md'))`
 
+func visibleIssue(alias, actor, viewer string) string {
+	return refs.VisibleKind("issue", alias+".key", actor) + ` and ` + access.ProjectClause(alias+".project_key", viewer)
+}
+
 func visibleTreePosition(position, issue, actor, viewer string) string {
 	kind, id := position+".kind", position+".id"
 	return `(case ` + kind + `
 		when 'issue' then exists (
 			select from issues placement_issue where placement_issue.key=` + id + ` and placement_issue.key=` + issue + `
-			and ` + refs.VisibleKind("issue", "placement_issue.key", actor) + `
-			and ` + access.ProjectClause("placement_issue.project_key", viewer) + `)
+			and ` + visibleIssue("placement_issue", actor, viewer) + `)
 		when 'artifact' then exists (
 			select from artifacts placement_document
 			where placement_document.ref_key=` + id + ` and placement_document.issue_key=` + issue + `
@@ -284,10 +336,7 @@ var selectedRequirementParent = `(select min(eligible.node_id)
 		)
 	having count(distinct eligible.node_id)=1)`
 
-var candidates = `select eligible.* from (
-	select 1 where ` + visiblePlacement("p.kind", "p.id", "$6", "$4", "$5") + ` offset 0
-	) placement cross join lateral (
-	select 'comment' as kind,c.id::text as id, '1' || c.created_at::text || '/' || c.id::text as order_key
+var candidates = `select 'comment' as kind,c.id::text as id, '1' || c.created_at::text || '/' || c.id::text as order_key
 	from comments c where p.kind='issue' and c.issue_key=p.id and ` + liveRootComment + `
 	and ` + visible("comment", "c.id::text") + `
 	and ($7::timestamptz is null or (c.created_at,c.id)<($7,$8::uuid))
@@ -346,8 +395,7 @@ var candidates = `select eligible.* from (
 	join graph_nodes n on n.kind=edge.from_kind and n.id=edge.from_id
 	where not ($7::timestamptz is not null and p.kind='issue')
 	  and edge.asserted and n.state<>'gone' and n.kind not in ('artifact','ask','block','comment','issue','message')
-	  and ` + refs.VisibleNode("n.kind", "n.id", "$4") + ` and ` + access.ProjectClause("n.project_key", "$5") + `
-	) eligible`
+	  and ` + refs.VisibleNode("n.kind", "n.id", "$4") + ` and ` + access.ProjectClause("n.project_key", "$5")
 
 const parentsInput = `unnest($1::text[],$2::text[],$3::text[]) with ordinality p(kind,id,after,position)`
 
@@ -381,7 +429,9 @@ var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
 func (s *StoreSource) arguments(positions []Position) []any {
 	kinds, ids, after := make([]string, len(positions)), make([]string, len(positions)), make([]string, len(positions))
 	for i, p := range positions {
-		kinds[i], ids[i], after[i] = p.Kind, p.ID, p.After
+		if s.placed[branchOwner{p.Kind, p.ID}] {
+			kinds[i], ids[i], after[i] = p.Kind, p.ID, p.After
+		}
 	}
 	var before any
 	if s.beforeTime != nil {
@@ -417,6 +467,9 @@ func (s *StoreSource) counts(ctx context.Context, positions []Position, answers 
 
 func (s *StoreSource) Children(ctx context.Context, positions []Position, limit int) ([]Children, error) {
 	result := make([]Children, len(positions))
+	if err := s.place(ctx, positions); err != nil {
+		return nil, err
+	}
 	if err := s.counts(ctx, positions, result); err != nil {
 		return nil, err
 	}
@@ -496,6 +549,7 @@ func (s *StoreSource) Children(ctx context.Context, positions []Position, limit 
 	for i := range result {
 		for j := range result[i].Rows {
 			n := &result[i].Rows[j].Node
+			s.placed[branchOwner{n.Kind, n.ID}] = true
 			next = append(next, Position{Kind: n.Kind, ID: n.ID})
 			loaded = append(loaded, n)
 		}

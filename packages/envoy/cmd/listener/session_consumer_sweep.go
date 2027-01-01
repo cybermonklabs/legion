@@ -64,6 +64,11 @@ func startSessionConsumerSweep(ctx context.Context, clk clock.Clock, delivery *s
 	})
 }
 
+func startEndedSessionPrune(ctx context.Context, clk clock.Clock, delivery *sessionDelivery, sweepInterval, phase time.Duration) <-chan struct{} {
+	delivery.looks.keepEndedFor(2 * sweepInterval)
+	return startSweep(ctx, clk, sweepInterval, phase, func(context.Context) { delivery.looks.prune(clk.Now()) })
+}
+
 func (s *sessionConsumerSweep) observeEnds(ctx context.Context, ends sessionRecordEnds) func() {
 	if s == nil {
 		return func() {}

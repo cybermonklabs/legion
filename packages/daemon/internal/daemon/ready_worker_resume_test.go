@@ -177,7 +177,7 @@ func readyWorkerAttemptOf(id, team, text string) dispatch.WorkflowAttempt {
 }
 
 // newTaskReadyWorkerRig starts a native task tester on launch 1 of its task, bound and delivered. The first roster
-// pass admits the tester's claim itself (AdmitTaskClaim), so the claim is bound to no epoch of its tree's lifecycle.
+// pass admits the tester's claim itself (AdmitTaskClaim), not the supervisor (Store.AdmitClaim).
 // Each configure changes the supervisor's Deps before the tester's machine is made.
 func newTaskReadyWorkerRig(t *testing.T, configure ...func(*supervise.Deps)) *readyWorkerRig {
 	t.Helper()
@@ -185,8 +185,8 @@ func newTaskReadyWorkerRig(t *testing.T, configure ...func(*supervise.Deps)) *re
 }
 
 // newSeededTaskReadyWorkerRig is newTaskReadyWorkerRig whose tester's claim a workflow start seeded before the first
-// roster pass: the supervisor admitted it (Store.AdmitClaim), bound to its tree's lifecycle epoch, and the task
-// launches that claim (runSelectedTask), as it launches the idle rig's seeded workers.
+// roster pass: the supervisor admitted it to its tree's lifecycle (Store.AdmitClaim), and the task launches that
+// claim (runSelectedTask), as it launches the idle rig's seeded workers.
 func newSeededTaskReadyWorkerRig(t *testing.T, configure ...func(*supervise.Deps)) *readyWorkerRig {
 	t.Helper()
 	return newTaskReadyWorkerRigOf(t, true, configure...)
@@ -205,10 +205,9 @@ func newTaskReadyWorkerRigOf(t *testing.T, seeded bool, configure ...func(*super
 	rig.sup.deps.Conns.(*fake.Conns).Register(rig.token, rig.conn)
 	rig.rt.ScriptPodRepository(rig.token, rig.issue.Repo)
 	if seeded {
-		seed, err := rig.st.AdmitClaim(ctx, supervise.Claim{Token: rig.token, Project: "legion", Issue: rig.issue.Key, Tree: rig.issue.Tree,
-			Role: claim.RoleTester, State: supervise.StateQueued})
-		if err != nil || seed.TreeEpoch == 0 {
-			t.Fatalf("seed the tester's claim: bound to epoch %d, %v; want a bound epoch", seed.TreeEpoch, err)
+		if _, err := rig.st.AdmitClaim(ctx, supervise.Claim{Token: rig.token, Project: "legion", Issue: rig.issue.Key, Tree: rig.issue.Tree,
+			Role: claim.RoleTester, State: supervise.StateQueued}); err != nil {
+			t.Fatalf("seed the tester's claim: %v", err)
 		}
 	}
 	take, err := rig.st.ReserveTaskTake(ctx, rig.issue.Key, readyWorkerTask, 5)

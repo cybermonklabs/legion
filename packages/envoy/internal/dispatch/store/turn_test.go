@@ -34,7 +34,7 @@ type turnProcess struct {
 	pool *Pool
 }
 
-type turnCounts struct{ inMemory, inLine, loading, working int }
+type turnCounts struct{ inMemory, inLine, loading, working, kept int }
 
 type turnWriteResult struct {
 	what string
@@ -84,7 +84,10 @@ func (p *turnProcess) counts() turnCounts {
 			seen[writer] = true
 			switch writer.state {
 			case turnWaiting:
-				if writer.step || len(writer.waits) == len(writer.order) {
+				switch {
+				case writer.kept:
+					counts.kept++
+				case writer.step || len(writer.waits) == len(writer.order):
 					counts.inMemory++
 				}
 			case turnInLine:

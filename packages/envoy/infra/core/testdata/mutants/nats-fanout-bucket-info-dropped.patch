@@ -1,4 +1,4 @@
-# nats-fanout-bucket-info-dropped: FANOUT imports no STREAM.INFO of the presence and positions buckets.
+# nats-fanout-bucket-info-dropped: FANOUT imports no STREAM.INFO of the presence bucket.
 # package: ./infra/core/
 # must fail: TestAFanoutAccountClientReadsItsBuckets
 --- a/packages/envoy/natslayout/declared.go

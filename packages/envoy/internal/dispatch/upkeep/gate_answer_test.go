@@ -46,8 +46,8 @@ func TestTheUpkeepAsksOnceASecondWhetherItMayRun(t *testing.T) {
 	t.Parallel()
 	w := openWokenWorker(t, openFixture(t, false))
 	before, started := len(w.statements.Statements()), time.Now()
-	const looks = 20
-	for range looks {
+	looks := 0
+	for ; looks < 20 || time.Since(started) < 2*time.Second; looks++ {
 		w.look(t)
 	}
 	w.look(t)
@@ -64,8 +64,8 @@ func TestTheUpkeepAsksOnceASecondWhetherItMayRun(t *testing.T) {
 	if read < looks {
 		t.Fatalf("the worker looked at its marks %d times for %d wakes:\n%s", read, looks, strings.Join(sent, "\n"))
 	}
-	if asked > seconds+1 {
-		t.Errorf("%d looks in %d s asked %d times whether search upkeep may run, want at most once a second; %d statements in all", read, seconds, asked, len(sent))
+	if asked == 0 || asked > seconds+1 {
+		t.Errorf("%d looks in %d s asked %d times whether search upkeep may run, want about once a second; %d statements in all", read, seconds, asked, len(sent))
 	}
 }
 
@@ -117,5 +117,30 @@ func TestTheUpkeepWritesNothingAfterItMayNoLonger(t *testing.T) {
 				t.Errorf("%d of 3 marks are left, want all: the worker applied marks when it could no longer", left)
 			}
 		})
+	}
+}
+
+func TestAnEmptyLookDeletesNothingOnceAnOlderProcessRegistered(t *testing.T) {
+	t.Parallel()
+	const old = `select count(*) from search_upkeep_enqueues where written_at < now() - interval '7 days'`
+	expired := func(w *wokenWorker) {
+		exec(t, w.Pool, `insert into search_upkeep_enqueues (write_xid, written_at, kind, id, content_hash, outcome)
+			values (pg_current_xact_id(), now() - interval '8 days', 'issue', 'an old record', '', 'queued')`)
+	}
+	serving := openWokenWorker(t, openBeforeUpkeepSwitch(t))
+	expired(serving)
+	serving.look(t)
+	serving.look(t)
+	if left := number(t, serving.fixture, old); left != 0 {
+		t.Fatalf("with no older process, an empty look left %d old enqueue records, want none", left)
+	}
+
+	w := openWokenWorker(t, openBeforeUpkeepSwitch(t))
+	registerOlder(t, w.fixture)
+	expired(w)
+	w.look(t)
+	w.look(t)
+	if number(t, w.fixture, old) == 0 {
+		t.Error("an empty look deleted an old enqueue record after an older process registered")
 	}
 }

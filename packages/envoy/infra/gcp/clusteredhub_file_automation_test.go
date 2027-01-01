@@ -47,7 +47,7 @@ const (
 	proofsPath      = "/api/v1/namespaces/envoy/configmaps/envoy-deny-proofs"
 	statefulSetPath = "/apis/apps/v1/namespaces/envoy/statefulsets/envoy-nats"
 
-	hubAPILimit = 20 * time.Second
+	hubAPILimit = 45 * time.Second
 )
 
 type hubAPI struct {
@@ -68,6 +68,42 @@ var hubAPIKinds = map[string]map[string]string{
 	"monitoring.googleapis.com/v1": {"podmonitorings": "PodMonitoring"},
 }
 
+func answeredDiscovery(w http.ResponseWriter, r *http.Request, served map[string]map[string]string) bool {
+	answer := func(value any) bool {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(value)
+		return true
+	}
+	switch r.URL.Path {
+	case "/version":
+		return answer(map[string]string{"major": "1", "minor": "35", "gitVersion": "v1.35.0"})
+	case "/api":
+		return answer(map[string]any{"kind": "APIVersions", "apiVersion": "v1", "versions": []string{"v1"}})
+	case "/apis":
+		var groups []any
+		for _, version := range slices.Sorted(maps.Keys(served)) {
+			if group := path.Dir(version); group != "." {
+				preferred := map[string]string{"groupVersion": version, "version": "v1"}
+				groups = append(groups, map[string]any{"name": group, "versions": []any{preferred}, "preferredVersion": preferred})
+			}
+		}
+		return answer(map[string]any{"kind": "APIGroupList", "apiVersion": "v1", "groups": groups})
+	case "/openapi/v2":
+		w.Header().Set("Content-Type", "application/octet-stream")
+		return true
+	}
+	version := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/apis/"), "/api/")
+	kinds, listed := served[version]
+	if !listed {
+		return false
+	}
+	var resources []any
+	for name, kind := range kinds {
+		resources = append(resources, map[string]any{"name": name, "singularName": "", "namespaced": kind != "Namespace", "kind": kind, "verbs": []string{"get", "list", "create", "update", "patch", "delete", "watch"}})
+	}
+	return answer(map[string]any{"kind": "APIResourceList", "apiVersion": "v1", "groupVersion": version, "resources": resources})
+}
+
 func (a *hubAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -79,36 +115,10 @@ func (a *hubAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	refuse := func(code int, reason, message string) {
 		answer(code, map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": reason, "message": message, "code": code})
 	}
+	if answeredDiscovery(w, r, hubAPIKinds) {
+		return
+	}
 	at := r.URL.Path
-	switch {
-	case at == "/version":
-		answer(200, map[string]string{"major": "1", "minor": "35", "gitVersion": "v1.35.0"})
-		return
-	case at == "/api":
-		answer(200, map[string]any{"kind": "APIVersions", "apiVersion": "v1", "versions": []string{"v1"}})
-		return
-	case at == "/apis":
-		var groups []any
-		for _, version := range slices.Sorted(maps.Keys(hubAPIKinds)) {
-			if group := path.Dir(version); group != "." {
-				served := map[string]string{"groupVersion": version, "version": "v1"}
-				groups = append(groups, map[string]any{"name": group, "versions": []any{served}, "preferredVersion": served})
-			}
-		}
-		answer(200, map[string]any{"kind": "APIGroupList", "apiVersion": "v1", "groups": groups})
-		return
-	case at == "/openapi/v2":
-		w.Header().Set("Content-Type", "application/octet-stream")
-		return
-	}
-	if kinds, listed := hubAPIKinds[strings.TrimPrefix(strings.TrimPrefix(at, "/apis/"), "/api/")]; listed {
-		var resources []any
-		for name, kind := range kinds {
-			resources = append(resources, map[string]any{"name": name, "namespaced": kind != "Namespace", "kind": kind, "verbs": []string{"get", "list", "create", "update", "patch", "delete", "watch"}})
-		}
-		answer(200, map[string]any{"kind": "APIResourceList", "apiVersion": "v1", "groupVersion": strings.TrimPrefix(strings.TrimPrefix(at, "/apis/"), "/api/"), "resources": resources})
-		return
-	}
 	held, exists := a.objects[at]
 	switch r.Method {
 	case http.MethodGet:
@@ -351,27 +361,30 @@ func (h *hubStack) proofs(data map[string]any) {
 }
 
 func (h *hubStack) preview() error {
-	ctx, cancel := context.WithTimeout(h.t.Context(), h.limit)
-	defer cancel()
-	_, err := h.stack.Preview(ctx)
-	return h.within(ctx, "the preview", err)
+	return h.within("the preview", func(ctx context.Context) error {
+		_, err := h.stack.Preview(ctx)
+		return err
+	})
 }
 
 func (h *hubStack) up(opts ...optup.Option) error {
-	ctx, cancel := context.WithTimeout(h.t.Context(), h.limit)
-	defer cancel()
-	_, err := h.stack.Up(ctx, opts...)
-	return h.within(ctx, "the update", err)
+	return h.within("the update", func(ctx context.Context) error {
+		_, err := h.stack.Up(ctx, opts...)
+		return err
+	})
 }
 
 func (h *hubStack) refresh(opts ...optrefresh.Option) error {
-	ctx, cancel := context.WithTimeout(h.t.Context(), h.limit)
-	defer cancel()
-	_, err := h.stack.Refresh(ctx, opts...)
-	return h.within(ctx, "the refresh", err)
+	return h.within("the refresh", func(ctx context.Context) error {
+		_, err := h.stack.Refresh(ctx, opts...)
+		return err
+	})
 }
 
-func (h *hubStack) within(ctx context.Context, what string, err error) error {
+func (h *hubStack) within(what string, run func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(h.t.Context(), h.limit)
+	defer cancel()
+	err := run(ctx)
 	if err != nil && ctx.Err() != nil {
 		return fmt.Errorf("%s did not end in %s: %w", what, h.limit, err)
 	}

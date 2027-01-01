@@ -178,7 +178,7 @@ Before you deploy a listener that uses the store, take these steps in this order
    Give each cluster listener a user of its own: a listener that connects as its host's or Dispatch's user gets none of the grants.
    On a hub without the auth service, copy `natsgrant.Topology()` into the topology user's `permissions` again, and check that no other static user with `permissions` of its own reaches the store.
    Reconnect each listener whose grant comes from the auth service, since a connection keeps the grant it opened with.
-   On a VM hub the new grants [replace the VM](../infra/docs/nats-hub.md#updating-a-hub); a clustered hub reloads them without a restart.
+   On a VM hub the new grants [replace the VM](../infra/docs/nats-hub.md#updating-a-hub); a clustered hub without accounts reloads them without a restart.
 
 2. Make room on three servers, then create the store.
    `fileStore` in the output of `envoy-infra topology list --json` is what the declared stores need on each server.
@@ -232,16 +232,20 @@ Keep the listener's webhook secrets set for the providers it handles so it can s
 | Listener | `ENVOY_INTAKE_READ_CI`, `ENVOY_INTAKE_READ_OTHER` | The two read addresses. |
 | Listener | `ENVOY_INTAKE_PUBSUB_REGION` | Google region for both work subscriptions, for example `us-west1`. |
 | Listener and resend command | `ENVOY_INTAKE_FAILED` | The failed queue's publish address for the listener and read address for the resend command. |
-| Listener | `ENVOY_INTAKE_IN_HAND_CI`, `ENVOY_INTAKE_IN_HAND_OTHER` | Positive limits on deliveries in hand. CI defaults to 8 and the other lane to 4. Pub/Sub CI decodes and handles at most 8 bodies at a time. |
+| Listener | `ENVOY_INTAKE_IN_HAND_CI`, `ENVOY_INTAKE_IN_HAND_OTHER` | Positive limits on deliveries in hand, including active handlers and deliveries awaiting acknowledgment, on either provider. CI defaults to 8 and the other lane to 4. |
 | Listener | `ENVOY_INTAKE_FAILURE_LIMIT` | Positive duration such as `90m`. Defaults to `12h` when unset. Empty, zero, negative and malformed values stop startup. |
 | Listener | `ENVOY_INTAKE_SET_ASIDE` | Delivery IDs separated by commas or whitespace. The listener moves those events into the failed queue without trying them. |
+
+The two lanes share a memory budget for decoded bodies. While a delivery waits for room, the reader renews its lease.
 
 On Google Cloud, use `pubsub://<project>/<topic>` for a publish address and `pubsub://<project>/<subscription>` for a read address.
 Create the continuous integration, other-event, and failed-event subscriptions before starting any writer to their topics.
 Set message retention to 31 days on all three subscriptions and set their expiration policy to never expire, including the failed-event subscription that operators read only when resending.
 A publish to a topic with no subscription can succeed without preserving the message.
 Enable exactly-once delivery on both Pub/Sub work subscriptions and set `ENVOY_INTAKE_PUBSUB_REGION` to their serving region. This selects the same locational endpoint for every listener's pulls, lease changes, and acknowledgments.
-Size any higher in-hand limit for the listener's memory and traffic. Each Pub/Sub slot can hold up to 9.5 MB of compressed body, in addition to the memory for decoding and handling.
+Envoy publishes up to 9.5 MB of compressed data per Pub/Sub delivery. At 128 CI deliveries in hand, those compressed bodies can retain about 1.2 GB before the other lane, transport buffers, and the listener's other work.
+Both queue lanes share a 64 MiB limit for decoded bodies. The listener keeps a waiting delivery leased until there is room to decode it.
+Include memory for decoded headers and handler allocations when sizing the listener.
 The listener counts only confirmed work acknowledgments. When Pub/Sub refuses a stale acknowledgment ID, the reader leaves the delivery with its current holder.
 On Amazon Web Services, use the HTTPS URL of each Simple Queue Service (SQS) queue.
 Set message retention to 14 days on all three queues before starting the receiver and listener.

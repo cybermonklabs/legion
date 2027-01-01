@@ -1605,7 +1605,7 @@ func TestOutboxControllerNoticeGoesToTheControllersRoleTopicAlone(t *testing.T) 
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "escalated"}, time.Now()))
 	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 	publisher := &outboxPublisher{}
 	publisher.holds(legionController, "ses_controller")
@@ -1619,7 +1619,7 @@ func TestOutboxControllerNoticeGoesToTheControllersRoleTopicAlone(t *testing.T) 
 	if got, want := publisher.keys(), []string{record.OutboxPublishKey(row.ID, row.CreatedAt)}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("controller notice keys = %v, want the row's own key, %v", got, want)
 	}
-	if got, want := publisher.payloads()[0], (record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}); !reflect.DeepEqual(got, want) {
+	if got, want := publisher.payloads()[0], (record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "escalated"}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("controller notice payload = %+v, want the notice %+v", got, want)
 	}
 }
@@ -2600,6 +2600,22 @@ func TestOutboxRoleMessageTheListenerRefusesForItsSizeEnds(t *testing.T) {
 	}
 }
 
+func TestAQueuedChecksRedNoticeOfAnAcceptingIssueReachesItsArchitect(t *testing.T) {
+	t.Parallel()
+	listener := newListenerStandIn(t, http.StatusGatewayTimeout, listenerReceiptTimeout)
+	runner, id, topic := queueNoticeOn(t, listener, "LEGION-2", record.Notice{Kind: "checks-red", Role: claim.RoleArchitect,
+		Phase: phase.Accepting, Reason: "the head conflicts with main"}, supervise.StateWorking, "ses_live")
+	row := claimedRow(t, runner, id)
+
+	var notDelivered notify.ErrNotDelivered
+	if err := runner.execute(context.Background(), row); !errors.As(err, &notDelivered) {
+		t.Fatalf("the run = %v, want the listener's answer to the publish", err)
+	}
+	if published := listener.publishes(); len(published) != 1 || published[0].Topic != topic {
+		t.Fatalf("publishes = %+v, want the notice's one publish to %s", published, topic)
+	}
+}
+
 func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2966,7 +2982,7 @@ func queueControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, in
 	records := record.NewStore()
 	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 	listener.holds(legionController, "ses_controller")
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "escalated"}, time.Now()))
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: listener.publisher,
 		project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	return runner, noticeRowID(t, pool), controllerRoleTopic

@@ -52,11 +52,10 @@ func TestADeadTaskWorkerStartsThroughItsMachineOnlyForATaskOfItsOwn(t *testing.T
 				sentPrompt(t, rig, own, 1)
 			}
 			held := rig.claim()
-			if p := held.Pending; held.Locator == nil || !held.ProcessEndedAt().IsZero() || tc.hold == ownTask && held.TreeEpoch == 0 ||
+			if p := held.Pending; held.Locator == nil || !held.ProcessEndedAt().IsZero() ||
 				tc.hold == launchTask && (p == nil || p.TaskLaunch == nil) || tc.hold == noTask && p != nil {
-				t.Fatalf("the premise: the tester is %s at tree epoch %d with process %+v (ended %+v) and holds %+v; want a live process, "+
-					"a bound epoch for the worker that holds its own task, and the tester holding %s", held.State, held.TreeEpoch, held.Locator,
-					held.ProcessEnded, p, tc.hold)
+				t.Fatalf("the premise: the tester is %s with process %+v (ended %+v) and holds %+v; want a live process, and the tester holding %s",
+					held.State, held.Locator, held.ProcessEnded, p, tc.hold)
 			}
 			before, asked, launch := rig.starts(), asks.count(), rig.latest().Launch
 
@@ -65,9 +64,9 @@ func TestADeadTaskWorkerStartsThroughItsMachineOnlyForATaskOfItsOwn(t *testing.T
 			testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
 
 			c := rig.claim()
-			t.Logf("after the death: error %v; %d asks of the roster; starts %d -> %d; claim %s generation %d at tree epoch %d, its end kept its task %t, "+
+			t.Logf("after the death: error %v; %d asks of the roster; starts %d -> %d; claim %s generation %d, its end kept its task %t, "+
 				"budgets %+v -> %+v, process %+v (ended %+v), pending %+v", err, asks.count()-asked, before, rig.starts(), c.State, c.Generation,
-				c.TreeEpoch, c.EndKeptTask, held.Budgets, c.Budgets, c.Locator, c.ProcessEnded, c.Pending)
+				c.EndKeptTask, held.Budgets, c.Budgets, c.Locator, c.ProcessEnded, c.Pending)
 			if err != nil {
 				t.Fatalf("the death of the tester that holds %s returned %v, want no error\n%s", tc.hold, err, asks.log())
 			}
@@ -90,12 +89,12 @@ func TestADeadTaskWorkerStartsThroughItsMachineOnlyForATaskOfItsOwn(t *testing.T
 				return
 			}
 			if rig.starts() != before || asks.count() != asked || c.State != supervise.StateQueued || !c.EndKeptTask ||
-				c.Budgets.LaunchFailures != held.Budgets.LaunchFailures || c.TreeEpoch != held.TreeEpoch {
+				c.Budgets.LaunchFailures != held.Budgets.LaunchFailures {
 				t.Fatalf("after the death of the tester that holds %s it made %d process starts, its machine asked the roster %d times, and it is %s "+
-					"(its end kept its task: %t) with %d launch failures charged, at tree epoch %d; want no start, no ask, the claim queued with its task "+
-					"kept for the roster, no launch failure charged and its tree epoch unchanged: the death went through the machine's relaunch\n%s",
+					"(its end kept its task: %t) with %d launch failures charged; want no start, no ask, the claim queued with its task kept for the "+
+					"roster and no launch failure charged: the death went through the machine's relaunch\n%s",
 					tc.hold, rig.starts()-before, asks.count()-asked, c.State, c.EndKeptTask, c.Budgets.LaunchFailures-held.Budgets.LaunchFailures,
-					c.TreeEpoch, asks.log())
+					asks.log())
 			}
 			if tc.hold == launchTask {
 				rig.reconcile("the roster's pass after the death")

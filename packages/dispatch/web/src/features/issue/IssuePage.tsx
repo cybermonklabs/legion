@@ -244,6 +244,7 @@ function RoleDocumentPanel({
               onFirstText={setDocumentHasWords}
               isClosed={isClosed}
               owner={{ key: issueKey, kind: "issue" }}
+              paragraphsActive={active}
               onVersionChange={(version) => onVersionChange(artifact, version)}
               showDiff={false}
               version={undefined}
@@ -735,6 +736,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
               issueKey={issueKey}
               onToolbarChange={handleSpecToolbarChange}
               owner={{ key: issueKey, kind: "issue" }}
+              paragraphsActive={activeTab === "spec"}
               onVersionChange={(version) => {
                 setSpecShowDiff(false);
                 selectDocumentVersion(spec, version);
@@ -857,6 +859,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             isClosed={isClosed}
             onToolbarChange={handleArtifactToolbarChange}
             owner={{ key: issueKey, kind: "issue" }}
+            paragraphsActive={activeTab === "artifacts"}
             onVersionChange={(version) => {
               setArtifactShowDiff(false);
               selectDocumentVersion(routeDocument, version);

@@ -28,7 +28,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"answers 201 the reply and appends message.answered. Once the attempt is answered, follow_up=true posts other " +
 			"text as the session's follow-up, threaded under its first reply (201); with follow_up=false (the default), or " +
 			"with text the session already posted there, nothing is posted and the stored message answers 200 marked " +
-			"duplicate. An error on an attempt not yet answered marks it failed and answers 200 the attempt; an error on " +
+			"duplicate. An error on an attempt not yet answered marks it failed and answers 200 the attempt; one in the exact " +
+			"words that Dispatch writes for an attempt a Retry in another mode replaced is 400 INVALID_MESSAGE; an error on " +
 			"an answered attempt posts nothing and answers 200 the stored reply marked duplicate. " +
 			"{id} may also be the id of a definition whose side question went to the session. Nothing is posted then, and " +
 			"the answer is 202 with the definition's id, a state and a body. The first body sent within " +

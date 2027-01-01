@@ -86,24 +86,6 @@ func (r *Runtime) IssueKeepsVolume(issue string, since time.Time) bool {
 	return r.IssueVolumeRecovery(issue, since).Kept
 }
 
-// IssueDiskEndsWithPod reads the issue's Sandbox from the daemon's Sandbox store and answers
-// whether it owns no kept claim, so its disk ends with its pod. It answers false where it cannot
-// read the Sandbox or its claim templates.
-func (r *Runtime) IssueDiskEndsWithPod(issue string) bool {
-	name, err := r.issueSandbox(issue)
-	if err != nil {
-		return false
-	}
-	u, err := r.storedObject(name)
-	if err != nil || u == nil {
-		return false
-	}
-	if _, readable := storedClaimTemplates(u); !readable {
-		return false
-	}
-	return !storedOwnsKeptVolume(u)
-}
-
 func (r *Runtime) IssueVolumeRecovery(issue string, since time.Time) runtime.IssueVolumeRecovery {
 	name, err := r.issueSandbox(issue)
 	if err != nil {

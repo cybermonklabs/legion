@@ -682,6 +682,7 @@ func TestAKeyedReversalWhoseWriteFailsLandsThroughARetry(t *testing.T) {
 		"lost to another write":                  {refusing(apicode.WriteConflict), 0, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
 		"lost to another write after one landed": {refusing(apicode.WriteConflict), 1, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
 		"lost to a change of the issue's checks": {refusing(apicode.IssueChecksChanged), 0, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
+		"found the document service down":        {refusing(apicode.DocServiceUnavailable), 0, http.StatusServiceUnavailable, "DOC_SERVICE_UNAVAILABLE", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

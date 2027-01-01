@@ -1,15 +1,15 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the form's own submit
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { disarm, pressArms } from "../../__tests__/armed-press";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { refusedBeforeKey } from "../../__tests__/refused-before-key";
-import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
+import { untilUploadRefused, uploadLostThenRefused } from "../../__tests__/refused-before-key";
+import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { Artifact, ArtifactUploadResponse, ArtifactV2 } from "../../api/types";
@@ -427,34 +427,44 @@ test("a failed upload starts with the name of its file", async () => {
   }
 });
 
-test("an upload in doubt keeps its message and the documents while the read of the list is refused", async () => {
+const UNAVAILABLE = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
+
+function retryOfList(): HTMLElement {
+  const line = screen.getByText("Could not load documents.").closest<HTMLElement>("[role=alert]");
+  if (line === null) throw new Error("the failed read of the list is no alert");
+  return within(line).getByRole("button", { name: "Retry" });
+}
+
+test("an upload in doubt keeps its message and the documents while the read of the list is refused, and the list's Retry reads them again", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const { listProjectArtifacts, view } = renderList([summary()]);
-  const uploadArtifact = spyOn(api, "uploadArtifact")
-    .mockImplementationOnce((_owner, _input, bounds) => {
-      bounds.sent?.({ method: "POST", path: "/api/v1/projects/CORE/artifacts" });
-      return Promise.reject(new NetworkError("/api/v1/projects/CORE/artifacts", new TypeError()));
-    })
-    .mockRejectedValue(refusedBeforeKey());
+  const uploadArtifact = uploadLostThenRefused("/api/v1/projects/CORE/artifacts");
+  const doubt = () => screen.getByText(/^Dispatch has not confirmed the upload of data.bin/);
 
   try {
     await tick(0);
-    listProjectArtifacts.mockRejectedValue(
-      new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
-    );
+    listProjectArtifacts.mockRejectedValue(UNAVAILABLE);
     await user.upload(screen.getByLabelText("Upload artifact"), [new File(["b"], "data.bin")]);
-    await untilAttempted(uploadArtifact, 1);
-    await tick(1_000);
-    await untilAttempted(uploadArtifact, 2);
-    await tick(0);
+    await untilUploadRefused(uploadArtifact);
 
-    expect(screen.getByText(/^Dispatch has not confirmed the upload of data.bin/)).toHaveAttribute(
-      "role",
-      "alert"
+    expect(doubt()).toHaveAttribute("role", "alert");
+    expect(doubt().textContent).toBe(
+      'Dispatch has not confirmed the upload of data.bin: it may have been stored. Dispatch\'s last answer: "This attempt was forbidden". Uploading the file again is a new upload, which Dispatch may store a second time.'
     );
     expect(screen.getByRole("listitem", { name: /Design notes/ })).toBeInTheDocument();
-    expect(screen.getByText("Could not load documents.")).toBeInTheDocument();
+
+    listProjectArtifacts.mockResolvedValue({
+      items: [summary({ id: "artifact-2", name: "data.bin", slug: "data-bin" })],
+      limit: 200,
+      offset: 0,
+      total: 1,
+    });
+    await user.click(retryOfList());
+    await tick(0);
+    expect(screen.getByRole("listitem", { name: /data\.bin/ })).toBeInTheDocument();
+    expect(screen.queryByText("Could not load documents.")).not.toBeInTheDocument();
+    expect(doubt()).toBeInTheDocument();
   } finally {
     view.unmount();
     uploadArtifact.mockRestore();

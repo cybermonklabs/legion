@@ -3,6 +3,7 @@ package clock
 import (
 	"context"
 	"math"
+	"sync"
 	"time"
 )
 
@@ -101,4 +102,37 @@ func WithShownTimeout(c Timeouts, ctx context.Context, d time.Duration) (context
 	clocked, cancel := c.WithTimeout(ctx, d)
 	shown, _ := WithShownDeadline(clocked)
 	return shown, cancel
+}
+
+type Schedules interface {
+	AfterFunc(d time.Duration, f func()) Timer
+}
+
+// Outlast is a context that goes on for bound on c after ctx ends, and then ends with ctx's cause.
+// Where ctx has a deadline, the context has one later by bound, and it ends there with
+// context.DeadlineExceeded, as ctx did: a Canceled reads as a caller that left.
+// start begins that time before ctx ends, and it begins once. The caller ends the context with
+// release, which leaves a time that has begun armed: it has nothing more to end.
+func Outlast(c Schedules, ctx context.Context, bound time.Duration) (longer context.Context, start, release func()) {
+	longer, end := context.WithCancelCause(context.WithoutCancel(ctx))
+	endDeadline := func() {}
+	deadline, bounded := ctx.Deadline()
+	deadline = deadline.Add(bound)
+	if bounded {
+		longer, endDeadline = context.WithDeadline(longer, deadline)
+	}
+	start = sync.OnceFunc(func() {
+		c.AfterFunc(bound, func() {
+			// Both timers are due together when ctx ended at its deadline, and the deadline's has to win.
+			if !bounded || time.Now().Before(deadline) {
+				end(context.Cause(ctx))
+			}
+		})
+	})
+	unhook := context.AfterFunc(ctx, start)
+	return longer, start, func() {
+		unhook()
+		endDeadline()
+		end(nil)
+	}
 }

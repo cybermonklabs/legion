@@ -41,17 +41,8 @@ const (
 	DispatchAgentPrefix      = "notifications.dispatch.agent."
 	GithubMergeStatePrefix   = "notifications.github._._.merge_state."
 	PresenceBucket           = "envoy_presence"
-	PositionsBucket          = "envoy_session_positions"
 	TransfersBucket          = "envoy_transfers"
 	ContextRecordsBucket     = "envoy_context_records"
-)
-
-// kvStreamPrefix and the bucket's name name the stream behind a KV bucket, and a JetStream direct
-// get's subject is jetStreamDirectGetPrefix, that stream's name, a dot and the subject it reads.
-// Generated from KV_STREAM_PREFIX and JETSTREAM_DIRECT_GET_PREFIX.
-const (
-	kvStreamPrefix           = "KV_"
-	jetStreamDirectGetPrefix = "$JS.API.DIRECT.GET."
 )
 
 // NativeSessionIDMaxBytes is the most bytes a session id of the native path holds: the largest
@@ -67,8 +58,8 @@ const (
 // native library sends holds after its session context's reply prefix: a dot and a 32-character
 // hexadecimal inbox id, then a dot and a 32-character hexadecimal request id, which covers the 32
 // bytes nats.go and nats.js v3 append for a mux request's reply. LegacySessionIDMaxBytes is the
-// most a session id of the legacy path holds, which <sid>.legacy and the legacy consumer's name
-// hold. Generated from ENVOY_NATIVE_SESSION_ID_MAX_BYTES, ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES and
+// most a session id of the legacy path holds, which the legacy consumer's name holds. Generated
+// from ENVOY_NATIVE_SESSION_ID_MAX_BYTES, ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES and
 // ENVOY_SESSION_ID_MAX_BYTES, whose comments give their derivations.
 const (
 	NativeSessionIDMaxBytes   = 1905

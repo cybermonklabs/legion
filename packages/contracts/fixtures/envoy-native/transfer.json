@@ -902,6 +902,16 @@
       "reason": "unknown field extra"
     },
     {
+      "name": "two fields that nobody knows, the first in byte order written second",
+      "value": "{\"zz\":1,\"aa\":1,\"v\":2,\"state\":\"unknown\",\"session\":\"ses_a\"}",
+      "reason": "unknown field aa"
+    },
+    {
+      "name": "two fields that nobody knows, the first in byte order after the other in UTF-16 order",
+      "value": "{\"\\ud83d\\ude00\":1,\"\\uff01\":1,\"v\":2,\"state\":\"unknown\",\"session\":\"ses_a\"}",
+      "reason": "unknown field ！"
+    },
+    {
       "name": "a field that nobody knows in the change",
       "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"logins\",\"step_since\":\"2026-12-29T10:02:11Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"extra\":1}}",
       "reason": "unknown field extra"

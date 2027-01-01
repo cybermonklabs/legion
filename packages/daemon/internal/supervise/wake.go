@@ -240,12 +240,14 @@ func PacedLaunch(deps *Deps, c *Claim) bool {
 // state: the wake timer runs its launch (wakeNow).
 func (m *Machine) waitOnMachine(ctx context.Context, waiting *wake) error {
 	m.wake = waiting
-	if m.claim.Locator != nil {
+	if m.claim.Locator == nil {
+		m.claim.State = StateLaunching
+	} else if waiting.pause == 0 {
 		for _, kind := range []TimerKind{TimerBoot, TimerRegistration, TimerProbe, TimerTurn} {
 			m.disarm(kind)
 		}
 	}
-	if m.claim.Locator == nil || m.claim.State == StateQueued && !m.claim.ProcessEndedAt().IsZero() {
+	if m.claim.State == StateQueued && !m.claim.ProcessEndedAt().IsZero() {
 		m.claim.State = StateLaunching
 	}
 	return m.persist(ctx)
@@ -433,6 +435,9 @@ func (m *Machine) dropWakeFor(ev Event) *wake {
 		return nil
 	}
 	dropped := m.wake
+	if _, released := dropped.letOut(); released {
+		m.endKeptPlace()
+	}
 	request, _ := requestName(ev)
 	m.log.Info("supervise: a request that does not wait reached a claim the wake pacing holds over no process; dropping the wake",
 		"request", request, "kind", dropped.kind, "due", dropped.due(), "state", dropped.state)

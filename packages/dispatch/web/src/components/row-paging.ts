@@ -167,8 +167,8 @@ export type PagingShown = "more" | "loading" | "failed" | "end";
 
 export function pagingShown(state: PagingState): PagingShown {
   if (state.inFlight !== undefined) return "loading";
-  if (state.refused) return "failed";
-  return state.cursor === undefined ? "end" : "more";
+  if (state.cursor === undefined) return "end";
+  return state.refused ? "failed" : "more";
 }
 
 export interface InfinitePages<Page, Param> {

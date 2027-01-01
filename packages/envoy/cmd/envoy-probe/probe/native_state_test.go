@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1051,14 +1054,20 @@ func TestTheNativeSessionSaysGoodbyeWithinTheProbesBound(t *testing.T) {
 	}
 }
 
+func noProxy(string) (string, bool) { return "", false }
+
+func dialNative(t *testing.T, servers []string, at int, lookup func(string) (string, bool)) (nativeclient.Connection, error) {
+	t.Helper()
+	return nativeDials(servers, nativeID, lookup)[at](testwait.Context(t), nativeclient.Rights{Context: strings.Repeat("0", 64)}, nativeclient.Events{Push: func([]byte) {}, Lost: func(error) {}, Failed: func(error) {}})
+}
+
 func TestTheNativeSessionDialsTheHubByNameThroughTheProxy(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	through := testsocks5.Start(t, strings.TrimPrefix(url, "nats://"))
-	dial := nativeDials([]string{"nats://hub.example:4222"}, nativeID, func(name string) (string, bool) {
+	conn, err := dialNative(t, []string{"nats://hub.example:4222"}, 0, func(name string) (string, bool) {
 		return through.Addr, name == natscred.SOCKS5ProxyEnvVar
-	})[0]
-	conn, err := dial(testwait.Context(t), nativeclient.Rights{Context: strings.Repeat("0", 64)}, nativeclient.Events{Push: func([]byte) {}, Lost: func(error) {}, Failed: func(error) {}})
+	})
 	if err != nil {
 		t.Fatalf("dial through the proxy: %v", err)
 	}
@@ -1079,8 +1088,7 @@ func TestTheNativeSessionDialsAServerWithNoSchemeAsTheFirstOfItsList(t *testing.
 	}))
 	t.Cleanup(server.Close)
 	servers := []string{"ws://hub.example:8080", strings.TrimPrefix(server.URL, "http://")}
-	dial := nativeDials(servers, nativeID, func(string) (string, bool) { return "", false })[1]
-	conn, err := dial(testwait.Context(t), nativeclient.Rights{Context: strings.Repeat("0", 64)}, nativeclient.Events{Push: func([]byte) {}, Lost: func(error) {}, Failed: func(error) {}})
+	conn, err := dialNative(t, servers, 1, noProxy)
 	if err == nil {
 		conn.Close()
 		t.Fatal("the dial of a server that refuses each websocket succeeded")
@@ -1104,8 +1112,7 @@ func TestTheNativeSessionAsksEveryServerForTLSWhereItsListDoes(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			dial := nativeDials(row.servers, nativeID, func(string) (string, bool) { return "", false })[row.plain]
-			conn, err := dial(testwait.Context(t), nativeclient.Rights{Context: strings.Repeat("0", 64)}, nativeclient.Events{Push: func([]byte) {}, Lost: func(error) {}, Failed: func(error) {}})
+			conn, err := dialNative(t, row.servers, row.plain, noProxy)
 			if err == nil {
 				conn.Close()
 			}
@@ -1113,6 +1120,52 @@ func TestTheNativeSessionAsksEveryServerForTLSWhereItsListDoes(t *testing.T) {
 				t.Errorf("the dial of the plain server ended with %v, want %v", err, nats.ErrSecureConnWanted)
 			}
 		})
+	}
+}
+
+func TestTheNativeSessionDialsNoServerThatOnlyAServerNames(t *testing.T) {
+	t.Parallel()
+	listen := func() net.Listener {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+		return listener
+	}
+	listed, named := listen(), listen()
+	go func() {
+		conn, err := listed.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = fmt.Fprintf(conn, "INFO {\"server_id\":\"listed\",\"version\":\"2.12.0\",\"max_payload\":1048576,\"connect_urls\":[%q]}\r\n-ERR 'Authorization Violation'\r\n", named.Addr())
+		_, _ = io.Copy(io.Discard, conn)
+	}()
+	dialled := make(chan string, 1)
+	go func() {
+		conn, err := named.Accept()
+		if err != nil {
+			return
+		}
+		dialled <- conn.RemoteAddr().String()
+		_ = conn.Close()
+	}()
+	conn, err := dialNative(t, []string{"nats://" + listed.Addr().String()}, 0, noProxy)
+	if err == nil {
+		conn.Close()
+	}
+	if !errors.Is(err, nats.ErrAuthorization) {
+		t.Errorf("the dial ended with %v, want the listed server's refusal", err)
+	}
+	own, err := net.Dial("tcp", named.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer own.Close()
+	if first := testwait.Receive(t, "the first dial of the server that only the listed one names", dialled); first != own.LocalAddr().String() {
+		t.Error("the session dialled a server that only the listed one names")
 	}
 }
 

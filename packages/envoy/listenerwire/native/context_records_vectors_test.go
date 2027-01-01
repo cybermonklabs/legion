@@ -925,3 +925,39 @@ func TestContextChangeCodecSizes(t *testing.T) {
 		t.Errorf("a part request body a byte past its maximum decoded to %d items, want a refusal", len(r.Items))
 	}
 }
+
+func TestRegistrationStreamVectors(t *testing.T) {
+	t.Parallel()
+	var vectors struct {
+		RegistrationStreams []struct {
+			Name               string `json:"name"`
+			Identity           string `json:"identity"`
+			RegistrationStream string `json:"registration_stream"`
+		} `json:"registration_streams"`
+		IdentityRefused []struct {
+			Name     string `json:"name"`
+			Identity string `json:"identity"`
+		} `json:"registration_stream_identity_refused"`
+	}
+	readVectors(t, "context-records", &vectors)
+	atLeast(t, "registration_streams", len(vectors.RegistrationStreams), 4)
+	atLeast(t, "registration_stream identity refusals", len(vectors.IdentityRefused), 4)
+	lengths := map[int]bool{}
+	for _, row := range vectors.RegistrationStreams {
+		if got, err := native.RegistrationStream(row.Identity); err != nil || got != row.RegistrationStream {
+			t.Errorf("%s: RegistrationStream(%q) = %q, %v; want %q", row.Name, row.Identity, got, err, row.RegistrationStream)
+		}
+		lengths[len(row.Identity)] = true
+	}
+	for _, row := range vectors.IdentityRefused {
+		if got, err := native.RegistrationStream(row.Identity); err == nil {
+			t.Errorf("%s: RegistrationStream(%q) = %q, want a refusal", row.Name, row.Identity, got)
+		}
+		lengths[len(row.Identity)] = true
+	}
+	for _, length := range []int{1, native.StreamIDMaxBytes, native.StreamIDMaxBytes + 1} {
+		if !lengths[length] {
+			t.Errorf("no registration_stream vector of a %d-byte identity", length)
+		}
+	}
+}

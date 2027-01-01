@@ -64,7 +64,7 @@ import {
   UnsentBox,
 } from "../inbox/AskThread";
 import { useAnswerDraft } from "../inbox/answer-drafts";
-import { clarificationFailure } from "../inbox/answer-failure";
+import { clarificationFailure, keptAnswerNote } from "../inbox/answer-failure";
 import { focusAnswerField, focusChangeForm } from "../inbox/answer-place";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { originalOption } from "../inbox/ask-rewrite";
@@ -85,7 +85,7 @@ import { useMediaQuery } from "../shell/useDialog";
 import type { DwellRef } from "../shell/useDwell";
 import type { QuoteRef } from "../threads/quote-reply";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { retryCanHelp } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { keptNote } from "../writes/useKeyedWrite";
 import { AskAnchorHeader } from "./AskAnchorLink";
@@ -401,6 +401,7 @@ export function AskBody({
     if (mutation.kept !== undefined || !mutation.keptPending) retriedNote.current = undefined;
   });
   const keptAnswer = mutation.kept ?? (mutation.keptPending ? retriedNote.current : undefined);
+  const retryAnswer = keptAnswer?.retry;
   const source = askTextSource(displayedAsk);
   const askOwner = ask.document ?? owner;
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);
@@ -959,32 +960,12 @@ export function AskBody({
           />
         )}
         {answerFailure !== null ? (
-          <QueryError
-            message={
-              mutation.error instanceof SendStoppedError
-                ? stoppedWriteNote(
-                    ASK_FORM_WORDS.stopped.answer,
-                    ASK_FORM_WORDS.stopped.answer_done,
-                    {
-                      anew: ASK_FORM_WORDS.stopped.closed,
-                      stopped: mutation.error,
-                    }
-                  )
-                : answerFailure.message
-            }
-          />
+          <QueryError message={answerFailure.message} />
         ) : mutation.kept === undefined ? null : (
           <KeptWriteNotice
             alert={mutation.kept.alert}
             className="mt-3"
-            message={stoppedWriteNote(
-              ASK_FORM_WORDS.stopped.answer,
-              ASK_FORM_WORDS.stopped.answer_done,
-              {
-                anew: ASK_FORM_WORDS.stopped.closed,
-                stopped: mutation.kept.refusal,
-              }
-            )}
+            message={keptAnswerNote(mutation.kept, true)}
             onDiscard={mutation.kept.discard}
           />
         )}
@@ -1130,16 +1111,15 @@ export function AskBody({
       ) : keptAnswer === undefined ? null : (
         <KeptWriteNotice
           alert={keptAnswer.alert}
-          message={keptNote(
-            keptAnswer,
-            ASK_FORM_WORDS.stopped.answer,
-            ASK_FORM_WORDS.stopped.answer_done
-          )}
+          message={keptAnswerNote(keptAnswer)}
           onDiscard={keptAnswer.discard}
-          onRetry={() => {
-            retriedNote.current = keptAnswer;
-            keptAnswer.retry();
-          }}
+          onRetry={
+            retryAnswer &&
+            (() => {
+              retriedNote.current = keptAnswer;
+              retryAnswer();
+            })
+          }
           retrying={mutation.kept === undefined}
         />
       )}
@@ -1148,7 +1128,11 @@ export function AskBody({
       ) : (
         <QueryError
           message={clarificationFailure(clarification)}
-          onRetry={() => submitGuard.retryLast("ask back", clarification)}
+          onRetry={
+            retryCanHelp(clarification.error)
+              ? () => submitGuard.retryLast("ask back", clarification)
+              : undefined
+          }
           retrying={questionBackOut}
         />
       )}

@@ -1,7 +1,8 @@
 // Package ends holds the records that have ended and whose connections at the NATS hub have to go, in the
 // login's own database (internal/cipher/logindb), and the pods and accounts that the operator ended.
 //
-// The transaction that ends a record writes a row with Write or WriteAll. The row is open until each
+// The transaction that ends a record writes a row with Write. A token, a credential and a binding stand in
+// the broker's own database, so a look of the broker writes theirs with WriteAll. The row is open until each
 // server of the hub has answered that it holds none of the record's connections, however long that takes.
 // Each end is a row of its own, also of a record whose last row is still open, since a connection can
 // begin between two ends. A kind is spelled as natscallout spells it on a connection's label, and nothing

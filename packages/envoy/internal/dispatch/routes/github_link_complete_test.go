@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -113,7 +114,7 @@ type linkCompletionRig struct {
 	cookies     []*http.Cookie
 	sessions    *memorySessionStore
 	database    *store.Store
-	connections *store.GitHubConnections
+	connections *github.Connections
 	github      *linkGitHub
 	clock       *clocktest.Fake
 }
@@ -123,9 +124,9 @@ func newLinkCompletionRig(t *testing.T, github *linkGitHub) linkCompletionRig {
 	return newLinkCompletionRigOn(t, github, nil, nil)
 }
 
-func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool.Config), principalErr error, configure ...func(*AppContext)) linkCompletionRig {
+func newLinkCompletionRigOn(t *testing.T, fake *linkGitHub, wire func(*pgxpool.Config), principalErr error, configure ...func(*AppContext)) linkCompletionRig {
 	t.Helper()
-	server := httptest.NewServer(github)
+	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
 	database := storetest.Open(t)
 	served := database
@@ -160,8 +161,8 @@ func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool
 		cookies:     signedInAt(t, linkGeneration),
 		sessions:    sessions,
 		database:    database,
-		connections: store.NewGitHubConnections(database.Pool, testSigningKey),
-		github:      github,
+		connections: github.NewConnections(database.Pool, testSigningKey),
+		github:      fake,
 	}
 }
 
@@ -381,7 +382,7 @@ func TestTheGitHubLinkCompletesOnlyItsOwnFlowOnceAtItsOrigin(t *testing.T) {
 		t.Errorf("the exchange sent code %q, redirect_uri %q, client_id %q and a verifier whose challenge matches: %t",
 			form.Get("code"), form.Get("redirect_uri"), form.Get("client_id"), oauth2.S256ChallengeFromVerifier(form.Get("code_verifier")) == flow.challenge)
 	}
-	linked, err := rig.connections.Get(t.Context(), linkPrincipal)
+	linked, err := rig.connections.Account(t.Context(), linkPrincipal)
 	if err != nil || linked.State != "connected" || linked.GitHubUserID != 7100001 || linked.Login != "octo-alice" || linked.ConnectionGeneration != 1 {
 		t.Fatalf("the connection the completion wrote: %+v, %v", linked, err)
 	}
@@ -500,7 +501,7 @@ func TestAGitHubLinkWhoseSignInEndsBeforeItIsRecordedIsNot(t *testing.T) {
 					wantReturned = append(wantReturned, linkGitHubAccess)
 				}
 			}
-			linked, err := rig.connections.Get(t.Context(), linkPrincipal)
+			linked, err := rig.connections.Account(t.Context(), linkPrincipal)
 			if err != nil || (linked.State == "connected") != (wantGeneration != 0) || linked.ConnectionGeneration != wantGeneration {
 				t.Errorf("the account after the completion: %+v, %v, want it at generation %d, where 0 is not linked", linked, err, wantGeneration)
 			}
@@ -524,7 +525,7 @@ func TestAGitHubLinkWhoseSignInEndsBeforeItIsRecordedIsNot(t *testing.T) {
 	}
 }
 
-func linkAccount(t *testing.T, connections *store.GitHubConnections) {
+func linkAccount(t *testing.T, connections *github.Connections) {
 	t.Helper()
 	if err := connections.StartLink(t.Context(), "the-first-flow", linkEmail, linkPrincipal, githubLinkTTL); err != nil {
 		t.Fatalf("start the first link: %v", err)
@@ -575,7 +576,7 @@ func TestAnUnlinkDefeatsACompletionWhoseCodeExchangeIsHeld(t *testing.T) {
 	if completed.Code != http.StatusConflict || errorCodeOf(t, completed) != apicode.GitHubLinkEnded.ServerName() {
 		t.Errorf("the completion an unlink overtook: %d %s, want 409 %s", completed.Code, completed.Body.String(), apicode.GitHubLinkEnded.ServerName())
 	}
-	if after, err := rig.connections.Get(t.Context(), linkPrincipal); err != nil || after.State != "unlinked" {
+	if after, err := rig.connections.Account(t.Context(), linkPrincipal); err != nil || after.State != "unlinked" {
 		t.Errorf("the account after the defeated completion: %+v, %v", after, err)
 	}
 	revocations := github.seen(http.MethodDelete, "/applications/"+linkClientID+"/token")
@@ -600,7 +601,7 @@ func TestACompletionWhoseOutcomeIsUnknownRevokesNothing(t *testing.T) {
 	if revocations := github.seen(http.MethodDelete, "/applications/"+linkClientID+"/token"); len(revocations) != 0 {
 		t.Fatalf("revocations of a token the connection may hold: %+v", revocations)
 	}
-	connection, err := rig.connections.Get(t.Context(), linkPrincipal)
+	connection, err := rig.connections.Account(t.Context(), linkPrincipal)
 	if err != nil || connection.State != "connected" {
 		t.Fatalf("the account the lost COMMIT linked: %+v, %v", connection, err)
 	}

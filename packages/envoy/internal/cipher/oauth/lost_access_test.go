@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	cipherstore "github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -231,11 +232,23 @@ func TestAnAnswerFromBeforeTheLossGivesNothingBack(t *testing.T) {
 	}
 }
 
-// memberWordTrade is a trade that asks for the word member of a full member.
+// memberWordTrade is a trade that asks for the word member of a full member. Once the member is limited
+// it says so, or it is refused in the words of refused.
 type memberWordTrade struct {
 	*fixture
 	dispatch *holdDispatch
 	trade    func() (int, map[string]any)
+	refused  string
+}
+
+func (m memberWordTrade) knowsTheLimit(t *testing.T, what string) {
+	t.Helper()
+	if m.refused == "" {
+		m.says(t, what, "limited")
+		return
+	}
+	status, body := m.trade()
+	expectTrade(t, what, status, body, http.StatusBadRequest, "invalid_request", m.refused)
 }
 
 func (m memberWordTrade) says(t *testing.T, what, word string) (token string) {
@@ -259,13 +272,13 @@ func TestNoTokenAfterALossSaysThatItsPersonIsFull(t *testing.T) {
 			f.registers(t, account, "pod-uid-1", lostSession)
 			form := exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, lostSession)
 			form.Set(oauthwire.FormMember, "true")
-			return memberWordTrade{f.fixture, d, func() (int, map[string]any) { return f.exchange(t, form, newKey(t)) }}
+			return memberWordTrade{fixture: f.fixture, dispatch: d, trade: func() (int, map[string]any) { return f.exchange(t, form, newKey(t)) }}
 		},
 		"a machine under the name that its person enrolled": func(t *testing.T) memberWordTrade {
 			b := newBoxUnder(t, adasMachine)
 			form := b.boxTrade(t, signInMachine, b.session)
 			form.Set(oauthwire.FormMember, "true")
-			return memberWordTrade{b.fixture, b.dispatch, func() (int, map[string]any) { return b.exchange(t, form, b.key) }}
+			return memberWordTrade{fixture: b.fixture, dispatch: b.dispatch, trade: func() (int, map[string]any) { return b.exchange(t, form, b.key) }}
 		},
 		"a machine under an old pane name of the pilot": func(t *testing.T) memberWordTrade {
 			b := newBoxUnder(t, adasMachine)
@@ -279,14 +292,33 @@ func TestNoTokenAfterALossSaysThatItsPersonIsFull(t *testing.T) {
 			}
 			pilot := pilotSettings()
 			pilot.Account, pilot.Subject = adasMachine.Account, "110"+adasMachine.Account
-			broker := b.replicaWith(t, func(c *oauth.Config) {
-				c.Exchange.MachineCredentials, c.Exchange.PersonSignIns = recordCredential, b.record
+			broker := b.restartedWith(t, func(c *oauth.Config) {
 				b.configure(c)
 				c.Exchange.ActorPilot = &pilot
-			}, b.listed(adasMachine))
+			}, adasMachine)
 			form := b.boxTrade(t, signInMachine, b.session)
 			form.Set(oauthwire.FormMember, "true")
-			return memberWordTrade{broker.fixture, b.dispatch, func() (int, map[string]any) { return broker.exchange(t, form, b.key) }}
+			return memberWordTrade{fixture: broker.fixture, dispatch: b.dispatch, trade: func() (int, map[string]any) { return broker.exchange(t, form, b.key) }}
+		},
+		"an attested pod that took over the name of an old session": func(t *testing.T) memberWordTrade {
+			const oldAccount, pod, box = "system:serviceaccount:example-legacy:agent-session", "pod-uid-moved", "moved-box"
+			d := newHoldDispatch(t, nil, person)
+			f := newPersonPodFixture(t, func(c *oauth.Config) {
+				c.Exchange.Projects, c.Exchange.Member = d.access, projectaccess.Members(d.access, []string{signInDomain})
+				c.Exchange.SessionMoveLegacyAccount = oldAccount
+			})
+			if _, err := f.pool.Exec(t.Context(), `insert into oauth_session_bindings (session, principal, expires_at) values ($1, $2, now() + interval '1 hour')`,
+				agentSession, "account:"+oldAccount); err != nil {
+				t.Fatal(err)
+			}
+			attested := time.Now().Add(-time.Hour)
+			f.persons.SandboxAttestedAfter = map[string]time.Time{"engineering": attested}
+			form, key := f.adasPodForm(t, pod, agentSession), newKey(t)
+			f.api.ControlledBy("engineering", "pod-"+pod, box, "uid-of-"+box, attested.Add(time.Minute))
+			f.api.RecordSession("engineering", box, agentSession)
+			form.Set(oauthwire.FormMember, "true")
+			return memberWordTrade{fixture: f.fixture, dispatch: d, trade: func() (int, map[string]any) { return f.exchange(t, form, key) },
+				refused: "the pod acts for " + person + ", a restricted member"}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -299,7 +331,7 @@ func TestNoTokenAfterALossSaysThatItsPersonIsFull(t *testing.T) {
 			if m.introspectedAs(t, token).Active {
 				t.Error("the token that calls its person full is still good after the loss")
 			}
-			m.says(t, "the next trade, while the broker still remembers the answer from before the loss", "limited")
+			m.knowsTheLimit(t, "the next trade, while the broker still remembers the answer from before the loss")
 		})
 		t.Run(name+" while its trade runs", func(t *testing.T) {
 			t.Parallel()
@@ -319,7 +351,7 @@ func TestNoTokenAfterALossSaysThatItsPersonIsFull(t *testing.T) {
 				t.Fatalf("the trade answered %d %v and asked Dispatch nothing about %s", status, body, person)
 			}
 			expectTrade(t, "the trade that the loss overtook", status, body, http.StatusServiceUnavailable, "temporarily_unavailable", lostWhileDecided)
-			m.says(t, "the next trade", "limited")
+			m.knowsTheLimit(t, "the next trade")
 		})
 	}
 }
@@ -614,6 +646,9 @@ func TestALimitedMembersOwnSignInGivesNoToken(t *testing.T) {
 			}
 			if answer := broker.introspectedAs(t, token); answer.Active == c.limited {
 				t.Errorf("the token of the sign-in introspects active %t, want %t", answer.Active, !c.limited)
+			}
+			if left := storetest.EndedRights(t, f.pool); len(left) != 0 {
+				t.Errorf("the sign-in leaves the ended rights %q, want none: its token never had a connection", left)
 			}
 
 			d.standIn.SetDown(false)

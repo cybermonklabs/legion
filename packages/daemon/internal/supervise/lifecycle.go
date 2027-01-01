@@ -66,6 +66,7 @@ type reviveSession struct {
 	// an asked fresh session or an exempt spawn is a start written after the stop.
 	liftsStop      bool
 	retryAdmission bool
+	charged        bool
 }
 
 func (m *Machine) revive(ctx context.Context, request string, exempt, requested bool, place *wakepace.Place, start StartWork, session reviveSession, admitted func()) error {
@@ -109,9 +110,30 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	if session.newCodexHome || another {
 		c.authorizeFreshCodexLaunch()
 	}
-	if err := m.admitClaim(ctx, request, c, session.retryAdmission || m.claim.BootRelaunchOwed); err != nil {
-		return err
+	bound, err := Claim{}, m.withheld()
+	if err == nil {
+		bound, err = m.deps.Store.AdmitClaim(ctx, c)
 	}
+	switch {
+	case errors.Is(err, treelifecycle.ErrCleanupReserved), errors.Is(err, treelifecycle.ErrLifecycleAbsent),
+		errors.Is(err, treelifecycle.ErrLifecycleClosed):
+		return err
+	case err != nil:
+		m.recorded(ctx, err)
+		if m.sortWriteFailure("AdmitClaim", err) == WriteOwed && (session.retryAdmission || m.claim.BootRelaunchOwed) {
+			return fmt.Errorf("%w: admit claim %s: %w", ErrRetryOwedRelaunch, m.claim.Token, err)
+		}
+		return m.clearRefused(request, err)
+	}
+	m.confirmWork(c.WorkAdvance)
+	m.rowWritten(bound.State)
+	m.claim.Over = bound.Over
+	m.settleOwedWrite(ctx, "AdmitClaim")
+	m.recorded(ctx, nil)
+	if m.claim.Tree != bound.Tree {
+		m.log.Info("supervise: the claim's issue moved to another tree", "from", m.claim.Tree, "to", bound.Tree)
+	}
+	m.claim.Tree, m.claim.OperatorTree = bound.Tree, bound.OperatorTree
 	m.claim.Start = start.kept()
 	if another {
 		m.log.Info("supervise: the step this start is for is another agent's than the one whose session the claim holds, so it starts in a new session",
@@ -134,7 +156,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	if admitted != nil {
 		admitted()
 	}
-	return m.launchAfter(ctx, false, exempt, requested, place, noEnd)
+	return m.launchAfter(ctx, session.charged, exempt, requested, place, noEnd)
 }
 
 func (c Claim) SessionOfAnotherAgent(agent plan.AgentID) bool {
@@ -186,23 +208,7 @@ func (m *Machine) SpawnAdmissionWait() error {
 	return nil
 }
 
-// checkLaunch checks a launch with its tree's lifecycle (Store.CheckLaunch). That check refuses a claim the
-// lifecycle never bound. So an exact task claim that it never bound (a task-only process, whose claim the task roster
-// admitted itself) is first admitted to it (bindToTree), on every launch path: a prompt retirement, a death, a
-// stale-plugin relaunch or a start the machine makes. A lifecycle that refuses the admission (its tree's cleanup
-// reserved, say) refuses the launch as the check refuses a bound claim's.
 func (m *Machine) checkLaunch(ctx context.Context) error {
-	if m.claim.unboundToTree() && m.deps.TaskClaim != nil {
-		exact, err := m.deps.TaskClaim(ctx, m.claim.Token)
-		if err != nil {
-			return err
-		}
-		if exact {
-			if err := m.bindToTree(ctx); err != nil {
-				return err
-			}
-		}
-	}
 	return m.deps.Store.CheckLaunch(ctx, m.claim)
 }
 
@@ -211,7 +217,7 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 		return err
 	}
 	if m.claim.Locator != nil || !slices.Contains(live, m.claim.State) {
-		if (errors.Is(err, treelifecycle.ErrCleanupReserved) || errors.Is(err, treelifecycle.ErrEpochStale) ||
+		if (errors.Is(err, treelifecycle.ErrCleanupReserved) ||
 			errors.Is(err, treelifecycle.ErrLifecycleClosed) || errors.Is(err, treelifecycle.ErrLifecycleAbsent)) && m.spendStart() {
 			return errors.Join(err, m.persistSpentStart(ctx))
 		}
@@ -240,54 +246,6 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 func (m *Machine) retryLaunchAtProbe(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
 	m.relaunchLater(m.deps.Timeouts.Probe, kind, m.retryHolding(m.pluginRelaunch, relaunch))
 	return errors.Join(err, m.persist(ctx))
-}
-
-// admitClaim admits c to its tree's lifecycle (Store.AdmitClaim) and takes the epoch the lifecycle bound it to. A
-// lifecycle that refuses the admission (its tree's cleanup reserved, say) answers its refusal as it is. Any other
-// failure is a failed claim write: it is recorded and sorted as any claim write is (recorded, sortWriteFailure), so a
-// refused admission rebuilds the claim from the store. A caller that retries an owed admission (retryOwed) gets
-// ErrRetryOwedRelaunch for one.
-func (m *Machine) admitClaim(ctx context.Context, request string, c Claim, retryOwed bool) error {
-	bound, err := Claim{}, m.withheld()
-	if err == nil {
-		bound, err = m.deps.Store.AdmitClaim(ctx, c)
-	}
-	switch {
-	case errors.Is(err, treelifecycle.ErrCleanupReserved), errors.Is(err, treelifecycle.ErrLifecycleAbsent),
-		errors.Is(err, treelifecycle.ErrLifecycleClosed):
-		return err
-	case err != nil:
-		m.recorded(ctx, err)
-		if m.sortWriteFailure("AdmitClaim", err) == WriteOwed && retryOwed {
-			return fmt.Errorf("%w: admit claim %s: %w", ErrRetryOwedRelaunch, m.claim.Token, err)
-		}
-		return m.clearRefused(request, err)
-	}
-	m.confirmWork(c.WorkAdvance)
-	m.rowWritten(bound.State)
-	m.claim.Over = bound.Over
-	m.settleOwedWrite(ctx, "AdmitClaim")
-	m.recorded(ctx, nil)
-	if m.claim.Tree != bound.Tree {
-		m.log.Info("supervise: the claim's issue moved to another tree", "from", m.claim.Tree, "to", bound.Tree)
-	}
-	m.claim.Tree, m.claim.TreeEpoch = bound.Tree, bound.TreeEpoch
-	return nil
-}
-
-// bindToTree admits a claim its tree's lifecycle never bound (a task-only process, whose claim the task roster
-// admitted itself) to that lifecycle's current epoch, as an operator's retry admits it (revive, admitClaim), so
-// that the launch check of its relaunch reads a bound claim. A lifecycle that refuses it (its tree's cleanup
-// reserved, say) refuses the relaunch as the launch check refuses a bound claim's. In the window after a refused
-// claim write it writes nothing and answers a routine wait until the window ends, as a spawn does.
-func (m *Machine) bindToTree(ctx context.Context) error {
-	if until, waits := m.writesWait(); waits {
-		return wait.Routine(fmt.Errorf("admit claim %s to the lifecycle of tree %s: %w", m.claim.Token, m.claim.Tree, writesHeldUntil(until)))
-	}
-	if err := m.writeCarried(ctx); err != nil {
-		return err
-	}
-	return m.admitClaim(ctx, "bind", m.stored(), m.claim.BootRelaunchOwed)
 }
 
 const relaunchWaitLine = "supervise: the relaunch waits: the launch check holds it; trying it again at the probe interval"
@@ -387,7 +345,7 @@ func (m *Machine) Retree(ctx context.Context, tree string) error {
 		return wait.Errorf("re-point claim %s from tree %s to %s: it is %s there", m.claim.Token, m.claim.Tree, tree, m.claim.State)
 	}
 	m.log.Info("supervise: the claim's issue moved to another tree", "from", m.claim.Tree, "to", tree)
-	m.claim.Tree, m.claim.TreeEpoch = tree, 0
+	m.claim.Tree, m.claim.OperatorTree = tree, false
 	return m.persist(ctx)
 }
 

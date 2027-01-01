@@ -48,6 +48,9 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 			problems.invalid("DISPATCH_MIGRATE_STEP", fmt.Errorf("DISPATCH_MIGRATE_STEP=%q (expected on or off)", step))
 		}
 	}
+	var err error
+	boot.RecipientsAtCommit, err = settingOn(env, "DISPATCH_RECIPIENTS_AT_COMMIT")
+	problems.invalid("DISPATCH_RECIPIENTS_AT_COMMIT", err)
 	boot = collectBootIssuesParentStatusRule(env, boot, problems)
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
 	boot, devSignIn := collectBootIdentityMode(env, boot, identityMode, problems)
@@ -67,7 +70,6 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot = collectBootIdentityAgentSecrets(env, boot, problems)
 	collectRoleDelivery(env, &boot, problems)
 	collectResultsGitHub(env, &boot, problems)
-	var err error
 	boot.ConversationTreeOff, err = fillOff(env, "DISPATCH_CONVERSATION_TREE")
 	problems.invalid("DISPATCH_CONVERSATION_TREE", err)
 	boot = collectBootInvocationsFeatures(env, boot, problems)

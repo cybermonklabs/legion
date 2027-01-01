@@ -730,14 +730,14 @@ func TestALineNamesEachRouteOfItsMembersOnceWithItsCount(t *testing.T) {
 	Handler("/api/v2/reference-reads", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		var members sync.WaitGroup
 		for range 40 {
-			for _, route := range []string{"GET /api/v2/comments/{id}", "", "GET /api/v1/comments/{id}", "GET /api/v2/comments/{id}"} {
+			for _, route := range []string{"/api/v2/comments/{id}", "", "/api/v1/comments/{id}", "/api/v2/comments/{id}"} {
 				members.Go(func() { NoteMemberRoute(r.Context(), route) })
 			}
 		}
 		members.Wait()
-		NoteMemberRoute(Detached(r.Context()), "GET /api/v1/asks/{id}")
+		NoteMemberRoute(Detached(r.Context()), "/api/v1/asks/{id}")
 	}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v2/reference-reads", nil))
-	carries(t, line(t, logged), "member_routes=GET /api/v1/comments/{id}=40,GET /api/v2/comments/{id}=80,unmatched=40")
+	carries(t, line(t, logged), "member_routes=/api/v1/comments/{id}=40,/api/v2/comments/{id}=80,unmatched=40")
 }
 
 func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *testing.T) {
@@ -2163,7 +2163,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 				NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate},
 					CreateStep{Step: CreateStepRan, MS: &check, AnswerMS: &answer, EmbedMS: &embedding})
 				NoteReadShape(r.Context(), "exclude=artifacts")
-				NoteMemberRoute(r.Context(), "GET /api/v1/comments/{id}")
+				NoteMemberRoute(r.Context(), "/api/v1/comments/{id}")
 				NoteCIHeads(r.Context(), CIHeads{Whole: 1, NotWhole: 2, Unknown: 3, Failed: 4})
 				LogID(r.Context())
 				NoteCut(r.Context(), CutFromAsOf)

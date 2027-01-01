@@ -56,7 +56,10 @@ exports_files(
 filegroup(
     name = "authorization_goldens",
     srcs = glob(["testdata/authorization-*.golden"]),
-    visibility = ["//packages/envoy/natsproof:__pkg__"],
+    visibility = [
+        "//packages/envoy/infra/serversbuild:__pkg__",
+        "//packages/envoy/natsproof:__pkg__",
+    ],
 )
 
 go_library(

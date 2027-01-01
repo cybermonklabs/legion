@@ -101,11 +101,8 @@ const (
 
 type SearchRecordReadForTest = searchRecordRead
 
-type SearchTermStatsSkipForTest = searchTermStatsSkip
-
 var (
-	RefreshEverySearchTermStatsForTest = refreshEverySearchTermStats
-	RegisterSearchDegradedForTest      = RegisterSearchDegraded
+	RegisterSearchDegradedForTest = RegisterSearchDegraded
 
 	SearchPipelineInputsOfForTest = SearchPipelineInputsOf
 )

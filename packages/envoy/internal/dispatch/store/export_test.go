@@ -36,13 +36,6 @@ func MigrationBeforeIssueSessionsForTest(t *testing.T) int {
 const HealthApplicationName = healthApplicationName
 const HealthRetirementAllowance = healthRetirementAllowance
 
-// GitHubTokenInSealedFormForTest reports whether value is in the sealed form a stored GitHub token
-// takes, the one githubTokenSeal.open reads (sealedGitHubTokenBody).
-func GitHubTokenInSealedFormForTest(value string) bool {
-	_, ok := sealedGitHubTokenBody(value)
-	return ok
-}
-
 // ClassedTextKept is the bound of the texts whose class a process keeps.
 const ClassedTextKept = classedTextKept
 

@@ -244,10 +244,7 @@ func (c *ComparisonReader) childContainingPulls(ctx context.Context, issue, repo
 		}
 	}
 	if len(pulls) != 0 {
-		if c.ContainingMerges == nil {
-			c.ContainingMerges = make(map[[2]string][]workflowstore.ContainingMerge)
-		}
-		c.ContainingMerges[[2]string{issue, repo}] = candidates
+		c.Used.Containing[[2]string{issue, repo}] = candidates
 	}
 	return pulls, ""
 }

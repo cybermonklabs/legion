@@ -26,6 +26,7 @@ const (
 	changeRunTime      = 3 * time.Minute
 	changeDecisionTime = 10 * time.Second
 	changeTries        = 3
+	changeRetryPause   = 500 * time.Millisecond
 	changeClaimPause   = time.Second
 	changeEndTime      = 10 * time.Second
 	changeEarlierTurns = 8

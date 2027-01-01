@@ -515,10 +515,9 @@ func (s *Server) CreateCommentFor(w http.ResponseWriter, r *http.Request, owner 
 }
 
 func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request, owner core.Owner, input core.CommentInput) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.ValidateAndWriteComment(w, r, owner, input)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.ValidateAndWriteComment(w, r, owner, input)
+	}) {
 		return
 	}
 	input.Body = pmdoc.LineFeeds(input.Body)
@@ -889,10 +888,6 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 			events = append(events, refreshEvent)
 		}
 	}
-	if err := s.Hooks.RunBeforeCommentCommit(r.Context(), ledger, tx, comment.ID, &intentIDs); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	var keep func(context.Context, pgx.Tx) error
 	if mutation := core.GoingMutation(r.Context()); mutation != nil {
 		if comment.Suggestion == nil || comment.Anchor == nil || comment.IssueKey == nil ||
@@ -910,7 +905,11 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 			}, http.StatusCreated)
 		}
 	}
-	if err := ledger.CommitReading(r.Context(), keep); err != nil {
+	err = s.Hooks.RunBeforeCommentCommit(r.Context(), ledger, tx, comment.ID, &intentIDs)
+	if err == nil {
+		err = ledger.CommitReading(r.Context(), keep)
+	}
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

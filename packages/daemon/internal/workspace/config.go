@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -188,6 +189,9 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	env, err := r.env(command)
 	if err != nil {
 		return Result{}, err
+	}
+	if r.podGitConfig {
+		env = inGitsOwnWords(command.Argv, env)
 	}
 	deadline := time.Now().Add(command.Timeout)
 	result, err := r.runOnce(ctx, command, env)
@@ -592,8 +596,9 @@ func withoutIncludes(env, files []string) (direct, leftOut []string, err error) 
 	if err != nil {
 		return nil, nil, err
 	}
+	home := environValue(env, "HOME")
 	kept := slices.DeleteFunc(slices.Clone(pairs), func(pair [2]string) bool {
-		if !strings.EqualFold(pair[0], "include.path") || !slices.Contains(files, pair[1]) {
+		if !strings.EqualFold(pair[0], "include.path") || !slices.ContainsFunc(files, func(file string) bool { return sameConfigFile(pair[1], file, home) }) {
 			return false
 		}
 		if !slices.Contains(leftOut, pair[1]) {
@@ -603,6 +608,38 @@ func withoutIncludes(env, files []string) (direct, leftOut []string, err error) 
 	})
 	base := slices.DeleteFunc(slices.Clone(env), isGitConfigPair)
 	return appendGitConfig(base, 0, kept), leftOut, nil
+}
+
+func sameConfigFile(include, file, home string) bool {
+	if include == file {
+		return true
+	}
+	include, file = expandHome(include, home), expandHome(file, home)
+	if include == file {
+		return true
+	}
+	included, err := os.Stat(include)
+	if err != nil {
+		return false
+	}
+	named, err := os.Stat(file)
+	return err == nil && os.SameFile(included, named)
+}
+
+func expandHome(path, home string) string {
+	if rest, ok := strings.CutPrefix(path, "~/"); ok && home != "" {
+		return home + "/" + rest
+	}
+	return path
+}
+
+func environValue(env []string, key string) string {
+	for i := len(env) - 1; i >= 0; i-- {
+		if value, ok := strings.CutPrefix(env[i], key+"="); ok {
+			return value
+		}
+	}
+	return ""
 }
 
 var rewriteProbe = []string{"config", "--show-origin", "-z", "--get-regexp", `^url\..*\.insteadof$`}
@@ -626,36 +663,117 @@ func rewritesTo(out string, hosts []string) []string {
 	return files
 }
 
-var unreachedHost = regexp.MustCompile(`Failed to connect to (\S+) port \d+ after \d+ ms: |Could not resolve host: (\S+)`)
+type unreachedEndpoint struct{ host, port string }
 
-func unreachedHosts(stderr string) []string {
-	var hosts []string
-	for _, line := range strings.FieldsFunc(stderr, func(r rune) bool { return r == '\n' || r == '\r' }) {
-		if strings.HasPrefix(line, "remote:") || strings.Contains(line, "remote error:") {
-			continue
-		}
-		for _, match := range unreachedHost.FindAllStringSubmatch(line, -1) {
-			if host := match[1] + match[2]; !slices.Contains(hosts, host) {
-				hosts = append(hosts, host)
+var (
+	accessReport    = regexp.MustCompile(`^fatal: unable to access '.*?': (.*)`)
+	unreachedReport = regexp.MustCompile(`^(?:Failed to connect to (\S+) port (\d+) after \d+ ms: |Could not resolve host: (\S+))`)
+)
+
+func gitsAccessReport(stderr string) (curl string, ok bool) {
+	for line := range strings.SplitSeq(stderr, "\n") {
+		for part := range strings.SplitSeq(line, "\r") {
+			if strings.HasPrefix(part, "remote:") {
+				return "", false
+			}
+			if strings.HasPrefix(part, "fatal: ") {
+				report := accessReport.FindStringSubmatch(part)
+				if report == nil {
+					return "", false
+				}
+				return report[1], true
 			}
 		}
 	}
-	return hosts
+	return "", false
+}
+
+func unreachedEndpointIn(stderr string) (unreachedEndpoint, bool) {
+	curl, ok := gitsAccessReport(stderr)
+	match := unreachedReport.FindStringSubmatch(curl)
+	if !ok || match == nil {
+		return unreachedEndpoint{}, false
+	}
+	return unreachedEndpoint{host: match[1] + match[3], port: match[2]}, true
+}
+
+var transferValueOptions = map[string][]string{
+	"git fetch": {"--depth", "--deepen", "--shallow-since", "--shallow-exclude", "--negotiation-tip", "--upload-pack", "-o", "--server-option",
+		"--refmap", "--recurse-submodules-default", "--submodule-prefix", "-j", "--jobs", "--filter"},
+	"git ls-remote": {"--upload-pack", "--exec", "--sort", "-o", "--server-option"},
+	"git clone": {"-o", "--origin", "-b", "--branch", "--revision", "-u", "--upload-pack", "--reference", "--reference-if-able", "--separate-git-dir",
+		"--depth", "--shallow-since", "--shallow-exclude", "-c", "--config", "--filter", "--template", "--server-option", "-j", "--jobs",
+		"--bundle-uri", "--ref-format"},
+	"jj git clone": {"--remote", "--depth", "-b", "--branch", "-t", "--tag", "--object-hash", "--fetch-tags", "-R", "--repository", "--at-operation",
+		"--at-op", "--color", "--config", "--config-toml", "--config-file"},
+}
+
+func sourceOperand(transfer string, args []string) string {
+	takesValue, ok := transferValueOptions[transfer]
+	for at := 0; ok && at < len(args); at++ {
+		arg := args[at]
+		switch {
+		case arg == "--":
+			if at+1 < len(args) {
+				return args[at+1]
+			}
+			return ""
+		case strings.HasPrefix(arg, "--"):
+			if strings.Contains(arg, "=") {
+				continue
+			}
+			if slices.Contains(takesValue, arg) {
+				at++
+				continue
+			}
+			if slices.ContainsFunc(takesValue, func(option string) bool { return strings.HasPrefix(option, arg) }) {
+				return ""
+			}
+		case strings.HasPrefix(arg, "-") && len(arg) > 1:
+			for short := 1; short < len(arg); short++ {
+				if slices.Contains(takesValue, "-"+arg[short:short+1]) {
+					if short == len(arg)-1 {
+						at++
+					}
+					break
+				}
+			}
+		default:
+			return arg
+		}
+	}
+	return ""
+}
+
+func namesUnreached(source string, unreached unreachedEndpoint) bool {
+	to, err := url.Parse(source)
+	if err != nil || to.Scheme != "https" && to.Scheme != "http" || !strings.EqualFold(to.Hostname(), unreached.host) {
+		return false
+	}
+	return unreached.port == "" || unreached.port == cmp.Or(to.Port(), map[string]string{"https": "443", "http": "80"}[to.Scheme])
+}
+
+func inGitsOwnWords(argv, env []string) []string {
+	if _, _, ok := gitTransfer(argv); ok {
+		return merge(env, []string{"LC_ALL=C"})
+	}
+	return env
 }
 
 func pastUnreachedRoute(argv []string, result Result, env []string, ask func(args ...string) (string, error)) (line string, direct []string, ok bool) {
-	transfer, isTransfer := gitTransfer(argv)
+	transfer, args, isTransfer := gitTransfer(argv)
 	if !isTransfer || result.TimedOut || result.ExitCode == 0 {
 		return "", nil, false
 	}
-	hosts := unreachedHosts(result.Stderr)
-	if len(hosts) == 0 {
+	unreached, found := unreachedEndpointIn(result.Stderr)
+	if !found || namesUnreached(sourceOperand(transfer, args), unreached) {
 		return "", nil, false
 	}
 	rewrites, err := ask(rewriteProbe...)
 	if err != nil {
 		return "", nil, false
 	}
+	hosts := []string{unreached.host}
 	direct, routes, err := withoutIncludes(env, rewritesTo(rewrites, hosts))
 	if err != nil || len(routes) == 0 {
 		return "", nil, false
@@ -667,13 +785,15 @@ func pastRouteLine(transfer string, hosts []string) string {
 	return transfer + " could not reach " + strings.Join(hosts, ", ") + "; running it again at once without the include that routes to it"
 }
 
-// RunPastUnreachedRoutes is runIn(env), except that a git transfer that could not reach a host
-// that an include of env sends a URL to runs once more at once, through runIn, in env without that
-// include, as a pod runner runs it. git is the git that names the include, and log takes the line
-// written before the second run.
+// RunPastUnreachedRoutes is runIn(env), except that a git transfer runs with LC_ALL=C, so that git
+// reports a failure in its own words, and a transfer that could not reach a host that an include of
+// env sends a URL to runs once more at once, through runIn, in env without that include, as a pod
+// runner runs it. git is the git that names the include, and log takes the line written before the
+// second run.
 func RunPastUnreachedRoutes(log func(string), git string, env []string, runIn func(env []string) func(args ...string) (string, error)) func(args ...string) (string, error) {
-	run := runIn(env)
 	return func(args ...string) (string, error) {
+		env := inGitsOwnWords(args, env)
+		run := runIn(env)
 		out, err := run(args...)
 		if err == nil {
 			return out, nil
@@ -689,25 +809,25 @@ func RunPastUnreachedRoutes(log func(string), git string, env []string, runIn fu
 	}
 }
 
-func gitTransfer(argv []string) (string, bool) {
+func gitTransfer(argv []string) (transfer string, rest []string, ok bool) {
 	if len(argv) == 0 {
-		return "", false
+		return "", nil, false
 	}
 	args := argv[1:]
 	switch filepath.Base(argv[0]) {
 	case "git":
 		if at := GitSubcommand(args); at >= 0 && slices.Contains([]string{"fetch", "clone", "ls-remote"}, args[at]) {
-			return "git " + args[at], true
+			return "git " + args[at], args[at+1:], true
 		}
 	case "jj":
 		if at := JJCommandWord(args); at >= 0 && args[at] == "git" {
-			rest := args[at+1:]
-			if sub := JJCommandWord(rest); sub >= 0 && slices.Contains([]string{"fetch", "clone"}, rest[sub]) {
-				return "jj git " + rest[sub], true
+			words := args[at+1:]
+			if sub := JJCommandWord(words); sub >= 0 && slices.Contains([]string{"fetch", "clone"}, words[sub]) {
+				return "jj git " + words[sub], words[sub+1:], true
 			}
 		}
 	}
-	return "", false
+	return "", nil, false
 }
 
 // GitSubcommand is the index in args, git's arguments, of its subcommand, past git's own options

@@ -167,6 +167,9 @@ test("a reader asks back from a decision block: the question threads under the b
     await expect(thread).toContainText(questionLead);
     await expect(thread.locator(".dispatch-markdown ul")).toHaveCSS("list-style-type", "disc");
     await expect(thread.locator(".dispatch-markdown pre")).toHaveCSS("overflow-x", "auto");
+    const code = thread.locator(".dispatch-markdown pre code");
+    await expect(code).toHaveCSS("font-size", "12px");
+    await expect(code).toHaveCSS("line-height", "20px");
     await expect(hosted.getByRole("button", { exact: true, name: "Ask back" })).toBeVisible();
     await expect(block).not.toContainText("Answered by");
     await expect(block.getByTestId(`turn-${blockAsk.id}`)).toHaveText(

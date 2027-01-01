@@ -12,5 +12,5 @@
 -	asking, cancel := deps.clock().WithTimeout(whole, min(memberLimit, left-keptKindNeeded))
 +	asking, cancel := deps.clock().WithTimeout(whole, min(memberLimit, left))
  	defer cancel()
- 	found, err := deps.Member(projectaccess.KeptKindWithin(asking, whole), valid.answer.Person)
+ 	found, err := deps.Member(projectaccess.EndedWithToken(projectaccess.KeptKindWithin(asking, whole)), valid.answer.Person)
  	if err != nil {

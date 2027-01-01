@@ -275,9 +275,6 @@ func (m *sessionRelays) judgeExpiryStart(ctx context.Context, run *relayRun, sta
 }
 
 func (m *sessionRelays) noteExpiryTold(sessionID, streamID string, report session.ExpiryReport, ask expiryAsk) {
-	if ask.gone == nil {
-		m.gaps.count(sessionID)
-	}
 	lost, knownBy := report.FirstMessage(), "front"
 	if lost > 0 {
 		knownBy = "message"

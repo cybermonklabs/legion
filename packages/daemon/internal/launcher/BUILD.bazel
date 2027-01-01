@@ -162,6 +162,7 @@ go_test(
         "agentanswer_test.go",
         "agentbeside_test.go",
         "agentclients_namespace_test.go",
+        "agentcodegraph_test.go",
         "agentend_test.go",
         "agentended_test.go",
         "agentgone_test.go",

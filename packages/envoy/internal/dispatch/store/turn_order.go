@@ -15,6 +15,7 @@ type turnOrder struct {
 type turnWait struct {
 	locks    []turnLock
 	inMemory bool
+	aside    bool
 }
 
 type lockWait struct {
@@ -45,7 +46,7 @@ func (q *turnQueue) order() *turnOrder {
 			before[lock] = wait
 		}
 	}
-	for _, t := range slices.SortedStableFunc(slices.Values(q.turns), func(a, b *turn) int { return cmp.Compare(a.number, b.number) }) {
+	for _, t := range slices.SortedStableFunc(slices.Values(q.turns), inPlaceOrder) {
 		if !t.waiting() {
 			continue
 		}
@@ -54,7 +55,7 @@ func (q *turnQueue) order() *turnOrder {
 		if !inMemory {
 			locks = slices.Collect(maps.Keys(t.found))
 		}
-		o.waits[t] = turnWait{locks: locks, inMemory: inMemory}
+		o.waits[t] = turnWait{locks: locks, inMemory: inMemory, aside: o.waitsForARead(t)}
 		switch {
 		case t.step:
 			for _, lock := range locks {
@@ -62,9 +63,9 @@ func (q *turnQueue) order() *turnOrder {
 				wait.stepped, wait.each = true, wait.each || t.known[lock] == turnShared
 				before[lock] = wait
 			}
-		case len(locks) > 0:
+		case t.kept || len(locks) > 0:
 			for lock, mode := range t.known {
-				if !q.standsAside(t, lock) {
+				if !o.standsAside(t, lock) {
 					wait := before[lock]
 					wait.mode = max(wait.mode, mode)
 					before[lock] = wait
@@ -73,6 +74,16 @@ func (q *turnQueue) order() *turnOrder {
 		}
 	}
 	return o
+}
+
+func inPlaceOrder(a, b *turn) int {
+	if a.number == b.number && a.kept != b.kept {
+		if b.kept {
+			return -1
+		}
+		return 1
+	}
+	return cmp.Compare(a.number, b.number)
 }
 
 func (t *turn) waiting() bool { return t.state != turnInLine && t.state != turnWorking }
@@ -90,7 +101,19 @@ func (t *turn) stops(lock turnLock, mode turnMode) bool {
 }
 
 func (o *turnOrder) wants(t *turn, lock turnLock, mode turnMode) bool {
-	return t.waiting() && t.known[lock].conflicts(mode) && !o.queue.standsAside(t, lock)
+	return t.waiting() && t.known[lock].conflicts(mode) && !o.standsAside(t, lock)
+}
+
+func (o *turnOrder) standsAside(t *turn, lock turnLock) bool {
+	return lock.load == "" && o.waits[t].aside
+}
+
+func (o *turnOrder) waitsForARead(t *turn) bool {
+	return len(o.queue.loads) > 0 && slices.ContainsFunc(t.order, func(lock turnLock) bool {
+		return lock.load != "" && (o.queue.loads[lock] != nil || slices.ContainsFunc(o.queue.byLock[lock], func(other *turn) bool {
+			return o.waits[other].aside && o.holdsUp(other, t, lock)
+		}))
+	})
 }
 
 func (o *turnOrder) passes(t, step *turn) bool {
@@ -137,13 +160,15 @@ func (o *turnOrder) isHeldUp(t *turn) bool {
 func (o *turnOrder) stopsAt(t *turn, lock turnLock) bool {
 	return slices.ContainsFunc(o.queue.byLock[lock], func(other *turn) bool {
 		mode := t.known[lock]
-		return other != t && (other.stops(lock, mode) || o.holdsUp(other, t, lock) ||
+		return other != t && !other.isKeptFor(t) && (other.stops(lock, mode) || o.holdsUp(other, t, lock) ||
 			(o.wants(other, lock, mode) || t.found[lock] && o.wants(other, lock, turnExclusive)) && other.goesBefore(t) && !o.isHeldUp(other))
 	})
 }
 
+func (t *turn) isKeptFor(repeat *turn) bool { return t.kept && t.number == repeat.number }
+
 func (t *turn) goesBefore(other *turn) bool {
-	return cmp.Or(cmp.Compare(t.gaveBack, other.gaveBack), cmp.Compare(t.number, other.number)) < 0
+	return !t.kept && cmp.Or(cmp.Compare(t.gaveBack, other.gaveBack), cmp.Compare(t.number, other.number)) < 0
 }
 
 func (o *turnOrder) mayGo(t *turn) bool {

@@ -134,6 +134,7 @@ test("Conversation owns the route, lists one card per message newest first, and 
     await expect(tabs.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
     await tabs.getByRole("tab", { name: "Conversation" }).focus();
     await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("Enter");
     await expect(tabs.getByRole("tab", { name: "Dashboard", selected: true })).toBeFocused();
     await expect(page.getByRole("tabpanel", { name: "Dashboard" })).toBeVisible();
 

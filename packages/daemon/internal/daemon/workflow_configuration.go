@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -20,16 +19,7 @@ import (
 )
 
 func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispatch.HTTPClient) error {
-	deployment := cfg.Deployment()
-	project := cfg.Projects[cfg.Project]
-	var defaults []taskgraph.Role
-	for _, step := range project.RunsByDefault() {
-		role := deployment.Roles[step.Role]
-		together := step.Together || project.DefaultSteps == nil && step.Role == "reviewer"
-		defaults = append(defaults, taskgraph.Role{
-			Name: step.Role, Agent: step.Key, Type: string(role.Type), Model: role.Model, Together: together,
-		})
-	}
+	defaults := cfg.Projects[cfg.Project].DefaultTaskRoles(cfg.Deployment())
 	w.taskReady = make(chan struct{})
 	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return w.applyTaskSnapshot(ctx, snapshot, client, defaults)

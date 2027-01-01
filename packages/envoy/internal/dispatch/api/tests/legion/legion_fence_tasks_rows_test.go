@@ -113,13 +113,14 @@ func fenceTaskRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWrit
 			rig.Broker.Says(architect, writer)
 			path := "/api/v1/issues/" + issue + "/artifacts"
 			uploaded := rig.Serve(rig.caller.Presenting(t, http.MethodPost, path, architect, map[string]any{
-				"name": "plan.md", "content": ":::plan_task{#implementer}\nBuild the work.\n:::\n",
+				"name": "plan.md", "content": ":::plan_task{#implementer}\nBuild the work.\n:::\n\n:::plan_task{#replacement}\nCheck the work.\n:::\n",
 				"precondition": apitest.UploadBaseNamed(t, rig.Handler, path, "plan.md"),
 			}))
 			document = apitest.DecodeBody[apitest.UploadedArtifact](t, apitest.WantStatus(t, "the architect writes the plan", uploaded, http.StatusCreated)).Artifact.ID
 		}, request: func(t *testing.T) *http.Request {
-			return putPlan(t, map[string]any{"source": "owner", "artifact_id": document, "version": 1, "tasks": []any{implementer},
-				"cancellations": []map[string]string{{"task": "tester", "reason": "The implementer's own checks cover the work."}}})
+			return putPlan(t, map[string]any{"source": "owner", "artifact_id": document, "version": 1,
+				"tasks":         []any{implementer, apitest.GraphTester("replacement", "implementer")},
+				"cancellations": []map[string]string{{"task": "tester", "reason": "The replacement checker covers the work."}}})
 		}, admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
 			if !apitest.TaskSlotIn(t, *workflow(t, issue).TaskWorkflow, "tester").Cancelled {
 				t.Fatalf("the admitted owner's plan did not cancel the tester: %s", response.Body.String())

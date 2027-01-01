@@ -335,9 +335,12 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call core.IssueWriteCall
 		readingClose = true
 		var verifiedRead *verifiedCloseCheckRead
 		if readsChecks {
-			readCtx := requestCtx
-			if call.CloseRetry != nil && call.CloseRetry.Ctx != nil {
-				readCtx = call.CloseRetry.Ctx
+			readCtx := schemaCtx
+			if call.Close != nil {
+				readCtx = requestCtx
+				if call.CloseRetry.Ctx != nil {
+					readCtx = call.CloseRetry.Ctx
+				}
 			}
 			var err error
 			if verifiedRead, err = s.readChecksOfClose(checkkit.WithGitHubFacts(readCtx, facts), &call, read); err != nil {
@@ -487,10 +490,11 @@ func (s *Server) PrepareIssueWrite(
 	closes, p0 := read.Closes, read.P0()
 	fold, verifiedRead := read.Fold, opened.verified
 	tx, ledger, documentCtx := opened.Tx, opened.Ledger, opened.DocumentCtx
-	if err := s.nameIssueWrite(ctx, tx); err != nil {
-		return IssueWriteResult{}, err
+	var rankPlan boardrank.Plan
+	err := s.nameIssueWrite(ctx, tx)
+	if err == nil {
+		rankPlan, err = PlanBoardMove(ctx, tx, call)
 	}
-	rankPlan, err := PlanBoardMove(ctx, tx, call)
 	if err != nil {
 		return IssueWriteResult{}, err
 	}

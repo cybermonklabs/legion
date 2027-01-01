@@ -195,6 +195,7 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 }
 
 func (r *Reconcile) runOnce(ctx context.Context) {
+	ctx = store.WithBackgroundPass(ctx)
 	if !r.HasApp() {
 		r.passWithoutApp(ctx, r.clock.Now())
 		return

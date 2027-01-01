@@ -26,7 +26,7 @@ import type {
 } from "../../api/types";
 import type { DecisionDocuments } from "../decision-card/change-anchor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { leftOpenBy, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import {
   anchoredThreadComments,
   fetchPinnedEvents,
@@ -985,6 +985,17 @@ test("a failed action carries the API's reason, and a refusal of what it writes 
       }),
       want: {
         message: "document too large to store: shorten the change, or split the document",
+        retryable: false,
+      },
+    },
+    {
+      error: leftOpenBy(
+        new ApiError(400, { code: "INVALID_OP", error: "invalid document operation" }),
+        "elsewhere"
+      ),
+      want: {
+        message:
+          'Dispatch has not confirmed this action: it may have been saved. Dispatch\'s last answer: "invalid document operation".',
         retryable: false,
       },
     },

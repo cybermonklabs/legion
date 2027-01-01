@@ -20,8 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
+	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -32,17 +32,17 @@ func TestASnippetReadTheExitDeadlineCutsWhileItTakesItsClaimLeavesNoClaim(t *tes
 	owner, name, _ := strings.Cut(apitest.SnippetRepository, "/")
 	for _, row := range []struct {
 		name string
-		read func(t *testing.T, served *api.ServerForTest, held *store.Pool, authority store.GitHubAuthority) error
+		read func(t *testing.T, served *api.ServerForTest, held *store.Pool, authority dispatchgithub.RepositoryAuthority) error
 	}{
-		{"the file read", func(t *testing.T, served *api.ServerForTest, held *store.Pool, authority store.GitHubAuthority) error {
+		{"the file read", func(t *testing.T, served *api.ServerForTest, held *store.Pool, authority dispatchgithub.RepositoryAuthority) error {
 			blob := apitest.SnippetCommit + "/main.go"
-			_, err := api.ServerGithubSnippetsForTest(served).Read(t.Context(), served.Deps.GitHub, held, githubauthority.Reader{}, githubapp.Credential{},
+			_, err := api.ServerGithubSnippetsForTest(served).Read(t.Context(), served.Deps.GitHub, held, dispatchgithub.Reader{}, githubapp.Credential{},
 				authority.Generation, owner, name, blob, strings.Split(blob, "/"))
 			return err
 		}},
-		{"the authority recheck", func(t *testing.T, served *api.ServerForTest, held *store.Pool, authority store.GitHubAuthority) error {
-			verdict, _ := githubauthority.Judge(authority.State)
-			return apiMoveGithub.ServerRecheckSnippetAuthorityForTest(&apiMoveGithub.Server{Server: served.Server}, t.Context(), held, apitest.SnippetRepository, owner, name, githubauthority.Reader{}, githubapp.Credential{}, verdict)
+		{"the authority recheck", func(t *testing.T, served *api.ServerForTest, held *store.Pool, authority dispatchgithub.RepositoryAuthority) error {
+			verdict, _ := dispatchgithub.Judge(authority.State)
+			return apiMoveGithub.ServerRecheckSnippetAuthorityForTest(&apiMoveGithub.Server{Server: served.Server}, t.Context(), held, apitest.SnippetRepository, owner, name, dispatchgithub.Reader{}, githubapp.Credential{}, verdict)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -58,7 +58,7 @@ func TestASnippetReadTheExitDeadlineCutsWhileItTakesItsClaimLeavesNoClaim(t *tes
 				}
 				return count
 			}
-			authority, err := store.GitHubSnippets{Pool: rig.database.Pool}.Authority(t.Context(), apitest.SnippetRepository, githubauthority.Reader{})
+			authority, err := dispatchgithub.Authority(t.Context(), rig.database.Pool, apitest.SnippetRepository, dispatchgithub.Reader{})
 			if err != nil {
 				t.Fatalf("read the repository's authority: %v", err)
 			}

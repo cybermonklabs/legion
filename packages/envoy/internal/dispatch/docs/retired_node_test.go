@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -38,7 +39,7 @@ func TestARetiredDocumentsNodeStaysGoneThroughTheDecisionsStep(t *testing.T) {
 		t.Fatalf("begin the retirement: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RetireDocument(ctx, tx, document, DecisionStepActor, "Its sections are decisions of the spec now."); err != nil {
+	if _, err := RetireDocument(ctx, tx, events.NewBroker(), document, DecisionStepActor, "Its sections are decisions of the spec now."); err != nil {
 		t.Fatalf("retire the decisions document: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
