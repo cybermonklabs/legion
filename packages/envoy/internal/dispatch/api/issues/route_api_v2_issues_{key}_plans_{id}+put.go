@@ -61,6 +61,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"has no current holder or when plan_attempt names another attempt: read the plan task again before you retry. Its 403 " +
 			"RUN_REPORT_FORBIDDEN means the writer does not act for the plan task's current holder, or that holder cannot write the " +
 			"plan now, for example when another project's team holds the plan task and the issue's own daemon writes. " +
+			"A new plan version selected under a held plan task must name each unfinished local implementation or joining task in another task's attests, even without a separate merge. " +
+			"Dispatch returns 400 PLAN_INPUT and names any work with no check. The architect-only experiment is exempt. " +
+			"An explicit cancellation of a running checker can remove the attestation for unchanged work. The merge still needs a qualifying pass. " +
 			"A positional plan cannot replace the selected task workflow: the issue's proven daemon that sends one gets 400 PLAN_INPUT, " +
 			"and any other writer that the route's earlier checks admit gets 403 STEP_WRITER. " +
 			"A 409 RUN_REPORT_CONFLICT from the graph check means the selected plan or its task graph changed while the write was " +
