@@ -10,7 +10,7 @@ import {
 
 const PERSON = "alice";
 const SESSION = "session-meaning-check-live";
-const PROJECTS = ["ISSUES", "ASKS", "DOCS"] as const;
+const PROJECTS = ["ISSUES", "ASKS", "DOCS", "DRAFTS", "ANSWERS"] as const;
 
 const EARLIER = "Customers receive duplicate invoices";
 const SAME_IN_OTHER_WORDS = "Billing charges twice for one purchase";
@@ -65,12 +65,12 @@ class HeldModel {
 const directories = useDispatchCliDirectories();
 
 describe.skipIf(!dispatchStackEnabled)(
-  "the related-item check of a write whose search by meaning ran out of time, on a real Dispatch",
+  "the related-item check by meaning, of a draft and of a write whose own search ran out of time, on a real Dispatch",
   () => {
     let stack: DispatchStack | undefined;
     let model: HeldModel;
 
-    const { asPerson, createIssue, runAs } = dispatchCliLive({
+    const { asMachine, asPerson, createIssue, runAs } = dispatchCliLive({
       stack: () => stack,
       session: SESSION,
       person: PERSON,
@@ -97,7 +97,7 @@ describe.skipIf(!dispatchStackEnabled)(
       await until(`a search of ${project} finds the place of the question`, async () => {
         const { related } = await asPerson<Suggestions>(
           "POST",
-          `/api/v1/projects/${project}/related`,
+          `/api/v2/projects/${project}/related-searches`,
           { text: SAME_AS_A_QUESTION, keywords_only: true }
         );
         return related?.some(({ owner }) => own(owner)) === true;
@@ -126,6 +126,7 @@ describe.skipIf(!dispatchStackEnabled)(
           AWS_ACCESS_KEY_ID: "stand-in",
           AWS_SECRET_ACCESS_KEY: "stand-in",
           AWS_EC2_METADATA_DISABLED: "true",
+          DISPATCH_TEST_LEASE_INTERVAL: "1s",
         },
       });
       for (const key of PROJECTS) {
@@ -204,6 +205,45 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(lines[2]).toBe(MEANING_HEADER);
       expect(lines.join("\n")).toContain(`- DOCS-1 [in_progress] ${EARLIER} → `);
       expect(lines.join("\n")).not.toContain("- billing.md (");
+    });
+
+    test("dispatch related lists the earlier issue, then the answered question of another project", async () => {
+      model.answerAtOnce();
+      const { id } = await asMachine<{ id: string }>("POST", "/api/v2/issues/ANSWERS-1/asks", {
+        question: SAME_AS_A_QUESTION,
+        actor: { kind: "session", id: SESSION },
+      });
+      await asPerson("PUT", `/api/v2/asks/${id}/state`, {
+        state: "answered",
+        text: "Only after the bank says no.",
+        expected_edited_at: null,
+      });
+
+      const lines = await until("dispatch related lists the answered question", async () => {
+        const { code, stdout, stderr } = await runAs(SESSION, "related", [
+          "--project",
+          "DRAFTS",
+          "--title",
+          SAME_IN_OTHER_WORDS,
+        ]);
+        expect({ code, stderr }, stdout).toEqual({ code: 0, stderr: "" });
+        const printed = stdout.trimEnd().split("\n");
+        return printed.includes("Answered questions in other projects:") && printed;
+      });
+
+      expect(lines.map((line) => line.replace(/ → .*/, ""))).toEqual([
+        MEANING_HEADER,
+        `- DRAFTS-1 [in_progress] ${EARLIER}`,
+        "Answered questions in other projects:",
+        `- ANSWERS: ANSWERS-1 [in_progress] ${EARLIER}`,
+        "  Answered. Open the link to read the answer.",
+      ]);
+    });
+
+    test("dispatch related says why Dispatch refuses a project that does not exist", async () => {
+      expect(
+        await runAs(SESSION, "related", ["--project", "ABSENT", "--title", SAME_IN_OTHER_WORDS])
+      ).toEqual({ code: 1, stdout: "PROJECT_NOT_FOUND: project not found\n", stderr: "" });
     });
   }
 );

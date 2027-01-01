@@ -2258,6 +2258,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"edit_load_ms", number}, member{"edit_servers_wait_ms", number},
 		member{"edit_document_open", truth}, member{"edit_history_bytes", number},
 		member{"edit_operations", number}, member{"edit_document_bytes", number},
+		member{"edit_again_under_lock", text}, member{"edit_loaded_twice", truth},
 	)
 	continued := append(slices.Clip(every), member{"query_keys", text}, member{"continuation", text})
 	tried := append(slices.Clip(every), member{"dry_run", truth}, member{"embed_ms", number}, member{"search_ms", number}, member{"model_ms", number})
@@ -2380,6 +2381,9 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 			edit.Load()()
 			edit.AskServers()()
 			edit.WroteDocument(9)
+			edit.WorkedAgain(EditReplacedHistory)
+			edit.LoadsUnderLock()
+			edit.LoadsUnderLock()
 			edit.ReleaseLock()
 		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/r", nil))
 		check(t, line(t, logged), edited)
