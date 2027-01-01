@@ -22,12 +22,42 @@ function linesAsked(page: Page): string[] {
   return asked;
 }
 
+/** lineFor's bound on each of its waits, well inside the 60 s the target may run, so a page that
+ *  never asks and a server that never answers each fail in lineFor, in words of their own. */
+const LINE_WAIT_MS = 15_000;
+
+/** The bound on a poll for the page's line request: the page asks after a short pause in typing. */
+const LINE_ASKED_MS = 5_000;
+
+function inTime<T>(waiting: Promise<T>, failure: string): Promise<T> {
+  return waiting.catch((error: unknown) => {
+    if (error instanceof Error && error.name === "TimeoutError") {
+      throw new Error(`${failure} within ${LINE_WAIT_MS / 1_000} s`);
+    }
+    throw error;
+  });
+}
+
 async function lineFor(page: Page, words: string): Promise<string> {
-  const answered = page.waitForResponse(
-    (response) =>
-      response.request().method() === "POST" && new URL(response.url()).pathname === LINES
+  const sent = inTime(
+    page.waitForRequest(
+      (request) => request.method() === "POST" && new URL(request.url()).pathname === LINES,
+      { timeout: LINE_WAIT_MS }
+    ),
+    `the page sent no POST ${LINES} for “${words}”`
   );
+  const answered = inTime(
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" && new URL(response.url()).pathname === LINES,
+      { timeout: LINE_WAIT_MS }
+    ),
+    `the server gave no answer to the POST ${LINES} for “${words}”`
+  );
+  // When the page sends nothing, the wait for the answer fails too; the failure to report is then the first.
+  answered.catch(() => undefined);
   await box(page).fill(words);
+  await sent;
   const response = await answered;
   expect(response.status(), `the server's line for “${words}”`).toBe(200);
   const body = (await response.json()) as { readonly line?: string };
@@ -146,7 +176,10 @@ test("the hits show while the server names the line, and the line follows when i
   await openBar(page);
   await box(page).fill("hull survey");
   await expect
-    .poll(() => asked, { message: "the page asks the server to name the line for the words" })
+    .poll(() => asked, {
+      message: "the page asks the server to name the line for the words",
+      timeout: LINE_ASKED_MS,
+    })
     .toBe(true);
   await expect(
     bar(page).getByRole("option", { name: /Hull plating survey/u }),
@@ -255,7 +288,10 @@ test("words that name an issue, entered after the hits show and before the serve
   const hit = bar(page).locator(`[id^="search-option-issue-${board.key}"]`);
   await expect(hit, "the hit, drawn before the server names the line").toBeVisible();
   await expect
-    .poll(() => asked, { message: "the page asks the server to name the line for the words" })
+    .poll(() => asked, {
+      message: "the page asks the server to name the line for the words",
+      timeout: LINE_ASKED_MS,
+    })
     .toBe(true);
   await expect(hit, "the hit, not chosen while the line is not named").toHaveAttribute(
     "aria-selected",
