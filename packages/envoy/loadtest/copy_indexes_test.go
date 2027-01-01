@@ -401,6 +401,49 @@ func TestAWorkersCompactionIsNoChangeOfAKeywordIndex(t *testing.T) {
 	}
 }
 
+// TestACopyRecordsTheWorkersOfAKeywordIndexBuild builds a keyword index of a table that is large enough
+// for parallel workers on a server that has them free.
+func TestACopyRecordsTheWorkersOfAKeywordIndexBuild(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	for _, statement := range []string{
+		`create table public.loadtest_words (id bigint primary key, text text not null)`,
+		`insert into public.loadtest_words select n, 'word' || n % 5000 || ' row ' || md5(n::text) || md5((-n)::text) from generate_series(1, 120000) n`,
+		`analyze public.loadtest_words`,
+		`create index loadtest_words_bm25 on public.loadtest_words using bm25 (text) with (text_config = 'english')`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	build := func(copyID string) copyIndexWorkers {
+		t.Helper()
+		quiet, err := quietSearchWrites(ctx, database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer quiet.Pool.Close()
+		set := copyIndexSet{table: "loadtest_words", step: copyStepDropIndex + " loadtest_words", kept: copyScratchSchema + ".words_indexes", where: "not x.indisprimary",
+			memoryGiB: 1, workers: 2}
+		mp := multiplierWithIndexesDropped(t, ctx, quiet, copyID, set)
+		if err := mp.buildIndexes(ctx, newLogger("copy"), time.Time{}, set); err != nil {
+			t.Fatalf("the builds of %s: %v", copyID, err)
+		}
+		built, err := mp.progress.indexWorkers(ctx)
+		if err != nil || len(built) != 1 || built[0].Index != "loadtest_words_bm25" {
+			t.Fatalf("the copy %s records the builds %+v, %v; want the one index", copyID, built, err)
+		}
+		if _, err := quiet.Pool.Exec(ctx, `drop schema loadtest_copy cascade`); err != nil {
+			t.Fatal(err)
+		}
+		return built[0]
+	}
+	if got := build("workers-free"); got.Workers == "none" {
+		t.Errorf("with workers free the build is recorded as %+v, want the workers it started", got)
+	}
+}
+
 // TestACopyStoppedBetweenTwoTupleIndexBuildsBuildsOnlyTheOnesLeft stops a copy once the first of
 // graph_tuples' indexes is built and resumes it: that one keeps its oid and its file, and every
 // other is back with its definition.

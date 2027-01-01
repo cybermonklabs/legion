@@ -230,6 +230,9 @@ func TestCopySearchFillLeavesOutATextFileThatPostgreSQLRefuses(t *testing.T) {
 	if record.FilesLeftOut != 1 || !maps.Equal(record.Expected, record.Actual) {
 		t.Errorf("copy-fills.json: %s, want one file left out and the counts expected equal to the actual ones", raw)
 	}
+	if len(record.IndexWorkers) == 0 || record.IndexWorkers[0].Workers != "none" {
+		t.Errorf("copy-fills.json gives the keyword indexes' parallel workers as %+v, want none for each, on a small table", record.IndexWorkers)
+	}
 }
 
 func TestCopySearchFillCommitsRowsWithItsCursor(t *testing.T) {

@@ -77,6 +77,7 @@ type copyRecord struct {
 	RoomsKept         *copyRoomsKept        `json:"rooms_kept,omitempty"`
 	DumpCounts        *dumpCounts           `json:"dump_counts,omitempty"`
 	Builds            copyBuilds            `json:"builds,omitzero"`
+	IndexWorkers      []copyIndexWorkers    `json:"index_workers,omitempty"`
 }
 
 type copyOneSourceSeed struct {

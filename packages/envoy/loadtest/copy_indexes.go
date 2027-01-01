@@ -150,8 +150,7 @@ func (mp *copyMultiplier) buildIndexesLeft(ctx context.Context, logger *log.Logg
 			}
 			logger.Printf("building the index %s of %s from %s with maintenance_work_mem %s and max_parallel_maintenance_workers %s; %d index builds left after it",
 				build.name, build.set.table, began.UTC().Format(time.RFC3339), memory, workers, len(builds)-i-1)
-			_, err = tx.Exec(ctx, build.definition)
-			return err
+			return mp.runIndexBuild(ctx, logger, tx, build)
 		}); err != nil {
 			return fmt.Errorf("build the index %s of %s: %w", build.name, build.set.table, err)
 		}

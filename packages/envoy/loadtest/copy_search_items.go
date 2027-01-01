@@ -249,7 +249,12 @@ func copySearchIndexSet(opts copyOptions) copyIndexSet {
 
 // writeSearchItems writes the row of every item of the copy, which the server's own worker writes
 // one batch at a time under one lock.
-func (mp *copyMultiplier) writeSearchItems(ctx context.Context, logger *log.Logger, opts copyOptions) error {
+func (mp *copyMultiplier) writeSearchItems(ctx context.Context, logger *log.Logger, opts copyOptions) (err error) {
+	defer func() {
+		if err == nil {
+			mp.rec.IndexWorkers, err = mp.progress.indexWorkers(ctx)
+		}
+	}()
 	if done, err := mp.progress.done(ctx, copyStepSearch, "", 0); err != nil || done {
 		return err
 	}
