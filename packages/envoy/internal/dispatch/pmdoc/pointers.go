@@ -168,10 +168,8 @@ func requirementNodePointers(tree *Node) []requirementNodePointer {
 }
 
 // CheckRequirementNodes refuses a write whose plan tasks' serves name a requirement node that the
-// same task did not name in prior. This build reads such an address and adds none: it refuses every
-// new one, as it refuses a qualified need, unless the process creates what the next release creates
-// (CreateStagedForTest); the next release drops that condition. Past it, resolve is given the ids of
-// the new nodes, once, and answers the issue of the document written and the ids among them of the
+// same task did not name in prior and that resolve does not hold. resolve is given the ids of the
+// new nodes, once, and answers the issue of the document written and the ids among them of the
 // requirements of that issue's conversation tree or of an issue above it, of whichever project, that
 // the writer may read. A node resolve does not hold is refused in the same words whatever the reason.
 func CheckRequirementNodes(tree, prior *Node, resolve func(ids []string) (issue string, held map[string]bool, err error)) error {
@@ -195,9 +193,6 @@ func CheckRequirementNodes(tree, prior *Node, resolve func(ids []string) (issue 
 	}
 	at := func(pointer requirementNodePointer) string {
 		return fmt.Sprintf("typed block %q %s attribute %q points at %s", "plan_task", TypedBlockIDAttribute(pointer.block), planServes, pointer.ref)
-	}
-	if !createsStaged() {
-		return fmt.Errorf("%w: %s; this Dispatch build reads but cannot introduce a requirement of a conversation tree", ErrBlockPointer, at(introduced[0]))
 	}
 	issue, held, err := resolve(ids)
 	if err != nil {

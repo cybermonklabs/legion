@@ -55,6 +55,6 @@ Write no `verification.md` and no `:::requirement` or `:::check` block: the view
 
 When the person asks to approve sooner, or says they are done, ask nothing more and change no accepted node. Propose together each requirement their words settled, without what an open question decides, and each check that an accepted requirement lacks. Then write the memo and request the approval at once, whatever still waits.
 
-In the plan, leave `serves` out of each task: Dispatch takes no requirement of the tree there yet. Name in the task's text the address of each requirement it covers.
+In the plan, put in each task's `serves` the address of each requirement of the tree that the task covers, as the tree read prints it: `:::plan_task{#t1 serves="dispatch://requirement/<uuid>"}`, with the uuid in lower case and one space between two addresses. Dispatch takes a requirement of the plan's issue or of an issue above it that you can read, and refuses any other one, also one that is deleted or rejected.
 
 Act on a node only once the person has accepted it and approved `spec.md`. A node they accept after the request, new or changed, needs no new request.
