@@ -260,8 +260,8 @@ func (w *TaskWorkflow) startMergerReturn(ctx context.Context, tx pgx.Tx, merger 
 // of each task whose team holds no attempt (TaskResultAttempt). A required check that failed while
 // a merger held that work (mergerHolds), or at the head of a released task's kept result, then
 // starts its one fix (R7a). Each write that can end such a hold calls it: the retirement of a
-// merger's launch, the open of a closed task, a plan write, and a merger's report. It returns the
-// slug of each task whose fix started.
+// merger's launch, the record of its end, the open of a closed task, a plan write, a merger's
+// report, and the reopen of its issue. It returns the slug of each task whose fix started.
 func (w *TaskWorkflow) SettleHeldCI(ctx context.Context, tx pgx.Tx) ([]string, error) {
 	var ids []string
 	for i := range w.Attempts {
