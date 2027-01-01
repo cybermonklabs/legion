@@ -242,3 +242,88 @@ func TestGoingCatalogueUsesNodeAndDomainOperations(t *testing.T) {
 		t.Errorf("after the removal the schedule is blocked by %v, want nothing", got)
 	}
 }
+
+func eventsHandedOnAbout(t *testing.T, w testserver.CommandWitness, published *apitest.RecordingOutboxPublisher, after int64, issue, document string) []string {
+	t.Helper()
+	testwait.Until(t, "the outbox to publish every event of "+issue+" and "+document, func() (int64, bool) {
+		left := apitest.CountRows(t, w.Db, `select count(*) from event_delivery
+			where id > $1 and (issue_key = $2 or artifact_id::text = $3) and published_at is null`, after, issue, document)
+		return left, left == 0
+	})
+	published.Mu.Lock()
+	defer published.Mu.Unlock()
+	var handed []string
+	for _, item := range published.Items {
+		var event struct {
+			ID         int64   `json:"id"`
+			Type       string  `json:"type"`
+			IssueKey   *string `json:"issue_key"`
+			ArtifactID *string `json:"artifact_id"`
+		}
+		if err := json.Unmarshal([]byte(item.Payload), &event); err != nil {
+			t.Fatalf("decode the envelope handed on %s: %v", item.Topic, err)
+		}
+		if event.ID > after && (event.IssueKey != nil && *event.IssueKey == issue || event.ArtifactID != nil && *event.ArtifactID == document) {
+			handed = append(handed, event.Type+" on "+item.Topic)
+		}
+	}
+	return handed
+}
+
+func TestGoingCatalogueRefusesTheReviewAndBlockerLinksOfAClosedIssueThatItsPersonStillReads(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	published := testserver.RunRelayBeside(t, w.Server)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry schedule")
+	kept, added := w.FileIssue(t, "Dock repairs"), w.FileIssue(t, "Pier lights")
+	notes := apitest.UploadDocument(t, w.Alice, "/api/v1/issues/"+issue, "notes.md", "# Notes\n\nThe ferry leaves at nine.\n").Artifact.ID
+	apitest.RequireCommandStatus(t, "block the schedule on the dock repairs", apitest.DispatchRequest(t, w.Alice, http.MethodPatch,
+		"/api/v2/issues/"+issue, map[string]any{"needs_add": []string{kept}}, ""), http.StatusOK)
+	apitest.RequireCommandStatus(t, "close the schedule", apitest.DispatchRequest(t, w.Alice, http.MethodPatch,
+		"/api/v2/issues/"+issue, map[string]any{"status": "done"}, ""), http.StatusOK)
+	for _, target := range []string{"/api/v2/issues/" + issue, "/api/v2/artifacts/" + notes} {
+		apitest.RequireCommandStatus(t, "alice reads "+target, apitest.DispatchRequest(t, w.Alice, http.MethodGet, target, nil, ""), http.StatusOK)
+	}
+	var before int64
+	if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from events`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+
+	path, client := w.Propose(t, "Approve the notes, block the schedule on the pier lights and unblock it from the dock repairs",
+		apitest.CommandCall(t, http.MethodPost, "/api/v2/artifacts/"+notes+"/reviews", map[string]any{"state": "approved", "version": 1}),
+		apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"needs_add": []string{added}}),
+		apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"needs_remove": []string{kept}}))
+	plan := w.ReadPlan(t, path)
+	ticks := make([]apitest.CommandTick, len(plan.Rows))
+	for row := range ticks {
+		ticks[row] = apitest.CommandTick{Row: row, Tick: true}
+	}
+	apitest.RequireCommandStatus(t, "approve every row", w.Review(t, path, plan, ticks...), http.StatusOK)
+	answered := carryOutCommandRows(t, client, plan.Run, []int{0, 1, 2})
+
+	for row, what := range []string{"the review of the notes", "the added blocker", "the removed blocker"} {
+		if answered[row] != http.StatusConflict {
+			t.Errorf("row %d, %s, answered %d, want 409", row, what, answered[row])
+		}
+	}
+	states := make([]string, len(plan.Rows))
+	for at, row := range w.ReadPlan(t, path).Rows {
+		states[at] = row.State
+	}
+	if want := []string{"failed", "failed", "failed"}; !slices.Equal(states, want) {
+		t.Errorf("the rows ended %v, want %v", states, want)
+	}
+	if got := w.Reviews(t, notes); len(got) != 0 {
+		t.Errorf("the notes of the closed schedule hold reviews %+v, want none", got)
+	}
+	if got := w.Blockers(t, issue); !slices.Equal(got, []string{kept}) {
+		t.Errorf("the closed schedule is blocked by %v, want %s alone", got, kept)
+	}
+	if written := apitest.CountRows(t, w.Db, `select count(*) from events where id > $1 and (issue_key = $2 or artifact_id::text = $3)`,
+		before, issue, notes); written != 0 {
+		t.Errorf("the refused rows appended %d events of the schedule or its notes, want none", written)
+	}
+	if handed := eventsHandedOnAbout(t, w, published, before, issue, notes); len(handed) != 0 {
+		t.Errorf("the refused rows had the outbox hand on %v, want nothing", handed)
+	}
+}
