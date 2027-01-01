@@ -1,7 +1,0 @@
-file places-save.sql e21050d278cb81d26ae209f3c8415b0cc273cf2b1edda4e4d3b5cf01a17f243a
-file places-step.py e3addac9836e8f1557b0e3a550bbdf97ecb4c2eb2d21f3ed1349a161f977fded
-file places-compare.sql 73d96f78fb4056ff9a08c7f2e55ea17b421dc4daa9174be37dcdcbc36331b5a5
-step server full_page_writes=on
-step sql places-save.sql z_fill_a
-step script places-step.py step db=z_fill_a
-step sql places-compare.sql z_fill_a
