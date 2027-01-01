@@ -119,7 +119,7 @@ fn the_start_of_the_work_names_no_program() {
 /// interpreter. The controls: the same with no root in it, which names nobody.
 #[test]
 fn a_program_that_learns_where_the_root_is_in_another_way_is_named_too() {
-    const ODD: &str = env!("CARGO_BIN_EXE_odd");
+    let odd = common::program(env!("CARGO_BIN_EXE_odd"));
     let script = |place: &Path| {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::write(place.join("s"), "#! /bin/true\n").unwrap();
@@ -135,9 +135,9 @@ fn a_program_that_learns_where_the_root_is_in_another_way_is_named_too() {
             (starts("WHERE=/other", "/bin/true"), plain, vec![]),
             (starts("WHERE={d}/x", "./s"), plain, vec!["/usr/bin/env", "/bin/true"]),
             (starts("WHERE=/other", "./s"), plain, vec![]),
-            (vec![ODD, "becomes", "execve-bad", "/bin/true"], plain, vec![ODD, "/bin/true"]),
-            (vec![ODD, "mapped", ".", "/proc/self/maps", "f"], plain, vec![ODD]),
-            (vec![ODD, "mapped", ".", "/proc/self/maps"], plain, vec![]),
+            (vec![odd, "becomes", "execve-bad", "/bin/true"], plain, vec![odd, "/bin/true"]),
+            (vec![odd, "mapped", ".", "/proc/self/maps", "f"], plain, vec![odd]),
+            (vec![odd, "mapped", ".", "/proc/self/maps"], plain, vec![]),
             (vec!["/bin/readlink", "/proc/self/cwd"], plain, vec!["/bin/readlink"]),
             (vec!["/bin/readlink", "/proc/self/exe"], plain, vec![]),
             // Each that gets the variable, and not only the first.

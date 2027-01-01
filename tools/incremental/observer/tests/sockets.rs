@@ -10,10 +10,11 @@ use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixListener};
 use std::path::Path;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Duration;
 
-const ODD: &str = env!("CARGO_BIN_EXE_odd");
+static ODD: LazyLock<&str> = LazyLock::new(|| common::program(env!("CARGO_BIN_EXE_odd")));
 
 /// Tables with 60 sockets, none of which has an address that a test asks for. With `twice` one of them is there two times, as
 /// when others came and went between two reads of the kernel's table: what else such a table lacks, nobody can say.
@@ -53,7 +54,7 @@ fn odd_by(way: Way, scratch: &Scratch, words: &str, planted: Option<&Path>) -> (
     settings.sockets = planted.map(Path::to_owned);
     settings.results = vec![scratch.at.join("said")];
     settings.variables = vec!["PATH".to_owned()];
-    let (_, seen) = run(&scratch.at, &settings, &format!("{ODD} {words} > said"));
+    let (_, seen) = run(&scratch.at, &settings, &format!("{} {words} > said", *ODD));
     (std::fs::read_to_string(scratch.at.join("said")).expect("what it said"), seen.gaps)
 }
 
@@ -470,7 +471,7 @@ fn net(way: Way, words: &str) -> (String, observer::Seen) {
     settings.way = way;
     settings.results = vec![scratch.at.join("said"), scratch.at.join("waits")];
     settings.variables = vec!["PATH".to_owned()];
-    let (_, seen) = run(&scratch.at, &settings, &format!("{ODD} net {words} > said"));
+    let (_, seen) = run(&scratch.at, &settings, &format!("{} net {words} > said", *ODD));
     (std::fs::read_to_string(scratch.at.join("said")).expect("what it said").trim_end().to_owned(), seen)
 }
 

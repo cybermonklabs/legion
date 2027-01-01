@@ -3,6 +3,7 @@
 //! The kernel holds a call until the recorder takes it, and a signal could end it then. A look that says `EINTR` never comes
 //! when nobody watches, and a program takes it for an answer ([`observer`]'s `guard`).
 
+mod common;
 mod heard;
 
 use heard::{differ, said};

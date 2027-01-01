@@ -1,12 +1,14 @@
 //! What a program says under the recorder and without it, where signals come to it.
 
+use crate::common;
 use observer::{Settings, Way};
 use std::ffi::OsString;
 use std::io::Read;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::time::Duration;
 
-const ODD: &str = env!("CARGO_BIN_EXE_odd");
+static ODD: LazyLock<&str> = LazyLock::new(|| common::program(env!("CARGO_BIN_EXE_odd")));
 
 /// The ways in which a signal comes to a process. The program counts the looks that one ended.
 const HEARD: [&str; 17] = [
@@ -51,7 +53,7 @@ fn run(words: &[String], way: Way, blind: &[i64]) -> Said {
     std::fs::create_dir_all(&place).unwrap();
     std::fs::write(place.join("there"), "").unwrap();
     let words = words.iter().map(|word| OsString::from(word.replace("{d}", place.to_str().unwrap())));
-    let command: Vec<OsString> = [OsString::from(ODD)].into_iter().chain(words).collect();
+    let command: Vec<OsString> = [OsString::from(*ODD)].into_iter().chain(words).collect();
     let command = if command[1] == "sh" { [vec!["/bin/sh".into()], command[2..].to_vec()].concat() } else { command };
     let settings = Settings { root: place.clone(), way, blind: blind.to_vec(), ..Settings::default() };
     let env = [("PATH".to_owned(), OsString::from("/usr/bin:/bin"))];

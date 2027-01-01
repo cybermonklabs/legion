@@ -1,5 +1,6 @@
 //! The longest test of `signals`, where the recorder traces the work.
 
+mod common;
 mod heard;
 
 #[test]

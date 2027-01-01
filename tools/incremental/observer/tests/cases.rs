@@ -18,11 +18,11 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-const OBSERVE: &str = env!("CARGO_BIN_EXE_incremental-observe");
-const ODD: &str = env!("CARGO_BIN_EXE_odd");
+static OBSERVE: LazyLock<&str> = LazyLock::new(|| common::program(env!("CARGO_BIN_EXE_incremental-observe")));
+static ODD: LazyLock<&str> = LazyLock::new(|| common::program(env!("CARGO_BIN_EXE_odd")));
 
 type Step = Box<dyn Fn(&Path) + Send + Sync>;
 
@@ -97,7 +97,7 @@ fn case(name: &'static str, command: &[&str], want: Want) -> Case {
 
 /// A case of the program `odd`.
 fn odd(name: &'static str, way: &[&str], want: Want) -> Case {
-    case(name, &[&[ODD], way].concat(), want)
+    case(name, &[&[*ODD], way].concat(), want)
 }
 
 /// A line of the shell, in the directory of the case.
@@ -144,7 +144,7 @@ impl Case {
 
 impl From<forms::Form> for Case {
     fn from(form: forms::Form) -> Self {
-        let words: Vec<&str> = form.command.iter().map(|word| if word == "{odd}" { ODD } else { word }).collect();
+        let words: Vec<&str> = form.command.iter().map(|word| if word == "{odd}" { *ODD } else { word }).collect();
         let want = match form.must {
             forms::Must::Run(says) => Want::Changed(says),
             forms::Must::Keep => Want::Same,
@@ -188,9 +188,9 @@ fn file(name: &str, text: &str) -> impl Fn(&Path) + Send + Sync + use<> {
 
 /// The recorder's program, which is root in a user namespace where the case says so.
 fn observe(is_root: bool) -> Command {
-    let Some(root) = forms::root().filter(|_| is_root) else { return Command::new(OBSERVE) };
+    let Some(root) = forms::root().filter(|_| is_root) else { return Command::new(*OBSERVE) };
     let mut observe = Command::new(root[0]);
-    observe.args(&root[1..]).arg(OBSERVE);
+    observe.args(&root[1..]).arg(*OBSERVE);
     observe
 }
 
@@ -277,7 +277,7 @@ fn cases() -> Vec<Case> {
     let udp = udp().local_addr().unwrap().to_string();
     let long = format!("{}/{}", "n".repeat(200), "m".repeat(200));
     let on_path = |mut case: Case| {
-        case.command = vec![ODD.to_owned(), "exec".to_owned(), "tool".to_owned()];
+        case.command = vec![(*ODD).to_owned(), "exec".to_owned(), "tool".to_owned()];
         case.env.insert("PATH", "{d}/p1:{d}/p2".to_owned());
         case
     };
@@ -599,7 +599,7 @@ fn cases() -> Vec<Case> {
     all.push(script.setup(program("s", "#!/bin/sh\necho old")).change(program("s", "#!/bin/sh\necho new")));
     let marked = || {
         both(old(), |d: &Path| {
-            let set = Command::new(ODD).args(["raw", "setxattr"]).arg(d.join("a")).output().unwrap();
+            let set = Command::new(*ODD).args(["raw", "setxattr"]).arg(d.join("a")).output().unwrap();
             assert!(set.status.success(), "{set:?}");
         })
     };
@@ -641,7 +641,7 @@ fn cases() -> Vec<Case> {
     for call in ["removexattr", "lremovexattr"] {
         let step = odd("an attribute taken away by one call", &["raw", call, "{d}/a"], Want::Same);
         all.push(step.setup(both(old(), |d| {
-            let set = Command::new(ODD).args(["raw", "setxattr"]).arg(d.join("a")).output().unwrap();
+            let set = Command::new(*ODD).args(["raw", "setxattr"]).arg(d.join("a")).output().unwrap();
             assert!(set.status.success(), "{set:?}");
         })));
     }
@@ -650,7 +650,7 @@ fn cases() -> Vec<Case> {
         let step = odd("a directory changed through a descriptor", &["holds-directory", call, "{d}/s"], Want::Same);
         all.push(step.setup(|d| {
             write(d.join("s/x"), "");
-            let set = Command::new(ODD).args(["raw", "setxattr"]).arg(d.join("s")).arg("unread").output().unwrap();
+            let set = Command::new(*ODD).args(["raw", "setxattr"]).arg(d.join("s")).arg("unread").output().unwrap();
             assert!(set.status.success(), "{set:?}");
         }));
     }
@@ -728,7 +728,7 @@ fn cases() -> Vec<Case> {
         }
     }
     if Path::new("/usr/bin/strace").exists() {
-        let line = ["/usr/bin/strace", "-f", "-o", "/dev/null", ODD, "read", "{d}/a"];
+        let line = ["/usr/bin/strace", "-f", "-o", "/dev/null", *ODD, "read", "{d}/a"];
         let mut strace = case("a read under strace", &line, changed("file a")).setup(old()).change(new());
         strace.traces = true;
         all.push(strace);
@@ -1049,7 +1049,7 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
 #[test]
 fn a_shell_around_a_program_that_loses_calls_gets_no_gap() {
     let around = |line: &str| {
-        let line = line.replace("ODD", ODD);
+        let line = line.replace("ODD", *ODD);
         sh("a shell around a program that ends while it asks", &line, Want::Same).setup(file("a", "old"))
     };
     let lines = ["ODD ends-asking; [ -e a ]", "[ -e a ]; ODD ends-asking; true"];
@@ -1075,7 +1075,7 @@ fn a_recorder_that_is_killed_in_the_middle_leaves_no_record_and_its_work_ends() 
         });
         let below = "exec 4> below 0<> go-below; : > begun-below; read go; echo b >&4; true 2>&- > after; echo c >&4";
         let line = format!("({below}) & exec 3> went-on 0<> go; : > begun; read go; echo b >&3");
-        let mut work = Command::new(OBSERVE)
+        let mut work = Command::new(*OBSERVE)
             .args(["run", "--by", way, "-o", "record.json", "--", "/bin/sh", "-c", &line])
             .current_dir(&d)
             .env_clear()

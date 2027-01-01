@@ -44,7 +44,7 @@ fn a_call_that_needs_one_more_thread_goes_on_without_it_and_the_record_says_so()
     }
     let _alone = alone();
     let (scratch, one, two) = (Scratch::new("no-tracer"), free(), free());
-    let odd = env!("CARGO_BIN_EXE_odd");
+    let odd = common::program(env!("CARGO_BIN_EXE_odd"));
     let line = format!("read x; trap : USR1; {odd} bind {one}; read x; trap : USR2; {odd} bind {two}; read x");
     let mut watched = start(&scratch, Way::Notify, &line);
     let (mut to, from) = watched.pipes().unwrap();

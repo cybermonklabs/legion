@@ -229,7 +229,7 @@ fn a_fact_of_the_machine_is_a_question() {
 fn only_a_process_that_asks_for_a_priority_has_it_as_a_question() {
     let scratch = Scratch::new("priority");
     let settings = settings(&scratch.at);
-    let odd = env!("CARGO_BIN_EXE_odd");
+    let odd = common::program(env!("CARGO_BIN_EXE_odd"));
     let nice = Ask::Host("nice".to_owned());
     let lines = [
         (format!("{odd} own-priority getpriority > /dev/null"), true),
