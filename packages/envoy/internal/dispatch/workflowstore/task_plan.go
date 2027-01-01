@@ -217,7 +217,7 @@ func taskNeeds(task PlanTask) []string {
 	return *task.Needs
 }
 
-func validateTaskPlan(tasks []PlanTask) error {
+func validateTaskPlan(issue string, tasks []PlanTask) error {
 	byID := make(map[string]PlanTask, len(tasks))
 	keys := make(map[string]bool, len(tasks))
 	pulls := make(map[StepPullRequest]bool)
@@ -291,7 +291,7 @@ func validateTaskPlan(tasks []PlanTask) error {
 			return err
 		}
 	}
-	return validateTaskMergeWaits(tasks, byID)
+	return validateTaskMergeWaits(issue, tasks)
 }
 
 const singleTaskMergeRemedy = "Name a separate merge task for the work and make sure the next task depends on the work or the merge task."
@@ -522,13 +522,13 @@ func (w *TaskWorkflow) needsTaskDelivery(task, input PlanTask) bool {
 	return !task.Checking() && !task.Joins() && w.sourceSeparatelyMerges(input)
 }
 
-func validateTaskMergeWaits(tasks []PlanTask, byID map[string]PlanTask) error {
-	workflow := TaskWorkflow{Plan: &Plan{Tasks: tasks}}
+func validateTaskMergeWaits(issue string, tasks []PlanTask) error {
+	workflow := TaskWorkflow{Plan: &Plan{Issue: issue, Tasks: tasks}}
 	graph := make(map[taskWait][]taskWait, len(tasks))
 	for _, task := range tasks {
 		ready := taskWait{id: task.ID}
-		for _, id := range taskNeeds(task) {
-			graph[ready] = append(graph[ready], taskWait{id: id, delivered: workflow.needsTaskDelivery(task, byID[id])})
+		for _, input := range workflow.Plan.sameIssueNeeds(task) {
+			graph[ready] = append(graph[ready], taskWait{id: input.ID, delivered: workflow.needsTaskDelivery(task, input)})
 		}
 		for _, id := range task.Attests {
 			graph[ready] = append(graph[ready], taskWait{id: id})
@@ -780,8 +780,17 @@ func reopenCancelledTasks(ctx context.Context, tx pgx.Tx, issue string, keys []s
 }
 
 func TaskReadinessChanged(ctx context.Context, tx pgx.Tx, plan *Plan, changed []string) error {
+	_, err := TaskReadinessMoved(ctx, tx, plan, changed)
+	return err
+}
+
+// TaskReadinessMoved advances the readiness revision of each slot of the plan's issue that the changed tasks reach:
+// the changed tasks, the tasks that need or attest them, and the generated merger and retro checks of the
+// separately merging tasks among them. It answers the id of each slot it moved, in that order: a plan task's
+// id, or a generated task's key, which is its id. A task with no slot moves nothing and is not answered.
+func TaskReadinessMoved(ctx context.Context, tx pgx.Tx, plan *Plan, changed []string) ([]string, error) {
 	if len(changed) == 0 || !plan.TaskForm() {
-		return nil
+		return nil, nil
 	}
 	affected := make(map[string]bool, len(changed))
 	for _, task := range changed {
@@ -829,7 +838,25 @@ func TaskReadinessChanged(ctx context.Context, tx pgx.Tx, plan *Plan, changed []
 			keys = append(keys, duty.key())
 		}
 	}
-	_, err := tx.Exec(ctx, `update workflow_task_slots set readiness_revision = readiness_revision + 1
-		where issue_key = $1 and task_key = any($2::text[])`, plan.Issue, keys)
-	return err
+	rows, err := tx.Query(ctx, `update workflow_task_slots set readiness_revision = readiness_revision + 1
+		where issue_key = $1 and task_key = any($2::text[]) returning task_key, task_id`, plan.Issue, keys)
+	if err != nil {
+		return nil, err
+	}
+	slotID := make(map[string]string, len(keys))
+	var key, id string
+	if _, err := pgx.ForEachRow(rows, []any{&key, &id}, func() error {
+		slotID[key] = id
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	moved := make([]string, 0, len(slotID))
+	for _, key := range keys {
+		if id, found := slotID[key]; found {
+			moved = append(moved, id)
+			delete(slotID, key)
+		}
+	}
+	return moved, nil
 }
