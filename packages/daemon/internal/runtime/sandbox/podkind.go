@@ -58,7 +58,9 @@ func keptVolume(kind podKind, microVM *MicroVM, virtual bool) bool {
 	return issue && microVM != nil && microVM.KeepVolume && !virtual
 }
 
-func (l launch) keepsVolume() bool { return keptVolume(l.kind, l.microVM, l.virtual != nil) }
+func (l launch) keepsVolume() bool {
+	return keptVolume(l.kind, l.microVM, l.virtual != nil) && !l.keptLimited
+}
 
 const labelScopedVolume = "legion.dev/scoped-issue-volume"
 
