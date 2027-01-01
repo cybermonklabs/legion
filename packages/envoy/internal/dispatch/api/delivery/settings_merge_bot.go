@@ -1,0 +1,283 @@
+package delivery
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+)
+
+const (
+	mergeBotSettingPart       = "merge_bot"
+	operatorStopReasonMax     = 500
+	operatorStopsDefault      = 50
+	operatorStopsMax          = 200
+	operatorStopsTokenList    = "merge-bot-stops"
+	mergeBotStopsUnconfigured = "this Dispatch holds no merge bot records"
+)
+
+type settingsQuery struct {
+	Include []string `query:"include" enum:"merge_bot"`
+}
+
+type settingsAnswer struct {
+	MergeBot map[string]mergeBotSetting `json:"merge_bot,omitzero" description:"The stop of the merge bot's landings in each repository that the merge window serves in this Dispatch, by owner/name in lower case. Present where the read names include=merge_bot, and in the answer of a write of merge_bot; absent for a restricted member."`
+}
+
+type mergeBotSetting struct {
+	Stopped   bool         `json:"stopped" description:"True while an operator's stop stands: the merge bot then posts no merge-bot success and sends no merge call in the repository."`
+	Reason    *string      `json:"reason" description:"Why the last change stopped or resumed the landings, in its operator's words; null where nobody ever stopped them."`
+	UpdatedBy *model.Actor `json:"updated_by" description:"Who made the last change, the stop or the resume; null where nobody ever stopped the landings."`
+	UpdatedAt *time.Time   `json:"updated_at" description:"When the last change was made, by the database's clock; null where nobody ever stopped the landings."`
+}
+
+type settingsChangeInput struct {
+	MergeBot map[string]mergeBotChange `json:"merge_bot" required:"true" description:"The stop of the merge bot's landings in each repository that it names by owner/name, in any case."`
+}
+
+type mergeBotChange struct {
+	Stopped *bool   `json:"stopped" required:"true" description:"true stops the landings in the repository and false resumes them."`
+	Reason  *string `json:"reason" required:"true" description:"Why, in the caller's words: 1 to 500 characters, also for a resume."`
+}
+
+var _ routing.JSONBodyValidator = (*settingsChangeInput)(nil)
+
+func (input *settingsChangeInput) ValidateJSONBody(body []byte) error {
+	var sent settingsChangeInput
+	if err := json.Unmarshal(body, &sent); err != nil {
+		return core.InvalidJSONBody(err)
+	}
+	if len(sent.MergeBot) == 0 {
+		return core.Errorf(apicode.InvalidInput, "merge_bot names no repository: give {\"<owner/name>\": {\"stopped\": true or false, \"reason\": \"...\"}}")
+	}
+	seen := map[string]string{}
+	for _, key := range slices.Sorted(maps.Keys(sent.MergeBot)) {
+		change, member := sent.MergeBot[key], "merge_bot."+key
+		if _, _, err := checkkit.ParseSourceRepo(key); err != nil {
+			return core.Errorf(apicode.InvalidInput, "%s names no repository: a key of merge_bot is owner/name", member)
+		}
+		if other, twice := seen[strings.ToLower(key)]; twice {
+			return core.Errorf(apicode.InvalidInput, "%s and merge_bot.%s name one repository", member, other)
+		}
+		seen[strings.ToLower(key)] = key
+		switch reason := change.Reason; {
+		case change.Stopped == nil:
+			return core.Errorf(apicode.InvalidInput, "%s.stopped is missing: give true to stop the landings or false to resume them", member)
+		case reason == nil || strings.TrimSpace(*reason) == "":
+			return core.Errorf(apicode.InvalidInput, "%s.reason is missing: say why, also for a resume", member)
+		case utf8.RuneCountInString(*reason) > operatorStopReasonMax:
+			return core.Errorf(apicode.CapExceeded, "%s.reason holds %d characters, and it holds at most %d", member, utf8.RuneCountInString(*reason), operatorStopReasonMax)
+		}
+	}
+	return nil
+}
+
+func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
+	answer := settingsAnswer{}
+	if slices.Contains(core.V2Query[settingsQuery](r).Include, mergeBotSettingPart) {
+		viewer, err := s.RequestViewer(r.Context())
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		if !viewer.Restricted {
+			if s.Deps.MergeBotStops == nil {
+				core.WriteError(w, r, apicode.FeatureOff, mergeBotStopsUnconfigured)
+				return
+			}
+			if answer.MergeBot, err = s.mergeBotSettings(r); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+		}
+	}
+	core.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
+	if s.Deps.MergeBotStops == nil {
+		core.WriteError(w, r, apicode.FeatureOff, mergeBotStopsUnconfigured)
+		return
+	}
+	operator, ok := s.ActingPerson(w, r)
+	if !ok {
+		return
+	}
+	sent := core.V2Body[settingsChangeInput](r).MergeBot
+	changes := make([]mergebotstore.OperatorStopChange, 0, len(sent))
+	for _, key := range slices.Sorted(maps.Keys(sent)) {
+		repo := strings.ToLower(key)
+		if !slices.Contains(s.Deps.MergeWindowRepos, repo) {
+			core.WriteError(w, r, apicode.InvalidInput, fmt.Sprintf("merge_bot.%s: the merge window of this Dispatch does not serve %s; it serves %s",
+				key, repo, servedRepos(s.Deps.MergeWindowRepos)))
+			return
+		}
+		changes = append(changes, mergebotstore.OperatorStopChange{Repo: repo, Stopped: *sent[key].Stopped, Reason: *sent[key].Reason})
+	}
+	if _, _, err := s.Deps.MergeBotStops.SetOperatorStops(r.Context(), operator, changes); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	settings, err := s.mergeBotSettings(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, settingsAnswer{MergeBot: settings})
+}
+
+func servedRepos(repos []string) string {
+	if len(repos) == 0 {
+		return "no repository"
+	}
+	return checkkit.JoinAnd(repos)
+}
+
+func (s *Server) mergeBotSettings(r *http.Request) (map[string]mergeBotSetting, error) {
+	stops, err := s.Deps.MergeBotStops.OperatorStops(r.Context(), s.Deps.MergeWindowRepos)
+	if err != nil {
+		return nil, err
+	}
+	settings := make(map[string]mergeBotSetting, len(stops))
+	for _, stop := range stops {
+		settings[stop.Repo] = mergeBotSettingOf(stop)
+	}
+	return settings, nil
+}
+
+func mergeBotSettingOf(stop mergebot.OperatorStop) mergeBotSetting {
+	setting := mergeBotSetting{Stopped: stop.Stopped}
+	if !stop.At.IsZero() {
+		by, at, reason := stop.By, stop.At, stop.Reason
+		setting.UpdatedBy, setting.UpdatedAt, setting.Reason = &by, &at, &reason
+	}
+	return setting
+}
+
+type mergeBotStopsQuery struct {
+	Repo      string  `query:"repo"`
+	Limit     *int    `query:"limit"`
+	PageToken *string `query:"page_token"`
+}
+
+type mergeBotStopRecords struct {
+	Items []mergeBotStopRecord `json:"items"`
+	Total int                  `json:"total" description:"How many stops match repo, or how many there are where the read names no repo."`
+	Next  *string              `json:"next" description:"The address of the next page; null on the last page."`
+}
+
+type mergeBotStopRecord struct {
+	ID            string       `json:"id"`
+	Repo          string       `json:"repo" description:"owner/name in lower case."`
+	StoppedBy     model.Actor  `json:"stopped_by"`
+	Reason        string       `json:"reason" description:"Why the landings stopped, in the words of stopped_by."`
+	StoppedAt     time.Time    `json:"stopped_at"`
+	ClearedBy     *model.Actor `json:"cleared_by" description:"Who resumed the landings; null while the stop stands."`
+	ClearedAt     *time.Time   `json:"cleared_at" description:"When the landings resumed; null while the stop stands."`
+	ClearedReason *string      `json:"cleared_reason" description:"Why the landings resumed, in the words of cleared_by; null while the stop stands."`
+}
+
+func (s *Server) getMergeBotStops(w http.ResponseWriter, r *http.Request) {
+	if s.Deps.MergeBotStops == nil {
+		core.WriteError(w, r, apicode.FeatureOff, mergeBotStopsUnconfigured)
+		return
+	}
+	query := core.V2Query[mergeBotStopsQuery](r)
+	repo := ""
+	if query.Repo != "" {
+		owner, name, err := checkkit.ParseSourceRepo(query.Repo)
+		if err != nil {
+			core.WriteError(w, r, apicode.InvalidRepository, fmt.Sprintf(`repo must name a repository "owner/name" (got %q)`, query.Repo))
+			return
+		}
+		repo = strings.ToLower(owner + "/" + name)
+	}
+	limit := operatorStopsDefault
+	if query.Limit != nil {
+		if limit = *query.Limit; limit < 0 || limit > operatorStopsMax {
+			core.WriteError(w, r, apicode.InvalidLimit, fmt.Sprintf("limit is 0 to %d (got %d)", operatorStopsMax, limit))
+			return
+		}
+	}
+	var after *mergebotstore.OperatorStopPlace
+	if query.PageToken != nil {
+		place, filter, ok := decodeOperatorStopPlace(*query.PageToken)
+		switch {
+		case !ok:
+			core.WriteError(w, r, apicode.PageTokenInvalid, `page_token is no token of this list: follow next of the page before it as it is`)
+			return
+		case filter != operatorStopsFilter(repo):
+			core.WriteError(w, r, apicode.PageTokenFilters, `page_token was made by a read with another repo: send the query of next as it is, or read the list with this repo from its first page`)
+			return
+		}
+		after = &place
+	}
+	fetch := limit + 1
+	if limit == 0 {
+		fetch = 0
+	}
+	records, total, err := s.Deps.MergeBotStops.OperatorStopRecords(r.Context(), repo, after, fetch)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	answer := mergeBotStopRecords{Items: make([]mergeBotStopRecord, 0, min(len(records), limit)), Total: total}
+	if len(records) > limit {
+		records = records[:limit]
+		last := records[limit-1]
+		next := continuation.NextTarget(r.URL.EscapedPath(), r.URL.Query(),
+			encodeOperatorStopPlace(mergebotstore.OperatorStopPlace{StoppedAt: last.StoppedAt, ID: last.ID}, operatorStopsFilter(repo)))
+		answer.Next = &next
+	}
+	for _, record := range records {
+		answer.Items = append(answer.Items, mergeBotStopRecord{
+			ID: record.ID, Repo: record.Repo, StoppedBy: record.StoppedBy, Reason: record.Reason, StoppedAt: record.StoppedAt,
+			ClearedBy: record.ClearedBy, ClearedAt: record.ClearedAt, ClearedReason: record.ClearedReason,
+		})
+	}
+	core.WriteJSON(w, http.StatusOK, answer)
+}
+
+func operatorStopsFilter(repo string) string {
+	digest := sha256.Sum256([]byte("repo=" + repo))
+	return hex.EncodeToString(digest[:8])
+}
+
+func encodeOperatorStopPlace(place mergebotstore.OperatorStopPlace, filter string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(strings.Join([]string{
+		operatorStopsTokenList, filter, place.StoppedAt.UTC().Format(time.RFC3339Nano), place.ID}, " ")))
+}
+
+func decodeOperatorStopPlace(token string) (place mergebotstore.OperatorStopPlace, filter string, ok bool) {
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil {
+		return mergebotstore.OperatorStopPlace{}, "", false
+	}
+	parts := strings.Split(string(raw), " ")
+	if len(parts) != 4 || parts[0] != operatorStopsTokenList {
+		return mergebotstore.OperatorStopPlace{}, "", false
+	}
+	stoppedAt, err := time.Parse(time.RFC3339Nano, parts[2])
+	if err != nil || uuid.Validate(parts[3]) != nil {
+		return mergebotstore.OperatorStopPlace{}, "", false
+	}
+	return mergebotstore.OperatorStopPlace{StoppedAt: stoppedAt, ID: parts[3]}, parts[1], true
+}

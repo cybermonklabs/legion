@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -74,6 +75,56 @@ func TestAnOperatorStopStandsUntilResumedAndKeepsItsRecord(t *testing.T) {
 	want := []string{"octo main is red / ses-hubot main is green", "ses-hubot main is red again / standing"}
 	if !slices.Equal(record, want) {
 		t.Fatalf("record = %q, want %q", record, want)
+	}
+}
+
+// TestOperatorStopsChangeTogetherAndPageNewestFirst writes the stops of two repositories in one
+// change, with a repeat beside them, and pages the record one stop at a time: newest first, each
+// record once, the total read with each page, and limit 0 answering the total with no record.
+func TestOperatorStopsChangeTogetherAndPageNewestFirst(t *testing.T) {
+	t.Parallel()
+	s, _ := openStore(t)
+	const repo, other = "acme/widgets", "acme/gadgets"
+	octo := model.Actor{Kind: "user", ID: "octo"}
+	if _, _, err := s.SetOperatorStop(t.Context(), repo, octo, "first", true); err != nil {
+		t.Fatal(err)
+	}
+	stops, changed, err := s.SetOperatorStops(t.Context(), octo, []mergebotstore.OperatorStopChange{
+		{Repo: repo, Stopped: true, Reason: "again"}, {Repo: other, Stopped: true, Reason: "gadgets"},
+	})
+	if err != nil || !slices.Equal(changed, []bool{false, true}) || len(stops) != 2 || stops[0].Reason != "first" || stops[1].Reason != "gadgets" {
+		t.Fatalf("the change of both = %+v changed=%v error=%v, want the first stop kept and gadgets stopped", stops, changed, err)
+	}
+	if _, _, err := s.SetOperatorStops(t.Context(), octo, []mergebotstore.OperatorStopChange{
+		{Repo: other, Stopped: false, Reason: "green"}, {Repo: repo, Stopped: false, Reason: "green"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.SetOperatorStop(t.Context(), repo, octo, "third", true); err != nil {
+		t.Fatal(err)
+	}
+	var reasons []string
+	var after *mergebotstore.OperatorStopPlace
+	for range 4 {
+		records, total, err := s.OperatorStopRecords(t.Context(), "", after, 1)
+		if err != nil || total != 3 {
+			t.Fatalf("page after %+v = %+v total=%d error=%v, want a total of 3", after, records, total, err)
+		}
+		if len(records) == 0 {
+			break
+		}
+		reasons = append(reasons, records[0].Reason)
+		after = &mergebotstore.OperatorStopPlace{StoppedAt: records[0].StoppedAt, ID: records[0].ID}
+	}
+	if !slices.Equal(reasons, []string{"third", "gadgets", "first"}) {
+		t.Fatalf("the pages read %q, want third, gadgets, first", reasons)
+	}
+	records, total, err := s.OperatorStopRecords(t.Context(), repo, nil, 10)
+	if err != nil || total != 2 || len(records) != 2 || records[1].ClearedReason == nil || *records[1].ClearedReason != "green" || records[0].ClearedBy != nil {
+		t.Fatalf("the record of %s = %+v total=%d error=%v, want the cleared first stop after the standing third", repo, records, total, err)
+	}
+	if records, total, err := s.OperatorStopRecords(t.Context(), other, nil, 0); err != nil || total != 1 || len(records) != 0 {
+		t.Fatalf("limit 0 = %+v total=%d error=%v, want the total 1 alone", records, total, err)
 	}
 }
 
