@@ -3538,7 +3538,7 @@ session's lock, as a registration's confirm does, and then starts the relay, unl
 was deleted meanwhile (`land`). A create that fails after its answer is logged at WARN. The
 session's next registration warns of the failure and either adopts a consumer that appeared
 meanwhile or creates it at the answered start, reporting a gap if that start aged out
-(`keptCreate`). The fresh naming mode creates synchronously.
+(`promisedStart`, `createFailure`). The fresh naming mode creates synchronously.
 
 ## Request body limits
 

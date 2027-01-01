@@ -979,7 +979,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		}
 		start, underWay := m.consumers.StartUnderWay(body.SessionID)
 		start = startNoLater(start, startSeq)
-		if underWay && (err != nil || info.Config.OptStartSeq > start.StartSeq) {
+		if underWay && (err != nil || startsLate(info.Config.OptStartSeq, start)) {
 			gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, startGap(start))
 			if err != nil {
 				return sessionDeliveryOutcome{}, m.refused(body.SessionID, err), unlock
@@ -1227,6 +1227,10 @@ func (m *sessionDelivery) startInFlight(sessionID string) (start bus.SessionCons
 		return bus.SessionConsumerStart{}, false
 	}
 	return create.start, true
+}
+
+func startsLate(consumer uint64, answered bus.SessionConsumerStart) bool {
+	return answered.StartSeq > 0 && consumer > answered.StartSeq
 }
 
 // startNoLater is start for a session that asks for an earlier one, asked. The session's record then

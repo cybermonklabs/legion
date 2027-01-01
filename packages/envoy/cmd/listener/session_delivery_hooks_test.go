@@ -221,7 +221,7 @@ func TestARegistrationRefusedDuringACreateMovesTheStartOfNoLaterOne(t *testing.T
 	if err := json.Unmarshal([]byte(consumerResumeRegistration(sessionID, "epoch-2", c.streamID, c.first-1)), &refused); err != nil {
 		t.Fatal(err)
 	}
-	outcome, refusal, release := c.deps.consumers.consumerFor(testwait.Context(t), c.deps, refused, nil, false, nil)
+	outcome, refusal, release := c.deps.consumers.consumerFor(testwait.Context(t), c.deps, refused, nil, false, nil, sessionAsked{})
 	release()
 	if refusal != nil || outcome.consumerStart != c.first {
 		t.Fatalf("control: the registration whose write is refused afterwards had the start %d, refused %v; want %d", outcome.consumerStart, refusal, c.first)

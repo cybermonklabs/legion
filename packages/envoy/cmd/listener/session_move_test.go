@@ -300,6 +300,18 @@ func TestAStartThatASessionAsksCountsBesideACreateWhoseStartItsMoveTook(t *testi
 	}
 }
 
+func TestAConsumerThatStandsServesBesideACreateWhoseStartItsMoveTook(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		consumer, answered uint64
+		late               bool
+	}{{7, 0, false}, {7, 7, false}, {7, 6, true}} {
+		if late := startsLate(row.consumer, bus.SessionConsumerStart{StartSeq: row.answered}); late != row.late {
+			t.Errorf("a consumer from %d starts after the answered start %d: %t, want %t", row.consumer, row.answered, late, row.late)
+		}
+	}
+}
+
 func TestASessionBackWithoutAPlaceGetsTheOldestKeptMessagesAndIsTold(t *testing.T) {
 	t.Parallel()
 	const session = "ses_back_without_place"
