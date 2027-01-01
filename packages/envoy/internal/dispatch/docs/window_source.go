@@ -216,10 +216,7 @@ func (s *Service) readWindowSource(ctx context.Context, artifactID string, liveI
 		return windowSource{}, fmt.Errorf("read the latest version of %s for its windows: %w", artifactID, err)
 	}
 	if source.readable {
-		latest := versionRendering{markdown: source.stored, stamp: source.renderer, declared: source.declared}
-		if source.judged, err = judgeDocument(ctx, s.store.Pool, artifactID, rendered, latest, cursor, source.settling); err != nil {
-			return windowSource{}, err
-		}
+		source.judged = judgeLive(source.live, source.stored, source.renderer, source.declared, source.settling)
 	}
 	if !source.known || !source.readable || source.judged != liveIsLatest {
 		if source.rows, err = indexedBlocks(ctx, s.store.Pool, artifactID); err != nil {
