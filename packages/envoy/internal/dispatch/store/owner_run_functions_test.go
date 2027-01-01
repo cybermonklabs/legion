@@ -40,6 +40,8 @@ var ownerRunFunctions = []string{
 	"delivery_settings_changed",
 	"embedding_windows_dequeue",
 	"embedding_windows_enqueue",
+	"event_recipients_comment_id",
+	"event_recipients_kept",
 	"events_session_projects_inserted",
 	"file_text_search_items_queue",
 	"going_request_guard",
