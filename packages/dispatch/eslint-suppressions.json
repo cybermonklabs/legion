@@ -876,6 +876,11 @@
       "count": 6
     }
   },
+  "packages/dispatch/web/src/features/inbox/listed-read.ts": {
+    "react-hooks/preserve-manual-memoization": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/features/inbox/motion-hold.ts": {
     "react-hooks/set-state-in-effect": {
       "count": 1
@@ -1471,9 +1476,6 @@
   "packages/dispatch/web/src/features/margin/MarginSheet.tsx": {
     "react-hooks/immutability": {
       "count": 4
-    },
-    "react-hooks/refs": {
-      "count": 1
     }
   },
   "packages/dispatch/web/src/features/margin/useCardReturn.ts": {
@@ -1488,11 +1490,6 @@
   },
   "packages/dispatch/web/src/features/margin/useMarginListeners.ts": {
     "react-hooks/exhaustive-deps": {
-      "count": 1
-    }
-  },
-  "packages/dispatch/web/src/features/margin/useMarginReply.ts": {
-    "react-hooks/set-state-in-effect": {
       "count": 1
     }
   },
@@ -1846,7 +1843,7 @@
   },
   "packages/dispatch/web/src/features/shell/useDialog.ts": {
     "react-hooks/refs": {
-      "count": 12
+      "count": 10
     }
   },
   "packages/dispatch/web/src/features/shell/useDwell.ts": {
