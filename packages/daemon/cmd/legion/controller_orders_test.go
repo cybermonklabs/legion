@@ -306,6 +306,33 @@ func TestANewConversationThatDidNotStartIsNotCalledStarted(t *testing.T) {
 	}
 }
 
+// A retry during a pause sets the work of the agent ready and starts nothing.
+func TestARetryThatStartedNothingSaysSo(t *testing.T) {
+	const notStarted = "the project is paused, so the agent was not started again"
+	newAnsweringDaemon(t, func() any { return api.AgentActionResponse{State: "stopped", PhaseNotRestarted: notStarted} })
+
+	if code, out, errb := runController(t, "retry", "--claim", string(architectClaim)); code != 0 || out != notStarted+"\n" {
+		t.Errorf("the retry = %d, stdout %q, stderr %q; want 0 and the daemon's sentence alone, %q", code, out, errb, notStarted)
+	}
+}
+
+// Only the refusal of its secret tells a controller that another one took its place.
+func TestALoginThatTheDaemonCannotServeEndsNoControllersWork(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(api.Failure{Code: "GRANT_MINT_FAILED", Error: "the store does not answer"})
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("LEGION_DAEMON_URL", server.URL)
+	t.Setenv("LEGION_CONTROLLER_SECRET_FILE", writeFile(t, "controller-secret", "started"))
+
+	code, out, errb := runController(t, "stop", "--claim", string(architectClaim))
+
+	if code != 1 || out != "" || !strings.Contains(errb, "GRANT_MINT_FAILED") || strings.Contains(errb, "Stop its work") {
+		t.Errorf("the order = %d, stdout %q, stderr %q; want 1 and the daemon's refusal alone", code, out, errb)
+	}
+}
+
 func TestACommandWithoutTheTurnToCancelNamesTheOneThatRuns(t *testing.T) {
 	newControllersDaemon(t, true)
 
