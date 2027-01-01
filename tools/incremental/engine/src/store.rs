@@ -39,6 +39,8 @@ pub(crate) fn engine() -> String {
 }
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// The file in which each run notes the objects that it found to have the bytes of their digest ([`Store::keep_checked`]).
+const SOUND: &str = "sound";
 /// The directories of a store but `layers` ([`Store::open`]).
 const PARTS: [&str; 7] = ["records", "objects", "views", "withdrawals", "scratch", "halves", "originals"];
 
@@ -488,6 +490,11 @@ pub struct Store {
     /// has another stamp ([`Store::is_checked`]): only a name that the store made itself moves the stamp that is kept here
     /// ([`Store::link_object`]).
     checked: RefCell<HashMap<String, (world::Stamp, u64)>>,
+    /// Those of them that this process found since it noted them for later runs last ([`Store::keep_checked`]).
+    to_note: RefCell<BTreeSet<String>>,
+    /// What earlier runs noted of objects, by digest, and whether that file is better written anew ([`file::read_sound`]). It is
+    /// read where somebody asks for an object that this process did not check itself: most runs ask for none.
+    checked_before: RefCell<Option<(HashMap<Digest, world::Stamp>, bool)>>,
     /// The path and the stamps of each file right before and right after a name that the store made of it itself, which moved
     /// nothing but its time of a change, since this was asked last ([`Store::named`]).
     named: RefCell<Vec<(PathBuf, world::Stamp, world::Stamp)>>,
@@ -583,6 +590,8 @@ impl Store {
             added: 0,
             of_before: HashSet::new(),
             checked: RefCell::default(),
+            to_note: RefCell::default(),
+            checked_before: RefCell::default(),
             named: RefCell::default(),
             copies: RefCell::default(),
             read_before: RefCell::default(),
@@ -625,6 +634,8 @@ impl Store {
         self.used.get_mut().clear();
         self.written_to.get_mut().clear();
         self.checked.get_mut().clear();
+        self.to_note.get_mut().clear();
+        *self.checked_before.get_mut() = None;
         self.named.get_mut().clear();
         self.copies.get_mut().clear();
         self.object_damaged.get_mut().take();
@@ -1545,7 +1556,7 @@ impl Store {
             *self.object_damaged.borrow_mut() = Some((object.to_owned(), place));
             return Ok(None);
         };
-        self.checked.borrow_mut().insert(digest.to_owned(), checked);
+        self.is_sound(digest, checked);
         Ok(Some(checked))
     }
 
@@ -1554,6 +1565,11 @@ impl Store {
     /// times back: only the store's own names move the stamp that is kept ([`Store::link_object`]), and any other move is read.
     fn is_checked(&self, digest: &str, there: &fs::Metadata) -> bool {
         let mut checked = self.checked.borrow_mut();
+        if !checked.contains_key(digest)
+            && let Some(stamp) = self.noted(digest)
+        {
+            checked.insert(digest.to_owned(), (stamp, 0));
+        }
         let Some((stamp, links)) = checked.get_mut(digest) else { return false };
         *links = there.nlink().max(*links);
         *stamp == world::Stamp::of(there)
@@ -1565,6 +1581,8 @@ impl Store {
     /// or one that can not be moved, stays where it is. With `tells`, one line says so. Gives where it is now.
     fn set_aside(&self, object: &Path, digest: &str, tells: bool) -> PathBuf {
         self.checked.borrow_mut().remove(digest);
+        self.to_note.borrow_mut().remove(digest);
+        self.forget_noted(digest);
         let dir = self.dir.join("damaged");
         let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
         let place = dir.join(format!("{digest}-{}", since.as_millis()));
@@ -1577,24 +1595,78 @@ impl Store {
         place
     }
 
-    /// Each object of this store that was found or made with the bytes of its digest in this process, with its stamp then
-    /// and that digest: what is stored for later runs keeps those that still have that stamp ([`Store::know_checked`]).
-    pub fn checked(&self) -> Vec<(PathBuf, world::Stamp, String)> {
-        let checked = self.checked.borrow();
-        checked.iter().map(|(digest, (stamp, _))| (self.object(digest), *stamp, digest.clone())).collect()
+    /// Takes that the object with this digest has its bytes, with this stamp and so many links.
+    fn is_sound(&self, digest: &str, now: (world::Stamp, u64)) {
+        self.checked.borrow_mut().insert(digest.to_owned(), now);
+        self.to_note.borrow_mut().insert(digest.to_owned());
     }
 
-    /// Takes from what was stored for this run the objects of this store that an earlier run found or made with the bytes of
-    /// their digest ([`Store::checked`]): one that has the same stamp now is not read again.
-    pub fn know_checked(&self, stamps: &world::Stamps) {
-        let objects = self.dir.join("objects");
-        let mut checked = self.checked.borrow_mut();
-        for (path, known) in &stamps.files {
-            let Some(digest) = known.content.as_deref() else { continue };
-            if path.parent() == Some(objects.as_path()) && path.file_name() == Some(OsStr::new(digest)) {
-                checked.entry(digest.to_owned()).or_insert((known.stamp, known.links));
-            }
+    /// The stamp with which an earlier run found or made the object with this digest with its bytes, where one noted that
+    /// ([`Store::keep_checked`]): one that has the same stamp now is not read again.
+    pub fn noted(&self, digest: &str) -> Option<world::Stamp> {
+        self.in_noted(|before, _| before.get(&views::from_hex(digest)?).copied())
+    }
+
+    /// Takes back what an earlier run noted of this object, here and for later runs.
+    fn forget_noted(&self, digest: &str) {
+        self.in_noted(|before, is_anew| {
+            *is_anew |= views::from_hex(digest).and_then(|digest| before.remove(&digest)).is_some();
+        });
+    }
+
+    fn in_noted<T>(&self, with: impl FnOnce(&mut HashMap<Digest, world::Stamp>, &mut bool) -> T) -> T {
+        let mut before = self.checked_before.borrow_mut();
+        let (before, is_anew) = before.get_or_insert_with(|| {
+            let _span = Span::new(Class::Layers);
+            let bytes = fs::read(self.dir.join(SOUND)).unwrap_or_default();
+            profile::bytes(Class::Layers, bytes.len());
+            file::read_sound(&bytes)
+        });
+        with(before, is_anew)
+    }
+
+    /// Notes for later runs each object that was found or made with the bytes of its digest since this was done last and still
+    /// has the stamp that it had then. So one removal of outputs costs one read of each object, and the next command reads none
+    /// of those that nobody touched.
+    ///
+    /// A run adds its own to the file, and neither reads nor writes what is there: a store has very many objects, and most runs
+    /// make few. Two runs at once add one after the other. Where somebody read the file and it is better written anew, it is,
+    /// with those alone that still have their stamp; what another run adds at that moment can be lost, and costs a read.
+    ///
+    /// Nothing is noted on a file system where that nobody has a file open for writing says too little
+    /// ([`crate::start::nobody_stands_after`]): each run reads there what it hands out.
+    pub fn keep_checked(&self) -> Result<()> {
+        let to_note = std::mem::take(&mut *self.to_note.borrow_mut());
+        let is_anew = matches!(&*self.checked_before.borrow(), Some((_, true)));
+        if to_note.is_empty() && !is_anew {
+            return Ok(());
         }
+        if crate::start::nobody_stands_after(&self.dir.join("objects")) != Some(0) {
+            return Ok(());
+        }
+        let _span = Span::new(Class::Write);
+        let still_has = |digest: &str, stamp: &world::Stamp| {
+            fs::metadata(self.object(digest)).is_ok_and(|there| world::Stamp::of(&there) == *stamp)
+        };
+        let checked = self.checked.borrow();
+        let new = to_note.iter().filter_map(|digest| {
+            let (stamp, _) = checked.get(digest).filter(|(stamp, _)| still_has(digest, stamp))?;
+            Some((views::from_hex(digest)?, *stamp))
+        });
+        let new: Vec<(Digest, world::Stamp)> = new.collect();
+        let path = self.dir.join(SOUND);
+        if let Some((before, is_anew)) = self.checked_before.borrow_mut().as_mut().filter(|(_, is_anew)| *is_anew) {
+            before.retain(|digest, stamp| still_has(&views::to_hex(digest), stamp));
+            before.extend(new);
+            *is_anew = false;
+            return self.replace(&path, &file::write_sound(&*before));
+        }
+        if new.is_empty() {
+            return Ok(());
+        }
+        let part = file::write_sound(new.iter().map(|(digest, stamp)| (digest, stamp)));
+        let mut file = fs::OpenOptions::new().append(true).create(true).open(&path).on(path.display())?;
+        file.write_all(&part).on(path.display())
     }
 
     /// The path and the stamps of each file right before and right after a name that the store made of it itself since this
@@ -1766,7 +1838,7 @@ impl Store {
             && world::is_named_between(&before, &world::Stamp::of(&there), from, to)
             && world::is_still_leased(held)
         {
-            self.checked.borrow_mut().insert(digest.clone(), (world::Stamp::of(&there), there.nlink()));
+            self.is_sound(&digest, (world::Stamp::of(&there), there.nlink()));
         }
         drop(held);
         Ok(digest)
@@ -1808,7 +1880,7 @@ impl Store {
             && world::is_named_between(&before, &world::Stamp::of(&now), from, to)
         {
             let after = world::Stamp::of(&now);
-            self.checked.borrow_mut().insert(digest.clone(), (after, now.nlink()));
+            self.is_sound(&digest, (after, now.nlink()));
             self.named.borrow_mut().push((beside.clone(), before, after));
         }
         if is_written_to {
@@ -1928,7 +2000,7 @@ impl Store {
         });
         for ((object, digest), found) in todo.iter().zip(found) {
             match found {
-                Ok(Some(checked)) => drop(self.checked.borrow_mut().insert(digest.clone(), checked)),
+                Ok(Some(checked)) => self.is_sound(digest, checked),
                 Ok(None) => drop(self.set_aside(object, digest, true)),
                 Err(_) => {}
             }
@@ -2235,9 +2307,9 @@ impl Store {
         built: Built,
     ) -> std::result::Result<Outcome, Refused> {
         let (kind, digest) = world::kind_of(content);
-        let checked = self.checked.borrow().get(digest).map(|(stamp, _)| *stamp);
         let before = fs::symlink_metadata(beside).ok().map(|there| world::Stamp::of(&there));
-        let is_object = matches!(kind, Kind::File | Kind::Program) && before.is_some() && before == checked;
+        let checked = || self.checked.borrow().get(digest).map(|(stamp, _)| *stamp).or_else(|| self.noted(digest));
+        let is_object = matches!(kind, Kind::File | Kind::Program) && before.is_some() && before == checked();
         let from = SystemTime::now();
         let outcome = note.put_in(path, there, Other::Beside).map_err(|error| Refused::of(path, error))?;
         let to = outcome.moved.unwrap_or(from);
@@ -2246,7 +2318,7 @@ impl Store {
         if let (true, Some(before), Some(now), Some(after)) = (is_object, before, &now, after)
             && world::is_named_between(&before, &after, from, to)
         {
-            self.checked.borrow_mut().insert(digest.to_owned(), (after, now.nlink()));
+            self.is_sound(digest, (after, now.nlink()));
             self.named.borrow_mut().push((path.to_owned(), before, after));
         }
         // Some file systems move no time at all with a rename.
@@ -2315,12 +2387,12 @@ impl Store {
         let now = fs::symlink_metadata(path).map_err(at)?;
         let after = world::Stamp::of(&now);
         if world::is_named_between(&before, &after, from, to) {
-            self.checked.borrow_mut().insert(digest.to_owned(), (after, now.nlink()));
+            self.is_sound(digest, (after, now.nlink()));
             self.named.borrow_mut().push((path.to_owned(), before, after));
             return Ok(Some(true));
         }
         if let Some(checked) = world::check(path, digest).map_err(at)? {
-            self.checked.borrow_mut().insert(digest.to_owned(), checked);
+            self.is_sound(digest, checked);
             return Ok(Some(true));
         }
         fs::remove_file(path).map_err(at)?;
@@ -2731,6 +2803,10 @@ impl Store {
         }
         let objects = self.sweep_shared("objects", |name, written| !named.contains(name) && written < day)?;
         self.sweep_shared("scratch", |_, written| written < day)?;
+        if objects > 0 {
+            self.in_noted(|_, is_anew| *is_anew = true);
+            self.keep_checked()?;
+        }
         Ok(Collected { records, objects })
     }
 

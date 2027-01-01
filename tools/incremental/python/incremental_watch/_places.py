@@ -27,7 +27,6 @@ _SYSTEM = (
     "/dev",
     "/var/cache",
 )
-STANDARD_LIBRARY = ("<frozen ", os.path.dirname(os.__file__) + "/")
 # The directories into which libraries are installed, wherever these lie
 _OF_LIBRARIES = tuple(os.path.join(os.sep, name, "") for name in ("site-packages", "dist-packages"))
 COMPILED = tuple(importlib.machinery.EXTENSION_SUFFIXES)
@@ -81,6 +80,31 @@ def _real(path: str) -> str:
     return os.path.realpath(path)
 
 
+def of_python() -> tuple[str, ...]:
+    """Where this Python is installed, by each path under which it looks for its own files.
+
+    `uv` starts Python through a link that leads to the newest patch release, and Python then looks
+    beside that link for some of its files. `sys.base_prefix` names where the link leads. Another
+    link to the program, as in a person's `~/bin`, makes nothing beside it a part of Python.
+    """
+    program = getattr(sys, "_base_executable", None) or sys.executable or ""
+    started_in = os.path.dirname(os.path.dirname(program))
+    if started_in and _real(started_in) == _real(sys.base_prefix):
+        return sys.prefix, sys.base_prefix, started_in
+    return sys.prefix, sys.base_prefix
+
+
+def _standard_library() -> tuple[str, ...]:
+    """What the code of Python's own library begins with. Its C modules can lie beside the link."""
+    own = os.path.join(os.path.dirname(os.__file__), "")
+    below = os.path.relpath(own, sys.base_prefix)
+    beside = (os.path.join(place, below, "") for place in of_python()[2:])
+    return ("<frozen ", *dict.fromkeys((own, *beside)))
+
+
+STANDARD_LIBRARY = _standard_library()
+
+
 class Places:
     """What is installed, and what the host keeps for itself. The rest counts.
 
@@ -94,7 +118,7 @@ class Places:
         self.own = tuple(os.path.join(path, "") for path in own)
         found = dict.fromkeys(
             os.path.join(place, "")
-            for path in (*_SYSTEM, sys.prefix, sys.base_prefix, *self.own)
+            for path in (*_SYSTEM, *of_python(), *self.own)
             for place in (path, _real(path))
         )
         roots = self.root, os.path.join(os.path.realpath(root), "")

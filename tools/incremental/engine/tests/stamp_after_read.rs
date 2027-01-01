@@ -316,8 +316,8 @@ fn copied_output(scratch: &Scratch, act: Option<Act>) -> (BTreeMap<String, End>,
     let ends = scratch.drive(&mut plugin);
     let seen = disarm(&RENAME);
     assert!(matches!(ends["u"], End::Ran(..)), "{ends:?}");
-    let stamps = scratch.store().stamps().unwrap();
-    let is_noted = stamp_of(&object).is_some_and(|stamp| notes(&stamps, &stamp));
+    let name = object.file_name().unwrap().to_str().unwrap();
+    let is_noted = stamp_of(&object).is_some() && scratch.store().noted(name) == stamp_of(&object);
     later();
     fs::remove_file(scratch.path("out")).unwrap();
     (scratch.drive(&mut plugin), seen, is_noted)
@@ -392,10 +392,9 @@ fn handed_out_by_file(act: Act) {
         let ends = scratch.drive(&mut plugin);
         let seen = disarm(&RENAME);
         assert!(matches!(ends["u"], End::Ran(..)), "{ends:?}");
-        let mut store = scratch.store();
-        let stamps = store.stamps().unwrap();
-        let is_noted = stamp_of(&object).is_some_and(|stamp| notes(&stamps, &stamp));
-        store.know_checked(&stamps);
+        let store = scratch.store();
+        let name = object.file_name().unwrap().to_str().unwrap();
+        let is_noted = stamp_of(&object).is_some() && store.noted(name) == stamp_of(&object);
         let Some(Kept::Path(_, content)) =
             store.records("u").first().and_then(|record| record.outputs.get("out")).cloned()
         else {

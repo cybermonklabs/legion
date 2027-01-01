@@ -830,8 +830,6 @@ impl<'a> Engine<'a> {
         abilities.note(&mut maker);
         let Ready { today, stamps, .. } = ready;
         world.remember(stamps);
-        // An object that an earlier run found with the bytes of its digest is not read again while it has that stamp.
-        store.know_checked(&world.seen());
         store.clean(world.root())?;
         let read_in_run = plugin.as_deref_mut().filter(|plugin| plugin.asks_read_in_run()).map(|plugin| {
             let read = ReadInRun::default();
@@ -967,31 +965,10 @@ impl<'a> Engine<'a> {
     /// other times, and maybe nobody ever runs anything there: its content is then read once, and not at each look. A store in
     /// which this can not be written serves as before, and the next one works them out again.
     pub fn keep_digests(&self) {
-        self.keep_named();
+        self.take_named();
+        let _ = self.store.keep_checked();
         if self.world.learned() {
             let _ = self.store.keep_stamps(&self.world.seen());
-        }
-    }
-
-    /// Takes each name that the store made itself as no change of what was known of its file ([`World::named`]), and notes
-    /// in what is stored for later runs each object that was found or made with the bytes of its digest and still has that
-    /// stamp: one removal of outputs costs one read of each object, and the next command reads none of those that nobody
-    /// touched ([`Store::know_checked`]).
-    fn keep_named(&self) {
-        self.take_named();
-        for (object, stamp, digest) in self.store.checked() {
-            let is_known = {
-                let seen = self.world.seen();
-                seen.files
-                    .get(&object)
-                    .is_some_and(|known| known.stamp == stamp && known.content.as_ref() == Some(&digest))
-            };
-            if !is_known
-                && let Ok(there) = fs::metadata(&object)
-                && world::Stamp::of(&there) == stamp
-            {
-                self.world.kept(&object, &there, &digest);
-            }
         }
     }
 
@@ -1021,7 +998,8 @@ impl<'a> Engine<'a> {
         self.flush()?;
         self.close_lists()?;
         self.store.keep_uses()?;
-        self.keep_named();
+        // It only saves reads, so a run does not fail where it can not be written.
+        let _ = self.store.keep_checked();
         self.tell_named()?;
         // Else the store has the same ones.
         if self.world.learned() {

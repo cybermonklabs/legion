@@ -413,20 +413,39 @@ fn open_by(path: &[u8], flags: c_int, resolve: u64) -> Result<File, i32> {
 /// too the kernel says in one step whether it is there and no such link leads to it: a second look by itself would find it
 /// there, and miss the link.
 fn leads_through_proc(path: &[u8], follows: bool, said: Result<(), i32>) -> bool {
-    let is_plain = |dir: File| {
-        let mut on: statfs = unsafe { std::mem::zeroed() };
-        unsafe { fstatfs(dir.as_raw_fd(), &raw mut on) == 0 && on.f_type as i64 != PROC }
-    };
     match said {
         Ok(()) => false,
         // No circle of links, since it leads somewhere once such a link counts.
         Err(ELOOP) if stat(path, follows).err() != Some(ELOOP) => true,
-        // Most looks that fail do so in a directory that is there. No link leads on from there.
-        Err(ENOENT) if stat(path, false).is_err() && open_plainly(split(path).0, O_DIRECTORY).is_ok_and(is_plain) => {
-            false
-        }
+        Err(ENOENT) if ends_in_a_plain_directory(path) => false,
         Err(_) => way_into_proc(path, follows).is_some(),
     }
+}
+
+/// Whether the way to this path, at which there is nothing, ends in a directory outside of `/proc` to which no such link leads. No link
+/// leads on from there.
+///
+/// Most paths at which there is nothing are in a directory that is there, or in one of a few that are missing too. So this goes up from
+/// the path to the first one that is there: the way down from the root asks the kernel about each directory on it.
+fn ends_in_a_plain_directory(path: &[u8]) -> bool {
+    let is_plain = |dir: File| {
+        let mut on: statfs = unsafe { std::mem::zeroed() };
+        unsafe { fstatfs(dir.as_raw_fd(), &raw mut on) == 0 && on.f_type as i64 != PROC }
+    };
+    let mut at = path;
+    // A link that is there and leads to nothing can lead into `/proc`.
+    while stat(at, false).err() == Some(ENOENT) {
+        let up = split(at).0;
+        if up.len() >= at.len() {
+            return false;
+        }
+        match open_plainly(up, O_DIRECTORY) {
+            Ok(dir) => return is_plain(dir),
+            Err(ENOENT) => at = up,
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 const PROC: i64 = 0x9fa0;
@@ -1106,22 +1125,55 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&at).unwrap();
         std::os::unix::fs::symlink("/proc/self/fd", at.join("fd")).unwrap();
         let path = |name: &str| at.join(name).into_os_string().into_encoded_bytes();
-        let (below, plain) = (path(&format!("fd/{NUMBER}/none")), path("none"));
+        let plain = path("none");
         let look = |path: &[u8]| open_plainly(path, 0).map(drop);
 
-        let before = look(&below);
-        assert_eq!(before, Err(ENOENT), "no file has the number");
-        assert!(leads_through_proc(&below, true, before));
-        let dir = File::open(&at).unwrap();
-        assert_eq!(unsafe { dup3(dir.as_raw_fd(), NUMBER, O_CLOEXEC) }, NUMBER);
-        assert!(leads_through_proc(&below, true, before), "a directory got it after the first look");
-        let while_open = look(&below);
-        assert_eq!(while_open, Err(ELOOP));
-        unsafe { close(NUMBER) };
-        assert!(leads_through_proc(&below, true, while_open), "it went after the first look");
+        for below in ["none", "none/deep", "none/deep/er"].map(|name| path(&format!("fd/{NUMBER}/{name}"))) {
+            let before = look(&below);
+            assert_eq!(before, Err(ENOENT), "no file has the number");
+            assert!(leads_through_proc(&below, true, before));
+            let dir = File::open(&at).unwrap();
+            assert_eq!(unsafe { dup3(dir.as_raw_fd(), NUMBER, O_CLOEXEC) }, NUMBER);
+            assert!(leads_through_proc(&below, true, before), "a directory got it after the first look");
+            let while_open = look(&below);
+            assert_eq!(while_open, Err(ELOOP));
+            unsafe { close(NUMBER) };
+            assert!(leads_through_proc(&below, true, while_open), "it went after the first look");
+        }
 
         assert_eq!(look(&plain), Err(ENOENT));
         assert!(!is_through_proc(&plain, true), "nothing on this way leads to /proc");
+        std::fs::remove_dir_all(&at).unwrap();
+    }
+
+    /// Where nothing is at a path, the closest directory that is there says where its way ends. A link that leads to nothing is there
+    /// itself, and where it leads says more.
+    #[test]
+    fn a_path_in_directories_that_are_missing_leads_into_proc_only_by_a_link_that_does() {
+        let at = std::env::temp_dir().join(format!("observer-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&at);
+        std::fs::create_dir_all(at.join("dir")).unwrap();
+        let link = |to: &str, name: &str| std::os::unix::fs::symlink(to, at.join(name)).unwrap();
+        link("/proc/self/fd/901/x", "into");
+        link("/proc/self", "self");
+        link("nowhere", "gone");
+        link("dir", "to-dir");
+        let leads = |name: &str| {
+            let path = at.join(name).into_os_string().into_encoded_bytes();
+            assert_eq!(stat(&path, true).err(), Some(ENOENT), "{name}");
+            let is_plain = ends_in_a_plain_directory(&path);
+            (is_through_proc(&path, true), is_plain)
+        };
+        for name in ["a", "a/b", "a/b/c/d", "dir/a/b", "to-dir/a/b", "dir/a/../b", "dir/a/b/", "a//b/./c"] {
+            assert_eq!(leads(name), (false, true), "{name}");
+        }
+        for name in ["into", "into/a", "into/a/b/c", "into/../a", "self/fd/901/a/b", "self/none/a"] {
+            assert_eq!(leads(name), (true, false), "{name}");
+        }
+        // It leads to nothing outside of `/proc`: the whole way says so.
+        for name in ["gone", "gone/a", "gone/a/b"] {
+            assert_eq!(leads(name), (false, false), "{name}");
+        }
         std::fs::remove_dir_all(&at).unwrap();
     }
 }

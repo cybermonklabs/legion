@@ -434,6 +434,85 @@ fn a_removal_of_outputs_costs_one_read_of_each_object_and_the_next_command_none(
     assert_eq!(objects(&fourth), 0, "nothing touched them since: {fourth:?}");
 }
 
+/// The file `sound` of the store says which objects were found to have their bytes. Where it is gone, cut in the middle, as by a
+/// process that was killed while it wrote, or has another byte, the outputs still come back with their own bytes: each object is
+/// read once more, and the command after that reads none. Where nothing happened to it, no object is read.
+#[test]
+fn what_is_noted_of_the_objects_costs_only_reads_where_it_is_damaged() {
+    let _alone = READS.lock().unwrap_or_else(PoisonError::into_inner);
+    let scratch = Scratch::new();
+    let noted = scratch.store_dir().join("sound");
+    let run = |name: &str| {
+        let mut ran = done(name, Vec::new());
+        for one in ["a", "b", "c"] {
+            fs::write(scratch.path(one), one.repeat(1024)).unwrap();
+            ran = with_path(ran, one, one);
+        }
+        ran
+    };
+    // Put back as copies, so that nothing moves the objects' own stamps.
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    assert!(matches!(scratch.drive(&mut plugin)["u"], End::Ran(..)));
+    let mut back = || {
+        sleep(Duration::from_millis(60));
+        ["a", "b", "c"].iter().for_each(|one| fs::remove_file(scratch.path(one)).unwrap());
+        let mut ends = None;
+        let read = read_in(&scratch, || ends = Some(scratch.drive(&mut plugin)));
+        assert!(matches!(ends.as_ref().unwrap()["u"], End::Restored(_)), "{ends:?}");
+        ["a", "b", "c"].iter().for_each(|one| assert_eq!(scratch.read(one), one.repeat(1024)));
+        read.iter().filter(|path| path.starts_with(scratch.store_dir().join("objects"))).count()
+    };
+    assert_eq!(back(), 0, "the run that made them noted them");
+    let whole = fs::read(&noted).unwrap();
+    let damage: [(&str, &dyn Fn()); 4] = [
+        ("gone", &|| fs::remove_file(&noted).unwrap()),
+        ("cut", &|| fs::write(&noted, &whole[..whole.len() - 7]).unwrap()),
+        ("another byte", &|| {
+            let mut other = whole.clone();
+            *other.last_mut().unwrap() ^= 1;
+            fs::write(&noted, other).unwrap();
+        }),
+        ("no such file", &|| fs::write(&noted, "something else").unwrap()),
+    ];
+    for (what, does) in damage {
+        does();
+        assert_eq!(back(), 3, "{what}: one read of each object");
+        assert_eq!(back(), 0, "{what}: noted again");
+    }
+}
+
+/// A run adds to `sound` what it made itself, and reads and writes nothing of what is there.
+#[test]
+fn a_run_adds_to_what_is_noted_of_the_objects_and_a_collection_leaves_out_those_that_went() {
+    let scratch = Scratch::new();
+    let noted = || fs::read(scratch.store_dir().join("sound")).unwrap_or_default();
+    let run = |name: &str| {
+        scratch.write(name, &name.repeat(1024));
+        with_path(done(name, Vec::new()), name, name)
+    };
+    let mut first = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    assert!(matches!(scratch.drive(&mut first)["u"], End::Ran(..)));
+    let one = noted();
+    let mut both = Closures::new(vec![unit("u"), unit("v")], |_, asked| yes(asked), run);
+    assert!(matches!(scratch.drive(&mut both)["v"], End::Ran(..)));
+    let two = noted();
+    assert!(two.len() > one.len() && two.starts_with(&one), "{} and then {}", one.len(), two.len());
+    assert_eq!(scratch.drive(&mut both)["v"], KEPT);
+    assert_eq!(noted(), two, "nothing was made");
+    let objects = ["u", "v"].map(|name| digest(name.repeat(1024).as_bytes()));
+    let old = std::time::SystemTime::now() - Duration::from_secs(3 * 24 * 60 * 60);
+    for object in &objects {
+        let file = fs::File::options().write(true).open(scratch.store_dir().join("objects").join(object)).unwrap();
+        file.set_modified(old).unwrap();
+    }
+    let mut store = scratch.store();
+    let went = store.collect(Duration::ZERO, 0).unwrap();
+    assert_eq!(went.objects, 2, "both objects went");
+    let store = scratch.store();
+    assert_eq!(objects.each_ref().map(|object| store.noted(object)), [None, None]);
+    assert!(noted().len() < one.len(), "no row is left");
+}
+
 /// An output that was put back as a name of the store's object is written in place, with its times and its rights put back:
 /// that writes the object too. Nothing is put back from it again: it goes to `damaged/` with what was written, the unit
 /// runs, and its output has its own bytes again. The store hands out no file with those bytes.
@@ -459,6 +538,9 @@ fn an_object_written_through_the_output_it_became_is_never_given_out() {
     assert_eq!(damaged.len(), 1, "{damaged:?}");
     assert_eq!(fs::read(&damaged[0]).unwrap(), "A".repeat(1024).as_bytes());
     assert_eq!(fs::read(&object).unwrap(), a.as_bytes(), "the run made a good object again");
+    let (noted, there) = (scratch.store().noted(&digest(a.as_bytes())), fs::metadata(&object).unwrap());
+    let is_of_it = |stamp: Stamp| (stamp.file.1, stamp.changed) == (there.ino(), (there.ctime(), there.ctime_nsec()));
+    assert!(noted.is_some_and(is_of_it), "what was noted is of that one: {noted:?}");
 }
 
 /// The plug-in hears each name that the store made itself of an output as it puts it back: the path, and the stamps right

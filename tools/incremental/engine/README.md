@@ -830,6 +830,7 @@ Without a plug-in, the host has to see to it that its own known questions have t
 The store is a directory.
 It is the engine's alone, also where it or a directory in it is a link to one elsewhere: that link leads on, and what the engine does not need there goes, so keep no file of your own in it.
 `records`, `layers` and `stamps` start with their format and the SHA-256 of what follows, and a file with anything wrong in it is not used at all.
+`sound` has such a line for each part that a run added, and is used up to the first part with anything wrong in it.
 An engine also reads the `records` of the version before its own, so nothing runs because the engine is newer.
 Each question of such a record keeps the meaning that it had there, and one that means something else now counts as changed.
 A unit that is kept by such a record gets one in this version, and records that are older still are not read.
@@ -842,7 +843,9 @@ An engine reads each file once more where an older engine wrote `stamps`.
 It also keeps each "yes" to a `may` for as long as these, the user (with its groups and capabilities) and the mounts stay the same, so such a question costs no call.
 Another mode, owner or access list moves the time.
 One case is not seen: a link on the way that now leads to the same file by another mount, which may only be read.
-`layers` and `stamps` only save time, and can be deleted at any moment.
+`sound` keeps, for each object that a run made or read and found to have the bytes of its digest, the time, size and inode that it had then.
+While these stay the same, or only the engine's own links moved the time, an object is given out without a read.
+`layers`, `stamps` and `sound` only save time, and can be deleted at any moment.
 `incremental-engine collect` removes the records that nobody used for 30 days, and the objects that nothing names any more.
 It refuses a store that has results of `leanplug`, and removes nothing there.
 Of a unit that somebody used, it keeps the 16 newest results of each version of a plug-in.

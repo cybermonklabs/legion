@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import errno
+import os
 import pathlib
 import struct
+import sys
 import types
 from collections.abc import Iterable
 
@@ -26,6 +28,35 @@ def notes(lines: Iterable[str | None], *, lost: int = 0) -> bytes:
         text += b"\0" * (-len(text) % 8)
     head = b"WATCH\0\0\1" + struct.pack("<QQQQ", FIRST + len(text), 0, lost, FIRST)
     return head.ljust(FIRST, b"\0") + text + b"\0" * 64
+
+
+def test_python_lies_also_where_the_link_is_through_which_it_was_started(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`uv` links the directory of the minor version to that of the patch release."""
+    python = pathlib.Path(sys.base_prefix)
+    linked = tmp_path / "cpython-3"
+    linked.symlink_to(python)
+    monkeypatch.setattr(sys, "_base_executable", str(linked / "bin/python3"))
+    found = _places.Places(str(tmp_path / "project"), (), ())
+    assert found.is_installed(str(linked / "bin/pybuilddir.txt"))
+    assert found.is_installed(str(python / "bin/pybuilddir.txt"))
+    assert not found.is_installed(str(tmp_path / "words.txt"))
+    library = pathlib.Path(os.__file__).parent
+    for lies in (library, linked / library.relative_to(python)):
+        assert str(lies / "lib-dynload/_bisect.so").startswith(_places._standard_library())
+
+
+def test_a_link_to_python_makes_no_file_beside_it_a_part_of_python(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/python3").symlink_to(sys.executable)
+    monkeypatch.setattr(sys, "_base_executable", str(tmp_path / "bin/python3"))
+    found = _places.Places(str(tmp_path / "project"), (), ())
+    assert not found.is_installed(str(tmp_path / "words.txt"))
+    assert not found.is_installed(str(tmp_path / "bin/words.txt"))
+    assert not str(tmp_path / "lib/words.so").startswith(_places._standard_library())
 
 
 @pytest.fixture
