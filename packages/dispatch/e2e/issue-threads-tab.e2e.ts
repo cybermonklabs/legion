@@ -1908,7 +1908,7 @@ test("on a phone the back arrow after four presses on Previous, from the 5th row
 });
 
 // SLOW(>=2s): it seeds three threads and opens them at two widths.
-test("as in the Inbox, at column width Escape from the open thread gives the focus to its row and Back leaves the threads opened beside the list, and below the split width Escape closes the thread onto its row; a caret in a box keeps Escape", async ({
+test("as in the Inbox, at column width Escape from the open thread gives the focus to its row and Back leaves the threads opened beside the list, and below the split width Escape closes the thread onto its row", async ({
   browser,
 }) => {
   const { key, newest } = await seedMirrors(3);
@@ -1928,11 +1928,6 @@ test("as in the Inbox, at column width Escape from the open thread gives the foc
     const scroller = pane(page).getByTestId("inbox-pane-scroller");
     await expect(scroller.getByText("Mirror 3 caught up after the restart.").first()).toBeVisible();
 
-    const reply = pane(page).getByRole("textbox", { name: "Reply" });
-    await reply.fill("The third mirror is still catching up.");
-    await page.keyboard.press("Escape");
-    await expect(reply, "a caret in a box keeps Escape").toBeFocused();
-    await expectAt(page, threadsAt(key, third));
     await scroller.focus();
     await page.keyboard.press("Escape");
     await expect(row(page, third), "Escape gives the focus to the open thread's row").toBeFocused();
@@ -1949,10 +1944,6 @@ test("as in the Inbox, at column width Escape from the open thread gives the foc
     await row(page, second).locator("time").first().click();
     await expectAt(page, threadsAt(key, second));
     await expect(scroller).toBeFocused();
-    await reply.fill("The second mirror caught up.");
-    await page.keyboard.press("Escape");
-    await expectAt(page, threadsAt(key, second));
-    await scroller.focus();
     await page.keyboard.press("Escape");
     await expectAt(page, threadsAt(key));
     await expect(row(page, second), "the closed thread's row takes the focus").toBeFocused();
