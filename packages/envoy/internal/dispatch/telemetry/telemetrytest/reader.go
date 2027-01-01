@@ -179,13 +179,19 @@ const filterLabel = "per_session_copies"
 
 var dropsMessages = regexp.MustCompile(`(?m)^( *)- (mapping: .*deleted\(\).*)$`)
 
+var batchPeriod = regexp.MustCompile(`(?m)^( *period: ).*$`)
+
 func countedConfig(t testing.TB, shipped []byte) []byte {
 	t.Helper()
 	if n := len(dropsMessages.FindAllIndex(shipped, -1)); n != 1 {
 		t.Fatalf("the shipped reader's configuration has %d mappings that drop messages, want the one that the harness counts", n)
 	}
+	if n := len(batchPeriod.FindAllIndex(shipped, -1)); n != 1 {
+		t.Fatalf("the shipped reader's configuration has %d batch periods, want the one that the harness shortens", n)
+	}
 	labelled := dropsMessages.ReplaceAll(shipped, []byte("${1}- label: "+filterLabel+"\n${1}  ${2}"))
-	return append([]byte("metrics:\n  json_api: {}\n"), labelled...)
+	prompt := batchPeriod.ReplaceAll(labelled, []byte("${1}100ms"))
+	return append([]byte("metrics:\n  json_api: {}\n"), prompt...)
 }
 
 func (s *Store) StartReaderOn(t testing.TB, config []byte) {
