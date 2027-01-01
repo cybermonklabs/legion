@@ -282,6 +282,9 @@ func readSessionMove(ctx context.Context, d *listenerDeps, request listenerwire.
 	}
 	if missing != nil {
 		answer = listenerwire.SendsResolveAnswer{RequestID: request.RequestID, Outcome: listenerwire.DispatchOutcomeNotFound, Error: missing.text}
+		if missing.status == http.StatusConflict {
+			answer.Outcome = listenerwire.DispatchOutcomeStillRegistered
+		}
 	}
 	return answer.Outcome, answer, err
 }

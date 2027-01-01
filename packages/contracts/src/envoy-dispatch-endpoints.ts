@@ -227,6 +227,7 @@ export const SendsResolveAnswerSchema = /* @__PURE__ */ lazySchema("SendsResolve
     answered("owner", { owner: StoppedMoveOwnerSchema }),
     answered("stopped_registration", { stopped_registration: StoppedMoveRegistrationSchema }),
     answered("not_found", { error: text() }),
+    answered("still_registered", { error: text() }),
     DispatchBadRequestSchema,
     DispatchUnavailableSchema,
   ])

@@ -1019,6 +1019,15 @@
       "body": {
         "request_id": "req-1",
         "outcome": "not_found",
+        "error": "no stopped move registration is recorded"
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "a stopped move of a session that still has a registration",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "still_registered",
         "error": "the session still has a registration"
       }
     },

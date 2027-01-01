@@ -20,7 +20,7 @@ func answered(t *testing.T, value any, err error) string {
 	t.Helper()
 	if err != nil {
 		var kinds []string
-		for _, kind := range []error{ErrNotFound, ErrUnavailable, ErrUnreachable, ErrRefilling} {
+		for _, kind := range []error{ErrNotFound, ErrStillRegistered, ErrUnavailable, ErrUnreachable, ErrRefilling} {
 			if errors.Is(err, kind) {
 				kinds = append(kinds, kind.Error())
 			}
@@ -124,6 +124,7 @@ func TestBothDirectoriesGiveTheSameAnswers(t *testing.T) {
 		return answered(t, untimed(sessions), err)
 	}
 	notFound, unavailable, refused := answered(t, nil, ErrNotFound), answered(t, nil, ErrUnavailable), answered(t, nil, errors.New("of no kind"))
+	registered := answered(t, nil, ErrStillRegistered)
 	follows := func(id string, topics ...string) string {
 		return answered(t, listenerwire.InterestRow{Interest: listenerwire.Interest{SessionID: id, Topics: append([]string{}, topics...)}}, nil)
 	}
@@ -168,11 +169,11 @@ func TestBothDirectoriesGiveTheSameAnswers(t *testing.T) {
 		{"StoppedMoveOwner", func(ctx context.Context, directory Directory, id string) string {
 			owner, err := directory.StoppedMoveOwner(ctx, id)
 			return answered(t, owner, err)
-		}, map[string]string{stopped: "ada@example.com", live: notFound}},
+		}, map[string]string{stopped: "ada@example.com", live: registered, unknown: notFound}},
 		{"StoppedMoveRegistration", func(ctx context.Context, directory Directory, id string) string {
 			registration, err := directory.StoppedMoveRegistration(ctx, id)
 			return answered(t, registration, err)
-		}, map[string]string{stopped: "thumbprint-of-" + stopped, live: notFound}},
+		}, map[string]string{stopped: "thumbprint-of-" + stopped, live: registered, unknown: notFound}},
 		{"Successors", func(ctx context.Context, directory Directory, id string) string {
 			successors, err := directory.Successors(ctx, id)
 			return answered(t, successors, err)

@@ -255,6 +255,8 @@ func readMoveOf[T any](ctx context.Context, d *Direct, word, sessionID string, c
 		return none, d.failure(asked, err)
 	case answer.Outcome == listenerwire.DispatchOutcomeNotFound:
 		return none, ErrNotFound
+	case answer.Outcome == listenerwire.DispatchOutcomeStillRegistered:
+		return none, ErrStillRegistered
 	case found == nil:
 		return none, d.failure(asked, fmt.Errorf("the endpoint answered %q", answer.Outcome))
 	}

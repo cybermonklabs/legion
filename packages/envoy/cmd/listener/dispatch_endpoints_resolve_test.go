@@ -1146,6 +1146,9 @@ func TestAReadOnlyResolveActsOnNothing(t *testing.T) {
 				if (status == http.StatusOK) != (sessionID == row.found) {
 					t.Fatalf("control: the route answers %d %v for %s", status, routed, sessionID)
 				}
+				if status == http.StatusConflict {
+					want["outcome"] = listenerwire.DispatchOutcomeStillRegistered
+				}
 				if status == http.StatusOK {
 					want = map[string]any{"outcome": row.outcome, row.field: routed}
 					if !strings.Contains(fmt.Sprint(routed), "ada@example.com") {

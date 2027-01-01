@@ -66,6 +66,7 @@ const (
 	DispatchOutcomeOwner               = "owner"
 	DispatchOutcomeStoppedRegistration = "stopped_registration"
 	DispatchOutcomeNotFound            = "not_found"
+	DispatchOutcomeStillRegistered     = "still_registered"
 	DispatchOutcomeSuccessors          = "successors"
 	DispatchOutcomeRoles               = "roles"
 )
@@ -436,6 +437,11 @@ var sendsResolveAnswerShape = bodyShape{kind: bodyUnion, tag: "outcome", arms: [
 	{kind: bodyObject, required: []string{"request_id", "outcome", "error"}, fields: map[string]bodyShape{
 		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
 		"outcome":    {kind: bodyWord, words: []string{"\"not_found\""}},
+		"error":      {kind: bodyString, least: 1},
+	}},
+	{kind: bodyObject, required: []string{"request_id", "outcome", "error"}, fields: map[string]bodyShape{
+		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
+		"outcome":    {kind: bodyWord, words: []string{"\"still_registered\""}},
 		"error":      {kind: bodyString, least: 1},
 	}},
 	dispatchBadRequestShape,
