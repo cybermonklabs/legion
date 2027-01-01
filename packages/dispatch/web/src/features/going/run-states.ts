@@ -7,7 +7,6 @@ import {
 
 import { clockWords } from "../../lib/clock-words";
 import { ANSWER_WITHDRAWN_WORDS, MODEL_UNREACHABLE_WORDS, NO_MODEL_WORDS } from "./answer-status";
-import { LEVEL_BOUNDS } from "./RunControls";
 
 export type RunState =
   | "idle"
@@ -31,6 +30,12 @@ export function reasonCode(reason: string): string {
   const code = reason.split(":", 1)[0]?.trim() ?? "";
   return /^[A-Z][A-Z0-9_]*$/u.test(code) ? code : "";
 }
+
+const LEVEL_WORDS: Readonly<Record<string, string>> = {
+  deep: "Deep",
+  fast: "Fast",
+  standard: "Standard",
+};
 
 const BOUND_WORDS: Readonly<Record<string, string>> = {
   CALL_BUDGET: "step limit",
@@ -173,7 +178,7 @@ export function endWords(
           text: `${providerRefusedWords(reason)}. Continue, or ask in other words.`,
         };
       }
-      const named = LEVEL_BOUNDS.find((one) => one.level === level)?.label ?? "its level";
+      const named = LEVEL_WORDS[level] ?? "its level";
       const bound = BOUND_WORDS[code];
       const stop = STOP_WORDS[code];
       const stopped =
