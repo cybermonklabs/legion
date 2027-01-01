@@ -4,6 +4,11 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":pins.bzl", "MOTO_PYTHON", "MOTO_WHEELS")
 
+exports_files(
+    ["moto.MODULE.bazel"],
+    visibility = ["//:__pkg__"],
+)
+
 run_binary(
     name = "runtime",
     srcs = [
