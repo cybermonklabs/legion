@@ -745,3 +745,87 @@ func outboxPayloads(t *testing.T, pool *store.Pool, issue string, kind record.Ou
 	}
 	return payloads
 }
+
+// rootLoopLimit is the launch failure limit of the restart loop scenario.
+const rootLoopLimit = 2
+
+// rootLoopFailures is how many times the restart loop scenario's root architect reaches ready and then fails.
+const rootLoopFailures = 5
+
+// A root architect that reaches ready and then fails again and again, here for a provider error that cannot clear
+// in each of its runs, is not started again without bound. The workflow starts a failed root architect again
+// wherever its root stands; a start that reaches ready must not give the next failure a whole launch budget again,
+// or a failure that comes back in each run starts the architect again for as long as the issue is open. The
+// scenario runs the supervisor, the workflow and the outbox, as the provider row does, with a launch failure limit
+// of rootLoopLimit, and counts the starts after rootLoopFailures such failures.
+func TestARootArchitectThatFailsAfterEachReadyIsNotStartedAgainWithoutBound(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: "LEGION-208", Title: "the root whose architect fails", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
+	putOutboxIssue(t, pool, records, issue)
+	if _, err := pool.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, issue.Key); err != nil {
+		t.Fatalf("seed the issue's admission slot: %v", err)
+	}
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup.deps.Limits.LaunchFailures = rootLoopLimit
+	sup.store = openOutboxStore(t, pool)
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}).claimDurableState)
+	trees := outboxTreeStore(t, pool, issue.Key)
+	workspaceDir := t.TempDir()
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
+		stateDir: t.TempDir(), tokens: outboxTokens{}, notices: &outboxPublisher{}, handlers: []intake.Handler{engine}, now: time.Now,
+		trees: trees,
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: workspaceDir, Bookmark: "legion/" + issue.Key}, nil
+		}}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	architect := mustClaimToken(t, issue.Key, claim.RoleArchitect)
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: architect, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+		Role: claim.RoleArchitect, State: supervise.StateQueued})
+	if err != nil {
+		t.Fatalf("create the root architect: %v", err)
+	}
+	sup.deps.Conns.(*fake.Conns).Register(architect, fake.NewConn())
+	must := func(ev supervise.Event) {
+		t.Helper()
+		if err := machine.Handle(ctx, ev); err != nil {
+			t.Fatalf("handle %T: %v", ev, err)
+		}
+	}
+	must(supervise.RequestSpawn{Claim: architect})
+	restarts := 0
+	for failure := 1; failure <= rootLoopFailures; failure++ {
+		generation := machine.Claim().Generation
+		must(supervise.StreamHello{Claim: architect, Generation: generation})
+		must(supervise.RequestRegister{Claim: architect, Generation: generation, Session: oldSession, SessionFile: oldSessionFile})
+		must(supervise.RequestReady{Claim: architect, Generation: generation, Session: oldSession})
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+		// The provider answers a turn the architect ran with HTTP 400, a provider error that cannot clear.
+		must(supervise.RequestTurnOutcome{Claim: architect, Generation: generation, Sequence: uint64(failure), Refused: true,
+			HTTPStatus: 400, Unprompted: true, Message: refusal400})
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+		if got := machine.Claim(); got.State != supervise.StateFailed {
+			t.Fatalf("premise: after failure %d the root architect is %s (%q), want it failed", failure, got.State, got.Failure)
+		}
+		launched := len(launchesOf(rt, architect))
+		for range 3 {
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("run what failure %d queued: %v", failure, err)
+			}
+		}
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+		if len(launchesOf(rt, architect)) == launched {
+			break
+		}
+		restarts++
+	}
+	if got := machine.Claim(); restarts > rootLoopLimit {
+		t.Errorf("a root architect that reached ready and then failed for a provider error that cannot clear was started again %d times "+
+			"after %d such failures, want at most %d, its launch failure limit: each start reached ready and gave the next failure a whole "+
+			"launch budget; the claim is %s with failure %q and budgets %+v", restarts, rootLoopFailures, rootLoopLimit, got.State, got.Failure, got.Budgets)
+	}
+}
