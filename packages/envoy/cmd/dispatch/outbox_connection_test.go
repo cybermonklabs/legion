@@ -60,9 +60,11 @@ func outboxInboxServer(t *testing.T, machine string, withRow bool) (*testnats.Gr
 	return server, seed, func(withRow bool) { server.Regrant(t, grant(withRow)) }
 }
 
+func unobserved(envoybustest.AcknowledgedSend) {}
+
 func dialOutboxAs(t *testing.T, url, seed, machine string, extra ...envoybustest.ConnectOption) *envoybustest.ReplyPath {
 	t.Helper()
-	path, err := dialOutbox([]string{url}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)), natsgrant.DispatchOutboxInbox(machine), nil,
+	path, err := dialOutbox([]string{url}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)), natsgrant.DispatchOutboxInbox(machine), unobserved,
 		append([]envoybustest.ConnectOption{envoybustest.WithLogger(envoybustest.Logger(t))}, extra...)...)
 	if err != nil {
 		t.Fatalf("dial the outbox's reply path: %v", err)

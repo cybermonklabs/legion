@@ -1,0 +1,25 @@
+{"program":"Claude Code 2.1.355","adapter":"claude-agent-acp 0.120.1 with Legion's message IDs, without its change for steered messages","model":"claude-haiku-5-5","recorded":"2026-12-31","changed":"The prompt stands before the word running. It was sent less than one millisecond after it, and Claude Code got it later in both orders."}
+{"ms":0.0,"launcher":"prompt","id":"p1"}
+{"ms":82.0,"claude":{"type":"system","subtype":"session_state_changed","state":"running"}}
+{"ms":82.2,"claude":{"type":"command_lifecycle","state":"queued","command_uuid":"p1"}}
+{"ms":82.2,"claude":{"type":"command_lifecycle","state":"started","command_uuid":"p1"}}
+{"ms":94.4,"claude":{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["p1"]}}
+{"ms":1185.8,"claude":{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"j1","task_type":"local_bash","description":"Run delayed echo in background"}]}}
+{"ms":1194.7,"claude":{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["p1"]}}
+{"ms":1710.7,"claude":{"type":"result","subtype":"success","terminal_reason":"completed","is_error":false,"origin":{"kind":"human"},"total_cost_usd":0.006784,"stop_reason":"end_turn","num_turns":2,"user_message_uuids":["p1"]}}
+{"ms":1710.8,"adapter":"answers","id":"p1","result":"end_turn"}
+{"ms":1710.8,"claude":{"type":"command_lifecycle","state":"completed","command_uuid":"p1"}}
+{"ms":1710.8,"claude":{"type":"system","subtype":"session_state_changed","state":"idle"}}
+{"ms":7770.2,"claude":{"type":"system","subtype":"background_tasks_changed","tasks":[]}}
+{"ms":7770.2,"launcher":"prompt","id":"p2"}
+{"ms":7770.2,"claude":{"type":"system","subtype":"session_state_changed","state":"running"}}
+{"ms":7806.0,"claude":{"type":"system","subtype":"status","status":"requesting"}}
+{"ms":7812.6,"claude":{"type":"command_lifecycle","state":"queued","command_uuid":"p2"}}
+{"ms":8228.4,"claude":{"type":"result","subtype":"success","terminal_reason":"completed","is_error":false,"origin":{"kind":"task-notification"},"total_cost_usd":0.007104,"stop_reason":"end_turn","num_turns":1}}
+{"ms":8231.2,"launcher":"cancel"}
+{"ms":8231.4,"claude":{"type":"command_lifecycle","state":"started","command_uuid":"p2"}}
+{"ms":8232.0,"adapter":"answers","id":"p2","result":"cancelled"}
+{"ms":8236.8,"claude":{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["p2"]}}
+{"ms":8246.8,"claude":{"type":"result","subtype":"error_during_execution","terminal_reason":"aborted_streaming","is_error":true,"origin":{"kind":"human"},"total_cost_usd":0.007104,"num_turns":2,"user_message_uuids":["p2"]}}
+{"ms":8247.2,"claude":{"type":"command_lifecycle","state":"cancelled","idle":true,"command_uuid":"p2"}}
+{"ms":8247.2,"claude":{"type":"system","subtype":"session_state_changed","state":"idle"}}
