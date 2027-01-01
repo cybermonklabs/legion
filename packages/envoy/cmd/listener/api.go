@@ -1029,6 +1029,15 @@ func publisherSourceRefusal(source string) string {
 	return ""
 }
 
+func refusedTopicPart(topic string) (part string, refused bool) {
+	for part := range strings.SplitSeq(topic, ".") {
+		if !native.ValidSubjectToken(part) {
+			return part, true
+		}
+	}
+	return "", false
+}
+
 func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r = authorizeMailRequest(r, d)
@@ -1193,12 +1202,16 @@ func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, log
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 		return
 	}
-	if isRole {
-		if !bus.ConcreteSubject(request.Topic) {
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
-				"cannot publish to "+request.Topic+": a role topic names one role, so it holds no *, no >, no white space and no empty part", "topic")
-			return
+	if part, refused := refusedTopicPart(request.Topic); refused {
+		reason := "a message is stored under one topic"
+		if isRole {
+			reason = "a role topic names one role"
 		}
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
+			"cannot publish to "+request.Topic+": "+reason+", so no part of it between two dots is empty or holds a *, a >, white space or a control character; it holds "+strconv.QuoteToASCII(part), "topic")
+		return
+	}
+	if isRole {
 		if err := roleLaneProjectError(lane); err != nil {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error(), "topic")
 			return

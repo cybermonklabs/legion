@@ -1351,16 +1351,22 @@ func SlackSubject(team string, channel string, kind string) string {
 	return "notifications.slack." + team + "." + channel + "." + kind
 }
 
-// SanitizeSubjectSegment makes a value one NATS subject segment: a dot, which a subject splits on,
-// and whitespace and the wildcards * and >, which a published subject may not hold, each become an
-// underscore. A slash is kept. Generated from SUBJECT_SEGMENT_REPLACED in packages/contracts, which
-// `sanitizeSubjectSegment` reads too, so what the listener publishes and what a consumer expects
-// cannot drift apart.
+// SanitizeSubjectSegment makes a value one NATS subject segment: each character that
+// native.ValidSubjectToken refuses, a dot, the wildcards * and >, white space and control
+// characters, becomes an underscore, and so does each run of bytes that are not UTF-8. A slash is
+// kept, and an empty value stays empty. Generated from SUBJECT_SEGMENT_REPLACED in
+// packages/contracts, which `sanitizeSubjectSegment` reads too, so what the listener publishes and
+// what a consumer expects cannot drift apart.
 func SanitizeSubjectSegment(value string) string {
-	return subjectSegmentSanitizer.Replace(value)
+	return strings.Map(func(r rune) rune {
+		if strings.ContainsRune(subjectSegmentReplaced, r) {
+			return '_'
+		}
+		return r
+	}, strings.ToValidUTF8(value, "_"))
 }
 
-var subjectSegmentSanitizer = strings.NewReplacer(".", "_", " ", "_", "\t", "_", "\r", "_", "\n", "_", "*", "_", ">", "_")
+const subjectSegmentReplaced = ".*>\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f \u007f\u0080\u0081\u0082\u0083\u0084\u0085\u0086\u0087\u0088\u0089\u008a\u008b\u008c\u008d\u008e\u008f\u0090\u0091\u0092\u0093\u0094\u0095\u0096\u0097\u0098\u0099\u009a\u009b\u009c\u009d\u009e\u009f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
 
 func SlackThreadSubject(team, channel, threadTs, kind string) string {
 	return "notifications.slack." + team + "." + channel + ".thread." + SanitizeSubjectSegment(threadTs) + "." + kind
