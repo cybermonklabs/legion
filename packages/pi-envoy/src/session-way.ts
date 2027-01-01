@@ -55,6 +55,7 @@ export function openSessionWay({
       hold: records.hold,
       held: { reporter: held, rowsInRecords: true },
       startsFirst,
+      isRecordNew: openedView.initialization === undefined,
       recordOf,
     }),
     async startRelay(given) {
