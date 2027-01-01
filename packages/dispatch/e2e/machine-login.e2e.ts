@@ -132,7 +132,9 @@ async function denyBoxApprove(browser: Browser, alice: Page): Promise<void> {
     const refusal = await deciding;
     expect(refusal.status()).toBe(403);
     expect(await refusal.json()).toMatchObject({ code: "NOT_APPROVER" });
-    await expect(page.getByText("bob may not decide this request")).toBeVisible();
+    await expect(
+      page.getByText("you may not decide or manage this credential record")
+    ).toBeVisible();
   } finally {
     await bob.close();
   }
@@ -237,7 +239,7 @@ for (const late of [false, true]) {
     const alice = await asUser(browser, "alice");
     try {
       const page = await alice.newPage();
-      const lookupPath = "/api/v1/credential-requests/machine-lookup";
+      const lookupPath = "/api/v2/machine-login-lookups";
       const lookups = watchWrites(page, "POST", lookupPath);
       const prompts: string[] = [];
       page.on("dialog", (dialog) => {

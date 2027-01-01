@@ -1,6 +1,5 @@
 ["TestACommentDeleteMadeForARunNamesTheCommentChangedByIt"]	300
 ["TestAFrameOfARunWithNoNodeWritesTheNodeFirst"]	300
-["TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay"]	300
 ["TestAGoingRequestRecordsItsWindowAndReadsBack"]	300
 ["TestAGoingRunAskedUnderAnEarlierBuildsOwnerAnswersItsCanonicalOwner"]	300
 ["TestAGoingRunTakesNoFrameOnceItHasEnded"]	300
@@ -13,7 +12,6 @@
 ["TestAPatchForARunGivesAnIssueWithNoNodeTheNodeTheBackfillGivesIt"]	300
 ["TestAPatchForARunThatChangesNoFieldNamesNoChange"]	300
 ["TestAProjectScopedCallerAsksAnotherProjectAndEveryProject"]	300
-["TestAPullRequestStoredUnderTwoSpellingsIsNamedOnce"]	300
 ["TestARunIsAnInteractionNodeWrittenBeforeItsRowInOneTransaction"]	300
 ["TestARunIsGoneAfterOneHour"]	300
 ["TestARunIsReadByTheWholeCredentialThatAskedIt"]	300
@@ -66,5 +64,5 @@
 ["TestThePassageIsCutToRunes"]	300
 ["TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas"]	300
 ["TestTheSweepReadsOfTheRunsPastTheHourAreBounded"]	300
-["TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2"]	300
+["TestTheV2ClaimFollowAndResolveCallsRunAgainstV2"]	300
 ["TestTwoWritersAppendingFramesOfOneRunTakeGaplessSequences"]	300

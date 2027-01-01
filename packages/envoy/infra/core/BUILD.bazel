@@ -13,9 +13,15 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude layout_first_hold_live_test.go
 # gazelle:exclude layout_listener_own_keys_live_test.go
 # gazelle:exclude layout_privacy_answer_live_test.go
+# gazelle:exclude layout_read_service_live_test.go
 # gazelle:exclude layout_reader_census_live_test.go
 # gazelle:exclude layout_reader_live_test.go
+# gazelle:exclude layout_role_service_live_test.go
+# gazelle:exclude layout_role_storage_live_test.go
+# gazelle:exclude layout_session_move_live_test.go
 # gazelle:exclude layout_todays_operations_live_test.go
+# gazelle:exclude layout_waiting_edge_live_test.go
+# gazelle:exclude layout_waiting_items_live_test.go
 # gazelle:exclude live_containment_test.go
 # gazelle:exclude live_control_test.go
 # gazelle:exclude live_evidence_test.go
@@ -46,6 +52,13 @@ exports_files(
     ],
 )
 
+# keep
+filegroup(
+    name = "authorization_goldens",
+    srcs = glob(["testdata/authorization-*.golden"]),
+    visibility = ["//packages/envoy/natsproof:__pkg__"],
+)
+
 go_library(
     name = "core",
     srcs = [
@@ -54,6 +67,7 @@ go_library(
         "closed_clients.go",
         "consumer_names.go",
         "deny_render.go",
+        "dispatch_env.go",
         "dispatch_roles.go",
         "input_error.go",
         "listener_env.go",
@@ -61,6 +75,7 @@ go_library(
         "machine_id.go",
         "nats_auth.go",
         "nats_callout.go",
+        "nats_startup.go",
         "nkey.go",
         "permissions.go",
         "protected.go",
@@ -71,6 +86,7 @@ go_library(
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/principal",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
@@ -102,6 +118,7 @@ go_test(
         "dispatch_permissions_live_test.go",
         "dotted_machine_id_test.go",
         "export_test.go",
+        "file_entry_test.go",
         "generic_validation_test.go",
         "held_helpers_test.go",
         "held_render_test.go",
@@ -132,11 +149,14 @@ go_test(
         "permissions_live_test.go",
         "permissions_protected_test.go",
         "permissions_test.go",
+        "private_projects_daemon_test.go",
         "protected_test.go",
         "pyfmt_test.go",
         "render_check_test.go",
         "seedinputs_test.go",
         "snapshot_comparison_test.go",
+        "source_check_test.go",
+        "stream_users_test.go",
         "task_bucket_grants_test.go",
     ],
     data = glob(["testdata/**"]) + [
@@ -149,6 +169,11 @@ go_test(
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/catchup",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/kubernetes",
+        "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",
@@ -232,6 +257,7 @@ go_tagged_test(
 
 # keep
 _LAYOUTLIVE_PARTS = {
+    "layoutlive_broker_wake_test": ["TestTheBrokerWakeGrantStoresOnlyItsLaneAtEveryLayoutStep"],
     "layoutlive_census_reload_test": ["TestNoReaderAccountImportsTheSystemAPIRouteAfterAReload"],
     "layoutlive_census_test": [
         "TestNoReaderAccountImportsTheSystemAPIRoute",
@@ -273,9 +299,15 @@ go_test(
         "layout_helpers_test.go",
         "layout_listener_own_keys_live_test.go",
         "layout_privacy_answer_live_test.go",
+        "layout_read_service_live_test.go",
         "layout_reader_census_live_test.go",
         "layout_reader_live_test.go",
+        "layout_role_service_live_test.go",
+        "layout_role_storage_live_test.go",
+        "layout_session_move_live_test.go",
         "layout_todays_operations_live_test.go",
+        "layout_waiting_edge_live_test.go",
+        "layout_waiting_items_live_test.go",
         "live_containment_test.go",
         "live_control_test.go",
         "live_evidence_test.go",
@@ -304,6 +336,7 @@ go_test(
     shared_inner = True,
     tags = ["cpu:2"],
     deps = [
+        "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/config",

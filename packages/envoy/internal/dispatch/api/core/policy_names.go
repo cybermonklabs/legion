@@ -4,8 +4,6 @@ type (
 	//go:fix inline
 	CallerRule = Caller
 	//go:fix inline
-	callerKind = CallerKind
-	//go:fix inline
 	writeScope = WriteScope
 	//go:fix inline
 	IdRoute = IDRoute
@@ -70,6 +68,8 @@ const (
 	CallerOwnSessionForAPI = CallerOwnSession
 	//go:fix inline
 	CallerLegionDaemonForAPI = CallerLegionDaemon
+	//go:fix inline
+	CallerFenceRaiserForAPI = CallerFenceRaiser
 	//go:fix inline
 	CallerRoleHolderDaemonForAPI = CallerRoleHolderDaemon
 	//go:fix inline

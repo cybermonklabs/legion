@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -237,8 +238,8 @@ func TestGitHubQuotaDispatchExport(t *testing.T) {
 	send(200, "/repos/fixture/private", "fixture-first-token", "core", 0, 0, reset)
 	send(200, "/repos/fixture/private", "fixture-invalid-token", "core", 99, 100, reset)
 	send(200, "/repos/fixture/private", "fixture-first-token", "private-resource-label", 99, 100, reset)
-	if own, _ := counter.Own("101"); own[githubrate.Other] != 4 {
-		t.Errorf("legacy core count = %v, want the three in-window calls and the idle answer", own)
+	if own, _ := counter.Own("101"); len(own) != 1 || own["UNKNOWN"] != 4 {
+		t.Errorf("core counts for requests without a caller = %v, want all four under UNKNOWN and no named caller", own)
 	}
 
 	first := `{installation="101",resource="core",source="response",window_slot="0"}`
@@ -559,7 +560,7 @@ func TestGitHubQuotaRefusalAcrossRegistrationExpiry(t *testing.T) {
 	if got, want := counter.SecondaryUntil("101"), arrived.Add(time.Minute); !got.Equal(want) {
 		t.Errorf("secondary hold ends at %v, want %v (based on the live registration before reading)", got, want)
 	}
-	if own, _ := counter.Own("101"); own[githubrate.Other] != 0 {
+	if own, _ := counter.Own("101"); len(own) != 0 {
 		t.Errorf("legacy counter attributed the reply to the expired registration: %v", own)
 	}
 	text := scrapeGitHubQuota(t, registry)
@@ -899,4 +900,23 @@ func (h *quotaTestHold) RecordRESTPrimary(ctx context.Context, scope string, wai
 
 func (*quotaTestHold) Strike(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
 	panic("fixture only answers primary refusals")
+}
+
+// TestASnippetWaitOfNoKnownOperationCountsAsOther: the series of a started server names no operation
+// outside its fixed list, and a server that keeps no metrics takes a wait all the same.
+func TestASnippetWaitOfNoKnownOperationCountsAsOther(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Metrics: registry})
+	for _, each := range []*dispatchapi.ServerForTest{served, testserver.DirectServer(core.Deps{})} {
+		dispatchapi.ServerTimeGitHubSnippetWaitForTest(each, "acme/widgets/alice/ghu_private")()
+	}
+	for operation, want := range map[string]float64{"refresh_token": 0, "recheck_authority": 0, "other": 1} {
+		if count := apitest.GitHubSnippetWaitValue(t, registry, "_count", `operation="`+operation+`"`); count != want {
+			t.Errorf("operation %s holds %v waits, want %v", operation, count, want)
+		}
+	}
+	if text := apitest.Scrape(t, registry); strings.Contains(text, "ghu_private") {
+		t.Errorf("the wait series names an operation outside its list:\n%s", text)
+	}
 }

@@ -13,6 +13,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -103,6 +104,7 @@ type Subject struct {
 	AskID, ReplyTo, InReplyTo string
 	Writer                    string
 	Reader                    string
+	Viewer                    model.Viewer
 	At                        time.Time
 }
 
@@ -169,7 +171,7 @@ func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (R
 		blockQuestion(&record.Text, document)
 	}
 	if issueKey != "" {
-		if err := readIssue(ctx, q, issueKey, at, &record); err != nil {
+		if projectKey, err = readIssue(ctx, q, issueKey, at, &record); err != nil {
 			return Record{}, err
 		}
 		if record.WriterTexts, err = writerTexts(ctx, q, issueKey, subject, at); err != nil {
@@ -182,7 +184,7 @@ func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (R
 	}
 
 	if subject.Reader != "" {
-		words, err := database.ReaderWords(ctx, model.CanonicalLogin(subject.Reader), subject.At)
+		words, err := database.ReaderWords(ctx, model.CanonicalLogin(subject.Reader), subject.At, projectKey)
 		if err != nil {
 			return Record{}, fmt.Errorf("reviewer: %w", err)
 		}
@@ -261,7 +263,7 @@ func askThread(ctx context.Context, q store.Queryer, subject Subject, at *time.T
 	if err != nil {
 		return nil, fmt.Errorf("reviewer: read the thread of ask %s: %w", subject.AskID, err)
 	}
-	return threadEntries(rows, subject.Writer, func(row pgx.Rows) (Entry, []byte, error) {
+	return threadEntries(rows, subject, func(row pgx.Rows) (Entry, []byte, error) {
 		entry := Entry{Kind: KindComment}
 		var author []byte
 		if err := row.Scan(&author, &entry.Text, &entry.At); err != nil {
@@ -298,7 +300,7 @@ func commentThread(ctx context.Context, q store.Queryer, subject Subject, at *ti
 	if err != nil {
 		return nil, anchor, fmt.Errorf("reviewer: read the thread of comment %s: %w", subject.ReplyTo, err)
 	}
-	entries, err := threadEntries(rows, subject.Writer, func(row pgx.Rows) (Entry, []byte, error) {
+	entries, err := threadEntries(rows, subject, func(row pgx.Rows) (Entry, []byte, error) {
 		var (
 			entry         Entry
 			author        []byte
@@ -339,7 +341,7 @@ func messageThread(ctx context.Context, q store.Queryer, subject Subject, at *ti
 	if err != nil {
 		return nil, fmt.Errorf("reviewer: read the thread of message %s: %w", subject.InReplyTo, err)
 	}
-	return threadEntries(rows, subject.Writer, func(row pgx.Rows) (Entry, []byte, error) {
+	return threadEntries(rows, subject, func(row pgx.Rows) (Entry, []byte, error) {
 		var (
 			entry  Entry
 			author []byte
@@ -352,7 +354,7 @@ func messageThread(ctx context.Context, q store.Queryer, subject Subject, at *ti
 	})
 }
 
-func threadEntries(rows pgx.Rows, writer string, scan func(pgx.Rows) (Entry, []byte, error)) ([]Entry, error) {
+func threadEntries(rows pgx.Rows, subject Subject, scan func(pgx.Rows) (Entry, []byte, error)) ([]Entry, error) {
 	defer rows.Close()
 	var entries []Entry
 	for rows.Next() {
@@ -364,7 +366,10 @@ func threadEntries(rows pgx.Rows, writer string, scan func(pgx.Rows) (Entry, []b
 		if err := json.Unmarshal(author, &actor); err != nil {
 			return nil, fmt.Errorf("reviewer: read the author of a thread's text: %w", err)
 		}
-		entry.Author = Author(actor, writer)
+		if entry.Kind == KindComment {
+			entry.Text = refs.ShownCommentBody(subject.Viewer, actor, entry.Text)
+		}
+		entry.Author = Author(actor, subject.Writer)
 		entries = append(entries, entry)
 	}
 	if err := rows.Err(); err != nil {
@@ -415,16 +420,17 @@ func readDocument(ctx context.Context, q store.Queryer, id string, at *time.Time
 	return document, owner, nil
 }
 
-func readIssue(ctx context.Context, q store.Queryer, key string, at *time.Time, record *Record) error {
-	if err := q.QueryRow(ctx, `select title from issues where key = $1`, key).Scan(&record.IssueTitle); err != nil {
-		return fmt.Errorf("reviewer: read issue %s: %w", key, err)
+func readIssue(ctx context.Context, q store.Queryer, key string, at *time.Time, record *Record) (string, error) {
+	var projectKey string
+	if err := q.QueryRow(ctx, `select title, project_key from issues where key = $1`, key).Scan(&record.IssueTitle, &projectKey); err != nil {
+		return "", fmt.Errorf("reviewer: read issue %s: %w", key, err)
 	}
 	record.IssueKey = key
 	rows, err := q.Query(ctx, `select a.is_primary, a.name, `+versionAt+`
 		from artifacts a where a.issue_key = $1 and (a.is_primary or a.role = 'decisions')
 		order by a.is_primary desc, a.created_at`, key, at)
 	if err != nil {
-		return fmt.Errorf("reviewer: read the documents of issue %s: %w", key, err)
+		return "", fmt.Errorf("reviewer: read the documents of issue %s: %w", key, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -433,7 +439,7 @@ func readIssue(ctx context.Context, q store.Queryer, key string, at *time.Time, 
 			name, markdown string
 		)
 		if err := rows.Scan(&primary, &name, &markdown); err != nil {
-			return fmt.Errorf("reviewer: read the documents of issue %s: %w", key, err)
+			return "", fmt.Errorf("reviewer: read the documents of issue %s: %w", key, err)
 		}
 		switch {
 		case primary && record.Document == nil:
@@ -442,7 +448,7 @@ func readIssue(ctx context.Context, q store.Queryer, key string, at *time.Time, 
 			record.Decisions = markdown
 		}
 	}
-	return rows.Err()
+	return projectKey, rows.Err()
 }
 
 func writerTexts(ctx context.Context, q store.Queryer, key string, subject Subject, at *time.Time) ([]Entry, error) {

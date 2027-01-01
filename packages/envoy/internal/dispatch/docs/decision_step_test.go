@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -19,7 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -49,10 +52,14 @@ func seedUnmarkedAsk(t *testing.T, database *store.Store, project string) (strin
 	}
 	var ask string
 	if err := database.Pool.QueryRow(ctx, `
-		insert into asks (issue_key, author, question) values ($1, '{"kind":"user","id":"alice"}', 'Ship it?')
+		insert into asks (issue_key, author, question, node_kind, node_address)
+		values ($1, '{"kind":"user","id":"alice"}', 'Ship it?', null, null)
 		returning id::text
 	`, issue).Scan(&ask); err != nil {
 		t.Fatalf("seed the ask of %s: %v", issue, err)
+	}
+	if askNodeStands(t, database, ask) {
+		t.Fatalf("the ask of %s has a node before the step ran, want none, as the release before left it", issue)
 	}
 	return ask, issue
 }
@@ -89,7 +96,7 @@ func storeGatedProject(t *testing.T, database *store.Store, key string) {
 		t.Fatalf("store a list of gated steps holding decisions: %v", err)
 	}
 	if _, err := events.NewBroker().Append(ctx, tx, model.Event{
-		ProjectKey: &key, Type: "project.created", Actor: catchUpAlice, Payload: map[string]string{"key": key},
+		ProjectKey: &key, Type: "project.created", Actor: catchUpAlice, Payload: model.ProjectCreatedPayload{Project: model.Project{Key: key}},
 	}); err != nil {
 		t.Fatalf("append the project.created of %s: %v", key, err)
 	}
@@ -158,6 +165,55 @@ func TestDecisionStepRunRefusesNonpositiveInterval(t *testing.T) {
 			}()
 			new(DecisionStep).Run(context.Background(), interval)
 		})
+	}
+}
+
+func TestATickGivesEachConnectionBackAsNew(t *testing.T) {
+	t.Parallel()
+	for name, held := range map[string]bool{"with the step's lock": false, "while another session holds the step's lock": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			database := storetest.Open(t)
+			if held {
+				holder, err := database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+				if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, advisorystore.DecisionStepKey); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ticking := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+				config.MaxConns, config.MinConns, config.MinIdleConns = 3, 0, 0
+			})
+			storetest.RequireSameConnections(t, ticking.Pool, func() {
+				if err := NewDecisionStep(ticking, catchUpCommit, nil).Tick(ctx); err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+	}
+}
+
+//nolint:paralleltest // it installs the process's lock timers (advisorystore.Instrument), which every registry take of the test binary reaches.
+func TestATickEndsItsLocksHoldOnTheConnectionItGivesBack(t *testing.T) {
+	database := storetest.Open(t)
+	ticking := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 3, 0, 0
+	})
+	registry := metrics.New()
+	advisorystore.Instrument(registry)
+	storetest.RequireSameConnections(t, ticking.Pool, func() {
+		if err := NewDecisionStep(ticking, catchUpCommit, nil).Tick(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	const metric = "envoy_dispatch_advisory_lock_hold_seconds"
+	want := metric + `_count{lock="decision-step"} 1`
+	if text := string(registry.Text(metric)); !strings.Contains(text, want+"\n") {
+		t.Errorf("%s has no line %q after one tick; it reads:\n%s", metric, want, text)
 	}
 }
 
@@ -273,7 +329,7 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the step's lock: %v", err)
 	}
-	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, decisionStepLock); err != nil {
+	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, advisorystore.DecisionStepKey); err != nil {
 		t.Fatalf("take the step's lock: %v", err)
 	}
 	if owed, err := graphcensus.ObjectsOwed(ctx, database); err != nil || owed {
@@ -291,7 +347,7 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	}
 	owedCtx := testwait.Context(t)
 	owedDeadline, _ := owedCtx.Deadline()
-	bounds := &waitBounds{wait: &lockWaitBounds{lock: `select pg_advisory_lock($1)`}}
+	bounds := &waitBounds{wait: &lockWaitBounds{lock: sentStatement(stepPhasesLock.take(advisorystore.Exclusive))}}
 	traced := storetest.TracedStore(t, database, bounds)
 	requireSessionTimeouts(t, traced.Pool, "a session of the step's pool", store.RoleStatementTimeout)
 	since := bounds.mark()
@@ -318,7 +374,7 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 		t.Fatalf("%d backends wait behind the session that holds the step's lock, want the boot's", waiting)
 	}
 	var released bool
-	if err := holder.QueryRow(ctx, `select pg_advisory_unlock($1)`, decisionStepLock).Scan(&released); err != nil || !released {
+	if err := holder.QueryRow(ctx, `select pg_advisory_unlock($1)`, advisorystore.DecisionStepKey).Scan(&released); err != nil || !released {
 		t.Fatalf("let the step's lock go: released %t (%v)", released, err)
 	}
 	if err := testwait.Receive(t, "the boot to answer once the step's lock was let go", booted); err != nil {
@@ -387,6 +443,51 @@ func readRetired(t *testing.T, database *store.Store, document string) bool {
 		t.Fatalf("read whether %s is retired: %v", document, err)
 	}
 	return retired
+}
+
+// A take of the decision step's lock that fails closes its connection's session, the wait and the
+// try alike: the server can grant the lock as the take fails, as when a cancel races the grant, and
+// the shared pool keeps a connection whose request's client ended its statement, so a connection
+// that went back to the pool could hold the lock. Here the wait fails under a lock_timeout while
+// another session holds the lock, and the try on a context that has ended.
+func TestAFailedTakeOfTheDecisionStepsLockClosesItsSession(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	holder, err := database.Pool.Dedicated(ctx, "test-decision-step-holder")
+	if err != nil {
+		t.Fatalf("open the connection that holds the step's lock: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Close(context.Background()) })
+	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, advisorystore.DecisionStepKey); err != nil {
+		t.Fatalf("take the step's lock: %v", err)
+	}
+	step := NewDecisionStep(database, catchUpCommit, nil)
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	for _, take := range []struct {
+		name string
+		wait bool
+		ctx  context.Context
+	}{
+		{"a wait that its lock_timeout ends", true, ctx},
+		{"a try on an ended context", false, ended},
+	} {
+		conn, err := step.acquireStepConn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.conn.Exec(ctx, `set lock_timeout = '100ms'`); err != nil {
+			t.Fatalf("bound the step's lock wait: %v", err)
+		}
+		if locked, err := conn.lock(take.ctx, &stepPhasesLock, take.wait); err == nil {
+			t.Fatalf("%s answered locked=%t and no error, want a failure", take.name, locked)
+		}
+		if !conn.conn.Conn().IsClosed() {
+			t.Errorf("%s left its connection's session open, so the pool could take it back holding the lock", take.name)
+		}
+		conn.release(ctx, nil)
+	}
 }
 
 // If this test fails because it is brittle, delete it.

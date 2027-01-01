@@ -3,6 +3,7 @@
 package routes_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,11 +12,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const (
@@ -89,6 +94,115 @@ func TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 			requireTwoViewerReads(t, rig.Served, hook, path+" as "+apitest.BrokerTestPerson, func() int {
 				return rig.AsPerson(t, http.MethodGet, path, nil).Code
 			})
+		})
+	}
+}
+
+// A search that names only projects its reader may not see answers as one of a project that does not
+// exist, on the read of what the reader sees at the request's start, and runs no step. Where the
+// project is given to the reader after that read, the answer still holds nothing, and the next one
+// holds all: the issue that its words find and the one that only its meaning finds. Where it is taken
+// after that read, the search runs, and its own snapshot holds both back.
+func TestASearchOfAProjectItsReaderMayNotSeeRunsNoStep(t *testing.T) {
+	t.Parallel()
+	const byMeaning, missing, inTitle = "A lantern for the harbour", "MISSING", "orrery"
+	for _, search := range []struct {
+		name, path string
+		beside     []string
+		past       bool
+	}{
+		{"v1 search", "/api/v1/search", nil, false},
+		{"v1 search results", "/api/v1/search/results", nil, false},
+		{"v2 search results", "/api/v2/search-results", nil, false},
+		{"v2 search results, beside a project of no name it knows", "/api/v2/search-results", []string{"NONESUCH"}, false},
+		{"v1 search at a past time", "/api/v1/search", nil, true},
+	} {
+		t.Run(search.name, func(t *testing.T) {
+			t.Parallel()
+			hook := &apitest.AfterTheViewerRead{}
+			embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
+				snapshotSearchWord: apitest.QueryVector(), byMeaning: apitest.AngledVector(0.9, 2),
+			}}
+			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
+				Tracer: hook, SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder},
+			})
+			apitest.SeedSnapshotReader(t, rig.Database)
+			wordsFind := rig.Issue(t, apitest.PrivateTestProject, snapshotSearchWord+" "+inTitle, nil)
+			meaningFinds := rig.Issue(t, apitest.PrivateTestProject, byMeaning, nil)
+			rig.MakePrivate(t)
+			apitest.ProcessAllPending(t, rig.Database, embedder)
+			testserver.AwaitQuietDatabase(t, rig.Database, false)
+			at := func(path string) string { return path }
+			if search.past {
+				cut := apitest.DatabaseCut(t, rig.Database)
+				apitest.FillTextVersionsPast(t, rig.Database, cut)
+				at = func(path string) string { return testserver.WithAsOf(t, path, cut) }
+			}
+			ask := func(words, project string, kinds ...string) (answer string, steps []string) {
+				t.Helper()
+				path := at(search.path + "?" + url.Values{"q": {words}, "project": append([]string{project}, search.beside...), "kind": kinds}.Encode())
+				response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
+				if response.Code != http.StatusOK {
+					t.Fatalf("%s as %s: %d %s", path, apitest.SnapshotReader, response.Code, response.Body.String())
+				}
+				fields := apitest.DecodeBody[map[string]any](t, response)
+				for _, own := range []string{"took_ms", "search_id", "filters"} {
+					delete(fields, own)
+				}
+				rest, err := json.Marshal(fields)
+				if err != nil {
+					t.Fatal(err)
+				}
+				testserver.AwaitBackgroundWrites(t, rig.Served)
+				records := testserver.SearchRecordsWhere(t, rig.Database, "words = $1", words)
+				for _, step := range records[len(records)-1].Steps {
+					steps = append(steps, step.Name)
+				}
+				return string(rest), steps
+			}
+			during := func(act func()) (answer string, steps []string) {
+				t.Helper()
+				hook.Act = act
+				hook.Ran.Store(false)
+				hook.Armed.Store(true)
+				answer, steps = ask(snapshotSearchWord, apitest.PrivateTestProject)
+				if !hook.Ran.Load() {
+					t.Fatal("the search read nothing of what its reader sees, so nothing changed after that read")
+				}
+				return answer, steps
+			}
+
+			none, steps := ask(snapshotSearchWord, missing)
+			if len(steps) != 0 {
+				t.Errorf("a search of a project that does not exist runs %q, want no step", steps)
+			}
+			if answer, steps := ask(snapshotSearchWord, apitest.PrivateTestProject); answer != none || len(steps) != 0 {
+				t.Errorf("a search of a project its reader may not see runs %q and answers\n%s\nwant no step and the answer for a project that does not exist\n%s", steps, answer, none)
+			}
+			if answer, steps := ask(wordsFind, apitest.PrivateTestProject, "issue"); strings.Contains(answer, inTitle) || len(steps) != 0 {
+				t.Errorf("a search of a project its reader may not see for the key of its issue runs %q and answers\n%s\nwant no step and nothing found", steps, answer)
+			}
+			answer, steps := during(func() {
+				apitest.AccessWrite(t, rig.Database, "give the project to every member", func(tx pgx.Tx) error {
+					_, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, apitest.PrivateTestProject, model.ProjectPublic,
+						model.Actor{Kind: "user", ID: apitest.BrokerTestPerson})
+					return err
+				})
+			})
+			if answer != none || len(steps) != 0 {
+				t.Errorf("a search whose reader is given the project after its first read runs %q and answers\n%s\nwant no step and\n%s", steps, answer, none)
+			}
+			if answer, steps = ask(snapshotSearchWord, apitest.PrivateTestProject); !strings.Contains(answer, wordsFind) || !strings.Contains(answer, meaningFinds) ||
+				strings.Contains(answer, `"degraded"`) || !slices.Contains(steps, core.SearchStepEmbedForTest) {
+				t.Errorf("the next search runs %q and answers %s, want %s, which its words find, and %s, which its meaning finds, and no mark", steps, answer, wordsFind, meaningFinds)
+			}
+			if answer, steps := ask(wordsFind, apitest.PrivateTestProject, "issue"); !strings.Contains(answer, inTitle) || len(steps) == 0 {
+				t.Errorf("the search for the key of that issue runs %q and answers %s once the project is open, want %s found", steps, answer, wordsFind)
+			}
+			answer, steps = during(func() { apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject) })
+			if strings.Contains(answer, wordsFind) || strings.Contains(answer, meaningFinds) || !slices.Contains(steps, core.SearchStepStatementForTest) {
+				t.Errorf("a search whose reader loses the project after its first read runs %q and answers %s, want it to run and to hold neither %s nor %s", steps, answer, wordsFind, meaningFinds)
+			}
 		})
 	}
 }
@@ -311,4 +425,44 @@ func TestARelatedAskCarriesTheStateOfTheSnapshotThatFoundIt(t *testing.T) {
 	if state := stateOf("control: "+path+" as "+apitest.BrokerTestPerson, rig.AsPerson(t, http.MethodPost, path, body)); state != "answered" {
 		t.Fatalf("control: the ask carries the state %q to %s, want answered", state, apitest.BrokerTestPerson)
 	}
+}
+
+func TestAnExactKeySearchUsesItsTransactionsCurrentGrants(t *testing.T) {
+	t.Parallel()
+	hook := &apitest.AfterTheViewerRead{}
+	rig, _, taken := newSnapshotSearchRig(t, hook, false)
+	cut := apitest.DatabaseCut(t, rig.Database)
+	rig.Database.TextVersionsReachMargin = apitest.AsOfReachMargin
+	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
+	apitest.FillTextVersionsPast(t, rig.Database, cut)
+	hook.Armed.Store(true)
+	path := "/api/v1/search/results?" + url.Values{"q": {taken}, "kind": {"issue"}}.Encode()
+	response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
+	apitest.RequireTaken(t, "search by key after losing the project", response, http.StatusOK)
+	if !hook.Ran.Load() {
+		t.Fatal("the project was not taken before the key transaction")
+	}
+	if answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response); holdsIssue(answer, taken) || strings.Contains(response.Body.String(), snapshotSearchSecret) {
+		t.Errorf("the key search disclosed the revoked issue: %s", response.Body)
+	}
+	owner := rig.AsPerson(t, http.MethodGet, path, nil)
+	apitest.RequireTaken(t, "search the key as its owner", owner, http.StatusOK)
+	if !holdsIssue(apitest.DecodeBody[displaymodel.SearchResponse](t, owner), taken) {
+		t.Errorf("the owner's control lost the issue %s: %s", taken, owner.Body)
+	}
+	past := testserver.WithAsOf(t, path, cut)
+	response = rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, past, nil, "", ""), apitest.SnapshotReader))
+	apitest.RequireTaken(t, "search the past key with current grants", response, http.StatusOK)
+	if answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response); holdsIssue(answer, taken) || strings.Contains(response.Body.String(), snapshotSearchSecret) {
+		t.Errorf("the historical key search disclosed the revoked issue: %s", response.Body)
+	}
+	owner = rig.AsPerson(t, http.MethodGet, past, nil)
+	apitest.RequireTaken(t, "search the past key as its owner", owner, http.StatusOK)
+	if !holdsIssue(apitest.DecodeBody[displaymodel.SearchResponse](t, owner), taken) {
+		t.Errorf("the owner's past control lost the issue %s: %s", taken, owner.Body)
+	}
+}
+
+func holdsIssue(answer displaymodel.SearchResponse, key string) bool {
+	return slices.ContainsFunc(answer.Results, func(hit displaymodel.SearchResult) bool { return hit.Kind == "issue" && hit.ID == key })
 }

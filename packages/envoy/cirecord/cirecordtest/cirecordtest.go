@@ -15,14 +15,16 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type (
-	Store  = cistore.Store
-	Option = cistore.Option
+	Store     = cistore.Store
+	Option    = cistore.Option
+	Publisher = cistore.Publisher
 )
 
 func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Option) (*Store, error) {
@@ -60,11 +62,11 @@ func WithVerdictApp(id string) Option {
 	return cistore.WithVerdictApp(id)
 }
 
-func WithSummaryObserver(observer cistore.SummaryObserver) Option {
-	return cistore.WithSummaryObserver(observer)
+func SettlementReady(st cistore.State) bool {
+	return cistore.SettlementReady(st)
 }
 
-func StartSummaryLoop(ctx context.Context, store *Store, pub cistore.Publisher, debounce time.Duration, tick time.Duration, held *metrics.Gauge, logger *logging.Logger) <-chan struct{} {
+func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce time.Duration, tick time.Duration, held *metrics.Gauge, logger *logging.Logger) <-chan struct{} {
 	return cistore.StartSummaryLoop(ctx, store, pub, debounce, tick, held, logger)
 }
 
@@ -86,6 +88,6 @@ func WithWatchNow(now func() time.Time) WatchOption {
 	return kvwatch.WithNow(now)
 }
 
-func WithWatchStreamProbeInterval(interval time.Duration) WatchOption {
-	return kvwatch.WithStreamProbeInterval(interval)
+func WithoutWatchStreamProbe() WatchOption {
+	return kvwatchtest.WithoutStreamProbe()
 }

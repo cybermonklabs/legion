@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/sjawhar/envoy/commitid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
@@ -30,24 +32,16 @@ type gitHubSnippetBranch struct {
 	at           time.Time
 }
 
-type gitHubSnippetRead struct {
-	done chan struct{}
-	file GitHubSnippetFile
-	err  error
-}
-
 type GitHubSnippetFiles struct {
 	once        sync.Once
 	mu          sync.Mutex
 	files       *bytelru.Cache[string, string]
 	undrawable  *bytelru.Cache[string, string]
 	branches    map[string]gitHubSnippetBranch
-	reads       map[string]*gitHubSnippetRead
+	reads       singleflight.Group
 	generations map[string]int64
 	now         func() time.Time
-	joined      func(key string)
-	lost        func(key string)
-	compared    func()
+	hooks       snippetTestHooks
 }
 
 func (c *GitHubSnippetFiles) init() {
@@ -55,7 +49,6 @@ func (c *GitHubSnippetFiles) init() {
 		c.files = bytelru.New[string, string](store.GitHubSnippetFilesBytes)
 		c.undrawable = bytelru.New[string, string](store.GitHubSnippetUndrawableBytes)
 		c.branches = map[string]gitHubSnippetBranch{}
-		c.reads = map[string]*gitHubSnippetRead{}
 		c.generations = map[string]int64{}
 		if c.now == nil {
 			c.now = time.Now
@@ -261,39 +254,33 @@ func (c *GitHubSnippetFiles) Shared(
 	keep func(GitHubSnippetFile, error),
 	fetch func(context.Context) (GitHubSnippetFile, error),
 ) (GitHubSnippetFile, error) {
-	c.mu.Lock()
-	if file, held, err := kept(); held {
-		c.mu.Unlock()
+	look := func() (GitHubSnippetFile, bool, error) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return kept()
+	}
+	if file, held, err := look(); held {
 		return file, err
 	}
-	read, joined := c.reads[key]
-	if !joined {
-		if err := ctx.Err(); err != nil {
-			c.mu.Unlock()
-			return GitHubSnippetFile{}, err
+	if err := ctx.Err(); err != nil {
+		return GitHubSnippetFile{}, err
+	}
+	read := c.reads.DoChan(key, func() (any, error) {
+		if file, held, err := look(); held {
+			return file, err
 		}
-		read = &gitHubSnippetRead{done: make(chan struct{})}
-		c.reads[key] = read
-		go func() {
-			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.GitHubSnippetReadTimeout)
-			defer cancel()
-			file, err := fetch(readCtx)
-			c.mu.Lock()
-			keep(file, err)
-			delete(c.reads, key)
-			read.file, read.err = file, err
-			c.mu.Unlock()
-			close(read.done)
-		}()
-	}
-	c.mu.Unlock()
-	if joined && c.joined != nil {
-		c.joined(key)
-	}
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.GitHubSnippetReadTimeout)
+		defer cancel()
+		file, err := fetch(readCtx)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		keep(file, err)
+		return file, err
+	})
 	select {
 	case <-ctx.Done():
 		return GitHubSnippetFile{}, ctx.Err()
-	case <-read.done:
-		return read.file, read.err
+	case answer := <-read:
+		return answer.Val.(GitHubSnippetFile), answer.Err
 	}
 }

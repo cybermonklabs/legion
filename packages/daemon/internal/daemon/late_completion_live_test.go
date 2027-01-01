@@ -116,17 +116,32 @@ func TestLateCompletionsThroughTheRealLegionToolLive(t *testing.T) {
 	proveLateCompletionPairing(t, runtime.BackendOmp, "")
 }
 
+const (
+	lateCompletionDaemonClone    = "LEGION_TEST_LATE_COMPLETION_DAEMON_CLONE"
+	lateCompletionDispatchClone  = "LEGION_TEST_LATE_COMPLETION_DISPATCH_CLONE"
+	lateCompletionDispatchBinary = "LEGION_TEST_LATE_COMPLETION_DISPATCH_BINARY"
+)
+
 //nolint:paralleltest // Only the Bazel parent can run in parallel; the subprocess and non-Bazel proof own their process environment.
 func TestLateCompletionsThroughTheRealClaudeLegionToolLive(t *testing.T) {
+	var env []string
 	if os.Getenv("LEGION_E2E_STEP_MODELS_EVIDENCE") != "" && os.Getenv("LEGION_TEST_BUILD_BAZEL") != "" {
 		t.Parallel()
+		// The child owns its detached processes; this parent owns both database
+		// clones and can reuse the templates that the other chain case uses.
+		binary, dsn := scratchDispatchClone(t, proofCheckoutRoot(t))
+		env = []string{
+			lateCompletionDaemonClone + "=" + testDSN(t),
+			lateCompletionDispatchClone + "=" + dsn,
+			lateCompletionDispatchBinary + "=" + binary,
+		}
 	}
 	if os.Getenv("LEGION_TEST_BUILD_BAZEL") == "" {
 		fixtureenv.Live(t)
 	}
 	runOwnedOmpProof(t, func(homeRoot string) {
 		proveLateCompletionPairing(t, runtime.BackendClaude, homeRoot)
-	})
+	}, env...)
 }
 
 func proveLateCompletionPairing(t *testing.T, backend runtime.Backend, homeRoot string) {
@@ -214,7 +229,13 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 			}
 			t.Setenv(liveDaemonLogEnv, filepath.Join(evidence, "daemon.log"))
 		}
-		proof = newLiveProofOn(t, testnats.InProcessURL(t))
+		natsURL := testnats.InProcessURL(t)
+		if dsn := os.Getenv(lateCompletionDaemonClone); dsn != "" {
+			cfg := workflowConfigWith(t, testConfigOn(t, dsn), natsURL, workflowDispatch)
+			proof = newLiveProofWithConfig(t, cfg, true, false)
+		} else {
+			proof = newLiveProofOn(t, natsURL)
+		}
 	} else {
 		proof = newLiveProof(t, "scripts/e2e/late-completion.sh")
 	}
@@ -266,7 +287,11 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	}
 
 	root := proofCheckoutRoot(t)
-	r.dispatch = startHandoffDispatch(t, root)
+	r.dispatch = startHandoffDispatchOn(t, scratchDispatchOptions{
+		root:     root,
+		binary:   os.Getenv(lateCompletionDispatchBinary),
+		database: os.Getenv(lateCompletionDispatchClone),
+	})
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
@@ -378,8 +403,8 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 func (r *lateCompletionLive) setUpDispatch() {
 	t := r.t
 	t.Helper()
-	r.dispatch.user(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Late completion live proof"}, http.StatusCreated, nil)
-	r.dispatch.user(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
+	r.dispatch.user(http.MethodPost, "/api/v2/projects", map[string]string{"key": r.cfg.Project, "name": "Late completion live proof"}, http.StatusCreated, nil)
+	r.dispatch.user(http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": liveRepo}, http.StatusOK, nil)
 	var created struct {
 		Key string `json:"key"`
 	}
@@ -976,9 +1001,8 @@ func (r *lateCompletionLive) repeatCompletion(role claim.Role, marker string, in
 	t := r.t
 	t.Helper()
 	token := r.workerToken(role)
-	r.await(fmt.Sprintf("the %s's last turn to end", role), time.Minute, func() bool {
-		held := r.claim(token)
-		return twoTreeClaimHeldIn(held, supervise.StateIdle) || twoTreeClaimHeldIn(held, supervise.StateReady)
+	r.await(fmt.Sprintf("the %s to stand between turns holding no task its agent has not taken", role), time.Minute, func() bool {
+		return freeForAnOperatorTask(r.claim(token))
 	})
 	call := r.panes[r.drivenToken(token)].arm(marker, input, false)
 	task := lateRepeatTask(marker)

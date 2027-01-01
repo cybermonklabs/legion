@@ -3,6 +3,7 @@
 package going_test
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -60,19 +62,24 @@ func TestCommandSignInFenceRefusesLapsedMembershipWithoutEndingTheSession(t *tes
 	if err := api.ServerConfirmGoingSignInOnForTest(w.Server, ctx, pool, grant); err != nil {
 		t.Fatalf("fresh membership: %v", err)
 	}
+	broken, breakIt := context.WithCancel(ctx)
+	breakIt()
+	var refusal *apicode.Refused
+	if err := api.ServerConfirmGoingSignInOnForTest(w.Server, broken, pool, grant); err == nil || errors.As(err, &refusal) {
+		t.Fatalf("a read that failed: %v, want the fault itself and not an ended sign-in", err)
+	}
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry timetable")
 	path, _ := w.Propose(t, "Rename the ferry timetable", apitest.E4Rename(t, issue, "Approved ferry timetable"))
 	plan := w.ReadPlan(t, path)
 	if _, err := pool.Exec(ctx, `update people set sub = null, confirmed_at = now() - interval '2 hours' where email = $1`, session.Login); err != nil {
 		t.Fatal(err)
 	}
-	var refusal *apicode.Refused
 	if err := api.ServerConfirmGoingSignInOnForTest(w.Server, ctx, pool, grant); !errors.As(err, &refusal) || refusal.Code != apicode.GoingPlanChanged {
 		t.Fatalf("lapsed membership: %v, want GOING_PLAN_CHANGED", err)
 	}
 	refusal = nil
-	if _, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, core.GoingCallTimeForTest, plan.Run, model.Actor{Kind: "user", ID: session.Login}, grant,
-		api.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version}); !errors.As(err, &refusal) || refusal.Code != apicode.GoingPlanChanged {
+	if _, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, core.GoingCallTimeForTest, plan.Run, model.Actor{Kind: "user", ID: session.Login, Credential: core.PersonCredentialForTest}, grant,
+		going.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version}); !errors.As(err, &refusal) || refusal.Code != apicode.GoingPlanChanged {
 		t.Fatalf("review of a run whose person's membership lapsed: %v, want GOING_PLAN_CHANGED", err)
 	}
 	generation, found, err := cookieIdentity.Sessions.CurrentSessionGeneration(ctx, session.Login)

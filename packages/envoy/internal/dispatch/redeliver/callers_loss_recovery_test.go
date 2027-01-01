@@ -22,17 +22,19 @@ import (
 )
 
 type heldState struct {
-	h     *harness
-	hold  *testnats.ReplyHold
-	conn  *natsgo.Conn
-	state envoybustest.KeyValue
+	h      *harness
+	hold   *testnats.ReplyHold
+	client *envoybustest.Client
+	conn   *natsgo.Conn
+	state  envoybustest.KeyValue
 }
 
 func newHeldState(t *testing.T, h *harness) *heldState {
 	t.Helper()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	t.Cleanup(hold.Restore)
-	conn := envoybustest.HeldClient(t, hold.URL(), envoybustest.WithReconnectWait(10*time.Millisecond)).Connection()
+	client := envoybustest.HeldClient(t, hold.URL(), envoybustest.WithReconnectWait(10*time.Millisecond))
+	conn := client.Connection()
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
@@ -41,7 +43,7 @@ func newHeldState(t *testing.T, h *harness) *heldState {
 	if err != nil {
 		t.Fatalf("open the redelivery state through the hold: %v", err)
 	}
-	return &heldState{h: h, hold: hold, conn: conn, state: state}
+	return &heldState{h: h, hold: hold, client: client, conn: conn, state: state}
 }
 
 func (s *heldState) sweep() (redeliver.Report, error) {
@@ -85,6 +87,102 @@ func stateWrite(key string) string { return "$KV." + envoybustest.WebhookRedeliv
 
 func stateRead(key string) string {
 	return "$JS.API.DIRECT.GET.KV_" + envoybustest.WebhookRedeliveryBucket + ".$KV." + envoybustest.WebhookRedeliveryBucket + "." + key
+}
+
+func TestASweepThatFindsItsConnectionDownWaitsForTheNextAndGoesOn(t *testing.T) {
+	t.Parallel()
+	const pause = time.Second
+	h := newHarnessWithoutRateStore(t)
+	s := newHeldState(t, h)
+	h.sweptUpToNow()
+	want := ids([]githubtest.Delivery{
+		h.due("guid-a", "push", http.StatusServiceUnavailable, 0, 3*time.Hour),
+		h.due("guid-b", "push", http.StatusServiceUnavailable, 0, 2*time.Hour),
+		h.due("guid-c", "push", http.StatusServiceUnavailable, 0, time.Hour),
+	})
+	down := s.conn.StatusChanged(natsgo.RECONNECTING)
+	defer s.conn.RemoveStatusListener(down)
+	h.webhook.SetRedeliver(func(attempt githubtest.Attempt) int {
+		if attempt.GUID == "guid-b" {
+			s.hold.Cut()
+			testwait.Receive(t, "the client to lose its connection while GitHub answers", down)
+		}
+		return http.StatusOK
+	})
+	sweeper := h.sweeper()
+	sweeper.Open = func(context.Context) (envoybustest.KeyValue, error) { return s.state, nil }
+	sweeper.AwaitNATS = s.client.AwaitConnected
+	type answer struct {
+		report redeliver.Report
+		err    error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		report, err := sweeper.Sweep(t.Context(), redeliver.Options{})
+		answered <- answer{report, err}
+	}()
+	h.clock.AwaitArmedAt(t, "the sweep to wait for the connection it lost", h.clock.Now().Add(pause))
+	s.hold.Restore()
+	h.clock.Advance(pause)
+	got := testwait.Receive(t, "the sweep whose connection came back", answered)
+	if got.err != nil || !got.report.Complete || !slices.Equal(h.requests(), want) {
+		t.Fatalf("the sweep answered %+v (%v) after requests %v; want it complete after %v, one of each delivery", got.report, got.err, h.requests(), want)
+	}
+	if attempts := h.record("", "guid-b")["attempts"]; attempts != json.Number("1") {
+		t.Fatalf("the record of guid-b counts %v requests, want the one GitHub took while the connection was down:\n%s", attempts, h.logs)
+	}
+	if n := h.logs.count("webhook redelivery outcome not recorded; the delivery is decided again once its claim expires"); n != 0 {
+		t.Fatalf("%d outcomes were not recorded, want none:\n%s", n, h.logs)
+	}
+}
+
+type connectionDownAfter struct {
+	natsgo.KeyValue
+	key   string
+	after int
+	reads *int
+}
+
+func (c connectionDownAfter) Get(key string) (natsgo.KeyValueEntry, error) {
+	if key == c.key {
+		if *c.reads++; *c.reads > c.after {
+			return nil, envoybustest.ErrReconnecting
+		}
+	}
+	return c.KeyValue.Get(key)
+}
+
+func TestASweepGivesUpOnItsConnectionAfterAnIntervalAndTheNextOneGoesOn(t *testing.T) {
+	t.Parallel()
+	h := newHarnessWithoutRateStore(t)
+	h.sweptUpToNow()
+	first := h.due("guid-first", "push", http.StatusServiceUnavailable, 0, 2*time.Hour)
+	second := h.due("guid-second", "push", http.StatusServiceUnavailable, 0, time.Hour)
+	reads := 0
+	sweeper, _ := h.sweeperOver(connectionDownAfter{KeyValue: h.state.Legacy(), key: "guid.guid-second", after: 1, reads: &reads})
+	sweeper.AwaitNATS = func(ctx context.Context) bool {
+		<-ctx.Done()
+		return false
+	}
+	answered := make(chan error, 1)
+	go func() {
+		_, err := sweeper.Sweep(t.Context(), redeliver.Options{})
+		answered <- err
+	}()
+	h.clock.AwaitArmedAt(t, "the sweep to wait for the connection it lost", h.clock.Now().Add(time.Second))
+	h.clock.Advance(time.Second)
+	h.clock.AwaitArmedAt(t, "the wait's bound", h.clock.Now().Add(redeliver.Interval-time.Second))
+	h.clock.Advance(redeliver.Interval - time.Second)
+	if err := testwait.Receive(t, "the sweep whose connection stayed away", answered); !errors.Is(err, envoybustest.ErrReconnecting) {
+		t.Fatalf("the sweep whose connection stayed away answered %v, want %v", err, envoybustest.ErrReconnecting)
+	}
+	if got, want := h.requests(), []int64{first.ID}; !slices.Equal(got, want) {
+		t.Fatalf("requests %v, want %v: the sweep keeps what it asked for before it gave up", got, want)
+	}
+	h.sweep(redeliver.Options{})
+	if got, want := h.requests(), []int64{first.ID, second.ID}; !slices.Equal(got, want) {
+		t.Fatalf("requests after the next sweep %v, want %v", got, want)
+	}
 }
 
 func TestEverySweepBucketCallLostWithItsConnectionIsCarriedOnByTheNextSweep(t *testing.T) {
@@ -259,4 +357,76 @@ func TestEverySweepBucketCallLostWithItsConnectionIsCarriedOnByTheNextSweep(t *t
 			row.run(t, newHeldState(t, newHarnessWithoutRateStore(t)))
 		})
 	}
+}
+
+func TestASweepWriteWhoseLookupFailedIsLoggedAndMadeByTheNextSweep(t *testing.T) {
+	t.Parallel()
+	failing := func(t *testing.T, h *harness, key string) (*testnats.FailedLookups, func() redeliver.Report) {
+		t.Helper()
+		lookups := testnats.StartFailedLookups(t, testnats.URL(t), stateWrite(key))
+		conn := testnats.Connect(t, lookups.URL())
+		t.Cleanup(conn.Close)
+		js, err := conn.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatalf("JetStream: %v", err)
+		}
+		state, err := redeliver.OpenState(t.Context(), conn, js, 1)
+		if err != nil {
+			t.Fatalf("open the redelivery state through the relay: %v", err)
+		}
+		return lookups, func() redeliver.Report {
+			t.Helper()
+			sweeper := h.sweeper()
+			sweeper.Open = func(context.Context) (envoybustest.KeyValue, error) { return state, nil }
+			report, err := sweeper.Sweep(t.Context(), redeliver.Options{})
+			if err != nil {
+				t.Fatalf("sweep: %v", err)
+			}
+			return report
+		}
+	}
+	t.Run("the cursor", func(t *testing.T) {
+		t.Parallel()
+		h := newHarnessWithoutRateStore(t)
+		lookups, sweep := failing(t, h, "cursor")
+		h.sweptUpToNow()
+		before := h.cursor()
+		h.clock.Advance(time.Minute)
+
+		lookups.Fail()
+		report := sweep()
+		lookups.Mend(t)
+
+		if n := h.logs.count("webhook redelivery cursor not written", "level=WARN", testnats.LookupFailed); n != 1 {
+			t.Fatalf("the sweep whose cursor write's lookup failed logged it %d times at WARN naming %q, want once:\n%s", n, testnats.LookupFailed, h.logs)
+		}
+		if at := h.cursor(); !report.Complete || !at.Equal(before) {
+			t.Fatalf("the sweep whose cursor write's lookup failed answered %+v and left the cursor at %s, want it complete and the cursor still at %s", report, at, before)
+		}
+		sweep()
+		if at := h.cursor(); !at.After(before) {
+			t.Fatalf("the next sweep left the cursor at %s, want it past %s:\n%s", at, before, h.logs)
+		}
+	})
+	t.Run("a claim", func(t *testing.T) {
+		t.Parallel()
+		h := newHarnessWithoutRateStore(t)
+		lookups, sweep := failing(t, h, "guid.guid-a")
+		h.sweptUpToNow()
+		failed := h.due("guid-a", "push", http.StatusServiceUnavailable, 0, 3*time.Hour)
+
+		lookups.Fail()
+		report := sweep()
+		lookups.Mend(t)
+
+		if n := h.logs.count("webhook redelivery record not written; the delivery is decided again by the next sweep", "level=ERROR", "guid=guid-a", testnats.LookupFailed); n != 1 {
+			t.Fatalf("the sweep whose claim's lookup failed logged it %d times at ERROR naming %q, want once:\n%s", n, testnats.LookupFailed, h.logs)
+		}
+		if report.Complete || len(h.requests()) != 0 {
+			t.Fatalf("the sweep whose claim's lookup failed answered %+v and asked GitHub for %v, want an incomplete sweep that asked nothing", report, h.requests())
+		}
+		if got := outcome(sweep(), "guid-a"); got != redeliver.Redelivered || !slices.Equal(h.requests(), []int64{failed.ID}) {
+			t.Fatalf("the next sweep: outcome %q, requests %v; want %q and one request of %d", got, h.requests(), redeliver.Redelivered, failed.ID)
+		}
+	})
 }

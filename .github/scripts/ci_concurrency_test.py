@@ -17,6 +17,7 @@ cybermonklabs/legion from 2026-12-25 to 2026-12-29 no such reordering showed in 
 
 import copy
 import functools
+import json
 import re
 import unittest
 from pathlib import Path
@@ -58,7 +59,7 @@ CANCELLERS = ("ci-replaced-head.yaml",)
 class Expression:
     """The part of GitHub's expression syntax that the workflows' concurrency settings use."""
 
-    TOKEN = re.compile(r"\s*(?:(\d+(?:\.\d+)?)|('(?:[^']|'')*')|(&&|\|\||==|!=|<=|>=|[!<>().,\[\]])|([A-Za-z_][\w-]*))")
+    TOKEN = re.compile(r"\s*(?:(\d+(?:\.\d+)?)|('(?:[^']|'')*')|(&&|\|\||==|!=|<=|>=|[!<>().,\[\]*])|([A-Za-z_][\w-]*))")
 
     def __init__(self, text, context):
         self.tokens, self.pos, self.context = [], 0, context
@@ -128,12 +129,18 @@ class Expression:
         return self.postfix()
 
     def postfix(self):
-        value = self.primary()
+        value, spread = self.primary(), False
         while True:
             if self.peek() == ("op", "."):
                 self.take()
-                _, name = self.take()
-                value = value.get(name) if isinstance(value, dict) else None
+                kind, name = self.take()
+                if (kind, name) == ("op", "*"):  # an object filter: `labels.*.name` is the list of the labels' names
+                    value = list(value.values()) if isinstance(value, dict) else value if isinstance(value, list) else None
+                    spread = True
+                elif spread and isinstance(value, list):
+                    value = [item.get(name) for item in value if isinstance(item, dict)]
+                else:
+                    value = value.get(name) if isinstance(value, dict) else None
             elif self.peek() == ("op", "["):
                 self.take()
                 key = self.disjunction()
@@ -163,9 +170,26 @@ class Expression:
                     if self.peek() == ("op", ","):
                         self.take()
                 self.take(")")
+                if value in STATUS_FUNCTIONS and "status" in self.context:
+                    return status(value, self.context["status"])
                 return call(value, args)
             return self.context.get(value)
         raise ValueError(f"unexpected token {value!r}")
+
+
+STATUS_FUNCTIONS = ("success", "failure", "cancelled", "always")
+
+
+def status(name, state):
+    """GitHub's status functions in a job's `if`. state is {"needs": [the results of the jobs it needs],
+    "cancelled": whether the run was cancelled}. A skipped or cancelled need is not a success."""
+    if name == "always":
+        return True
+    if name == "cancelled":
+        return state["cancelled"]
+    if name == "failure":
+        return any(result == "failure" for result in state["needs"])
+    return not state["cancelled"] and all(result == "success" for result in state["needs"])
 
 
 def truthy(value):
@@ -206,6 +230,20 @@ def text(value):
 def call(name, args):
     if name == "format":
         return re.sub(r"\{(\d+)\}", lambda m: text(args[1 + int(m.group(1))]), args[0])
+    if name == "fromJSON":
+        if not isinstance(args[0], str):
+            raise ValueError("fromJSON of an unknown value is not modelled")
+        return json.loads(args[0])
+    if name == "contains":
+        if args[0] is None:
+            raise ValueError("contains of an unknown value is not modelled")
+        if isinstance(args[0], list):
+            return any(equal(item, args[1]) for item in args[0])
+        return text(args[1]).lower() in text(args[0]).lower()
+    if name == "endsWith":
+        if args[0] is None:
+            raise ValueError("endsWith of an unknown value is not modelled")
+        return text(args[0]).lower().endswith(text(args[1]).lower())
     if name in ("success", "always"):
         return True
     if name in ("cancelled", "failure"):
@@ -386,11 +424,12 @@ class Repository:
                                                       "workflow": workflow.get("name"), "ref": f"refs/pull/{number}/merge"})
         return started
 
-    def push(self, ref, sha, before="0" * 40):
+    def push(self, ref, sha, before="0" * 40, message="fix: a change (#1)"):
         started = {}
         for name, workflow in sorted(self.workflows.items()):
             if triggered(workflow, {"name": "push", "ref": ref}):
-                started[name] = self.start(name, {"event_name": "push", "event": {"before": before, "after": sha},
+                event = {"before": before, "after": sha, "head_commit": {"id": sha, "message": message}}
+                started[name] = self.start(name, {"event_name": "push", "event": event,
                                                   "ref": ref, "sha": sha, "workflow": workflow.get("name")})
         return started
 
@@ -436,7 +475,11 @@ def clean_replay(workflows, target_first):
 
 class ExpressionTest(unittest.TestCase):
     def test_operators_return_operands_and_compare_like_github(self):
-        context = {"github": {"run_attempt": "1", "event": {"pull_request": {"number": 7, "draft": False}}}}
+        context = {"github": {"run_attempt": "1", "event": {
+            "pull_request": {"number": 7, "draft": False, "title": "Release-Lane: urgent",
+                             "body": "fix (#8)\n\nRelease-Lane: urgent only during incidents"},
+            "head_commit": {"message": "fix (#7)\n\nRelease-Lane: Urgent"}}}}
+        urgent_line = "endsWith(%s, fromJSON('\"\\nRelease-Lane: urgent\"'))"
         cases = {
             "github.run_attempt != '1' && 'rerun' || 'first'": "first",
             "github.event.pull_request.draft && 'draft' || 'ready'": "ready",
@@ -444,13 +487,20 @@ class ExpressionTest(unittest.TestCase):
             "!(github.event.missing.value || '')": True,
             "'ABC' == 'abc'": True,
             "github.run_attempt == 1": True,
+            urgent_line % "github.event.head_commit.message": True,
+            urgent_line % "github.event.pull_request.title": False,
+            urgent_line % "github.event.pull_request.body": False,
+            "endsWith('fix (#7)', '(#7)')": True,
+            "endsWith('fix (#7)', 'FIX')": False,
+            "contains(fromJSON('[\"a\", \"B\"]'), 'b')": True,
         }
         for expression, expected in cases.items():
             with self.subTest(expression=expression):
                 self.assertEqual(expected, Expression(expression, context).evaluate())
 
     def test_every_concurrency_setting_is_read(self):
-        context = {"github": {"event_name": "push", "run_id": "1", "run_attempt": "1", "event": {}}, "inputs": {}}
+        context = {"github": {"event_name": "push", "run_id": "1", "run_attempt": "1",
+                              "event": {"head_commit": {"message": "fix: a change (#1)"}}}, "inputs": {}}
         workflows = current_workflows()
         for name, workflow in workflows.items():
             with self.subTest(workflow=name):
@@ -613,6 +663,64 @@ class ReplacedHeadTest(unittest.TestCase):
         self.assertEqual("cancelled", repo.state(started["a.yaml"]))
         self.assertEqual("skipped", repo.state(started["b.yaml"]))
 
+    def release_group_of(self, workflows, message):
+        repo = Repository(workflows)
+        run = repo.push("refs/heads/main", MAIN_SHA, message=message)["release.yaml"]
+        return [entry["group"] for entry in repo.entries
+                if entry["run"] == run and entry["group"].startswith("release-packages-")]
+
+    def test_only_a_last_release_lane_line_puts_a_main_push_in_the_urgent_release_group(self):
+        workflows = current_workflows()
+        member = "Train-Run: 1\nTrain-Member: #1 " + "a" * 40
+        crlf = "fix: a change (#1)\r\n\r\nTrain-Run: 1\r\nTrain-Member: #1 " + "a" * 40 + "\r\nRelease-Lane: urgent"
+        cases = {
+            "fix: a change (#1)": "release-packages-main",
+            "fix: a change (#1)\n\nRelease-Lane: urgent": "release-packages-main-urgent",
+            "fix: a change (#1)\n\n" + member + "\nRelease-Lane: urgent": "release-packages-main-urgent",
+            "fix: a change (#1)\n\n" + member + "\nRelease-Lane: urgent\n": "release-packages-main-urgent",
+            "fix: a change (#1)\n\n" + member + "\nrelease-lane: URGENT": "release-packages-main-urgent",
+            crlf: "release-packages-main-urgent",
+            crlf + "\r\n": "release-packages-main-urgent",
+            crlf + "\r": "release-packages-main-urgent",
+            "fix: a change (#1)\n\nRelease-Lane: urgent\n" + member: "release-packages-main",
+            "fix: a change (#1)\n\n" + member + "\nRelease-Lane: urgent\n\n": "release-packages-main",
+            "fix: a change (#1)\n\nRelease-Lane: urgent only during incidents": "release-packages-main",
+            "fix: a change (#1)\n\nRelease-Lane: urgently": "release-packages-main",
+            "fix: a change (#1)\n\nXRelease-Lane: urgent": "release-packages-main",
+            "fix: a change (#1)\n\n> Release-Lane: urgent": "release-packages-main",
+            "Release-Lane: urgent": "release-packages-main",
+        }
+        for message, group in cases.items():
+            with self.subTest(message=message):
+                self.assertEqual([group], self.release_group_of(workflows, message))
+
+    def pull_request_text_takes_no_urgent_slot(self, workflows, target_first):
+        bot = "\n\nTrain-Run: 41\nTrain-Member: #{0} " + "a" * 40 + "{1}"
+        fenced = ("docs(release): explain the urgent lane (#9)\n\n## Change\n\nThe merge bot ends the message with\n\n"
+                  "```\nRelease-Lane: urgent\n```\n\nfor a pull request with the label urgent-release.")
+        bot_squash_without_run = "fix: b (#10)\n\nTrain-Member: #10 " + "b" * 40
+        repo = Repository(workflows)
+
+        def main(sha, message):
+            return repo.push("refs/heads/main", sha, message=message)["release.yaml"]
+        running = main("1" * 40, "fix(daemon): repair production (#7)" + bot.format(7, "\nRelease-Lane: urgent"))
+        waiting = main("2" * 40, "fix(daemon): repair production again (#8)" + bot.format(8, "\nRelease-Lane: urgent"))
+        copied = main("3" * 40, fenced)
+        landed = main("4" * 40, bot_squash_without_run)
+        self.assertEqual("pending", repo.state(waiting))
+        self.assertNotEqual("cancelled", repo.state(running))
+        for run in (copied, landed):
+            held = [entry["group"] for entry in repo.entries
+                    if entry["run"] == run and entry["group"].startswith("release-packages-")]
+            self.assertEqual(["release-packages-main"], held)
+
+    def test_pull_request_text_in_a_squash_message_neither_takes_nor_replaces_an_urgent_slot(self):
+        self.pull_request_text_takes_no_urgent_slot(current_workflows(), False)
+
+    def test_known_limit_a_merger_who_copies_a_body_that_ends_with_the_marker_copies_the_lane(self):
+        message = "fix: b (#10)\n\nThe body ends with the marker.\n\nRelease-Lane: urgent"
+        self.assertEqual(["release-packages-main-urgent"], self.release_group_of(current_workflows(), message))
+
     def test_a_staging_push_cancels_no_other_staging_run(self):
         repo = Repository(current_workflows())
         first = repo.push(STAGING, STAGING_SHA)["ci.yaml"]
@@ -721,6 +829,90 @@ class MutationTest(unittest.TestCase):
         self.fails(ReplacedHeadTest.current_head_gets_its_required_checks, {
             "ci-full.yaml": [("types: [opened, ready_for_review, labeled]", "types: [opened, reopened, ready_for_review, labeled]")],
         })
+
+    def test_a_marker_line_anywhere_in_the_message_lets_copied_text_replace_the_waiting_urgent_run(self):
+        self.fails(ReplacedHeadTest.pull_request_text_takes_no_urgent_slot, {
+            "release.yaml": [("endsWith(github.event.head_commit.message, fromJSON('\"\\nRelease-Lane: urgent\"'))",
+                              "contains(github.event.head_commit.message, fromJSON('\"\\nRelease-Lane: urgent\\n\"'))")],
+        })
+
+
+class QueueHopTest(unittest.TestCase):
+    """A ready pull request's ci run waits for a GitHub-hosted runner once when ci needs no planning job."""
+
+    REPOSITORY = "cybermonklabs/legion"
+
+    def context(self, head, author, *, event="pull_request", draft=False, selection=None):
+        pull_request = {"draft": draft, "head": {"repo": {"full_name": head}}, "user": {"login": author}}
+        return {"github": {"event_name": event, "repository": self.REPOSITORY, "event": {"pull_request": pull_request}},
+                "inputs": {"selection": selection} if selection else {}}
+
+    def test_a_pull_request_from_this_repository_starts_ci_with_the_run(self):
+        jobs = load("ci.yaml")["jobs"]
+        prepare, ci = jobs["prepare-packages"], jobs["ci"]
+        self.assertEqual(["prepare-packages", "package-part"], ci["needs"])
+        # (context, prepare-packages runs, ci runs all required tests itself)
+        cases = {
+            "a branch of this repository": (self.context(self.REPOSITORY, "agent"), False, True),
+            "a fork": (self.context("someone/legion", "someone"), True, False),
+            "Dependabot, which gets no build service secret": (self.context(self.REPOSITORY, "dependabot[bot]"), True, False),
+            "Full CI's larger tests": (self.context(self.REPOSITORY, "agent", selection="larger"), False, False),
+            "a merge bot staging push": (self.context(self.REPOSITORY, "agent", event="push"), False, False),
+        }
+        for name, (context, planned, one_job) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(planned, truthy(Expression(prepare["if"], context).evaluate()))
+                self.assertIs(one_job, interpolate(ci["env"].get("LEGION_ONE_JOB"), context))
+
+
+class FullCiQueueHopTest(unittest.TestCase):
+    """Full CI's larger tests wait for a GitHub-hosted runner once unless the full-ci label asks for the finder job."""
+
+    def context(self, action, *, labels=(), label=None, draft=False, finder=None, run=None, cancelled=False):
+        event = {"action": action, "pull_request": {"draft": draft, "labels": [{"name": name} for name in labels]}}
+        if label is not None:
+            event["label"] = {"name": label}
+        needs = {"earlier-run": {"result": finder or "skipped", "outputs": {"run": run} if run is not None else {}}}
+        return {"github": {"event_name": "pull_request", "event": event}, "needs": needs,
+                "status": {"needs": [finder or "skipped"], "cancelled": cancelled}}
+
+    def test_only_a_pull_request_with_the_full_ci_label_waits_for_the_finder_job(self):
+        jobs = load("ci-full.yaml")["jobs"]
+        finder, larger = jobs["earlier-run"], jobs["larger"]
+        self.assertEqual("earlier-run", larger["needs"])
+        # (finder's context, finder runs, larger's context after the finder, larger runs)
+        cases = {
+            "opened without the label": (self.context("opened"), False, self.context("opened"), True),
+            "marked ready without the label": (self.context("ready_for_review"), False, self.context("ready_for_review"), True),
+            "opened with the label": (self.context("opened", labels=["full-ci"]), True,
+                                      self.context("opened", labels=["full-ci"], finder="success", run="true"), True),
+            "label added, no earlier run": (self.context("labeled", labels=["full-ci"], label="full-ci"), True,
+                                            self.context("labeled", labels=["full-ci"], label="full-ci", finder="success", run="true"), True),
+            "label added, an earlier run covers the merge": (
+                self.context("labeled", labels=["full-ci"], label="full-ci"), True,
+                self.context("labeled", labels=["full-ci"], label="full-ci", finder="success", run="false"), False),
+            "label added, the finder failed, so the tests run": (
+                self.context("labeled", labels=["full-ci"], label="full-ci"), True,
+                self.context("labeled", labels=["full-ci"], label="full-ci", finder="failure"), True),
+            "another label added": (self.context("labeled", labels=["full-ci", "docs"], label="docs"), False,
+                                    self.context("labeled", labels=["full-ci", "docs"], label="docs"), False),
+            "a draft": (self.context("opened", draft=True), False, self.context("opened", draft=True), False),
+            "a draft with the label": (self.context("labeled", labels=["full-ci"], label="full-ci", draft=True), False,
+                                       self.context("labeled", labels=["full-ci"], label="full-ci", draft=True), False),
+            "the run was cancelled before the larger tests": (self.context("opened"), False,
+                                                              self.context("opened", finder="cancelled", cancelled=True), False),
+        }
+
+        def runs(job, context):
+            condition = job["if"].strip().removeprefix("${{").removesuffix("}}")
+            if not any(f"{name}(" in condition for name in STATUS_FUNCTIONS):
+                condition = f"success() && ({condition})"  # GitHub adds success() to an `if` with no status function
+            return truthy(Expression(condition, context).evaluate())
+
+        for name, (before, finds, after, tests) in cases.items():
+            with self.subTest(name):
+                self.assertIs(finds, runs(finder, dict(before, status={"needs": [], "cancelled": False})))  # it needs no job
+                self.assertIs(tests, runs(larger, after))
 
 
 if __name__ == "__main__":

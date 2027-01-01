@@ -75,7 +75,7 @@ func TestARootsTodoQueuesTheRetirementOfItsLooksTask(t *testing.T) {
 
 			apply(t, pool, admission, "root-todo", intake.DispatchIssue{
 				Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-				Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: handed,
+				Status: "todo", StatusChanged: true, Title: root.Title, Rank: root.Rank, HandedOver: handed,
 			}, engine)
 
 			got := issue(t, pool, root.Key)

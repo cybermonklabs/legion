@@ -36,9 +36,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/topicmatch"
 )
 
 const recipientPrefer = `return=representation; include="dispatch-recipients"`
@@ -102,7 +102,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 			rows := []map[string]any{}
 			for session, topics := range f.interests {
 				matched := slices.DeleteFunc(slices.Clone(topics), func(topic string) bool {
-					return !slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) })
+					return !slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return topicmatch.Match(form, subject) })
 				})
 				if len(matched) > 0 {
 					rows = append(rows, map[string]any{"session_id": session, "topics": matched, "updated_at": time.Now().UnixMilli()})
@@ -180,7 +180,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 	testcleanup.Add(t, background.Wait)
 	f.handler = mux
 	f.relay = background.RelayIntent
-	f.write(t, "/api/v1/projects", map[string]any{"key": "RECIP", "name": "Recipients", "default_assignee": "alice"}, false)
+	f.write(t, "/api/v2/projects", map[string]any{"key": "RECIP", "name": "Recipients", "default_assignee": "alice"}, false)
 	issue := f.write(t, "/api/v1/issues", map[string]any{"project": "RECIP", "title": "Delivery audience", "spec": "# Example\n\nbefore\n"}, false)
 	f.issue, _ = issue["key"].(string)
 	f.document, _ = issue["primary_artifact_id"].(string)
@@ -426,8 +426,10 @@ func assertRecipientInboxAbsent(t *testing.T, f *recipientFixture, login, root s
 	}
 }
 
-// Each row drives the real v1 or v2 handler and then lets the publisher process the events. Each
-// row builds a fixture of its own, database, server and listener, so the rows run beside each other.
+// Each row drives the real handler and then lets the publisher process the events. Each row builds a
+// fixture of its own, database, server and listener, so the rows run beside each other. A comment, an
+// edit, a message and a reply are written by one handler for both versions; /api/v2 answers an ask and
+// an upload by code of its own, so each has a /api/v2 row.
 // If this test fails because it is brittle, delete it.
 func TestWriteAnswersNameEventDestinations(t *testing.T) {
 	t.Parallel()
@@ -448,22 +450,8 @@ func TestWriteAnswersNameEventDestinations(t *testing.T) {
 		{"uploadProjectArtifact", "/api/v1/projects/RECIP/artifacts", func(f *recipientFixture) any { return map[string]any{"name": "other.md", "content": "# Other\n"} }, false, false},
 		{"uploadAgentArtifact", "/api/v1/agents/recipient/artifacts", func(f *recipientFixture) any { return "multipart" }, false, true},
 		{"editArtifact", "/api/v1/artifacts/{document}/edits", recipientEdit, false, false},
-		{"createArtifactAskV2", "/api/v2/artifacts/{project_document}/asks", func(f *recipientFixture) any { return map[string]any{"question": "Which document route is correct?"} }, false, false},
-		{"createArtifactCommentV2", "/api/v2/artifacts/{project_document}/comments", func(f *recipientFixture) any { return map[string]any{"body": "Document review."} }, false, false},
-		{"editArtifactV2", "/api/v2/artifacts/{document}/edits", recipientEdit, false, false},
 		{"uploadIssueArtifactV2", "/api/v2/issues/{issue}/artifacts", func(f *recipientFixture) any { return map[string]any{"name": "other.md", "content": "# Other\n"} }, false, false},
-		{"uploadProjectArtifactV2", "/api/v2/projects/RECIP/artifacts", func(f *recipientFixture) any { return map[string]any{"name": "other.md", "content": "# Other\n"} }, false, false},
-		{"uploadAgentArtifactV2", "/api/v2/agents/recipient/artifacts", func(f *recipientFixture) any { return "multipart" }, false, true},
 		{"createIssueAskV2", "/api/v2/issues/{issue}/asks", func(f *recipientFixture) any { return map[string]any{"question": "Which route is correct?"} }, false, false},
-		{"createIssueCommentV2", "/api/v2/issues/{issue}/comments", func(f *recipientFixture) any { return map[string]any{"body": "New review."} }, false, false},
-		{"replyCommentV2", "/api/v2/comments/{mentioned}/replies", func(f *recipientFixture) any {
-			return map[string]any{"body": "Mention answer.", "attempt": 1, "actor": model.Actor{Kind: "session", ID: "recipient"}}
-		}, true, false},
-		{"createIssueMessageV2", "/api/v2/issues/{issue}/messages", func(f *recipientFixture) any { return map[string]any{"body": "Issue delivery."} }, false, false},
-		{"replyMessageV2", "/api/v2/messages/{direct}/replies", func(f *recipientFixture) any {
-			return map[string]any{"body": "Direct answer.", "attempt": 1, "actor": model.Actor{Kind: "session", ID: "recipient"}}
-		}, true, false},
-		{"createAgentMessageV2", "/api/v2/agents/recipient/messages", func(f *recipientFixture) any { return map[string]any{"body": "Direct delivery.", "delivery": "btw"} }, false, false},
 		{"createAgentMessage", "/api/v1/agents/recipient/messages", func(f *recipientFixture) any { return map[string]any{"body": "Direct delivery.", "delivery": "btw"} }, false, false},
 		{"replyComment", "/api/v1/comments/{mentioned}/reply", func(f *recipientFixture) any {
 			return map[string]any{"body": "Mention answer.", "attempt": 1, "actor": model.Actor{Kind: "session", ID: "recipient"}}
@@ -530,7 +518,7 @@ func (p *recipientPublisher) record(subject string, item contracts.Envelope) <-c
 func (p *recipientPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	return p.record(item.Topic, item)
 }
-func (p *recipientPublisher) PublishStoredAsync(subject string, item contracts.Envelope, _ string) <-chan error {
+func (p *recipientPublisher) PublishStoredAsync(subject string, item contracts.Envelope, _ string, _ *envoybustest.KeptCopyIdentity) <-chan error {
 	return p.record(subject, item)
 }
 func (p *recipientPublisher) Request(subject string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
@@ -582,7 +570,7 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 			}
 			for session, topics := range f.interests {
 				if session != publisher.actors[key] && slices.ContainsFunc(topics, func(topic string) bool {
-					return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) })
+					return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return topicmatch.Match(form, subject) })
 				}) {
 					received[session] = true
 				}
@@ -649,7 +637,7 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 func TestWriteRecipientsNobodyAndUnknownListener(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)
-	empty := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/projects", map[string]any{
+	empty := audienceOf(t, f.request(t, http.MethodPost, "/api/v2/projects", map[string]any{
 		"key": "EMPTY", "name": "Empty audience", "default_assignee": "alice",
 	}, false, uuid.NewString(), false))
 	if !empty.Known || len(empty.Items) != 0 {

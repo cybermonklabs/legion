@@ -14,15 +14,21 @@ import {
   type RecordView,
 } from "@legion/envoy-client/host/records";
 import { commentFrame } from "../test/comment-frames";
-import type { UserTurnRefusal } from "./accept-user-turn";
+import { TakeUnansweredError, type UserTurnRefusal } from "./accept-user-turn";
 import {
   acceptUnlessStopped,
   CLAUDE_STOP_NOT_KNOWN,
+  isBeforeStop,
   OMP_STOP_NOT_KNOWN,
+  readAttempt,
   readStopOutcome,
+  returnsLog,
   STOP_NOT_SAVED,
   STOP_NOT_SAVED_COMMAND,
+  STOP_WITHDREW,
   type StopOutcome,
+  StopUnreadError,
+  tellUnmarkedWithdrawn,
   untoldWithdrawals,
 } from "./stop-told";
 
@@ -41,21 +47,23 @@ interface ShownDelivery {
   readonly withdrawn_at?: string;
 }
 
-const thread = (delivery: ShownDelivery, body = "Ship it?") => ({
+const thread = (
+  delivery: ShownDelivery,
+  body = "Ship it?",
+  retries: readonly ShownDelivery[] = []
+) => ({
   message: {
     id: MESSAGE,
     body,
-    deliveries: [
-      {
-        attempt: 1,
-        session_id: SESSION,
-        state: "sent",
-        error: null,
-        accepted_at: null,
-        reply_id: null,
-        ...delivery,
-      },
-    ],
+    deliveries: [delivery, ...retries].map((sent, index) => ({
+      attempt: index + 1,
+      session_id: SESSION,
+      state: "sent",
+      error: null,
+      accepted_at: null,
+      reply_id: null,
+      ...sent,
+    })),
   },
   replies: null,
 });
@@ -94,6 +102,9 @@ const kindOf = async (delivery: ShownDelivery) =>
 test("reads a withdrawal, and an attempt that this session failed, as a Stop's", async () => {
   expect(await kindOf({ withdrawn_at: AT })).toBe("withdrawn");
   expect(await kindOf({ withdrawn_at: AT, state: "failed", accepted_at: AT })).toBe("withdrawn");
+  expect(await kindOf({ state: "failed", accepted_at: AT, error: STOP_WITHDREW })).toBe(
+    "withdrawn"
+  );
   expect(await kindOf({ state: "failed", accepted_at: AT, error: "any words" })).toBe(
     "stop-not-known"
   );
@@ -115,6 +126,24 @@ test("reads nothing of a Stop in another failure, another attempt or another ses
   expect(await kindOf({ session_id: "ses_other", withdrawn_at: AT })).toBeUndefined();
 });
 
+test("an attempt was accepted where Dispatch shows when, on a message and on a direct post", async () => {
+  const accepted = async (read: () => unknown, post: Parameters<typeof readAttempt>[2] = attempt) =>
+    (await readAttempt(service(read).dispatch, SESSION, post))?.accepted;
+  expect(await accepted(() => thread({ accepted_at: AT }))).toEqual([1]);
+  expect(await accepted(() => thread({}))).toEqual([]);
+  const post = (sent: object) => () => ({
+    comment: {
+      id: MESSAGE,
+      body: "Ship it?",
+      deliveries: [{ attempt: 1, session_id: SESSION, state: "sent", error: null, ...sent }],
+    },
+    replies: null,
+  });
+  const asComment = { ...attempt, resource: "comment" } as const;
+  expect(await accepted(post({ accepted_at: AT }), asComment)).toEqual([1]);
+  expect(await accepted(post({}), asComment)).toEqual([]);
+});
+
 test("a read that Dispatch refuses or does not answer is an error, which says which of the two it was", async () => {
   for (const [refused, error] of [
     [true, new DispatchServiceError("FORBIDDEN", 403, "this session may not read the message")],
@@ -133,6 +162,24 @@ test("a read that Dispatch refuses or does not answer is an error, which says wh
     );
     await expect(read).rejects.toMatchObject({ name: "StopUnreadError", refused });
   }
+});
+
+test("messages that go back leave one line for each session and cause", () => {
+  const lines: string[] = [];
+  const wentBack = returnsLog((line) => lines.push(line));
+  const signIn = (id: string) => new DispatchServiceError("UNAUTHENTICATED", 401, `refused ${id}`);
+  wentBack(SESSION, new StopUnreadError(signIn("one")));
+  wentBack(SESSION, new StopUnreadError(signIn("two")));
+  wentBack(SESSION, new TakeUnansweredError(signIn("three")));
+  expect(lines).toHaveLength(1);
+  const atWork = new RangeError("the starter still works on it");
+  wentBack(SESSION, atWork);
+  wentBack(SESSION, atWork);
+  expect(lines).toHaveLength(2);
+  expect(lines[1]).toContain(`since ${atWork.message}`);
+  wentBack("ses_other", new StopUnreadError(signIn("four")));
+  wentBack(SESSION, new StopUnreadError(new DispatchServiceError("UNAVAILABLE", 503, "later")));
+  expect(lines).toHaveLength(4);
 });
 
 test("a 404 of Dispatch's router is no refusal of the read, and a 404 for the message is one", async () => {
@@ -314,6 +361,58 @@ const NO_ANSWERS = [
 const throwing = (error: Error) => () => {
   throw error;
 };
+
+const PRESSED = 1_000_000;
+
+test.each([
+  ["without a Stop", PRESSED, undefined, false],
+  ["without a send time or a Stop", undefined, undefined, false],
+  ["without a send time, after a Stop", undefined, PRESSED, true],
+  ["before the Stop", PRESSED - 1, PRESSED, true],
+  ["at the Stop", PRESSED, PRESSED, true],
+  ["at the clock margin", PRESSED + 2_000, PRESSED, true],
+  ["after the clock margin", PRESSED + 2_001, PRESSED, false],
+] as const)("a message made %s is compared with the Stop", (_, madeAt, stoppedAt, expected) => {
+  expect(isBeforeStop(madeAt, stoppedAt)).toBe(expected);
+});
+
+test("a correction of an attempt that the session took is read only where a Stop came after it, and the read decides", async () => {
+  const correction = async (issuedAt: number, shown: ShownDelivery, stoppedAt?: number) => {
+    const { asked, dispatch } = service(() => postThread(shown), refusing("ACCEPT_STALE"));
+    const refusals: UserTurnRefusal["reason"][] = [];
+    const { envelope } = renderedPost;
+    const accepted = await acceptUnlessStopped({
+      ...acceptOptions(
+        { ...renderedPost, envelope: envelope && { ...envelope, issued_at: issuedAt } },
+        false,
+        stoppedAt
+      ),
+      handled: () => true,
+      dispatch,
+      warn: ({ reason }) => refusals.push(reason),
+    });
+    return { accepted, asked, refusals };
+  };
+  const read = `read comment ${MESSAGE} as ${SESSION}`;
+
+  expect(await correction(PRESSED - 1_000, { withdrawn_at: AT }, PRESSED)).toMatchObject({
+    accepted: { stopped: { kind: "withdrawn" } },
+    asked: [read],
+    refusals: [],
+  });
+  expect(await correction(PRESSED - 1_000, { accepted_at: AT }, PRESSED)).toEqual({
+    accepted: undefined,
+    asked: [read],
+    refusals: ["handled"],
+  });
+  for (const stoppedAt of [PRESSED, undefined]) {
+    expect(await correction(PRESSED + 60_000, { withdrawn_at: AT }, stoppedAt)).toEqual({
+      accepted: undefined,
+      asked: [],
+      refusals: ["handled"],
+    });
+  }
+});
 
 test.each(NO_ANSWERS)(
   "a message that comes back and whose accept gets %s is read, and the read decides",
@@ -544,6 +643,97 @@ test("a person who heard of the withdrawal is told nothing more", async () => {
     expect(run.notices).toEqual([]);
     expect(run.saved).toEqual([...saves]);
   }
+});
+
+test("a withdrawn attempt that was sent again is told as withdrawn, whatever became of the Retry", async () => {
+  for (const [shown, retry, body] of [
+    [{}, { withdrawn_at: AT }, "Ship it?"],
+    [{ accepted_at: AT }, { state: "failed", error: OMP_STOP_NOT_KNOWN }, "/review"],
+    [{}, { reply_id: "reply" }, "Ship it?"],
+    [{}, { session_id: "ses_other" }, "Ship it?"],
+  ] as const) {
+    const run = start(completions({ outcome: withdrawn }), () => thread(shown, body, [retry]));
+    await run.settle();
+    expect(run.notices).toEqual([STOP_WITHDREW]);
+    expect(run.saved).toEqual([]);
+  }
+});
+
+test("a withdrawn attempt that was sent again and has ended at Dispatch is told nothing more", async () => {
+  for (const shown of [
+    { state: "failed", accepted_at: AT, error: STOP_WITHDREW },
+    { state: "failed", error: "another error" },
+    { reply_id: "reply" },
+  ]) {
+    const run = start(completions({ outcome: withdrawn }), () => thread(shown, "Ship it?", [{}]));
+    await run.settle();
+    expect(run.notices).toEqual([]);
+    expect(run.saved).toEqual([]);
+  }
+});
+
+test("the look for untold withdrawals reads the names of only the recent withdrawals that Dispatch does not know of", () => {
+  const view = completions(
+    { outcome: withdrawn },
+    {
+      outcome: withdrawn,
+      age: DELIVERY_DUPLICATE_WINDOW_MS,
+      id: "55555555-5555-4555-8555-555555555555",
+    },
+    { outcome: notKnown, id: "66666666-6666-4666-8666-666666666666" },
+    {
+      outcome: { ...withdrawn, knownToDispatch: true },
+      id: "77777777-7777-4777-8777-777777777777",
+    }
+  );
+  const named = new Set<number>();
+  const watched: RecordView = {
+    ...view,
+    completions: view.completions.map((saved, index) => ({
+      ...saved,
+      identity: new Proxy(saved.identity, {
+        get(target, key, receiver) {
+          if (key !== "person") named.add(index);
+          return Reflect.get(target, key, receiver);
+        },
+      }),
+    })),
+  };
+  start(watched, () => thread({}));
+  expect([...named]).toEqual([0]);
+});
+
+test("a Stop tells each attempt that it withdrew and Dispatch does not mark, once, whatever Dispatch says of another", async () => {
+  const sent = (id: string, number: number): DispatchDelivery => ({
+    resource: "message",
+    id,
+    attempt: number,
+    mode: "steer",
+    body: "Ship it?",
+    issueKey: null,
+    replyFields: {},
+  });
+  const told: (readonly [string, number, string])[] = [];
+  const failures: string[] = [];
+  await tellUnmarkedWithdrawn(
+    {
+      tell: async ({ id, attempt: number }, notice) => {
+        told.push([id, number, notice]);
+        if (id === "a" && number === 1) {
+          throw new DispatchServiceError("DELIVERY_ENDED", 409, "it has ended");
+        }
+      },
+      failed: (id) => failures.push(id),
+    },
+    [sent("a", 1), sent("a", 3), sent("a", 2), sent("a", 2), sent("b", 1), sent("c", 1)],
+    ["a", "b"]
+  );
+  expect(told).toEqual([
+    ["a", 1, STOP_WITHDREW],
+    ["a", 2, STOP_WITHDREW],
+    ["c", 1, STOP_WITHDREW],
+  ]);
+  expect(failures).toEqual(["a"]);
 });
 
 test("only a withdrawal of the last 72 hours that nothing took the place of is read", async () => {

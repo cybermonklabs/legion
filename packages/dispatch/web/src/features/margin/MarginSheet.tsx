@@ -28,6 +28,7 @@ import {
 import { marginReplySendKey } from "./margin-context";
 import { PinnedTab } from "./PinnedTab";
 import { ThreadCard } from "./ThreadCard";
+import type { PinnedAsksStatus } from "./useAnsweredAsks";
 import { useCardReturn } from "./useCardReturn";
 import type { CommentActionFailure } from "./useCommentActionQueue";
 import { useMarginDialogReturn } from "./useMarginDialogReturn";
@@ -54,16 +55,16 @@ export interface MarginSheetModel {
     discardKeptDraft: (away: AwayDraft) => void;
     onUnpin: (eventId: number) => void;
     onUnpinConversation: (id: string) => void;
-    onRetryAnsweredAsk: (() => void) | undefined;
-    onRetryComments: () => void;
-    onRetryIssue: () => void;
+    onRetryAnsweredAsk: (() => Promise<unknown>) | undefined;
+    onRetryComments: () => Promise<unknown>;
+    onRetryIssue: () => Promise<unknown>;
     onToggleThread: (key: string) => void;
     onEditingChange: (id: string | undefined) => void;
     onToggleResolved: () => void;
   };
   composer: MarginComposer | undefined;
   items: {
-    actionFailure: CommentActionFailure | undefined;
+    actionFailures: ReadonlyMap<string, CommentActionFailure>;
     answeredAsksPending: boolean;
     arriving: boolean;
     commentsError: boolean;
@@ -83,6 +84,7 @@ export interface MarginSheetModel {
     openAskCount: number;
     pendingActionIds: ReadonlySet<string>;
     pinned: DispatchEvent[];
+    pinnedAsksStatus?: PinnedAsksStatus | undefined;
     pinnedConversations: PinnedConversationCard[];
     pinnedIds: string[];
     resolvedThreads: Thread[];
@@ -110,7 +112,6 @@ export interface MarginSheetModel {
     closedByReader: (dialog: MarginDialog) => boolean;
     closeThread: () => void;
     expanded: boolean;
-    reach: () => void;
     replySending: boolean;
     thread: Thread | undefined;
     toggle: (expanded?: boolean) => void;
@@ -145,7 +146,7 @@ export function MarginSheet({
     actions,
     composer,
     items: {
-      actionFailure,
+      actionFailures,
       answeredAsksPending,
       arriving,
       commentsError,
@@ -163,6 +164,7 @@ export function MarginSheet({
       openAskCount,
       pendingActionIds,
       pinned,
+      pinnedAsksStatus,
       pinnedConversations,
       pinnedIds,
       needsYou,
@@ -301,9 +303,6 @@ export function MarginSheet({
         data-margin-sheet=""
         data-testid="margin-sheet"
         id="review-margin"
-        onFocusCapture={sheet.reach}
-        onPointerDownCapture={sheet.reach}
-        onWheelCapture={sheet.reach}
         ref={(element) => {
           dialog.containerRef.current = element;
           marginRef.current = element;
@@ -397,6 +396,7 @@ export function MarginSheet({
               ) : null}
               {tab.value === "pinned" && owner?.kind === "issue" ? (
                 <PinnedTab
+                  asksStatus={pinnedAsksStatus}
                   conversations={pinnedConversations}
                   events={pinned}
                   onUnpin={actions.onUnpin}
@@ -461,7 +461,7 @@ export function MarginSheet({
           owner !== undefined &&
           visibleArtifact !== undefined ? (
             <CommentsTab
-              actionFailure={actionFailure}
+              actionFailures={actionFailures}
               answeredAsksPending={answeredAsksPending}
               arriving={arriving}
               artifactSlug={visibleArtifact.slug}
@@ -523,7 +523,7 @@ export function MarginSheet({
             {}
             <div className="min-h-0 flex-1 overflow-y-auto px-4" tabIndex={-1}>
               <ThreadCard
-                actionFailure={actionFailure?.id === phoneThread.key ? actionFailure : undefined}
+                actionFailure={actionFailures.get(phoneThread.key)}
                 artifactSlug={visibleArtifact.slug}
                 // biome-ignore lint/plugin: a spacing value outside the scale; the shared design's migration replaces it
                 className="min-h-full pb-32"

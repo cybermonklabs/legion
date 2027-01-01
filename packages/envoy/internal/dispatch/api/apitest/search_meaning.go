@@ -9,11 +9,19 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type FakeEmbedder struct {
@@ -86,9 +94,51 @@ func IssueEmbeddingText(title, spec string) string {
 	return title + "\n\n" + spec + "\n"
 }
 
-func ProcessAllPending(t *testing.T, database *store.Store, embedder embed.Embedder) {
+func ApplySearchUpkeep(t testing.TB, database *store.Store) {
 	t.Helper()
-	deps := embedqueue.Deps{Store: database, Embedder: embedder}
+	leases := storetest.RawLeases(t, database.Pool)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		upkeep.Run(ctx, upkeep.Config{Leases: leases})
+	}()
+	defer func() { cancel(); testwait.Receive(t, "the search upkeep worker to stop", done) }()
+	testwait.Eventually(t, "committed issue texts to reach the embedding queue", func() bool {
+		var ready bool
+		if err := database.Pool.QueryRow(ctx, `select activated_at is not null
+			and not exists (select from search_upkeep_marks where source=any($1)) from search_upkeep_state where id`,
+			upkeep.OwnSources).Scan(&ready); err != nil {
+			t.Fatal(err)
+		}
+		return ready
+	})
+}
+
+func HeldSearchQueue(t testing.TB, database *store.Store, embedder embed.Embedder) (embedqueue.Deps, func()) {
+	t.Helper()
+	deps := embedqueue.Deps{Store: database, Embedder: embedder, Holder: uuid.New()}
+	hold, err := duty.TryHold(t.Context(), storetest.RawLeases(t, database.Pool), embedqueue.HoldName,
+		deps.Holder, duty.HoldOptions{TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second})
+	if err != nil || hold == nil {
+		t.Fatalf("take the test queue hold: %v", err)
+	}
+	release := sync.OnceFunc(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := hold.Release(ctx); err != nil {
+			t.Errorf("release the test queue hold: %v", err)
+		}
+	})
+	testcleanup.Add(t, release)
+	return deps, release
+}
+
+func ProcessAllPending(t testing.TB, database *store.Store, embedder embed.Embedder) {
+	t.Helper()
+	ApplySearchUpkeep(t, database)
+	deps, release := HeldSearchQueue(t, database, embedder)
+	defer release()
 	for {
 		succeeded, failed, blocked, _, err := embedqueue.ProcessBatch(context.Background(), deps)
 		if err != nil {

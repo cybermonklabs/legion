@@ -62,9 +62,11 @@ func nativeBuild(times string) cmdtest.Command {
 	}
 }
 
-func pathBuild(fromPathLasts string) cmdtest.Command {
-	return nativeBuild(" -X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
-		" -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=2s" +
+func pathBuild(fromPathLasts string) cmdtest.Command { return timedBuild("5s", "2s", fromPathLasts) }
+
+func timedBuild(login, reserve, fromPathLasts string) cmdtest.Command {
+	return nativeBuild(" -X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=" + login +
+		" -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=" + reserve +
 		" -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=" + fromPathLasts)
 }
 
@@ -80,13 +82,20 @@ func newPathStandWithDeployedTimes(t *testing.T) *pathStand {
 
 func newPathStandOn(t *testing.T, databaseURL string, build cmdtest.Command, observers ...testnats.StaticUser) *pathStand {
 	t.Helper()
+	keys := testnats.NewCalloutKeys(t)
+	server, hub := testnats.StartWithCalloutServer(t, keys, observers...)
+	s := newPathStandAt(t, databaseURL, build, keys, hub)
+	s.server = server
+	return s
+}
+
+func newPathStandAt(t *testing.T, databaseURL string, build cmdtest.Command, keys testnats.CalloutKeys, hub string) *pathStand {
+	t.Helper()
 	cluster, github := oidctest.New(t), oidctest.New(t)
 	key := cluster.PublishKey(t, "cluster-key")
 	github.PublishKey(t, "github-key")
-	keys := testnats.NewCalloutKeys(t)
-	server, hub := testnats.StartWithCalloutServer(t, keys, observers...)
 	s := &pathStand{
-		server: server, hub: hub, databaseURL: databaseURL, keys: keys, cluster: cluster, key: key,
+		hub: hub, databaseURL: databaseURL, keys: keys, cluster: cluster, key: key,
 		binary: cmdtest.BuildCommand(t, build),
 	}
 	s.env = append(append(exchangeEnv(t, s.databaseURL, cluster, github, longAccessSeconds), calloutSeedEnv(t, keys)...),
@@ -126,6 +135,7 @@ type pathAsked struct {
 	From     string `json:"from"`
 	To       string `json:"to"`
 	Place    int    `json:"place,omitempty"`
+	After    string `json:"after,omitempty"`
 }
 
 func moveID(move int) string { return fmt.Sprintf("%032x", move) }
@@ -142,6 +152,7 @@ func (s *pathStand) askOf(t *testing.T, broker *brokerProcess, session string, a
 
 func (s *pathStand) askAs(t *testing.T, broker *brokerProcess, bearer, session string, asked pathAsked) (int, map[string]any) {
 	t.Helper()
+	asked = s.asRead(t, broker, session, asked)
 	body, err := json.Marshal(asked)
 	if err != nil {
 		t.Fatal(err)
@@ -159,6 +170,7 @@ const pathAskEvery = 250 * time.Millisecond
 
 func (s *pathStand) moved(t *testing.T, session string, asked pathAsked) {
 	t.Helper()
+	asked = s.asRead(t, s.brokers[0], session, asked)
 	testwait.UntilPolling(t, pathAskEvery, "the end of the path before the change", func() (map[string]any, bool) {
 		status, answer := s.ask(t, session, asked)
 		if status != http.StatusOK || answer["path"] != asked.To {
@@ -175,6 +187,7 @@ func (s *pathStand) move(t *testing.T, session string, asked pathAsked) {
 
 func (s *pathStand) moveAs(t *testing.T, bearer, session string, asked pathAsked) {
 	t.Helper()
+	asked = s.asRead(t, s.brokers[0], session, asked)
 	testwait.UntilPolling(t, pathAskEvery, "the change of "+session+" to "+asked.To, func() (map[string]any, bool) {
 		status, answer := s.askAs(t, s.brokers[0], bearer, session, asked)
 		if status == http.StatusConflict && answer["error"] == "change_open" {
@@ -199,11 +212,11 @@ func (s *pathStand) stored(t *testing.T, session string) string {
 
 type storedPathAnswer struct{ path, problem, install, differs string }
 
-func (s *pathStand) storedPathOf(t *testing.T, broker *brokerProcess, token string) storedPathAnswer {
+func (s *pathStand) storedPathOf(t *testing.T, broker *brokerProcess, token string, serves ...string) storedPathAnswer {
 	t.Helper()
 	live := newPlainBroker(broker.Addr)
 	status, answer := live.post(t, live.plain, "/v1/oauth/introspect",
-		url.Values{"token": {token}, oauthwire.FormPath: {oauthwire.FormPathStored}}, accountToken(t, s.cluster, s.key, listenerAccount))
+		url.Values{"token": {token}, oauthwire.FormPath: {oauthwire.FormPathStored}, oauthwire.FormServes: serves}, accountToken(t, s.cluster, s.key, listenerAccount))
 	if status != http.StatusOK || answer["active"] != true {
 		t.Fatalf("the listener's introspection = %d %v, want 200 with a live token", status, answer)
 	}
@@ -275,12 +288,14 @@ func (p pathSession) tokenFor(t *testing.T, broker *brokerProcess, form url.Valu
 	return token, path, problem
 }
 
-func (p pathSession) signIn(token string) (*nats.Conn, error) {
+func (p pathSession) signIn(token string) (*nats.Conn, error) { return p.signInAt(p.hub, token) }
+
+func (p pathSession) signInAt(hub, token string) (*nats.Conn, error) {
 	sign := func(nonce []byte) ([]byte, error) {
 		proof, err := cipherclient.ConnectionProof(p.proof, token, string(nonce))
 		return []byte(proof), err
 	}
-	return nats.Connect(p.hub, nats.UserJWT(func() (string, error) { return "-", nil }, sign), nats.Token(token),
+	return nats.Connect(hub, nats.UserJWT(func() (string, error) { return "-", nil }, sign), nats.Token(token),
 		nats.Timeout(10*time.Second), nats.NoReconnect())
 }
 
@@ -291,10 +306,14 @@ type signedIn struct {
 }
 
 func (p pathSession) signInMeanwhile(token string) <-chan signedIn {
+	return p.signInMeanwhileAt(p.hub, token)
+}
+
+func (p pathSession) signInMeanwhileAt(hub, token string) <-chan signedIn {
 	in := make(chan signedIn, 1)
 	go func() {
 		began := time.Now()
-		conn, err := p.signIn(token)
+		conn, err := p.signInAt(hub, token)
 		in <- signedIn{conn, err, time.Since(began)}
 	}()
 	return in
@@ -500,6 +519,11 @@ func (p pathSession) clientAt(t *testing.T, brokerURL string) *cipherclient.Clie
 
 func (p pathSession) program(t *testing.T, client *cipherclient.Client, options ...nats.Option) *nats.Conn {
 	t.Helper()
+	return p.programAt(t, p.hub, client, options...)
+}
+
+func (p pathSession) programAt(t *testing.T, hub string, client *cipherclient.Client, options ...nats.Option) *nats.Conn {
+	t.Helper()
 	option, keeper := natscred.Session(client)
 	keptOnceIn := func(o *nats.Options) error {
 		connected := o.ConnectedCB
@@ -513,7 +537,7 @@ func (p pathSession) program(t *testing.T, client *cipherclient.Client, options 
 	}
 	options = append(options, nats.IgnoreAuthErrorAbort(), nats.MaxReconnects(-1), nats.ReconnectWait(time.Second), nats.Timeout(10*time.Second), keptOnceIn, option)
 	return p.letIn(t, func() (*nats.Conn, error) {
-		conn, err := nats.Connect(p.hub, options...)
+		conn, err := nats.Connect(hub, options...)
 		if err != nil {
 			keeper.Failed(err)
 		}

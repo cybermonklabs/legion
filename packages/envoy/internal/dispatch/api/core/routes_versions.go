@@ -3,11 +3,13 @@ package core
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type Versions int
@@ -30,6 +32,7 @@ type Successor struct {
 	Path    map[string]string
 	Deleted bool
 	None    string
+	Threads string
 }
 
 func SuccessorIs(method, target string, bindings ...string) Successor {
@@ -56,10 +59,10 @@ func (next Successor) WhenNone(pattern string) Successor {
 	return next
 }
 
-func TestHookV2Pattern(pattern string) string {
-	rest := strings.TrimPrefix(pattern, "/api/v1")
-	rest = strings.Replace(rest, "/_test", "", 1)
-	return "/api/v2/_test" + rest
+// ThreadsAt names the route that answers ?order=activity of a list whose other forms next answers.
+func (next Successor) ThreadsAt(pattern string) Successor {
+	next.Threads = pattern
+	return next
 }
 
 type ResourceKind string
@@ -120,7 +123,7 @@ const (
 type RequestBody struct {
 	Kind        BodyKind
 	Type        any
-	Arms        map[string]any
+	Arms        map[string]reflect.Type
 	Optional    bool
 	Opaque      string
 	TextChecked bool
@@ -205,6 +208,7 @@ type RouteRow struct {
 	Pattern      string
 	Caller       CallerRule
 	Sight        SightClassForAPI
+	OwnerRules   []store.OwnerRule
 	Description  string
 	Handler      http.HandlerFunc
 	VariesOnAsks bool
@@ -218,11 +222,12 @@ type RouteRow struct {
 	Position     PositionFieldForAPI
 	CrossProject bool
 
-	Query    any
-	Body     RequestBodyForAPI
-	Shape    RouteShape
-	Refusals []apicode.Refusal
-	List     ListBoundsForAPI
+	Query       any
+	Body        RequestBodyForAPI
+	Shape       RouteShape
+	Refusals    []apicode.Refusal
+	RefusalForm RefusalForm
+	List        ListBoundsForAPI
 
 	Authorities             []AuthorityRuleForAPI
 	CreatesCredential       bool
@@ -237,15 +242,20 @@ type RouteRow struct {
 	SessionPath             string
 	IDs                     *IdRoute
 	Read                    ReadEntry
-	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
-	CallerIntrospection bool
-	DelegationRead      bool
-	Judge               *JudgeAdmission
-	PublisherReads      bool
-	DeploysScope        bool
-	TargetsPathIssue    bool
-	SendsOnLaterPost    bool
-	OutsideTeam         OutsideTeam
+	CallerIntrospection     bool
+	ApproveOnly             bool
+	ApproveStates           []string
+	ApproveApprovalAsks     bool
+	Delegation              DelegationWriteForAPI
+	DelegationState         string
+	DelegationRead          bool
+	Judge                   *JudgeAdmission
+	PublisherReads          bool
+	ResultsScope            bool
+	DeploysScope            bool
+	TargetsPathIssue        bool
+	SendsOnLaterPost        bool
+	OutsideTeam             OutsideTeam
 
 	CLI        []CliBinding
 	NoCommand  string
@@ -271,12 +281,10 @@ type RouteRow struct {
 	CacheControl           string
 	DocumentOwner          documentOwnerKind
 	StatusChangeForm       bool
-	AnswersLatency         bool
 	RefusesCut             bool
 	AbsentFields           []asof.AbsentField
 	Freshness              Freshness
 	Deadline               Deadline
-	DecisionBlockExempt    string
 	GoingExempt            string
 }
 
@@ -292,23 +300,14 @@ func (row RouteRow) BodyLimitForAPI() RouteBodyLimit {
 }
 
 type ApiRoute struct {
-	RouteRow  `dispatch:"private"`
-	Version   ApiVersion
-	Successor Successor
-	// /api/v2. The limited-token gate (refuseLimitedToken) refuses it on every route of both
-	ResultsScope bool
-	// (refuseLimitedToken) refuses an approve-only token on every other route of both versions
-	ApproveOnly bool
-	// past refuseLimitedToken on such a route and is held to these states once the decoder has
-	ApproveStates       []string
-	ApproveApprovalAsks bool
-	Delegation          DelegationWriteForAPI
-	DelegationState     string
-	TestHook            bool
-	StoresNothing       bool       `json:"-" dispatch:"private"`
-	Columns             bool       `json:"-" dispatch:"private"`
-	Ref                 RouteRef   `json:"-" dispatch:"private"`
-	HandlerKey          HandlerKey `json:"-" dispatch:"private"`
+	RouteRow      `dispatch:"private"`
+	Version       ApiVersion
+	Successor     Successor
+	TestHook      TestHookMark
+	StoresNothing bool       `json:"-" dispatch:"private"`
+	Columns       bool       `json:"-" dispatch:"private"`
+	Ref           RouteRef   `json:"-" dispatch:"private"`
+	HandlerKey    HandlerKey `json:"-" dispatch:"private"`
 }
 
 func (route ApiRoute) ShapeForAPI() RouteShape {
@@ -348,4 +347,50 @@ func DocumentOwnerOf(pattern string) documentOwnerKind {
 		return DocumentOwnerProject
 	}
 	return DocumentOwnerNone
+}
+
+func V1Route(s *Server, declaration RouteDecl) ApiRoute {
+	row := RouteRow{
+		Method: declaration.Method, Pattern: declaration.Pattern, Caller: declaration.Caller, Sight: declaration.Sight, OwnerRules: declaration.OwnerRules,
+		Description: declaration.Description,
+		Scope:       declaration.WriteClass, WritesContent: declaration.WritesContent, Shape: declaration.Shape,
+		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
+		ApproveOnly: declaration.ApproveOnly, ApproveApprovalAsks: declaration.ApproveApprovalAsks, Delegation: declaration.Delegation,
+		DelegationRead: declaration.DelegationRead, VariesOnAsks: declaration.VariesOnAsks, HidesRow: declaration.HidesRow, BodyLimit: declaration.BodyLimitForAPI(),
+		RefusesClosedOwner: declaration.RefusesClosedOwner, Resumes: declaration.Resumes,
+		Reread: declaration.Reread, AnswerHoldsSecret: declaration.AnswerHoldsSecret,
+		StatusChangeForm: declaration.StatusChangeForm,
+		AbsentFields:     declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
+		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, ResultsScope: declaration.ResultsScope, DeploysScope: declaration.DeploysScope,
+		TargetsPathIssue: declaration.TargetsPathIssue, SendsOnLaterPost: declaration.SendsOnLaterPost, ProjectOf: ProjectPathOf(declaration.ProjectOf, declaration.Pattern),
+	}
+	if declaration.Describe != nil {
+		row.Description = declaration.Describe(s)
+	}
+	switch {
+	case declaration.HandlerKey != "":
+		row.Handler = s.Deps.BoundHandlers[declaration.HandlerKey]
+	case declaration.Handler != nil:
+		row.Handler = s.bound(declaration.Handler)
+	}
+	if strings.Contains(row.Pattern, "{session_id}") {
+		row.SessionPath = "session_id"
+	}
+	if declaration.Replay != nil {
+		row.Replay = declaration.Replay(s)
+	}
+	row.RefuseKey = declaration.RefuseKey
+	if authorize := declaration.AuthorizeStoredSuccess; authorize != nil {
+		row.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+			return authorize(s, w, r, stored)
+		}
+	}
+	row.DocumentOwner = DocumentOwnerOf(row.Pattern)
+	if declaration.ResolvesQueryIDPrefix {
+		row.Refusals = []apicode.Refusal{RefPrefixAmbiguousRefusal}
+	}
+	return ApiRoute{
+		RouteRow: row, Version: ApiV1, Successor: declaration.Successor,
+		HandlerKey: declaration.HandlerKey,
+	}
 }

@@ -36,16 +36,17 @@ func RunRelayBeside(t *testing.T, served *api.ServerForTest) *apitest.RecordingO
 
 func runRelayBesideThrough(t *testing.T, served *api.ServerForTest, publisher outbox.Publisher) {
 	t.Helper()
-	runRelayBesideUntil(served, publisher, func(f func()) { testcleanup.Add(t, f) })
+	RunRelayBesideUntil(served, publisher, func(f func()) { testcleanup.Add(t, f) })
 }
 
-func runRelayBesideUntil(served *api.ServerForTest, publisher outbox.Publisher, atEnd func(func())) {
+func RunRelayBesideUntil(served *api.ServerForTest, publisher outbox.Publisher, atEnd func(func())) {
 	deps := outbox.Deps{
 		Store: api.ServerDepsForTest(served).Store, Publisher: publisher,
 		Broker:     api.ServerDepsForTest(served).Events,
 		Listen:     api.ServerDepsForTest(served).Store.Pool.Listener,
 		RoleClaims: apitest.ClaimedRole{}, Sessions: apitest.ClaimedRole{},
-		Intents: api.ServerBackgroundForTest(served).RelayIntent,
+		Intents:         api.ServerBackgroundForTest(served).RelayIntent,
+		SessionCopyForm: api.ServerDepsForTest(served).SessionCopyForm,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})

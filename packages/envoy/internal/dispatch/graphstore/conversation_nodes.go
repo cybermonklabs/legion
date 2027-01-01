@@ -20,18 +20,26 @@ import (
 // /api/v2/issues/{key}/node-operations): a node of either is its own supertag, project-visible, in
 // its issue's project, and proposed, settled or gone. Its text, rank and check fields are value
 // tuples; it stands under its source by part_of, names its issue by of_issue, which never moves,
-// and a check names each requirement it serves by serves.
+// a check names each requirement it serves by serves, and a requirement names each further node of
+// its issue that informed it by informed_by.
 const (
 	KindRequirement = "requirement"
 	KindCheck       = "check"
 )
 
-// TupleOfIssue, TupleServes and AttributeRank are the tuples only a requirement or a check carries:
-// the issue it belongs to, a requirement a check serves, and its place among its siblings.
+// TupleOfIssue, TupleServes and TupleInformedBy are the tuples only a requirement or a check
+// carries: the issue it belongs to, a requirement a check serves, and each further node of the
+// issue that informed a requirement beside its source. AttributePlace is the place a write named for a node
+// of the conversation tree among its siblings (SiblingPlaceSQL): a requirement, a check, an ask or a
+// comment written with after. It is not the rank value an earlier release wrote on each
+// requirement and check in the order of a write's ops: no read takes that value, so such a node
+// stands at the time it was made, as a node written with no after does, also where a process of
+// that release writes it while a newer one serves.
 const (
-	TupleOfIssue  = "of_issue"
-	TupleServes   = "serves"
-	AttributeRank = "rank"
+	TupleOfIssue    = "of_issue"
+	TupleServes     = "serves"
+	TupleInformedBy = "informed_by"
+	AttributePlace  = "place"
 )
 
 // IsConversationKind reports whether kind is a requirement or a check.
@@ -107,7 +115,8 @@ func (e *ConversationLinkError) Error() string {
 	}
 	return fmt.Sprintf("the %s %s needs a source of its own issue, and %s/%s is none: an ask a person answered, a person's comment "+
 		"or message, on a document's text or not, an agent's comment or message a person replied to, a constraint every reader "+
-		"of the issue sees, or for a check a requirement it serves", e.Kind, e.ID, e.ToKind, e.ToID)
+		"of the issue sees, or for a check a requirement it serves; a deleted comment or message does not count",
+		e.Kind, e.ID, e.ToKind, e.ToID)
 }
 
 var conversationHeldSQL = `
@@ -177,13 +186,14 @@ func ReadConversationNode(ctx context.Context, q store.Queryer, kind, id string)
 
 // ConversationStateRefusal is the refusal of a write by writer that moves the requirement or
 // check held to state to, changing its text, fields, place or serves where content is true; held
-// is nil for a node the write creates. It is the one rule of these two kinds' states: the store's
-// writer holds every write to it, and a route that answers before it writes asks it too. A writer
-// without approve deletes only a node it wrote itself that was never settled, and restores only
-// such a node whose delete it wrote. Itself is one author, kind and id acting through one session
-// that its credential proved on both acts, or, with no proved session, through one token, or, with
-// neither, one person at the browser on both acts: a token never undoes what its person did there,
-// nor the person at the browser what a token or an agent did.
+// is nil for a node the write creates. A change of informed_by alone is no content: it notes where
+// the words came from and leaves the words a person settled. It is the one rule of these two kinds'
+// states: the store's writer holds every write to it, and a route that answers before it writes
+// asks it too. A writer without approve deletes only a node it wrote itself that was never
+// settled, and restores only such a node whose delete it wrote. Itself is one author, kind and id
+// acting through one session that its credential proved on both acts, or, with no proved session,
+// through one token, or, with neither, one person at the browser on both acts: a token never undoes
+// what its person did there, nor the person at the browser what a token or an agent did.
 func ConversationStateRefusal(kind, id string, held *ConversationHeld, to string, writer model.Actor, content bool) error {
 	approve := MaySettleConversationNode(writer)
 	permission := func(from string) error { return &ConversationPermissionError{Kind: kind, ID: id, From: from, To: to} }
@@ -303,7 +313,7 @@ func planConversationRules(nodes []Node, tuples []Tuple) ([]conversationChange, 
 		}
 		held := change(tuple.FromKind, tuple.FromID, tuple.Who)
 		switch tuple.Kind {
-		case TupleAuthoredBy:
+		case TupleAuthoredBy, TupleInformedBy:
 		case TupleOfIssue:
 			if tuple.ToKind != KindIssue || !tuple.Asserted {
 				return nil, nil, fmt.Errorf("the %s %s names its issue once, by an of_issue to an issue", tuple.FromKind, tuple.FromID)
@@ -589,6 +599,36 @@ func personAuthoredSQL(author string) string {
 		and coalesce(` + author + `->'act'->>'agent', '') = '')`
 }
 
+// RequirementsOfIssues answers which of ids name a requirement that is not deleted of the
+// conversation tree of one of issues: one of that issue's project, which every reader of the project
+// sees, whose newest of_issue to that issue is asserted.
+func RequirementsOfIssues(ctx context.Context, q store.Queryer, issues, ids []string) (map[string]bool, error) {
+	rows, err := q.Query(ctx, `
+		select n.id from graph_nodes n
+		where n.kind = '`+KindRequirement+`' and n.id = any($1::text[]) and n.state <> '`+StateGone+`'
+		  and n.visibility = '`+VisibilityProject+`' and coalesce(cardinality(n.parties), 0) = 0
+		  and exists (
+			select 1 from issues i
+			where i.key = any($2::text[]) and i.project_key = n.project_key
+			  and coalesce((
+				select t.asserted from graph_tuples t
+				where t.from_kind = n.kind and t.from_id = n.id and t.kind = '`+TupleOfIssue+`'
+				  and t.to_kind = '`+KindIssue+`' and t.to_id = i.key
+				order by t.seq desc limit 1), false))`, ids, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read the requirements of %s: %w", strings.Join(issues, ", "), err)
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the requirements of %s: %w", strings.Join(issues, ", "), err)
+	}
+	held := make(map[string]bool, len(found))
+	for _, id := range found {
+		held[id] = true
+	}
+	return held, nil
+}
+
 var requirementOfIssueSQL = `exists (
 		select 1 from graph_nodes q
 		where q.kind = '` + KindRequirement + `' and q.id = linked.to_id and q.state <> '` + StateGone + `'
@@ -724,28 +764,3 @@ const NewestWritersSQL = `
 		limit 1
 	) newest
 	order by kinds.position`
-
-// SiblingRankSQL reads the greatest rank of the requirements and checks of issue $1 that stand
-// under the node $2/$3, "" where none does. It finds them through of_issue, a read into the issue
-// that the in-direction indexes of the tuple log cover, and reads each one's place and rank
-// through the out-direction indexes, never by what points at the parent.
-const SiblingRankSQL = `
-	select coalesce(max(placed.rank collate "C"), '')
-	from graph_tuples o
-	cross join lateral (
-		select v.to_id as rank, v.asserted
-		from graph_tuples v
-		where v.from_kind = o.from_kind and v.from_id = o.from_id and v.kind = '` + AttributeRank + `'
-		  and v.to_kind = '` + KindValue + `'
-		order by v.seq desc
-		limit 1
-	) placed
-	where o.to_kind = '` + KindIssue + `' and o.to_id = $1 and o.kind = '` + TupleOfIssue + `'
-	  and o.from_kind in ('` + KindRequirement + `', '` + KindCheck + `') and o.asserted
-	  and placed.asserted
-	  and coalesce((
-		select p.asserted from graph_tuples p
-		where p.from_kind = o.from_kind and p.from_id = o.from_id and p.kind = '` + TuplePartOf + `'
-		  and p.to_kind = $2 and p.to_kind <> '` + KindValue + `' and p.to_id = $3
-		order by p.seq desc
-		limit 1), false)`

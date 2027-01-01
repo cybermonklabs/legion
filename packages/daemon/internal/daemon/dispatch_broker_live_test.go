@@ -5,6 +5,7 @@ package daemon
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -53,6 +54,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -294,7 +296,7 @@ func (r *dispatchBrokerRig) setUp() {
 
 func (r *dispatchBrokerRig) createProject(key, name string) {
 	r.t.Helper()
-	r.call(http.MethodPost, "/api/v1/projects", false, map[string]any{
+	r.call(http.MethodPost, "/api/v2/projects", false, map[string]any{
 		"key": key, "name": name, "default_assignee": r.broker.Operator, "actor": rigSetupActor,
 	}, http.StatusCreated, nil)
 }
@@ -742,7 +744,7 @@ func (r *dispatchBrokerRig) daemonClient(subject string) (*dispatch.HTTPClient, 
 	if err != nil {
 		r.t.Fatalf("the daemon's boot under dispatch_token_broker: %v", err)
 	}
-	return daemonDispatchClient(cfg, transport, "", quietLogger()), transport
+	return daemonDispatchClient(cfg, transport, ""), transport
 }
 
 func (r *dispatchBrokerRig) daemonTokenClient(subject string) *cipherclient.Client {
@@ -758,7 +760,7 @@ func (r *dispatchBrokerRig) daemonTokenClient(subject string) *cipherclient.Clie
 func (r *dispatchBrokerRig) sharedDaemonClient(sharedTokenFile string) *dispatch.HTTPClient {
 	r.t.Helper()
 	cfg := config.Config{Project: rigP, DispatchURL: r.url, DispatchTokenFile: sharedTokenFile}
-	return daemonDispatchClient(cfg, dispatch.BearerTransport(r.dispatch.token, http.DefaultTransport), "", quietLogger())
+	return daemonDispatchClient(cfg, dispatch.BearerTransport(r.dispatch.token, http.DefaultTransport), "")
 }
 
 func (r *dispatchBrokerRig) otherProjectBrokerClient() *cipherclient.Client {
@@ -1004,7 +1006,7 @@ func (p *recordingProxy) at(address string) http.Handler {
 				var refusal struct {
 					Code string `json:"code"`
 				}
-				if json.Unmarshal(answer.body.Bytes(), &refusal) == nil {
+				if json.Unmarshal(answer.plain(), &refusal) == nil {
 					record.Code = refusal.Code
 				}
 			}
@@ -1108,6 +1110,18 @@ func (a *answerRecorder) Write(b []byte) (int, error) {
 }
 
 func (a *answerRecorder) Unwrap() http.ResponseWriter { return a.ResponseWriter }
+
+func (a *answerRecorder) plain() []byte {
+	if a.Header().Get("Content-Encoding") != "gzip" {
+		return a.body.Bytes()
+	}
+	unpacked, err := gzip.NewReader(&a.body)
+	if err != nil {
+		return nil
+	}
+	body, _ := io.ReadAll(unpacked)
+	return body
+}
 
 type rigWrite struct {
 	write   string
@@ -1339,10 +1353,10 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	})
 	stepID, step := uuid.NewString(), daemonStep(r.qIssue, time.Now().UTC())
 	stepOnQ := r.daemonCall("PutStep on "+r.qIssue, false, func() error {
-		return client.PutStep(ctx, r.qIssue, stepID, step)
+		return client.PutStep(ctx, r.qIssue, stepID, stepWritten(step))
 	})
 	ratingOnQ := r.daemonCall("PutStepRating on "+r.qIssue, false, func() error {
-		return client.PutStepRating(ctx, r.qIssue, stepID, step, daemonRating)
+		return client.PutStepRating(ctx, r.qIssue, stepID, daemonRating(step))
 	})
 	planOnQ := r.daemonCall("PutPlan on "+r.qIssue, false, func() error {
 		return client.PutPlan(ctx, r.qIssue, uuid.NewString(), daemonPlan())
@@ -1751,18 +1765,25 @@ type daemonRefs struct {
 	tasks                              *daemonTaskRefs
 }
 
-func daemonStep(key string, started time.Time) dispatch.StepWrite {
-	return dispatch.StepWrite{
+func daemonStep(key string, started time.Time) record.StepRecord {
+	return record.StepRecord{
 		Task: "default", Step: 0, Kind: "retro", Role: "implementer", Type: "",
 		Agent: "legion-example-" + strings.ToLower(key) + "-implementer", Generation: 1, StartedAt: &started,
+		StartCommit: new(rigCommit), EndCommit: new(rigCommit),
 	}
 }
 
-var daemonRating = dispatch.PlanRating{Rating: 4, Reason: "The rig's retro rates the plan its issue ran."}
+func stepWritten(step record.StepRecord) report.StepWrite {
+	return report.StepWrite{StepRun: stepRunOf(step)}
+}
 
-func daemonPlan() dispatch.PlanWrite {
-	return dispatch.PlanWrite{Generation: 1, Source: "default",
-		Tasks: []dispatch.PlanTask{{ID: "default", Steps: []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}}}}
+func daemonRating(step record.StepRecord) report.StepRatingWrite {
+	return report.StepRatingWrite{StepRun: stepRunOf(step), Rating: new(4), RatingReason: new("The rig's retro rates the plan its issue ran.")}
+}
+
+func daemonPlan() report.PlanWrite {
+	return report.PlanWrite{Generation: new(int64(1)), Source: new("default"),
+		Tasks: []report.PlanTaskInput{{ID: "default", Steps: []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}}}}
 }
 
 func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string, refs *daemonRefs, since time.Time) []rigWrite {
@@ -1792,17 +1813,11 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return err
 	})
 	call("IssueRow", true, readIssue)
-	call("IssueChildren", true, func() error { _, err := client.IssueChildren(ctx, issueKey); return err })
 	call("WebhookAppInstalled", true, func() error {
 		_, err := client.WebhookAppInstalled(ctx, "example-org/example-repo")
 		return err
 	})
 	call("ProjectDefaultRepo", true, func() error { _, err := client.ProjectDefaultRepo(ctx, rigP); return err })
-	call("ForwardMerges", true, func() error {
-		_, err := client.ForwardMerges(ctx, "example-org/example-repo", "main",
-			"1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222")
-		return err
-	})
 	call("SetStatusAt", false, func() error { _, err := client.SetStatusAt(ctx, issue, "in_progress"); return err })
 	call("IssueRow", true, readIssue)
 	call("SetStatusAtKeyed", false, func() error {
@@ -1826,16 +1841,6 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	if refs.document == "" && slug != "" {
 		refs.document = r.artifacts(issueKey)[slug]
 	}
-	var standing dispatch.DocumentToken
-	call("ArtifactToken", true, func() error {
-		var err error
-		standing, err = client.ArtifactToken(ctx, issueKey, slug)
-		return err
-	})
-	call("UploadArtifactOver", false, func() error {
-		_, err := client.UploadArtifactOver(ctx, issueKey, name, "# The "+run+" run's daemon document, written over its token\n", standing)
-		return err
-	})
 	call("PutGatedSteps", false, func() error { return client.PutGatedSteps(ctx, rigP, []string{}) })
 	call("PutProjectController", false, func() error {
 		_, err := client.PutProjectController(ctx, rigP, dispatch.ProjectControllerPublication{})
@@ -1844,18 +1849,20 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("PutDesignGates", false, func() error { return client.PutDesignGates(ctx, issueKey, []dispatch.DesignGateDocument{}, nil) })
 	call("PutRoleHolders", false, func() error { return client.PutRoleHolders(ctx, issueKey, []dispatch.RoleHolder{}) })
 	stepID, step := uuid.NewString(), daemonStep(issueKey, time.Now().UTC())
-	call("PutStep", false, func() error { return client.PutStep(ctx, issueKey, stepID, step) })
-	call("PutStepRating", false, func() error { return client.PutStepRating(ctx, issueKey, stepID, step, daemonRating) })
+	call("PutStep", false, func() error { return client.PutStep(ctx, issueKey, stepID, stepWritten(step)) })
+	call("PutStepRating", false, func() error { return client.PutStepRating(ctx, issueKey, stepID, daemonRating(step)) })
 	call("PutStepExperiment", false, func() error {
-		return client.PutStepExperiment(ctx, issueKey, stepID, step, dispatch.StepExperiment{Experiment: "memory", Variant: "off"})
+		return client.PutStepExperiment(ctx, issueKey, stepID, report.StepExperimentWrite{
+			StepRun: report.StepRun{StepIdentity: stepIdentityOf(step)}, Experiment: new("memory"), Variant: new("off")})
 	})
 	call("PutStepCommits", false, func() error {
-		return client.PutStepCommits(ctx, issueKey, stepID, step, dispatch.StepCommits{StartCommit: rigCommit, EndCommit: rigCommit})
+		commits, _ := stepCommitsOf(step)
+		return client.PutStepCommits(ctx, issueKey, stepID, commits)
 	})
 	call("PutPlan", false, func() error { return client.PutPlan(ctx, issueKey, uuid.NewString(), daemonPlan()) })
 	call("PutAttestation", false, func() error {
 		return client.PutAttestation(ctx, issueKey, dispatch.AttestationKey{Generation: 1, Task: "default", Attester: "default", Place: 3},
-			dispatch.AttestationWrite{Step: stepID, Entry: 1, Attempt: 1, SourceHead: rigCommit, ReadHead: rigCommit, Verdict: "pass"})
+			report.AttestationWrite{Step: &stepID, Entry: new(int64(1)), Attempt: new(int64(1)), SourceHead: new(rigCommit), ReadHead: new(rigCommit), Verdict: new("pass")})
 	})
 	call("ReleaseClaim", false, func() error { return client.ReleaseClaim(ctx, issueKey) })
 	call("Artifacts", true, func() error { _, err := client.Artifacts(ctx, issueKey); return err })
@@ -1960,12 +1967,6 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("ArtifactChanges", true, func() error { _, err := client.ArtifactChanges(ctx, refs.edited, 1, 2); return err })
 	call("VersionBlocks", true, func() error { _, err := client.VersionBlocks(ctx, refs.document, 1); return err })
 	call("PlanDocument", true, func() error { _, err := client.PlanDocument(ctx, refs.document, 1); return err })
-	call("WriteHandoff", false, func() error {
-		_, err := client.WriteHandoff(ctx, dispatch.HandoffWrite{Issue: issueKey, Phase: "implement", Session: refs.session,
-			Body: fmt.Sprintf(`{"schemaVersion": 1, "phase": "implement", "issue": %q, "summary": "the %s run's handoff through the daemon's client"}`, issueKey, run),
-			Key:  fmt.Sprintf("legion-handoff-rig-%s-%d", run, since.UnixNano())})
-		return err
-	})
 	item, effect := (since.UnixNano()%1_000_000_000)*256+int64(crc32.ChecksumIEEE([]byte(run))%256)+1, int64(1)
 	call("OutageJoin", false, func() error {
 		_, err := client.OutageJoin(ctx, dispatch.OutageJoin{Project: rigP, Item: item, Effect: effect, Kind: "start",
@@ -1973,8 +1974,6 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return err
 	})
 	call("OutageEnd", false, func() error { return client.OutageEnd(ctx, rigP, item, effect+1) })
-	call("IssueResults", true, func() error { _, err := client.IssueResults(ctx, issueKey); return err })
-	call("IssueResultsAt", true, func() error { _, err := client.IssueResultsAt(ctx, issueKey, rigCommit); return err })
 	writes = append(writes, r.daemonTaskScript(client, refs)...)
 	return writes
 }
@@ -2166,6 +2165,13 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 			}
 			return err
 		})
+		call("TaskLaunchText", true, func() error {
+			word, err := client.TaskLaunchText(ctx, launch, session, proof)
+			if err == nil && !word.Eligible {
+				return fmt.Errorf("Dispatch does not call %s's exact confirmed launch eligible beside its text", refs.issue)
+			}
+			return err
+		})
 		call("PutTaskLaunchExecution", false, func() error {
 			return client.PutTaskLaunchExecution(ctx, refs.issue, grant.Attempt, 1, report.LaunchExecution{
 				TeamRun: team, BindingID: proof.BindingID, ExecutionModel: new("anthropic/claude-opus-5-5"),
@@ -2193,11 +2199,13 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 		})
 		return err
 	})
-	step := dispatch.StepWrite{
+	step := record.StepRecord{
 		Task: "default", Step: 1, Kind: "step", Role: "implementer", Type: "implementation",
 		Agent: "broker-report-worker", Generation: 1, StartedAt: &refs.started,
 	}
-	call("PutStep", false, func() error { return client.PutStep(ctx, refs.steps, refs.step, step) })
+	call("PutStep", false, func() error {
+		return client.PutStep(ctx, refs.steps, refs.step, stepWritten(step))
+	})
 	for launch := uint64(1); launch <= 3; launch++ {
 		call("BindReportLaunch", false, func() error {
 			return client.BindReportLaunch(ctx, refs.steps, refs.step, launch,
@@ -2267,7 +2275,7 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 	continuing := uuid.NewSHA1(uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record")),
 		[]byte(refs.imported+"/1/default/step/2/1")).String()
 	step.Step, step.Role, step.Type, step.Agent = 2, "tester", "testing", "broker-continuing-tester"
-	call("PutStep", false, func() error { return client.PutStep(ctx, refs.imported, continuing, step) })
+	call("PutStep", false, func() error { return client.PutStep(ctx, refs.imported, continuing, stepWritten(step)) })
 	call("ContinueTaskWorkflow", false, func() error {
 		_, err := client.ContinueTaskWorkflow(ctx, refs.imported, refs.continuation)
 		return err
@@ -2434,7 +2442,6 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	var withQ []rigWrite
 	withQ = append(withQ, r.commandScript(other, otherEnv, "Q", refs, r.directMessage(other.session))...)
 	withQ = append(withQ, r.pluginScript(otherClients, other, "Q", refs, other.session)...)
-	daemon.session = other.session
 	withQ = append(withQ, r.daemonScript(r.otherProjectDaemonClient(), "Q", daemon, since)...)
 	var intoP clientAnswer
 	scoped := rigWrite{write: "the conversation file, uploaded to the session " + role.session + " of P's role", client: "the plugin's client"}
@@ -2448,7 +2455,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 
 	report := r.report("K4: a role writes every kind with its own token")
 	report.say("The role %s writes on %s and on %s of project %s. The daemon's client exercises every exported method on project %s's objects, including task custody, launch execution, waits, run reports, import and verified close. The control repeats the calls with the token of %s, which proves the non-daemon session %s. The tables record each request, its active DPoP token and its result. The direct-reply route alone is absent and answers 404 NO_ROUTE under both tokens.", role.session, r.pIssue, r.qIssue, rigQ, rigP, rigQ, other.session)
-	report.say("The control's WriteHandoff is refused 403 HANDOFF_FORBIDDEN: only the issue's own-project daemon with its broker token writes its step handoff. OutageJoin and OutageEnd are refused 403 PROJECT_SCOPE: each project's outage endpoint takes that project's token.")
+	report.say("The control's OutageJoin and OutageEnd are refused 403 PROJECT_SCOPE: each project's outage endpoint takes that project's token.")
 	report.say("PostNoticeComment sends raw marker-bearing text and bounded artifact-refusal metadata through the notice route. The own-project daemon succeeds; the control is refused 403 NOTICE_DAEMON_REQUIRED because its token proves %s, which is no daemon's session.", other.session)
 	report.say("The rank-cue reads use the daemon's broker credential: ProjectEvent reads %s's real project.updated, event %d; IssueEvent on %s reads the foreign issue's event %d. Both fixtures were written by the privileged setup.", rigP, projectEvent, r.qIssue, foreignEvents[0].ID)
 	report.say("The daemon's script replies as %s, the session its broker token proves: to attempt %d of the person's message %s to the role %s on %s and to attempt %d of the mention of that role in the person's comment %s there, each of which Dispatch recorded for that session, since the rig's listener names it the role's holder; in that comment's thread; on the thread of the plugin's ask %s; and to that comment at the direct-reply route, which this Dispatch does not serve.", daemon.replier, daemon.messageAttempt, daemon.message, rigDaemonRole, r.pDaemon, daemon.mentionAttempt, daemon.comment, daemon.ask)
@@ -2459,8 +2466,8 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	report.write("k4")
 
 	rankReads := map[string]string{
-		"ProjectEvent":              fmt.Sprintf("/api/v1/events/log?after=%d&limit=1", projectEvent-1),
-		"IssueEvent on " + r.qIssue: fmt.Sprintf("/api/v1/issues/%s/events?ids=%d", r.qIssue, foreignEvents[0].ID),
+		"ProjectEvent":              fmt.Sprintf("/api/v2/events?after=%d&limit=1", projectEvent-1),
+		"IssueEvent on " + r.qIssue: fmt.Sprintf("/api/v2/issues/%s/events?ids=%d", r.qIssue, foreignEvents[0].ID),
 	}
 	for _, write := range withP {
 		session := role.session
@@ -2510,14 +2517,12 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"ReplyInThread":        {"ACTOR_SESSION_MISMATCH", notItsSession},
 		"ReplyToMessage":       {"ACTOR_SESSION_MISMATCH", notItsSession},
 		"ReplyToComment":       {"ACTOR_SESSION_MISMATCH", notItsSession},
-		"WriteHandoff": {"HANDOFF_FORBIDDEN", fmt.Sprintf("only the Legion daemon of the issue's own project, on its own broker token, writes a step's handoff naming its step_session (%s), and %s is not it",
-			dispatch.DaemonSession(rigP), other.session)},
-		"OutageJoin":          {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
-		"OutageEnd":           {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
-		"PostNoticeComment":   {"NOTICE_DAEMON_REQUIRED", fmt.Sprintf("the notice route takes only the proven daemon of the issue's project, and %s is no daemon's session", other.session)},
-		"CheckIssueAdmission": {"STATUS_WRITE_NOT_PERMITTED", "only the issue's own proven daemon can check admission"},
-		"PutTaskPlan":         {steprecord.CodeWriter, "only the issue's own proven daemon can select its task-form plan"},
-		"RequestClose":        {"CLOSE_CALLER_FORBIDDEN", "only the issue's own proven daemon or a person can request verified close"},
+		"OutageJoin":           {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
+		"OutageEnd":            {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
+		"PostNoticeComment":    {"NOTICE_DAEMON_REQUIRED", fmt.Sprintf("the notice route takes only the proven daemon of the issue's project, and %s is no daemon's session", other.session)},
+		"CheckIssueAdmission":  {"STATUS_WRITE_NOT_PERMITTED", "only the issue's own proven daemon can check admission"},
+		"PutTaskPlan":          {steprecord.CodeWriter, "only the issue's own proven daemon can select its task-form plan"},
+		"RequestClose":         {"CLOSE_CALLER_FORBIDDEN", "only the issue's own proven daemon or a person can request verified close"},
 	}
 	for _, name := range []string{
 		"TakeTask", "ConfirmTaskLaunch", "CloseTaskRelease", "OpenTaskRelease", "PutTaskLaunchExecution",

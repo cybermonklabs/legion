@@ -3,9 +3,9 @@
 # must fail: TestTheStepReadChecksTheExpectedRender/no-auth-callout
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -379,10 +379,7 @@
+@@ -368,10 +368,7 @@
  	if err != nil {
- 		return nil, &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s is not in the form of a render: %v", path, err)}
+ 		return nil, invalidExpectedRender(path, err)
  	}
 -	if !callout {
 -		return nil, &Refusal{Rule: RuleExpectedRenderNoCallout, Object: path,

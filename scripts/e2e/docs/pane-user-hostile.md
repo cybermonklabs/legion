@@ -16,5 +16,5 @@ A provisioning that fails ends on `pane-user-hostile: FAIL …` after the last 8
 Each stop and start of the daemon holds its signals and its wait for the exit to the start time the daemon's pid had at its launch.
 
 ```sh
-docker run --rm -v "$PWD:/legion:ro" -w /legion golang:1.27.3-trixie bash scripts/e2e/pane-user-hostile.sh
+docker run --rm -v "$PWD:/legion:ro" -w /legion golang:1.27.5-trixie bash scripts/e2e/pane-user-hostile.sh
 ```

@@ -20,35 +20,40 @@ A stream identity change or insufficient receipt coverage leaves the record unkn
 
 ## What a covered range proves
 
-The webhook listener stores each delivery's receipt in `ENVOY_CI_RECEIPTS` before it stores the copy in `ENVOY_CI_COPIES`, and answers GitHub with success only once both are stored.
-A delivery it answered 5xx is asked again by Dispatch's [webhook redelivery sweep](/legion/dispatch/server/webhook-redelivery/), for the GitHub App's webhook only.
-No copy is stored without a receipt before it.
-Before the receipt, the listener reads the copy stream's last sequence and identity: the receipt names the next sequence, and a delivery whose stream answers another identity than the listener holds is answered 5xx with nothing stored.
-Each attempt at a delivery stores one receipt of its own before its copy, with no `Nats-Msg-Id`, so the receipt stream remembers no id for it and a receipt precedes its copy by no more than the length of one request.
-A receipt names a lower bound of its copy's sequence: the copy stream's last sequence as that attempt read it, plus one, so the copy takes that sequence or a later one when another copy lands first, and an attempt that finds the copy stored already names a sequence after it.
-Dispatch keeps the lowest sequence any receipt of the delivery names, whatever order the receipts are applied in, also while the repair has claimed a read of the delivery's object or answered it, so a claim given back without a read leaves the lowest bound; a lower bound cannot open an answered debt again, and a receipt of an answered delivery into a replaced copy stream adds nothing.
-A listener of an earlier release stores its receipt after the copy, naming the copy's own sequence.
-Since the receipt's sequence is past every copy stored before the listener took the delivery, a GitHub read whose boundary reaches it was made after the delivery.
-A loss range reads the object of every delivery that no copy or answer has covered and whose receipt names a sequence at or before the range's last copy, since a receipt named just before the range may have lost its copy in it; where the stream retained copies past the range when the range was recorded, it reads them once the copy intake has applied through those copies or the stream holds none of them any more, so a copy that landed just after the range has covered its delivery by then or is lost itself.
-The intake's committed position is the highest copy it committed, which can pass a copy it handed back for a retry, so the repair also needs the copy durable's acknowledgement floor at or past those copies, from the durable the position records, delivering every copy with explicit acknowledgements and no delivery limit as the topology declares it.
-A receipt whose copy was never stored names an object the repair reads once where a covered loss range reaches the sequence the receipt names; until it does, its context reads `ci_copy_not_applied`.
-Before it reads, the repair checks the copies the stream retains up to the read's boundary, past the copy durable's acknowledgement floor and the receipt's lower bound, under the object's repository and kind.
-Where one of them is the receipt's own delivery, or more than 256 are there to check, the copy intake can still apply that copy, so the repair claims and reads nothing for the receipt in that pass, and reads it once its copy is gone.
+The webhook listener stores a receipt in `ENVOY_CI_RECEIPTS` before publishing a copy to `ENVOY_CI_COPIES`.
+The receipt names the copy stream incarnation and the sequence after the last copy the listener saw.
+Another delivery can take that sequence before the copy arrives.
+JetStream checks that the copy stream still holds the writer's marker for that incarnation before accepting the copy.
+The listener then stores the broker's accepted sequence before answering GitHub with success.
+The [webhook redelivery sweep](/legion/dispatch/server/webhook-redelivery/) retries 5xx answers for the GitHub App's webhook.
+
+Dispatch uses the accepted sequence to prove the delivery belongs to a lost range before it asks GitHub for the object.
+A receipt from a copy-first listener already names the accepted sequence.
+A receipt with only a lower bound leaves its object incomplete until a redelivery, an applied copy, or a matching answer supplies the missing evidence.
+A retained copy of the same delivery still takes precedence over a recovery read, and the repair waits for it without reading a copy: the first pass that would read a receipt keeps the copy stream's last sequence as the receipt's copy wait (`copy_wait_through`), and the repair claims and reads nothing for the receipt until Dispatch's committed copy position (`last_applied_seq` of `dispatch-ci-copies` at the receipt's stream epoch) reaches that sequence or the stream's first sequence passes it.
+The copy intake has then applied every copy up to it, its own copy among them, or the stream no longer holds it.
+A copy stored after that first pass, a redelivery, is not waited for, and costs the one read the receipt needs anyway.
+The wait sends no request to the hub: the pass reads the copy stream once, and the committed position is a database row.
+Where the intake holds no position at the receipt's stream epoch, the repair's claim is refused, and the receipt waits until the intake holds one.
+A position that is too far makes the repair read the receipt now, once, possibly while its copy is still held.
+A position that is too short leaves the receipt until the stream's first sequence passes the wait.
 GitHub matches status contexts without case, so an unanswered status receipt also withholds a stored status whose context matches the receipt's without case.
 A receipt of a commit status names that status's `created_at` and GitHub id (`status_created_at`, `status_id`), and a read settles it only where its answer holds a status of that context, spelled as the receipt spells it, that GitHub created at or after that time: a read whose boundary reaches the receipt began after the listener took the delivery, but GitHub's list can still answer the status held before it.
 A status of the receipt's own second settles it only with an id at or above the receipt's.
 The loss repair uses one GraphQL query for the named context.
 The answer contains the current status's creation time and lacks its numeric status ID, so it settles a versioned receipt only when that receipt names an earlier second.
-An id-less read of a stored status's second replaces nothing, whatever position its read began at, and confirms the stored status only where its read began at or after the context's last message and it gives the same state, description and target.
-Such a read never clears a body-omitted marker of its context, since the marker dropped its status's id and GitHub documents no order within one second: a read that names the stored status by its id as the context's newest, a newer status, or a later delivery clears it, and until then the stored status is not served.
-No read or delivery of a status older than the stored one clears a marker.
+A `RepairBodyOmitted` answer begun at or after the marker can clear it and update the status under the held ID when GitHub returns the same second without an ID.
+Receipt settlement still requires a newer second or a sufficient numeric ID.
 A read the pass's request budget refuses before it is sent gives its claim back and counts as no read.
 A sent read keeps its claim through its copy boundary, including when its answer leaves a receipt unsettled.
 Another version of the same context within that boundary cannot trigger another read.
 An unsettled status receipt keeps the context incomplete until an applied answer or delivery settles it.
 A receipt of an earlier release names no creation time and settles as before.
 A delivery receipted by a listener of this release and one of the release before takes the version from whichever receipt names it.
-An answer applied before the row named a version proved nothing about it, so learning the version opens the debt again, to the loss scan as well; the coverage an applied copy gives is not a debt and stays.
+Dispatch saves the greatest status version proved by the GitHub answer when it advances a receipt's coverage, even for an unversioned receipt.
+The proof keeps an absent numeric ID empty and is separate from the version the webhook receipt names.
+Learning the receipt's version opens the debt again so the loss scan can apply the version rule.
+Coverage from an applied copy stays.
 The database moves the answer of a receipt row that names a status version only in a transaction that says it settles by the status version, which this release's settle and prune do; a Dispatch rolled back past this release leaves such a row unanswered, its context reading `ci_copy_not_applied`, until this release reads it again.
 Such a Dispatch can still claim the row, and its claim would keep the row out of every loss scan, so a claim written outside such a transaction is marked as not this release's (`claim_versioned` false), and each loss pass takes such claims back from rows that name a status version and reads them again.
 A `ci-backfill --statuses-only` answer can settle a same-second receipt when it names a sufficient status ID and its copy boundary reaches the receipt in the same copy stream incarnation.
@@ -69,7 +74,7 @@ Only commit markers from an intake that distinguishes committed receipts from re
 The watcher starts a ledger at the floor it observes on first bind, after durable replacement, or when it takes over from an intake that lacks this proof (`ledger_from`).
 Coverage requires the first retained receipt to be past the start of that ledger.
 After an upgrade, recreate `dispatch-ci-receipts` from the topology or wait for the stream's 72-hour retention to advance past the start.
-Every copy the range lost was stored before that time, so its receipt was stored and applied too.
+The intake may apply a report of an accepted sequence after it first observes the range.
 A receipt is stored up to a minute before its copy, and each hub server's clock may be up to the 5-minute margin off the database's, so the receipt stream's clock may run ten minutes behind the copy stream's: the first proof of a range also needs `ENVOY_CI_RECEIPTS` to hold every receipt it stored from eleven minutes before the range's earliest copy, counted from the copy stream's creation for a range that starts at its first sequence; a stream that dropped a receipt stored before that time (its first retained receipt is later) leaves the range unknown, and a stream that dropped none proves it however short its age limit.
 A listener of an earlier release could store a copy and stop before its receipt, so a range covers only under the CI lane's latest activation, when that activation's generation is above the highest one at the release's migration, its control was published more than 5 minutes after that migration, and the range's earliest copy came more than 5 minutes after the activation, the margin a fact needs to count as after an activation.
 A control published before that, or applied by a build before the migration, never qualifies, however late it is applied.
@@ -80,7 +85,7 @@ Activate the lane only once every listener that stores copies, and every Dispatc
 Roll Dispatch before the listener: a Dispatch of an earlier release decodes `receipt_first` but keeps its own rules, which keep a delivery's first receipt and take a receipt's sequence for its copy's.
 The gate compares the activation's database time with the copy stream's time of the range's earliest copy, so activate after the roll has finished, not while it runs.
 While the roll runs, a Dispatch process of an earlier release reads a status's freshness from its last message, so it could project a merge-window pass on a status GitHub created before a lane gap, at the same gap end this release reads; this release marks its own views (`lane_gap_rule`) and refuses an unmarked view while the head holds a status known before the live gap end, so no such pass is served and this release's views are never refused for it, at the cost of one re-read of a head for each earlier-release view of it that an earlier process wrote.
-A receipt stored in `ENVOY_CI_RECEIPTS` before an operator replaces that stream is gone, and a copy stored while `ENVOY_CI_COPIES` is replaced can land with only a receipt that names the stream it replaced, so turn the copies off and suspend the lane before replacing either stream, and activate it again afterwards ([CI lane](/legion/dispatch/server/ci-lane/), "The evidence record").
+Suspend the lane and drain copy writers before replacing either stream so operators can account for the data the replacement removes.
 A lane gap that a covered range holds whole stops marking statuses `status_before_lane_gap`:
 a context with no receipt in it had no delivery, so its stored status is current, and a context with a receipt the repair has not answered reads `ci_copy_not_applied` until it does.
 A gap that no covered range holds still marks every status stored before its end: one whose range is waiting, unknown or on the legacy stream, one of copies stored before the activation, and one whose extent is unknown.

@@ -93,7 +93,7 @@ func (i *Importer) flight(ctx context.Context, project, repo string) (*syncFligh
 		return flight, i.owner.Err()
 	}
 	defer i.running.Done()
-	detached := context.WithoutCancel(ctx)
+	detached := store.WithoutBeforeWrite(context.WithoutCancel(ctx))
 	marked, err := poolguard.ForConcurrentRead(detached)
 	if err != nil {
 		return flight, err
@@ -259,10 +259,6 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	return updated, importErr
 }
 
-// refusesNotes reports whether a projection failed for what the notes say: a component id that
-// another source holds, or a value that the database refuses. Any other error of a projection, a
-// failed commit or a source that changed meanwhile, says nothing about the notes, so the source's
-// row does not record it.
 func refusesNotes(err error) bool {
 	_, held := errors.AsType[heldComponentsError](err)
 	state := store.ReadSQLState(err)

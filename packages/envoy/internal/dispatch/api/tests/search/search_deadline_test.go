@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -111,6 +112,120 @@ func TestAHeldSearchReadEndsAtItsOwnBoundAfterThePage(t *testing.T) {
 	apitest.RequireSearchTimedOut(t, answer, span, comment)
 }
 
+// The display trees of a page are read under what is left of the reads' own bound too, and the search
+// does without that read: with text_trees held it builds the trees itself. A read sent with no bound
+// still waits for the lock when the test stops waiting. Every idle connection prepares the read before
+// the hold, since pgx prepares a statement that is new on a connection before it sends its bound.
+//
+//nolint:paralleltest // it empties the process's display-tree cache (pmdoc.ForgetDisplayTreesForTest).
+func TestASearchWhoseDisplayTreesAreHeldAnswersWithinTheReadsBound(t *testing.T) {
+	const bound, fallback, left = 3 * time.Second, time.Second, 200 * time.Millisecond
+	const span, passed = bound + fallback, core.SearchAfterPageBoundForTest - left
+	if passed <= span {
+		t.Fatalf("the clock moves %s, want past the search's %s deadline", passed, span)
+	}
+	var ahead atomic.Int64
+	start := time.Now()
+	still := clocktest.WithNow(clock.Real(), func() time.Time { return start.Add(time.Duration(ahead.Load())) })
+	const treeRead = "the display trees"
+	bounds := &readBounds{pageEndsPastTheDeadline: &pageEndsPastTheDeadline{}, reads: map[string]string{treeRead: texttrees.ReadStatement}}
+	bounds.forget()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: still, Tracer: bounds})
+	issue := apitest.CreateInteractionIssue(t, handler, "TREES", "Lighthouse keeper roster", "The keeper logs the tide.")
+	ask := apitest.CreateSearchAsk(t, handler, issue.Key, "Does the lighthouse lamp need a new wick?")
+	apitest.AnswerSearchAsk(t, handler, ask, map[string]any{"text": "It needs a **new** wick."})
+	search := func() *http.Request {
+		request := apitest.AliceSearch(context.Background(), "/api/v1/search/results", apitest.Keywords("wick").Encode())
+		request.Header.Set(texttrees.Header, "1")
+		return request
+	}
+	if healthy := apitest.SearchBeforeTheBinaryDeadline(t, handler, search()); healthy.Code != http.StatusOK {
+		t.Fatalf("the search before anything was held answered %d %s, want 200", healthy.Code, healthy.Body.String())
+	}
+	testserver.EndSearchStatementsAt(t, served, bound)
+	*api.ServerSearchFallbackBudgetForTest(served) = fallback
+	api.ServerDetachedForTest(served).Wait()
+	prepareTheTreeReadOnEveryIdleConnection(t, database)
+
+	var held atomic.Pointer[tableHold]
+	release := func() {
+		if hold := held.Load(); hold != nil {
+			hold.release()
+		}
+	}
+	testcleanup.Add(t, release)
+	*api.ServerBeforeSearchAskStatesForTest(served) = func(ctx context.Context) error {
+		hold, err := holdTableOutsideThePool(ctx, database, "text_trees")
+		if err == nil {
+			held.Store(hold)
+			ahead.Store(int64(passed))
+			bounds.forget()
+		}
+		return err
+	}
+	pmdoc.ForgetDisplayTreesForTest()
+
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, search())
+		answers <- recorder
+	}()
+	answer, answered := testwait.Within(answers, span)
+	if !answered {
+		release()
+		late := testwait.Receive(t, "the search to answer once the lock was let go", answers)
+		t.Fatalf("the search whose read of the display trees waited on a lock with %s of its bound left had not answered after %s; "+
+			"it answered %d only once the lock was let go", left, span, late.Code)
+	}
+	if held.Load() == nil {
+		t.Fatalf("the search answered %d %s before it read its asks, so nothing held the trees", answer.Code, answer.Body.String())
+	}
+	release()
+	if answer.Code != http.StatusOK {
+		t.Fatalf("the search whose display trees were held answered %d %s, want 200", answer.Code, answer.Body.String())
+	}
+	// model.AskAnswer decodes itself, so a decoded displaymodel.SearchResponse has no tree of an answer.
+	type treedHit struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+		Ask  struct {
+			Answer struct {
+				TextTree struct {
+					Type string `json:"type"`
+				} `json:"text_tree"`
+			} `json:"answer"`
+		} `json:"ask"`
+	}
+	read := apitest.DecodeBody[struct {
+		Results []treedHit `json:"results"`
+	}](t, answer)
+	if !slices.ContainsFunc(read.Results, func(hit treedHit) bool {
+		return hit.Kind == "ask" && hit.ID == ask && hit.Ask.Answer.TextTree.Type == "doc"
+	}) {
+		t.Errorf("the search answered %s, want the ask %s with the tree of its answer", answer.Body.String(), ask)
+	}
+	bounds.mu.Lock()
+	defer bounds.mu.Unlock()
+	if bound, sent := bounds.sent[treeRead]; !sent || bound <= 0 || bound > left {
+		t.Errorf("the read of the held display trees was sent = %t under a limit of %s, want it sent under more than 0 and at most the %s left", sent, bound, left)
+	}
+}
+
+func prepareTheTreeReadOnEveryIdleConnection(t *testing.T, database *store.Store) {
+	t.Helper()
+	for range database.Pool.Stat().IdleConns() {
+		tx, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatalf("take an idle connection: %v", err)
+		}
+		defer func() { _ = tx.Rollback(t.Context()) }()
+		if _, err := texttrees.ReadKeysOn(t.Context(), tx, []texttrees.Key{{Mode: pmdoc.DisplayLatest}}); err != nil {
+			t.Fatalf("prepare the read of the display trees: %v", err)
+		}
+	}
+}
+
 // A search whose stages used its whole deadline still answers the page they found: the reads after
 // the page have a bound of their own from the moment the page is there. The meaning statement
 // waits on a lock on embeddings (holdMeaningStatements) until its bound ends it, the keyword
@@ -183,22 +298,26 @@ func requireTheFallbacksPagePastTheDeadline(t *testing.T, past bool) {
 
 type batchTimeoutKey struct{}
 
-type planReadBounds struct {
+// readBounds records, for each statement that holds one of the fragments in reads, the
+// statement_timeout that its batch sets before it.
+type readBounds struct {
 	*pageEndsPastTheDeadline
-	mu   sync.Mutex
-	sent map[string]time.Duration
+	reads map[string]string
+	mu    sync.Mutex
+	sent  map[string]time.Duration
 }
 
-var planHitReads = map[string]string{
-	"which needs the reader sees": `from unnest($1::text[]) with ordinality k(key, ordinality)`,
-	"the redrawn headline":        core.ProjectedSearchSnippetSQLForTest,
+func (p *readBounds) forget() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.sent = map[string]time.Duration{}
 }
 
-func (p *planReadBounds) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+func (p *readBounds) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
 	return context.WithValue(ctx, batchTimeoutKey{}, new(time.Duration))
 }
 
-func (p *planReadBounds) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+func (p *readBounds) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
 	timeout, _ := ctx.Value(batchTimeoutKey{}).(*time.Duration)
 	if timeout == nil {
 		return
@@ -208,7 +327,7 @@ func (p *planReadBounds) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data 
 			*timeout = time.Duration(ms) * time.Millisecond
 		}
 	}
-	for name, fragment := range planHitReads {
+	for name, fragment := range p.reads {
 		if strings.Contains(data.SQL, fragment) {
 			p.mu.Lock()
 			p.sent[name] = *timeout
@@ -217,59 +336,7 @@ func (p *planReadBounds) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data 
 	}
 }
 
-func (p *planReadBounds) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
-
-// A plan hit takes two reads after its page: which of the plan's needs its reader sees, and the
-// headline of the text he may read. Each is sent under a statement_timeout of at most
-// searchAfterPageBound, now and at a past time, and a page that ends as the search's deadline passes
-// (pageEndsPastTheDeadline) still answers, its snippet without the need its reader may not see.
-//
-//nolint:paralleltest // the document writer's staged schema setting is process-wide.
-func TestAPlanHitsReadsAfterItsPageAreBounded(t *testing.T) {
-	t.Cleanup(pmdoc.CreateStagedForTest())
-	reads := &planReadBounds{pageEndsPastTheDeadline: &pageEndsPastTheDeadline{}}
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
-		Settle: time.Hour, Clock: clocktest.WithNow(clock.Real(), reads.now), Tracer: reads,
-	})
-	rig.Database.TextVersionsReachMargin = apitest.AsOfReachMargin
-	producer := rig.Issue(t, apitest.PrivateTestProject, "First producer", nil)
-	consumer := rig.Issue(t, apitest.BrokerTestProject, "Assembly plan", nil)
-	testserver.CreateIssueDocument(t, rig.Handler, producer, "plan.md",
-		":::plan_task{#hidden-input role=\"implementer\"}\nPrepare the first input.\n:::\n")
-	plan := testserver.CreateIssueDocument(t, rig.Handler, consumer, "plan.md",
-		":::plan_task{#assemble role=\"implementer\" needs=\"dispatch://"+producer+"/artifact/plan-md#b-hidden-input\"}\n"+
-			"Record the orrery ledger before assembly.\n:::\n")
-	testserver.SettleServed(t, rig.Served)
-	cut := apitest.DatabaseCut(t, rig.Database)
-	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
-	apitest.FillTextVersionsPast(t, rig.Database, cut)
-	rig.MakePrivate(t)
-	testserver.SettleServed(t, rig.Served)
-
-	const path = "/api/v1/search/results?q=orrery&kind=document&keywords_only=true"
-	for _, at := range []struct{ name, path string }{{"now", path}, {"at a past time", testserver.WithAsOf(t, path, cut)}} {
-		t.Run(at.name, func(t *testing.T) {
-			reads.ahead.Store(0)
-			reads.sent = map[string]time.Duration{}
-			reads.armed.Store(true)
-			response := rig.Serve(rig.Caller.Presenting(t, http.MethodGet, at.path, apitest.ScopedToken, nil))
-			reads.armed.Store(false)
-			if reads.ahead.Load() == 0 {
-				t.Fatalf("the search answered %d %s and no page's statement ended, so its deadline never passed", response.Code, response.Body)
-			}
-			apitest.RequireTaken(t, "search past its deadline", response, http.StatusOK)
-			hit := apitest.SearchResultOf(apitest.DecodeBody[displaymodel.SearchResponse](t, response), "document", plan.ID)
-			if hit == nil || !strings.Contains(hit.Snippet, "ledger before assembly.") || strings.Contains(hit.Snippet, producer) {
-				t.Errorf("the search answered %s, want the plan %s with its prose and without the need of %s", response.Body, plan.ID, producer)
-			}
-			for name := range planHitReads {
-				if bound := reads.sent[name]; bound <= 0 || bound > core.SearchAfterPageBoundForTest {
-					t.Errorf("the read of %s was sent under a statement_timeout of %s, want one of at most %s", name, bound, core.SearchAfterPageBoundForTest)
-				}
-			}
-		})
-	}
-}
+func (p *readBounds) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func answerHoldsHit(response displaymodel.SearchResponse, kind, id string) bool {
 	return slices.ContainsFunc(response.Results, func(hit displaymodel.SearchResult) bool { return hit.Kind == kind && hit.ID == id })

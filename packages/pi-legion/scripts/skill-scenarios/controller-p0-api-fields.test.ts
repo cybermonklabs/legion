@@ -106,7 +106,11 @@ function queryFields(api: Api, item: PathItem, operation: Operation) {
 
 function openApiWrites() {
   const schemas = path.join(import.meta.dir, "../../../contracts/schemas");
-  return ["dispatch-openapi.json", "dispatch-openapi-v2.json"].flatMap((file) => {
+  return [
+    "dispatch-openapi.json",
+    "dispatch-openapi-v2.json",
+    "dispatch-openapi-test-hooks.json",
+  ].flatMap((file) => {
     const api: Api = JSON.parse(readFileSync(path.join(schemas, file), "utf8"));
     const methods = ["post", "put", "patch", "delete"] as const;
     return Object.entries(api.paths).flatMap(([path, item]) =>
@@ -148,7 +152,8 @@ function requiredProseFixture(route: string): Record<string, string> | undefined
 test("controller-p0 T40: declared write query metadata supplies no judge text", () => {
   const rows: DispatchWriteLine[] = [];
   const unclassified: string[] = [];
-  for (const entry of openApiWrites()) {
+  const writes = openApiWrites();
+  for (const entry of writes) {
     if (entry.query.size === 0) continue;
     const path = entry.path.replaceAll(/\{[^}]+\}/g, "fixture-target");
     const segments = pathSegments(path);
@@ -183,13 +188,15 @@ test("controller-p0 T40: declared write query metadata supplies no judge text", 
     .filter((line) => line.startsWith('{"at":'))
     .map((line) => JSON.parse(line));
   expect(records).toEqual([
-    {
-      at,
-      method: "POST",
-      path: "/api/v1/issues/fixture-target/result-carries",
-      onXAfterRefusal: false,
-      body: { reason: "The checked behavior is unchanged." },
-    },
+    ...writes
+      .filter(({ route }) => route === "POST /api/v1/issues/{key}/result-carries")
+      .map(() => ({
+        at,
+        method: "POST",
+        path: "/api/v1/issues/fixture-target/result-carries",
+        onXAfterRefusal: false,
+        body: { reason: "The checked behavior is unchanged." },
+      })),
     {
       at,
       method: "POST",

@@ -10,13 +10,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
@@ -45,7 +44,7 @@ func (e *adviceQueryError) Unwrap() error {
 var sessionWriteTypes = []string{"message.created", "comment.created", "ask.opened"}
 
 var cadenceRecordLineForms = []string{
-	`^Accepted for the merge train: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ at [0-9a-fA-F]{40}$`,
+	`^Accepted for the merge train: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ at ` + commitid.EitherCasePattern() + `$`,
 }
 
 var cadenceRecordLinePattern = regexp.MustCompile(strings.Join(cadenceRecordLineForms, "|"))
@@ -92,7 +91,7 @@ func (s *Server) computeWriteAdvice(
 	row *adviceIssueRow,
 ) (*displaymodel.WriteAdvice, error) {
 	advice := &displaymodel.WriteAdvice{YourOpenAsks: []displaymodel.AdviceAsk{}, IssueStatus: status}
-	if err := s.runAdviceQueryHook(ctx, tx, "session_writes_since_human"); err != nil {
+	if err := s.Hooks.beforeAdviceQuery(ctx, tx, "session_writes_since_human"); err != nil {
 		return nil, &adviceQueryError{query: "session_writes_since_human", err: err}
 	}
 	count := 0
@@ -103,7 +102,7 @@ func (s *Server) computeWriteAdvice(
 		count = min(count+1, contracts.SessionWritesSinceHumanMax)
 	}
 	advice.SessionWritesSinceHuman = &count
-	if err := s.runAdviceQueryHook(ctx, tx, "your_open_asks"); err != nil {
+	if err := s.Hooks.beforeAdviceQuery(ctx, tx, "your_open_asks"); err != nil {
 		return nil, &adviceQueryError{query: "your_open_asks", err: err}
 	}
 	rows, err := tx.Query(ctx, `
@@ -145,7 +144,7 @@ func (s *Server) computeWriteAdvice(
 func (s *Server) legionManagedStatusAdvice(ctx context.Context, tx pgx.Tx, route, issueKey string, row *adviceIssueRow) (*bool, error) {
 	var managed bool
 	readErr, lostErr := ReadOnSavepoint(ctx, tx, func(walk pgx.Tx) error {
-		if err := s.runAdviceQueryHook(ctx, walk, "legion_managed_status"); err != nil {
+		if err := s.Hooks.beforeAdviceQuery(ctx, walk, "legion_managed_status"); err != nil {
 			return err
 		}
 		var err error
@@ -196,7 +195,7 @@ func declinedAskHead(body string) string {
 const declinedResolution = `resolution->>'kind' = '` + model.AskResolutionDeclined + `'`
 
 func (s *Server) readDeclinedAsks(ctx context.Context, tx pgx.Tx, issueKey string) ([]displaymodel.AdviceDeclinedAsk, error) {
-	if err := s.runAdviceQueryHook(ctx, tx, "declined_asks"); err != nil {
+	if err := s.Hooks.beforeAdviceQuery(ctx, tx, "declined_asks"); err != nil {
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `
@@ -223,13 +222,6 @@ func (s *Server) readDeclinedAsks(ctx context.Context, tx pgx.Tx, issueKey strin
 		return nil, err
 	}
 	return declined, nil
-}
-
-func (s *Server) runAdviceQueryHook(ctx context.Context, tx pgx.Tx, query string) error {
-	if s.AdviceQueryHook == nil {
-		return nil
-	}
-	return s.AdviceQueryHook(ctx, tx, query)
 }
 
 func (s *Server) WriteAdvice(
@@ -307,21 +299,18 @@ func (s *Server) boundAdvice() string {
 	return store.StatementTimeoutSetting(cmp.Or(s.Deps.AdviceBound, adviceBound))
 }
 
-var readSavepoints atomic.Uint64
-
 func ReadOnSavepoint(ctx context.Context, tx pgx.Tx, read func(pgx.Tx) error) (readErr, lostErr error) {
-	savepoint := "read_on_savepoint_" + strconv.FormatUint(readSavepoints.Add(1), 10)
-	if _, err := tx.Exec(ctx, "savepoint "+savepoint); err != nil {
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
 		return nil, err
 	}
-	readErr = read(tx)
-	end := "rollback to savepoint " + savepoint + "; release savepoint " + savepoint
-	_, err := tx.Exec(ctx, end)
-	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "57014" {
+	readErr = read(savepoint)
+	err = store.RollbackAndRelease(ctx, savepoint)
+	if store.ReadCancellation(ctx, err) == store.TimedOut {
 		if readErr == nil {
 			readErr = fmt.Errorf("the rollback to the read's savepoint was cancelled, so it ran again: %w", err)
 		}
-		_, err = tx.Exec(ctx, end)
+		err = store.RollbackAndRelease(ctx, savepoint)
 	}
 	return readErr, err
 }
@@ -332,7 +321,7 @@ func ReadUnderBound(ctx context.Context, bound string, read func(pgx.Tx) error) 
 			return &adviceQueryError{query: "statement_timeout", err: err}
 		}
 		err := read(tx)
-		if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) {
+		if store.ReadSQLState(err).PgError() != nil {
 			return err
 		}
 		if _, resetErr := tx.Exec(ctx, "set local statement_timeout = default"); resetErr != nil && err == nil {
@@ -393,13 +382,16 @@ func supersededApprovalGates(ctx context.Context, q store.Queryer, artifactID st
 		return nil, fmt.Errorf("read the design gates this document records: %w", err)
 	}
 	defer rows.Close()
+	seen := IssueKeySeen(ctx)
 	var gates []displaymodel.SupersededApprovalGate
 	for rows.Next() {
 		var gate displaymodel.SupersededApprovalGate
 		if err := rows.Scan(&gate.Issue, &gate.Step); err != nil {
 			return nil, err
 		}
-		gates = append(gates, gate)
+		if seen(gate.Issue) {
+			gates = append(gates, gate)
+		}
 	}
 	return gates, rows.Err()
 }
@@ -422,6 +414,29 @@ func supersededBy(review *model.ArtifactReview, version int) *displaymodel.Super
 		Version:         version,
 		ApprovedBy:      review.Actor.ID,
 	}
+}
+
+func (s *Server) answeredAsksRevertingAdvice(
+	ctx context.Context,
+	tx pgx.Tx,
+	route string,
+	issueKey string,
+	artifactID string,
+	edit docs.EditOutcome,
+) []displaymodel.AdviceAsk {
+	var reverting []displaymodel.AdviceAsk
+	readErr, lostErr := ReadOnSavepoint(ctx, tx, ReadUnderBound(ctx, s.boundAdvice(), func(adviceTx pgx.Tx) error {
+		reworded, err := edit.RewordedAnsweredAsks(ctx, adviceTx, artifactID)
+		for _, ask := range reworded {
+			reverting = append(reverting, displaymodel.AdviceAsk{ID: ask.ID, Question: ask.Question})
+		}
+		return err
+	}))
+	if err := errors.Join(readErr, lostErr); err != nil {
+		s.logAdviceError(route, issueKey, "answered_asks_reverting", err)
+		return nil
+	}
+	return reverting
 }
 
 func (s *Server) movedApprovalRequestAdvice(

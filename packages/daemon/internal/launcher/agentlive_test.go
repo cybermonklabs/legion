@@ -2,19 +2,24 @@ package launcher
 
 import (
 	"bufio"
+	"bytes"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -34,8 +39,23 @@ type agentLive struct {
 
 func newAgentLive(t *testing.T) *agentLive {
 	t.Helper()
+	return newAgentLiveOf(t, Config{})
+}
+
+// newAgentLiveBehindASymlink has the private directory as the image has it, where /var/run is a symlink to /run.
+func newAgentLiveBehindASymlink(t *testing.T) *agentLive {
+	t.Helper()
+	image := testtmp.Dir(t, filepath.Join("var-run", RolePrivateDir, shimwire.GenerationDir(999), ompsessions.SocketName))
+	if err := errors.Join(os.MkdirAll(filepath.Join(image, "run", RolePrivateDir), 0o700), os.Symlink("run", filepath.Join(image, "var-run"))); err != nil {
+		t.Fatal(err)
+	}
+	return newAgentLiveOf(t, Config{PrivateDir: filepath.Join(image, "var-run", RolePrivateDir)})
+}
+
+func newAgentLiveOf(t *testing.T, cfg Config) *agentLive {
+	t.Helper()
 	state, work := t.TempDir(), t.TempDir()
-	g := newSessionRigWith(t, Config{}, shimwire.LauncherHelloAck{AgentRuns: true})
+	g := newSessionRigWith(t, cfg, shimwire.LauncherHelloAck{AgentRuns: true})
 	return &agentLive{
 		conn: g.roleConn, log: g.stderr, private: g.private, roleView: g.private,
 		state: state, work: work, self: ownExecutable(t),
@@ -131,6 +151,23 @@ func (a *agentLive) turnEnd(t *testing.T) shimwire.LauncherTurnEnded {
 
 func (a *agentLive) prompt(t *testing.T, generation uint64, conversation, text string) launcherwire.TurnAnswer {
 	t.Helper()
+	conn := a.ask(t, generation, conversation, text)
+	if err := conn.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
+		t.Fatal(err)
+	}
+	read, err := bufio.NewReader(conn).ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("the answer of the agent's socket: %v; the launcher's log:\n%s", err, a.log.String())
+	}
+	answer, err := launcherwire.DecodeTurnAnswer(read)
+	if err != nil {
+		t.Fatalf("the answer %s: %v", read, err)
+	}
+	return answer
+}
+
+func (a *agentLive) ask(t *testing.T, generation uint64, conversation, text string) net.Conn {
+	t.Helper()
 	socket := a.socket(generation)
 	var conn net.Conn
 	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
@@ -154,18 +191,7 @@ func (a *agentLive) prompt(t *testing.T, generation uint64, conversation, text s
 	if _, err := conn.Write(append(line, '\n')); err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
-		t.Fatal(err)
-	}
-	read, err := bufio.NewReader(conn).ReadBytes('\n')
-	if err != nil {
-		t.Fatalf("the answer of the agent's socket: %v; the launcher's log:\n%s", err, a.log.String())
-	}
-	answer, err := launcherwire.DecodeTurnAnswer(read)
-	if err != nil {
-		t.Fatalf("the answer %s: %v", read, err)
-	}
-	return answer
+	return conn
 }
 
 func (a *agentLive) turnOf(t *testing.T, role string, generation uint64, text string) shimwire.LauncherTurnEnded {
@@ -224,4 +250,138 @@ func TestARunWhoseConversationTheProgramDoesNotKnowEndsAsAnExit(t *testing.T) {
 func TestAnAgentProgramInNamespacesOfItsOwnTakesAPromptThroughRoleInit(t *testing.T) {
 	t.Parallel()
 	newNamespacedAgentLive(t).turnOf(t, "a", 7, "say what you are in your own namespaces")
+}
+
+func loggedAgentLive(t *testing.T, login *loginRig) *agentLive {
+	t.Helper()
+	g := newSessionRigWith(t, Config{roleFixedRoot: filepath.Dir(login.keyDir)}, shimwire.LauncherHelloAck{AgentRuns: true})
+	return &agentLive{conn: g.roleConn, log: g.stderr, private: g.private, roleView: g.private,
+		state: t.TempDir(), work: t.TempDir(), self: ownExecutable(t)}
+}
+
+func TestAStartedAgentProgramSeesThePodsProviderKey(t *testing.T) {
+	t.Parallel()
+	r := newLoginRig(t)
+	a := loggedAgentLive(t, r)
+	providers := t.TempDir()
+	if err := os.WriteFile(filepath.Join(providers, "ANTHROPIC_API_KEY"), []byte("pod-provider-fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seen := filepath.Join(a.work, "provider-seen")
+	wrapper := filepath.Join(a.work, "program")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nprintf '%s' \"$ANTHROPIC_API_KEY\" >\"$LOGIN_PROVIDER_SEEN\"\nexec \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	order := a.order("tester", 9)
+	order.Argv = append([]string{wrapper}, order.Argv...)
+	order.Env = append(order.Env, r.env...)
+	order.Env = append(order.Env, "LOGIN_PROVIDER_SEEN="+seen)
+	order.Agent.ProviderEnvDir = providers
+	if result := a.conn.start(order); !result.OK {
+		t.Fatalf("the start with a pod provider key: %s", result.Error)
+	}
+	a.conversation(t)
+	if got, err := os.ReadFile(seen); err != nil || string(got) != "pod-provider-fixture" {
+		t.Fatalf("the started program saw provider %q (%v), want the pod's provider fixture", got, err)
+	}
+	a.conn.stop(9)
+}
+
+func TestTheDaemonsLoginRequestsAreAnsweredOnTheConnectionOfTheRun(t *testing.T) {
+	t.Parallel()
+	r := newLoginRig(t)
+	a := loggedAgentLive(t, r)
+	order := a.order("tester", 9)
+	order.Env = append(order.Env, r.env...)
+	if result := a.conn.start(order); !result.OK {
+		t.Fatal(result.Error)
+	}
+	a.conversation(t)
+	a.conn.send(shimwire.AgentSecretsEnrollment{ID: "enroll-9", Generation: 9, EnrollmentID: "enrollment-9"})
+	if got, ok := a.conn.reply().(shimwire.AgentSecretsEnrollmentResult); !ok || !got.OK || got.ID != "enroll-9" {
+		t.Fatalf("the enrollment answer: %#v, want success on the connection of the run", got)
+	}
+	a.conn.send(shimwire.AgentSecretsToken{ID: "token-9", Generation: 9})
+	if got, ok := a.conn.reply().(shimwire.AgentSecretsTokenResult); !ok || !got.OK || got.ID != "token-9" || got.PodToken != loginPodToken {
+		t.Fatalf("the token answer: %#v, want the pod token on the same connection", got)
+	}
+	renewer := r.renewerPID(t)
+	a.conn.stop(9)
+	waitFor(t, "the stopped run leaves no renewer", func() bool { return syscall.Kill(renewer, 0) == syscall.ESRCH })
+}
+
+func TestTheChildStateReadsThePodsRotatedToken(t *testing.T) {
+	t.Parallel()
+	r := newLoginRig(t)
+	r.open(t)
+	m := r.commands.m
+	m.child.agentSecrets = r.login.Identity()
+	if err := os.WriteFile(r.tokenFile, []byte("rotated-pod-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var wire bytes.Buffer
+	m.writer = shimwire.NewWriter(&wire)
+	if err := m.state(); err != nil {
+		t.Fatal(err)
+	}
+	frame, err := readFrame(shimwire.NewReader(&wire))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := frame.(shimwire.LauncherState)
+	if state.Child == nil || state.Child.AgentSecrets == nil || state.Child.AgentSecrets.Thumbprint != loginThumbprint || state.Child.AgentSecrets.PodToken != "rotated-pod-token" {
+		t.Fatalf("the state carries %#v, want the thumbprint and the rotated pod token", state.Child)
+	}
+}
+
+func TestAStopDuringLoginRefusesTheStartAndLeavesNoProcess(t *testing.T) {
+	t.Parallel()
+	r := newLoginRig(t)
+	marker := filepath.Join(r.keyDir, "keygen-pid")
+	if err := os.WriteFile(r.binary, []byte("#!/bin/sh\nprintf '%s' \"$$\" >\"$AGENT_SECRETS_KEY_DIR/keygen-pid\"\nexec sleep 120\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a := loggedAgentLive(t, r)
+	order := a.order("tester", 9)
+	order.Env = append(order.Env, r.env...)
+	a.conn.send(order)
+	pid := 0
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+		// The shell makes the file before it writes the number.
+		if body, _ := os.ReadFile(marker); len(body) > 0 {
+			pid, _ = strconv.Atoi(string(body))
+			break
+		}
+	}
+	a.conn.send(shimwire.LauncherStop{ID: "stop-login-9", Generation: 9, GraceMs: 1000})
+	if got, ok := a.conn.reply().(shimwire.LauncherStartResult); !ok || got.OK || !strings.Contains(got.Error, "keygen") {
+		t.Errorf("the stopped login start answered %#v, want a refusal that names keygen", got)
+	}
+	if got, ok := a.conn.reply().(shimwire.LauncherStopResult); !ok || !got.OK {
+		t.Fatalf("the stop during login: %#v", got)
+	}
+	if pid == 0 {
+		t.Fatal("the launcher never started keygen before the program")
+	}
+	if err := syscall.Kill(pid, 0); err != syscall.ESRCH {
+		t.Fatalf("keygen process %d remains after the stop: %v", pid, err)
+	}
+	if _, err := os.Stat(filepath.Join(a.configDir(), "projects")); !os.IsNotExist(err) {
+		t.Fatalf("the stopped login left a program conversation: %v", err)
+	}
+}
+
+func TestAFailedLoginRefusesTheStartWithItsReason(t *testing.T) {
+	t.Parallel()
+	r := newLoginRig(t)
+	if err := os.WriteFile(r.binary, []byte("#!/bin/sh\nexit 23\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a := loggedAgentLive(t, r)
+	order := a.order("tester", 9)
+	order.Env = append(order.Env, r.env...)
+	if got := a.conn.start(order); got.OK || !strings.Contains(got.Error, "keygen") || !strings.Contains(got.Error, "23") {
+		t.Errorf("the failed login start answered %#v, want a refusal that names keygen and exit 23", got)
+	}
+	a.conn.stop(9)
 }

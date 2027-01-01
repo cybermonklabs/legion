@@ -24,22 +24,31 @@ body: |-
   merge-window view is stale once a status lies between the gap end it was read at and the current
   one, in either direction. A range whose coverage starts or stops clearing its gaps marks every
   open head owed. A delivery's receipt row keeps the lowest sequence any receipt of the delivery
-  names, also while the repair has claimed or answered it, and a loss range reads every uncovered receipt
-  that names a sequence at or before its last copy, once the copy intake has applied any copies
-  the stream retained past the range when it was recorded, by its committed position and the copy
-  durable's acknowledgement floor, or the stream holds none of them any
-  more; a receipt whose own copy the stream still retains past that floor, or past more than 256
-  copies of its repository and kind, is left to the copy intake, with no claim and no GitHub read,
-  until that copy is gone. A receipt matched to a stored status context without case withholds that status, and a
+  names, also while the repair has claimed or answered it, and a read settles the row once its copy
+  boundary reaches that sequence. The row also keeps the exact sequence of the delivery's copy
+  (`copy_seq`): the one the `copy_accepted` receipt names, or one a receipt without the
+  `receipt_first` mark names. A loss range reads every uncovered receipt whose exact copy lies in
+  the range, once the copy intake has applied any copies
+  the stream retained past the range when it was recorded, by its committed copy position at the
+  range's stream epoch, or the stream holds none of them any more. A receipt whose delivery has no accepted copy is never read, and once the copy intake can
+  no longer apply its copy it is set aside: `envoy_dispatch_ci_oldest_unread_head_seconds` and
+  `envoy_dispatch_ci_receipts_set_aside` place each receipt at its exact copy, as the repair does. The
+  first loss pass that would read a receipt keeps the copy stream's last sequence as its copy wait
+  (`copy_wait_through`), and the receipt is left to the copy intake, with no claim and no GitHub
+  read, until the committed copy position reaches that sequence or the stream's first sequence
+  passes it, with no request to the hub; the repair reads no copy, which Dispatch's NATS grant does not allow. A
+  receipt matched to a stored status context without case withholds that status, and a
   status receipt is settled only by an answer holding a status of the context created at or after
   the `status_created_at` the receipt names, and for a status of that same second only by one with
   an id at or above the receipt's. The loss repair reads the named context in one GraphQL query.
   If the answer names a status of the same second, the receipt stays unanswered until an applied
-  delivery or answer with sufficient version evidence covers it. An id-less read
-  of a stored status's second replaces nothing, whatever position its read began at, and confirms
-  the stored status only where its copy boundary is at or past the context's last message and it
-  repeats the stored status's state, target and description; it never clears a body-omitted
-  marker, which dropped its status's id, and no status older than the stored one clears a marker.
+  delivery or answer with sufficient version evidence covers it. An id-less read of a stored
+  status's second, other than a body-omitted marker's own repair read at or after the marker,
+  replaces nothing, whatever position its read began at, and confirms the stored status only where
+  its copy boundary is at or past the context's last message and it repeats the stored status's
+  state, target and description; it never clears the marker, which dropped its status's id. The
+  marker's own repair takes the id-less status of the held second as the marker's status, under the
+  held id, and clears the marker. No status older than the stored one clears a marker.
   A read the pass's request budget refuses before it is sent gives its claim back. Every sent
   read keeps its claim through its copy boundary, including when its answer leaves the receipt
   unsettled. Another status version of that context within the boundary cannot cause a second
@@ -61,7 +70,8 @@ body: |-
   before the latest activation on, keeps every range under that activation from covering, and
   Dispatch logs it. A record read takes its facts and receipt debts from one snapshot, and the
   lane gap rule reads a status's `known_at`: the latest of GitHub's `created_at` of a status the
-  record took and the start of a successful read whose answer held the context at the held status
+  record took, counted 5 seconds early (`mergewindow.GitHubClockSkew`, since the gap's end is on
+  Dispatch's clock and GitHub's clock can run ahead of it), and the start of a successful read whose answer held the context at the held status
   or a newer one, which belongs to the status the record holds, so a status that replaces the held
   one takes its own creation time and a later lane gap marks it again; the record keeps the version
   `known_at` was proved for (`known_status_created_at`, `known_status_id`) and reads it only while that status

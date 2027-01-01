@@ -611,7 +611,7 @@ func startOperatorAdmission(t *testing.T, urls []string, withoutInterest func(st
 	r := &operatorAdmission{urls: urls, url: strings.Join(urls, ","), decisions: newDecisionLog(), registry: metrics.New()}
 	metrics := NewMetrics(r.registry)
 	deps := Deps{Introspect: introspector(sessions...), ServiceToken: readUnsignedToken, Metrics: metrics,
-		Hold: NewHoldView(read, signer.HoldKeys, nil, metrics)}
+		Hold: NewHoldView(read, signer.HoldKeys, nil, metrics), StreamsOperatorMade: true}
 	startReplica(t, urls, withoutInterest, keys, deps, r.decisions.wrap(Decide))
 	return r
 }

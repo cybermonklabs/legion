@@ -16,86 +16,24 @@ import (
 // What the tests of search alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-const Bm25CountsFillLeaseForTest = bm25CountsFillLease
-
-const SearchIndexCompactionIntervalForTest = searchIndexCompactionInterval
-
-const SearchIndexCompactionPauseForTest = searchIndexCompactionPause
-
-const SearchIndexCompactionPausedLineForTest = searchIndexCompactionPausedLine
-
-const SearchIndexCompactionReadLineForTest = searchIndexCompactionReadLine
-
-const SearchIndexStepBusyLineForTest = searchIndexStepBusyLine
-
-const SearchIndexStepCutLineForTest = searchIndexStepCutLine
-
-const SearchIndexStepFailedLineForTest = searchIndexStepFailedLine
-
-const SearchIndexStepLineForTest = searchIndexStepLine
-
-var NewSearchIndexCompactionForTest = newSearchIndexCompaction
-
-var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
-
-var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
-
-var DrainSearchItemsQueueForTest = drainSearchItemsQueue
-
-var MeaningVectorsPacingPauseForTest = MeaningVectorsPacing.pause
-
 var MisnamedAbsentForTest = misnamedAbsent
 
-var ParseSearchKindsForTest = parseSearchKinds
+var RunSearchCountsOnForTest = runSearchCountsOn
 
-const RelatedExcludeLimitForTest = relatedExcludeLimit
-
-var RunBM25CountsFillOnForTest = runBM25CountsFillOn
-
-var RunMeaningVectorIndexPassForTest = runMeaningVectorIndexPass
-
-var RunMeaningVectorsFillOnForTest = runMeaningVectorsFillOn
-
-var RunSearchIndexBuildOnForTest = runSearchIndexBuildOn
-
-var RunSearchWordCountsFillOnForTest = runSearchWordCountsFillOn
-
-const SearchAuthorMaxForTest = searchAuthorMax
-
-type SearchFiltersV2ForTest = searchFiltersV2
-
-const SearchItemsDrainFailedForTest = searchItemsDrainFailed
-
-const SearchItemsDrainedForTest = searchItemsDrained
-
-var SearchItemsWorkerForTest = searchItemsWorker
-
-const SearchItemsWorkerRetryForTest = searchItemsWorkerRetry
-
-const SearchMaxLimitForTest = searchMaxLimit
-
-type SearchOpenedHitForTest = searchOpenedHit
-
-type SearchPipelineInputsForTest = searchPipelineInputs
-
-var SearchPipelineVersionForTest = searchPipelineVersion
-
-const SearchRecordFailuresMetricForTest = searchRecordFailuresMetric
+var RunKeyFillOnForTest = runKeyFillOn
 
 const SearchStepAsksAtCutForTest = core.SearchStepAsksAtCutForTest
 
 const SearchStepDisplayForTest = core.SearchStepDisplayForTest
 
-const SearchWordCountsFillLeaseForTest = searchWordCountsFillLease
-
 var ServerAwaitCrossProjectForTest = (*server).AwaitCrossProject
 
 func ServerBeforeCrossProjectReadForTest(v *server) *func(ctx context.Context) error {
-	return &v.BeforeCrossProjectRead
+	return &v.Hooks.BeforeCrossProjectRead
 }
 
 func ServerBeforeSearchAskStatesForTest(v *server) *func(ctx context.Context) error {
-	return &v.BeforeSearchAskStates
+	return &v.Hooks.BeforeSearchAskStates
 }
 
 var ServerBeginKeywordReadForTest = (*server).BeginKeywordRead
@@ -118,7 +56,7 @@ var ServerDecisionBlockChecksForTest = (*server).DecisionBlockChecks
 
 var ServerDrainSearchItemsBeforeSearchForTest = (*server).DrainSearchItemsBeforeSearch
 
-func ServerKeepLosingKeywordReadForTest(v *server) *bool { return &v.KeepLosingKeywordRead }
+func ServerKeepLosingKeywordReadForTest(v *server) *bool { return &v.Hooks.KeepLosingKeywordRead }
 
 var ServerMeaningSearchSlotsForTest = (*server).MeaningSearchSlots
 
@@ -149,7 +87,7 @@ var ServerSearchBoundsForTest = (*server).SearchBounds
 func ServerSearchCutKeywordBudgetForTest(v *server) *time.Duration { return &v.SearchCutKeywordBudget }
 
 func ServerSearchScannedForTest(v *server) *func(displaymodel.SearchResponse) {
-	return &v.SearchScanned
+	return &v.Hooks.SearchScanned
 }
 
 var ServerStatementBoundForTest = (*server).StatementBound
@@ -158,21 +96,8 @@ var ServerStoreSearchRecordForTest = (*server).StoreSearchRecord
 
 var ServerWriteNearCopyCheckForTest = (*server).WriteNearCopyCheck
 
-var SweepSearchRecordsForTest = sweepSearchRecords
-
-const (
-	SearchDegradedMetricForTest     = searchDegradedMetric
-	SearchPipelineVersionHexForTest = searchPipelineVersionHex
-)
-
-type SearchRecordReadForTest = searchRecordRead
-
-type SearchTermStatsSkipForTest = searchTermStatsSkip
-
 var (
-	IndexesSplittingReadersForTest     = indexesSplittingReaders
-	RefreshEverySearchTermStatsForTest = refreshEverySearchTermStats
-	RegisterSearchDegradedForTest      = registerSearchDegraded
-	RowVisibilityAdmittedForTest       = rowVisibilityAdmitted
-	SearchPipelineInputsOfForTest      = searchPipelineInputsOf
+	IndexesSplittingReadersForTest = indexesSplittingReaders
+
+	RowVisibilityAdmittedForTest = rowVisibilityAdmitted
 )

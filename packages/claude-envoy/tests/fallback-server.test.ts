@@ -1638,13 +1638,12 @@ describe("executeFallbackTool state on failure", () => {
       },
     } as never
 
+    const topics = ["notifications.topic.alpha"]
     await expect(
-      executeFallbackTool(identity, failClient, tracker, "envoy_subscribe", {
-        topics: ["notifications.topic.alpha"],
-      }),
+      executeFallbackTool(identity, failClient, tracker, "envoy_subscribe", { topics }, false),
     ).rejects.toThrow("network error")
     expect(calls).toBe(1)
-    expect(tracker.topics()).toHaveLength(0)
+    expect([...tracker.followed]).toEqual([])
 
     let subscribeResult = {}
     const succeedClient = {
@@ -1655,16 +1654,48 @@ describe("executeFallbackTool state on failure", () => {
       },
     } as never
 
-    await executeFallbackTool(identity, succeedClient, tracker, "envoy_subscribe", {
-      topics: ["notifications.topic.alpha"],
-    })
+    await executeFallbackTool(
+      identity,
+      succeedClient,
+      tracker,
+      "envoy_subscribe",
+      { topics },
+      false,
+    )
     expect(calls).toBe(2)
-    expect(tracker.topics()).toContain("notifications.topic.alpha")
+    expect([...tracker.followed]).toEqual(["notifications.topic.alpha"])
+  })
+
+  test("an empty topic in a subscribe is refused by name, and the others are registered", async () => {
+    const tracker = createTopicTracker()
+    const topic = "notifications.topic.alpha"
+    const registered: (readonly string[])[] = []
+    const client = {
+      subscribe: async ({ topics }: { readonly topics: readonly string[] }) => {
+        registered.push(topics)
+        return { topics }
+      },
+    } as never
+    const answer = await executeFallbackTool(
+      { id: "test-session", directory: "/work" },
+      client,
+      tracker,
+      "envoy_subscribe",
+      { topics: ["", topic] },
+      false,
+    )
+    expect(answer).toEqual({
+      added: [topic],
+      already: [],
+      refused: [],
+      warnings: ['Envoy refused the empty topic ""'],
+    })
+    expect(registered).toEqual([[topic]])
   })
 
   test("unsubscribe failure: tracker retains topics when client throws", async () => {
     const tracker = createTopicTracker()
-    tracker.add(["notifications.topic.alpha"])
+    tracker.followed.add("notifications.topic.alpha")
     const identity = { id: "test-session", directory: "/work" }
     let calls = 0
     const failClient = {
@@ -1674,13 +1705,12 @@ describe("executeFallbackTool state on failure", () => {
       },
     } as never
 
+    const topics = ["notifications.topic.alpha"]
     await expect(
-      executeFallbackTool(identity, failClient, tracker, "envoy_unsubscribe", {
-        topics: ["notifications.topic.alpha"],
-      }),
+      executeFallbackTool(identity, failClient, tracker, "envoy_unsubscribe", { topics }, false),
     ).rejects.toThrow("unsubscribe network error")
     expect(calls).toBe(1)
-    expect(tracker.topics()).toContain("notifications.topic.alpha")
+    expect([...tracker.followed]).toEqual(["notifications.topic.alpha"])
 
     const succeedClient = {
       unsubscribe: async () => {
@@ -1693,11 +1723,64 @@ describe("executeFallbackTool state on failure", () => {
       succeedClient,
       tracker,
       "envoy_unsubscribe",
-      { topics: ["notifications.topic.alpha"] },
+      { topics },
+      false,
     )) as { removed: string[]; kept: string[] }
     expect(calls).toBe(2)
     expect(result.removed).toContain("notifications.topic.alpha")
-    expect(tracker.topics()).toHaveLength(0)
+    expect([...tracker.followed]).toEqual([])
+  })
+
+  test("the subscription tools answer in the shared form, and refuse while the server stops", async () => {
+    const tracker = createTopicTracker()
+    const inbox = "notifications.agent.test-session"
+    const [topic, wide] = ["notifications.topic.alpha", "notifications.topic.alpha.>"]
+    const listed = new Set<string>()
+    const client = {
+      subscribe: async ({ topics }: { readonly topics: readonly string[] }) => {
+        for (const each of topics) listed.add(each)
+        return { session_id: "test-session" }
+      },
+      unsubscribe: async ({ topics }: { readonly topics: readonly string[] }) => {
+        for (const each of topics) listed.delete(each)
+      },
+    } as never
+    const call = (name: string, args: object, stopping = false) =>
+      executeFallbackTool(
+        { id: "test-session", directory: "/work" },
+        client,
+        tracker,
+        name,
+        args,
+        stopping,
+      )
+
+    expect(await call("envoy_subscribe", { topics: [wide] })).toEqual({
+      added: [topic, wide],
+      already: [],
+      refused: [],
+      warnings: [],
+    })
+    expect(await call("envoy_subscribe", { topics: [topic, inbox] })).toEqual({
+      added: [],
+      already: [topic, inbox],
+      refused: [],
+      warnings: [],
+    })
+    expect(await call("envoy_unsubscribe", { topics: [wide] })).toEqual({
+      removed: [wide],
+      kept: [],
+    })
+    expect([...listed]).toEqual([topic])
+    await expect(call("envoy_subscribe", { topics: [wide] }, true)).rejects.toThrow(
+      "this session is stopping, so it subscribes to nothing",
+    )
+    await expect(call("envoy_unsubscribe", {}, true)).rejects.toThrow(
+      "this session is stopping, so it unsubscribes nothing",
+    )
+    expect([...listed]).toEqual([topic])
+    expect(await call("envoy_unsubscribe", {})).toEqual({ removed: [topic], kept: [inbox] })
+    expect([...listed]).toEqual([])
   })
 })
 
@@ -2342,6 +2425,82 @@ describe("relay delivery", () => {
     expect(relay.published.filter((p) => p.body === "nak")).toHaveLength(0)
     expect(warnings.some((w) => w.includes("cannot deduplicate"))).toBe(true)
     expect(launcher.requests.filter((r) => r.kind === "turn")).toHaveLength(0)
+
+    server.shutdown()
+  })
+
+  test("one key of a program on two topics is two messages, and its repeat on one topic is none", async () => {
+    const dir = setup()
+    const launcher = await syntheticLauncher(dir)
+    launchers.push(launcher)
+
+    const session = "test-program-key"
+    const relay = mockRelay(session)
+    cleanups.push(() => relay.close())
+
+    const server = createFallbackServer({
+      socketPath: launcher.socketPath,
+      warn: () => {},
+      relay: { connection: relay.connection, sessionId: session },
+    })
+    cleanups.push(() => server.shutdown())
+
+    await launcher.nextRequest("conversation")
+    launcher.sendConversationUpdate({ state: "open", conversation: "conv-program", cwd: "/work" })
+    await server.reader.waitForOpen()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const deliver = (seq: number, topic: string) => {
+      const headers = new Map<string, string>([
+        [RelayHeader.subject, topic],
+        [RelayHeader.streamSeq, String(seq)],
+        [RelayHeader.streamID, "stream-1"],
+        [RelayHeader.delivered, "1"],
+        [RelayHeader.storedAt, new Date().toISOString()],
+      ])
+      const envelope = {
+        source: "program",
+        dedupe_key: "nightly-42",
+        origin_subject: topic,
+        payload_summary: `on ${topic}`,
+        payload: `on ${topic}`,
+      }
+      relay.subs
+        .find((sub) => sub.subject === deliverSubject(session))
+        ?.push({
+          subject: deliverSubject(session),
+          data: new TextEncoder().encode(JSON.stringify(envelope)),
+          headers: { get: (name: string) => headers.get(name) ?? null },
+          reply: `_INBOX.program.${seq}`,
+        })
+    }
+    const answered = (seq: number) =>
+      waitUntil(`message ${seq} answered`, () =>
+        relay.published.some((p) => p.subject === `_INBOX.program.${seq}` && p.body === "done"),
+      )
+    const topics = ["notifications.team.program.build", "notifications.team.program.deploy"]
+    for (const [i, topic] of topics.entries()) {
+      deliver(i + 1, topic)
+      const turn = await Promise.race([
+        launcher.nextRequest("turn"),
+        answered(i + 1).then(() => undefined),
+      ])
+      if (turn === undefined) throw new Error(`the message on ${topic} counted as a repeat`)
+      expect(JSON.stringify(turn)).toContain(`on ${topic}`)
+      launcher.answer(turn.id, { state: "started", turn: `turn-${i}`, proof: "turn" })
+      await answered(i + 1)
+      launcher.sendConversationUpdate({
+        state: "open",
+        conversation: "conv-program",
+        cwd: "/work",
+        ended: { turn: `turn-${i}`, reason: "completed" },
+      })
+    }
+
+    deliver(3, topics[0] as string)
+    await answered(3)
+    expect(launcher.requests.filter((r) => r.kind === "turn")).toHaveLength(topics.length)
 
     server.shutdown()
   })
@@ -3325,6 +3484,13 @@ describe("real server process", () => {
   })
 })
 
+async function endBinary(client: Client, transport: StdioClientTransport): Promise<void> {
+  try {
+    if (transport.pid !== null) process.kill(transport.pid, "SIGTERM")
+  } catch {}
+  await client.close()
+}
+
 describe("binary with Envoy integration", () => {
   afterEach(forgetBrokerClients)
 
@@ -3379,7 +3545,7 @@ describe("binary with Envoy integration", () => {
       expect(parsed["session_id"]).toBe(sessionId)
       expect(parsed["dir"]).toBe(process.cwd())
     } finally {
-      await client.close()
+      await endBinary(client, transport)
     }
   })
 
@@ -3438,7 +3604,7 @@ describe("binary with Envoy integration", () => {
       expect(sent["target_session"]).toBe("target-peer-session")
       expect(sent["message"]).toBe("hello from fallback server")
     } finally {
-      await client.close()
+      await endBinary(client, transport)
     }
   })
 
@@ -3625,7 +3791,7 @@ describe("binary with Envoy integration", () => {
         (unsubResult.content as Array<{ text: string }>)[0]?.text ?? "{}",
       )
       expect(unsubContent["removed"]).toContain("notifications.topic.alpha")
-      expect(unsubContent["kept"]).toContain("notifications.topic.beta")
+      expect(unsubContent["kept"]).toEqual([])
 
       await waitUntil("unsubscribe call", () => envoy.unsubscribes.length > 0)
       const unsub = envoy.unsubscribes[envoy.unsubscribes.length - 1] as Record<string, unknown>
@@ -3634,7 +3800,7 @@ describe("binary with Envoy integration", () => {
       expect(envoy.serviceTopics.has("notifications.topic.alpha")).toBe(false)
       expect(envoy.serviceTopics.has("notifications.topic.beta")).toBe(true)
     } finally {
-      await client.close()
+      await endBinary(client, transport)
     }
   })
 
@@ -3694,7 +3860,7 @@ describe("binary with Envoy integration", () => {
 
       expect(envoy.serviceTopics.size).toBe(0)
     } finally {
-      await client.close()
+      await endBinary(client, transport)
     }
   })
 
@@ -3798,7 +3964,7 @@ describe("binary with Envoy integration", () => {
 
       expect(envoy.unauthorized).toHaveLength(3)
     } finally {
-      await client.close()
+      await endBinary(client, transport)
     }
   })
 })

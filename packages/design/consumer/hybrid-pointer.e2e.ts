@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { tapListbox } from "./listbox-taps";
-import { measureTargets, openControls, pointers } from "./rows";
+import { measureOwnLookTargets, measureTargets, openControls, openPage, pointers } from "./rows";
 
 test.skip(
   ({ browserName }) => browserName !== "chromium",
@@ -15,7 +15,9 @@ test.use({
 });
 
 test.describe("native touch input with a mouse", () => {
-  test("the 28 px listbox retains its native caret and independent 44 px targets", async ({page}) => {
+  test("the 28 px listbox retains its native caret and independent 44 px targets", async ({
+    page,
+  }) => {
     await tapListbox(page, 1024, true);
   });
 });
@@ -26,6 +28,7 @@ test("fine pointer with touch keeps 28 px faces and 44 px targets", async ({ pag
   expect(media.fine, "UNKNOWN: (pointer: fine) does not match").toBe(true);
   expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
   await measureTargets(page);
+  await measureOwnLookTargets(page);
 });
 
 test("fine pointer with touch keeps narrow reading actions' 44 px targets separate", async ({
@@ -41,7 +44,7 @@ test("fine pointer with touch keeps narrow reading actions' 44 px targets separa
   const head = card.locator("[data-card-head-line]");
   await expect(head).toHaveCSS("height", "36px");
   const actions = head.locator('[data-place="actions"]').getByRole("button");
-  await expect(actions).toHaveCount(4);
+  await expect(actions).toHaveCount(3);
   const targets = await actions.evaluateAll((buttons) =>
     buttons.map((button) => {
       const face = button.getBoundingClientRect();
@@ -72,5 +75,34 @@ test("fine pointer with touch keeps narrow reading actions' 44 px targets separa
     ).toBeGreaterThanOrEqual(0);
     expect(target.hits, `${target.name} receives input above the face`).toBe(true);
     right = target.right;
+  }
+});
+
+test("fine pointer with touch finds the tooltip of a cut chip, and presses over and under its words still reach it", async ({
+  page,
+}) => {
+  await openPage(page, { hash: "chips", heading: "Chips", scheme: "light", width: 1440 });
+  const media = await pointers(page);
+  expect(media.fine, "UNKNOWN: (pointer: fine) does not match").toBe(true);
+  expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+  const words = "Project: a name too long for the room";
+  let presses = 0;
+  for (const size of ["comfortable", "compact", "toolbar"]) {
+    const chip = page.getByRole("region", { name: size }).getByRole("button", { name: words });
+    await chip.scrollIntoViewIfNeeded();
+    const box = await chip.boundingBox();
+    if (box === null) throw new Error(`the ${size} chip is not drawn`);
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    const tooltip = await page.evaluate(
+      ([left, top]) => document.elementFromPoint(left, top)?.closest<HTMLElement>("[title]")?.title,
+      [x, y] as const
+    );
+    expect.soft(tooltip, `${size}: the title under the mouse`).toBe(words);
+    for (const from of [-21, 0, 21]) {
+      await page.mouse.click(x, y + from);
+      presses += 1;
+      await expect(page.getByRole("status")).toHaveText(`Presses: ${presses}`);
+    }
   }
 });

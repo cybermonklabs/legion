@@ -21,11 +21,31 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type IdentityRig struct {
 	BrokerTokenRig
+}
+
+func NewIdentityListener(t *testing.T) string {
+	t.Helper()
+	const sessions = `[{"session_id":"` + apitest.BrokerTestSession + `","title":"alice's agent","capabilities":["btw","steer"]}]`
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/"+apitest.BrokerTestSession:
+			apitest.WriteSessionRecord(t, w, sessions, apitest.BrokerTestSession)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
+			_, _ = w.Write([]byte(sessions))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+			_, _ = w.Write([]byte(`{"event_id":"identity-envelope","recipient":"` + apitest.BrokerTestSession + `"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	testcleanup.Add(t, listener.Close)
+	return listener.URL
 }
 
 func NewIdentityRigOn(t *testing.T, envoyURL string) *IdentityRig {
@@ -38,7 +58,7 @@ func NewIdentityRigOn(t *testing.T, envoyURL string) *IdentityRig {
 				BrokerURL: broker.Server.URL,
 				Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", apitest.AccountTokenFile(t, apitest.CredentialTestAccountToken)),
 				Origins:   []string{apitest.TestServerURL},
-				Replay:    dpopreplay.NewDPoPProofs(database.Pool),
+				Replay:    dpopreplay.NewPatientDPoPProofsForTest(database.Pool),
 				Address:   auth.ForwardedAddress,
 				WaitArm:   testwait.BoundArm(t),
 			})
@@ -58,7 +78,7 @@ func (r *IdentityRig) SeedRoutedIssue(t *testing.T) string {
 	}); created.Code != http.StatusCreated {
 		t.Fatalf("create the project: status=%d body=%s", created.Code, created.Body.String())
 	}
-	issue := r.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+	issue := r.AsPerson(t, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": apitest.BrokerTestProject, "title": "Who is who", "spec": "# Spec\n\nA passage.",
 	})
 	if issue.Code != http.StatusCreated {
@@ -67,7 +87,7 @@ func (r *IdentityRig) SeedRoutedIssue(t *testing.T) string {
 	key := apitest.DecodeBody[struct {
 		Key string `json:"key"`
 	}](t, issue).Key
-	if routed := r.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"route": "role:" + apitest.IdentityRole}); routed.Code != http.StatusOK {
+	if routed := r.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"route": "role:" + apitest.IdentityRole}); routed.Code != http.StatusOK {
 		t.Fatalf("route the issue to the role: status=%d body=%s", routed.Code, routed.Body.String())
 	}
 	return key
@@ -103,11 +123,6 @@ func (r *IdentityRig) Page(t *testing.T, person, login string) core.PersonNodesF
 		t.Fatalf("read the page of %q as %s: status=%d body=%s", person, login, response.Code, response.Body.String())
 	}
 	return apitest.DecodeBody[core.PersonNodesForTest](t, response)
-}
-
-func (r *IdentityRig) PagePerson(t *testing.T, login, reader string) string {
-	t.Helper()
-	return r.Page(t, login, reader).Person
 }
 
 func (r *IdentityRig) AliasOf(t *testing.T, session string) string {

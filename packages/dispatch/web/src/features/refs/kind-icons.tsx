@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
 
 import { useTooltips } from "../../components/tooltips";
-import { REF_PICKER_KIND_NAMES, type RefPickerKind } from "./ref-picker";
+import { REF_PICKER_KIND_NAMES, type RefPickerRow } from "./ref-picker";
 
-export function RefKindIcon({ kind }: { kind: RefPickerKind }): ReactNode {
+export function RefKindIcon({ kind }: { kind: RefPickerRow["kind"] }): ReactNode {
   const tooltips = useTooltips();
   return (
     <svg
@@ -16,13 +16,21 @@ export function RefKindIcon({ kind }: { kind: RefPickerKind }): ReactNode {
       strokeWidth={1.75}
       viewBox="0 0 24 24"
     >
-      {tooltips ? <title>{REF_PICKER_KIND_NAMES[kind]}</title> : null}
+      {tooltips ? <title>{kind === "date" ? "Date" : REF_PICKER_KIND_NAMES[kind]}</title> : null}
       {kindShapes(kind)}
     </svg>
   );
 }
 
-function kindShapes(kind: RefPickerKind): ReactNode {
+function kindShapes(kind: RefPickerRow["kind"]): ReactNode {
+  if (kind === "date") {
+    return (
+      <>
+        <rect height="15" rx="2" width="17" x="3.5" y="5.5" />
+        <path d="M7.5 3.5v4M16.5 3.5v4M3.5 10h17" />
+      </>
+    );
+  }
   if (kind === "issue") {
     return (
       <>
@@ -94,6 +102,17 @@ function kindShapes(kind: RefPickerKind): ReactNode {
         <path d="M4.5 8 12 12.2 19.5 8M12 12.2v8.3" />
       </>
     );
+  }
+  if (kind === "requirement") {
+    return (
+      <>
+        <rect height="14" rx="2.5" width="14" x="5" y="5" />
+        <path d="M8.5 10h7M8.5 14h4" />
+      </>
+    );
+  }
+  if (kind === "check") {
+    return <path d="M4.5 12.5 9 17 19.5 6" />;
   }
   return <path d="M6 4v16M9 7.5h9M9 12h9M9 16.5h5" />;
 }

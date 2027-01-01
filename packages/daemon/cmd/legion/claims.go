@@ -376,10 +376,10 @@ func printCompaction(w io.Writer, answer []byte) error {
 		return err
 	}
 	if compaction.Compacted {
-		_, err := fmt.Fprintln(w, "compacted; whatever task the claim owed has gone again")
+		_, err := fmt.Fprintln(w, "compacted; whatever task the claim owes goes again")
 		return err
 	}
-	_, err := fmt.Fprintf(w, "not compacted: %s; whatever task the claim owed has gone again\n", orNone(compaction.Reason))
+	_, err := fmt.Fprintf(w, "not compacted: %s; whatever task the claim owes goes again\n", orNone(compaction.Reason))
 	return err
 }
 
@@ -442,7 +442,7 @@ func (c *claimsCall) failedClaimTokens(ctx context.Context, op clicmd.Operator) 
 			return "", err
 		}
 		for _, held := range list.Claims {
-			if held.State == string(api.ClaimFailedToStart) || held.State == "failed" {
+			if held.State == string(api.ClaimFailedToStart) || held.State == string(api.ClaimExhausted) || held.State == "failed" || held.State == "exhausted" {
 				tokens = append(tokens, held.Token)
 			}
 		}

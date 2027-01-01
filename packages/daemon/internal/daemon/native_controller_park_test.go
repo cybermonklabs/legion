@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -59,16 +60,16 @@ func TestNativeControllerStatusParksAndResumesAVerifyingChild(t *testing.T) {
 				switch {
 				case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+child+"/workflow":
 					_ = json.NewEncoder(w).Encode(snapshot)
-				case req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues/"+child+"/events" && req.URL.Query().Get("ids") != "":
+				case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+child+"/events" && req.URL.Query().Get("ids") != "":
 					id, err := strconv.ParseInt(req.URL.Query().Get("ids"), 10, 64)
 					if err != nil || events[id] == nil {
 						t.Errorf("read of an unknown Dispatch event %s", req.URL)
 						w.WriteHeader(http.StatusNotFound)
 						return
 					}
-					_ = json.NewEncoder(w).Encode([]json.RawMessage{events[id]})
-				case req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues" && req.URL.Query().Get("parent") == child:
-					_ = json.NewEncoder(w).Encode([]any{})
+					_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []json.RawMessage{events[id]}))
+				case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues" && req.URL.Query().Get("parent") == child:
+					_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []any{}))
 				default:
 					t.Errorf("unexpected Dispatch request %s %s", req.Method, req.URL)
 					w.WriteHeader(http.StatusNotFound)
@@ -80,7 +81,7 @@ func TestNativeControllerStatusParksAndResumesAVerifyingChild(t *testing.T) {
 			admission := admit.New(records, engine, 1, project, quietLogger())
 			work := &workflowRuntime{pool: pool, records: records, dispatch: client, dispatchProject: project, engine: engine,
 				log: quietLogger(), now: time.Now}
-			queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+			queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 			if err != nil {
 				t.Fatal(err)
 			}

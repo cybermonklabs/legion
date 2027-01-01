@@ -9,22 +9,54 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
+var ErrPlanClaimContended = goingplan.Refusal{Reason: "the issue's claim changed while the plan was checked"}
+
+func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	if request.Proposal == nil || request.Step < 1 || request.Row != nil {
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a plan call needs a proposal and a positive step, not an approved row")
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentBadRequest, "a plan call needs a proposal and a positive step, not an approved row")
 	}
+	defer store.ReportDeadline(ctx, a.S.Log(), GoingCallTime, "the plan of a command run")
+	body, err := WithClaimHolders(ctx, a.S, func(ctx context.Context, holders map[string]PlanHolder) ([]byte, error) {
+		return a.storePlan(ctx, request, holders)
+	}, ErrPlanClaimContended)
+	if err != nil {
+		return agentwire.CallAnswer{}, a.planCallRefusal(request.Run, err)
+	}
+	return agentwire.CallAnswer{Status: http.StatusOK, Body: body, ContentType: "application/json"}, nil
+}
+
+func (a *AgentListener) planCallRefusal(run string, err error) *apirefusal.AgentRefusal {
+	if refused, ok := errors.AsType[*apirefusal.AgentRefusal](err); ok {
+		return refused
+	}
+	words, failed := a.planWords(run, err)
+	if failed != nil {
+		return failed
+	}
+	return GoingAgentRefusal(apicode.AgentCallRefused, "%s", words)
+}
+
+// planWords is err's text where a plan wrote the whole of it, else the worker error in its place.
+func (a *AgentListener) planWords(run string, err error) (string, *apirefusal.AgentRefusal) {
+	if words, own := goingplan.RefusalText(err); own {
+		return words, nil
+	}
+	return "", a.S.GoingWorkerError(agentwire.CallCall, run, err)
+}
+
+func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallRequest, holders map[string]PlanHolder) ([]byte, error) {
 	var (
 		body []byte
 		plan *goingplan.Plan
 	)
-	defer store.ReportDeadline(ctx, a.S.Log(), GoingCallTime, "the plan of a command run")
 	err := goingrun.WithLeasedPlan(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
 		if err := store.AllowIdle(ctx, tx, GoingCallTime); err != nil {
 			return 0, err
@@ -34,7 +66,7 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 			return 0, refused
 		}
 		login := model.CanonicalLogin(caller.Actor.ID)
-		run, err := goingrun.Read(ctx, tx, request.Run, login)
+		run, err := goingrun.ReadLeased(ctx, tx, request.Run, login)
 		if err != nil {
 			return 0, err
 		}
@@ -42,9 +74,10 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		if err != nil {
 			return 0, err
 		}
+		backend.Holders = holders
 		var inserted bool
 		plan, inserted, err = goingplan.KeepPlan(ctx, tx, run.ID, login, request.Step, *request.Proposal, func() (goingplan.Plan, error) {
-			return goingplan.Build(ctx, run, *request.Proposal, backend)
+			return backend.build(ctx, run, *request.Proposal)
 		})
 		if err != nil {
 			return 0, err
@@ -68,19 +101,7 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		body, err = json.Marshal(goingPlanCallAnswer(plan))
 		return err
 	})
-	if err != nil {
-		var refused *agentwire.Error
-		var invalid goingplan.Refusal
-		switch {
-		case errors.As(err, &refused):
-			return agentwire.CallAnswer{}, refused
-		case errors.As(err, &invalid):
-			return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallRefused, "%v", err)
-		default:
-			return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
-		}
-	}
-	return agentwire.CallAnswer{Status: http.StatusOK, Body: body, ContentType: "application/json"}, nil
+	return body, err
 }
 
 func goingPlanCallAnswer(plan *goingplan.Plan) agentwire.PlanAnswer {

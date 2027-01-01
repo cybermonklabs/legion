@@ -695,6 +695,7 @@ func TestSendNotesTheAnswersNoCallerTakesAsData(t *testing.T) {
 		etag  string
 		limit int64
 		cause string
+		kind  githubreads.Kind
 	}{
 		{name: "200", path: "/answer/200"},
 		{name: "304", path: "/answer/304", etag: `"abc"`},
@@ -702,15 +703,15 @@ func TestSendNotesTheAnswersNoCallerTakesAsData(t *testing.T) {
 		{name: "404", path: "/answer/404"},
 		{name: "409", path: "/answer/409"},
 		{name: "422", path: "/answer/422"},
-		{name: "503", path: "/answer/503", cause: "GET " + base + `/answer/503: status 503: {"message":"answered 503"}`},
-		{name: "500", path: "/answer/500", cause: "GET " + base + `/answer/500: status 500: {"message":"answered 500"}`},
-		{name: "408", path: "/answer/408", cause: "GET " + base + `/answer/408: status 408: {"message":"answered 408"}`},
-		{name: "a 503 with no body", path: "/answer/503?empty=1", cause: "GET " + base + "/answer/503?empty=1: status 503"},
-		{name: "401", path: "/answer/401", cause: "GET " + base + `/answer/401: status 401: {"message":"answered 401"}`},
-		{name: "429", path: "/answer/429?limited=1", cause: "GET " + base + `/answer/429?limited=1: rate-limited by GitHub (status 429), next request in 1m0s: {"message":"answered 429"}`},
-		{name: "a 429 with no body", path: "/answer/429?limited=1&empty=1", cause: "GET " + base + "/answer/429?limited=1&empty=1: rate-limited by GitHub (status 429), next request in 1m0s"},
-		{name: "a 403 that RateLimit reads as a limit", path: "/answer/403?limited=1", cause: "GET " + base + `/answer/403?limited=1: rate-limited by GitHub (status 403), next request in 1m0s: {"message":"answered 403"}`},
-		{name: "a body past the caller's limit", path: "/large", limit: 16, cause: "GET " + base + "/large: GitHub response body of GET /large exceeds the 16-byte limit"},
+		{name: "503", path: "/answer/503", cause: "GET " + base + `/answer/503: status 503: {"message":"answered 503"}`, kind: githubreads.NoAnswer},
+		{name: "500", path: "/answer/500", cause: "GET " + base + `/answer/500: status 500: {"message":"answered 500"}`, kind: githubreads.NoAnswer},
+		{name: "408", path: "/answer/408", cause: "GET " + base + `/answer/408: status 408: {"message":"answered 408"}`, kind: githubreads.NoAnswer},
+		{name: "a 503 with no body", path: "/answer/503?empty=1", cause: "GET " + base + "/answer/503?empty=1: status 503", kind: githubreads.NoAnswer},
+		{name: "401", path: "/answer/401", cause: "GET " + base + `/answer/401: status 401: {"message":"answered 401"}`, kind: githubreads.Refused},
+		{name: "429", path: "/answer/429?limited=1", cause: "GET " + base + `/answer/429?limited=1: rate-limited by GitHub (status 429), next request in 1m0s: {"message":"answered 429"}`, kind: githubreads.RateLimited},
+		{name: "a 429 with no body", path: "/answer/429?limited=1&empty=1", cause: "GET " + base + "/answer/429?limited=1&empty=1: rate-limited by GitHub (status 429), next request in 1m0s", kind: githubreads.RateLimited},
+		{name: "a 403 that RateLimit reads as a limit", path: "/answer/403?limited=1", cause: "GET " + base + `/answer/403?limited=1: rate-limited by GitHub (status 403), next request in 1m0s: {"message":"answered 403"}`, kind: githubreads.RateLimited},
+		{name: "a body past the caller's limit", path: "/large", limit: 16, cause: "GET " + base + "/large: GitHub response body of GET /large exceeds the 16-byte limit", kind: githubreads.NoAnswer},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -730,6 +731,9 @@ func TestSendNotesTheAnswersNoCallerTakesAsData(t *testing.T) {
 			sent, failed, cause := attempt.Outcome()
 			if !sent || failed != (tc.cause != "") || cause != tc.cause {
 				t.Fatalf("after %s: sent %v, failed %v, cause %q; want sent and cause %q", withAttempt, sent, failed, cause, tc.cause)
+			}
+			if kind := attempt.Failure().Kind; kind != tc.kind {
+				t.Errorf("after %s the failure is of the kind %q, want %q", withAttempt, kind, tc.kind)
 			}
 		})
 	}
@@ -899,6 +903,15 @@ func TestSendNotesARequestGitHubDidNotAnswerUnlessItsCallerEnded(t *testing.T) {
 		if !sent || !failed || cause != readErr.Error() || !strings.HasPrefix(cause, "GET "+base+"/repos/acme/web: ") {
 			t.Fatalf("sent %v, failed %v, cause %q; want sent and the read's own error %q", sent, failed, cause, readErr)
 		}
+		zipped, zip := githubreads.Begin(context.Background(), githubreads.CIReconcile)
+		if _, _, _, err := client.ArtifactZip(zipped, "installation-token", "acme", "web", 7, 1<<20); err == nil {
+			t.Fatal("a zip from a port that refuses every dial was read")
+		}
+		for what, refused := range map[string]*githubreads.Attempt{"a read": attempt, "a zip": zip} {
+			if kind := refused.Failure().Kind; kind != githubreads.NoAnswer {
+				t.Errorf("%s that no one answered is of the kind %q, want %q", what, kind, githubreads.NoAnswer)
+			}
+		}
 	})
 
 	t.Run("the client's own timeout", func(t *testing.T) {
@@ -911,6 +924,9 @@ func TestSendNotesARequestGitHubDidNotAnswerUnlessItsCallerEnded(t *testing.T) {
 		sent, failed, cause := attempt.Outcome()
 		if !sent || !failed || cause != readErr.Error() {
 			t.Fatalf("sent %v, failed %v, cause %q; want sent and the read's own error %q", sent, failed, cause, readErr)
+		}
+		if kind := attempt.Failure().Kind; kind != githubreads.NoAnswer {
+			t.Errorf("the failure is of the kind %q, want %q", kind, githubreads.NoAnswer)
 		}
 	})
 
@@ -930,6 +946,11 @@ func TestSendNotesARequestGitHubDidNotAnswerUnlessItsCallerEnded(t *testing.T) {
 		}
 		if sent, failed, cause := attempt.Outcome(); !sent || failed {
 			t.Fatalf("sent %v, failed %v, cause %q; want sent and nothing noted", sent, failed, cause)
+		}
+		ctx, attempt = githubreads.Begin(context.Background(), githubreads.ArchitectureImport)
+		githubreads.NoteFailuref(ctx, "sync the source: %w", readErr)
+		if kind := attempt.Failure().Kind; kind != "" {
+			t.Errorf("a loop that gives up at its own end is told as %q, want no kind, since GitHub had more time", kind)
 		}
 	})
 }
@@ -1209,6 +1230,43 @@ func TestGraphQLRefusalWithIncompleteJSONAtEOFKeepsOnlyTheResponseMetadata(t *te
 	}
 }
 
+// TestAnErrorThatALoopGivesUpOnTellsItsKind: an error of the client reaches the attempt through the words
+// of the loop that gave the part up, and still tells what sort of failure it is. A tree too large for
+// GitHub's API tells none.
+func TestAnErrorThatALoopGivesUpOnTellsItsKind(t *testing.T) {
+	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }})
+	_, pemText := githubtest.Key(t)
+	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base)
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	for _, failed := range []struct {
+		err  error
+		kind githubreads.Kind
+	}{
+		{&StatusError{Status: http.StatusNotFound}, githubreads.NotFound},
+		{&StatusError{Status: http.StatusForbidden}, githubreads.Refused},
+		{&StatusError{Status: http.StatusBadGateway}, githubreads.NoAnswer},
+		{&StatusError{Status: http.StatusFound}, ""},
+		{&ResponseReadError{Status: http.StatusUnprocessableEntity, err: io.ErrUnexpectedEOF}, githubreads.Refused},
+		{&RateLimitError{Status: http.StatusForbidden}, githubreads.RateLimited},
+		{&mintRefusedError{status: http.StatusForbidden}, githubreads.Refused},
+		{&NoFileError{}, githubreads.NotFound},
+		{ErrNoBranch, githubreads.NotFound},
+		{ErrNoInstallation, githubreads.Refused},
+		{ErrNoContentsRead, githubreads.Refused},
+		{ErrRepositoryUnreadable, githubreads.Refused},
+		{ErrTreeTruncated, ""},
+		{client.Redeliver(t.Context(), 7), githubreads.Refused},
+	} {
+		ctx, attempt := githubreads.Begin(t.Context(), githubreads.DeliveryReconcile)
+		githubreads.NoteFailuref(ctx, "complete partial pull request acme/web #7: %w", failed.err)
+		if kind := attempt.Failure().Kind; kind != failed.kind {
+			t.Errorf("%T %v is of the kind %q, want %q", failed.err, failed.err, kind, failed.kind)
+		}
+	}
+}
+
 // A query GitHub refuses with a rate limit whose body it cut off is noted on its attempt as that
 // limit, as a whole refusal and a cut-off REST refusal are, and not as the read that failed. The
 // control: a cut-off 200 that names no limit is noted as the read's own error.
@@ -1246,6 +1304,9 @@ func TestACutOffGraphQLRateLimitIsNotedOnItsAttemptAsTheLimit(t *testing.T) {
 			}
 			if sent, failed, cause := attempt.Outcome(); !sent || !failed || cause != want {
 				t.Errorf("the attempt: sent %t, failed %t, cause %q; want sent and the cause %q", sent, failed, cause, want)
+			}
+			if kind := attempt.Failure().Kind; (kind == githubreads.RateLimited) != row.limited || !row.limited && kind != githubreads.NoAnswer {
+				t.Errorf("the failure is of the kind %q", kind)
 			}
 		})
 	}
@@ -1556,8 +1617,8 @@ func TestTokenAsksForReadsOnly(t *testing.T) {
 		if _, status, _, err := client.Read(ctx, token, "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
 			t.Fatalf("a read with the accepted token: status %d, %v", status, err)
 		}
-		if core, _, _, _ := client.OwnCalls(7); fmt.Sprint(core) != "map[other:1]" {
-			t.Fatalf("installation 7's own core calls after a read with the accepted token are %v, want map[other:1]", core)
+		if core, _, _, _ := client.OwnCalls(7); fmt.Sprint(core) != "map[UNKNOWN:1]" {
+			t.Fatalf("installation 7's own core calls after a read with the accepted token are %v, want map[UNKNOWN:1]", core)
 		}
 	})
 }

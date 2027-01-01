@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package cievents
 
 import (
@@ -21,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const receiptNeed = "11"
@@ -65,10 +64,17 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 			statusCreated, statusID = &created, &id
 		}
 	}
+	var copySeq *int64
+	if r.ReceiptFirst {
+		copySeq = new(int64)
+		if r.CopyAccepted {
+			*copySeq = int64(r.RawSequence)
+		}
+	}
 	tag, err := tx.Exec(ctx, `insert into ci_receipt_debts
 		(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq,
-			received_at, claimed_through, answered_through, receipt_seq, raw_stream, status_created_at, status_id, claim_versioned)
-		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, held.claimed, held.answered, $12, $13, $15, $16, held.versioned
+			received_at, claimed_through, answered_through, receipt_seq, raw_stream, status_created_at, status_id, claim_versioned, copy_seq)
+		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, held.claimed, held.answered, $12, $13, $15, $16, held.versioned, $17
 		from (
 			select coalesce(max(claimed_through), 0) as claimed, coalesce(max(answered_through), 0) as answered,
 				coalesce((array_agg(claim_versioned order by claimed_through desc, claim_versioned desc))[1], false) as versioned
@@ -82,33 +88,37 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 			and not exists (
 				select 1 from ci_receipt_debts o where o.repo = $1 and o.head_sha = $3 and o.kind = $4 and o.object_id = $5
 					and o.context = $6 and o.attempt = $7 and o.delivery_guid = $8 and o.stream_epoch <> $9
-					and o.raw_seq <= o.answered_through
+					and (o.raw_seq <= o.answered_through or o.delivery_settled_at is not null)
 					and ($15::timestamptz is null or (o.status_created_at is not null
 						and (o.status_created_at, nullif(o.status_id, 0)) >= ($15, coalesce($16::bigint, 0)))))
-			and not exists (
-				select 1 from ci_receipt_settlements s where s.delivery_guid = $8 and s.repo = $1 and s.head_sha = $3
-					and s.kind = $4 and s.object_id = $5 and s.context = $6 and s.attempt = $7
-					and ($15::timestamptz is null or (s.status_created_at is not null
-						and (s.status_created_at, nullif(s.status_id, 0)) >= ($15, coalesce($16::bigint, 0)))))
 		on conflict (repo, head_sha, kind, object_id, context, attempt, stream_epoch, delivery_guid) do update
 			set raw_seq = least(ci_receipt_debts.raw_seq, excluded.raw_seq),
 				receipt_seq = case when excluded.raw_seq < ci_receipt_debts.raw_seq then excluded.receipt_seq else ci_receipt_debts.receipt_seq end,
+				copy_seq = coalesce(least(ci_receipt_exact_copy_seq(ci_receipt_debts.copy_seq, ci_receipt_debts.raw_seq),
+					ci_receipt_exact_copy_seq(excluded.copy_seq, excluded.raw_seq)), 0),
 				status_created_at = coalesce(ci_receipt_debts.status_created_at, excluded.status_created_at),
 				status_id = coalesce(ci_receipt_debts.status_id, excluded.status_id),
 				answered_through = case when ci_receipt_debts.status_created_at is null and excluded.status_created_at is not null
 					then 0 else ci_receipt_debts.answered_through end,
 				claimed_through = case when ci_receipt_debts.status_created_at is null and excluded.status_created_at is not null
 					then 0 else ci_receipt_debts.claimed_through end,
+				delivery_settled_at = case when ci_receipt_debts.status_created_at is null and excluded.status_created_at is not null
+					then null else ci_receipt_debts.delivery_settled_at end,
 				claim_versioned = ci_receipt_debts.claim_versioned and not (ci_receipt_debts.status_created_at is null
 					and excluded.status_created_at is not null),
-				recovery_checked = ci_receipt_debts.recovery_checked and not (ci_receipt_debts.status_created_at is null
-					and excluded.status_created_at is not null)
+				recovery_checked = ci_receipt_debts.recovery_checked
+					and not (ci_receipt_debts.status_created_at is null and excluded.status_created_at is not null)
+					and not (coalesce(ci_receipt_debts.copy_seq, -1) = 0
+						and ci_receipt_exact_copy_seq(excluded.copy_seq, excluded.raw_seq) is not null)
 			where $14 and ci_receipt_debts.raw_stream = excluded.raw_stream
 				and (excluded.raw_seq < ci_receipt_debts.raw_seq
-					or (ci_receipt_debts.status_created_at is null and excluded.status_created_at is not null))`,
+					or (ci_receipt_debts.status_created_at is null and excluded.status_created_at is not null)
+					or (coalesce(excluded.copy_seq, 0) > 0 and ci_receipt_debts.copy_seq is distinct from excluded.copy_seq)
+					or (coalesce(ci_receipt_debts.copy_seq, -1) = 0
+						and ci_receipt_exact_copy_seq(excluded.copy_seq, excluded.raw_seq) is not null))`,
 		strings.ToLower(r.Repository.FullName), int64(r.Repository.ID), r.HeadSHA, r.Kind, int64(r.ObjectID),
 		r.Context, attempt, r.DeliveryGUID, r.RawEpoch, int64(r.RawSequence), msg.PublishedAt, int64(msg.StreamSeq), rawStream,
-		rawStream == cievidence.CopiesStream, statusCreated, statusID)
+		rawStream == cievidence.CopiesStream, statusCreated, statusID, copySeq)
 	if err == nil && tag.RowsAffected() > 0 {
 		applied = Applied{Repo: strings.ToLower(r.Repository.FullName), SHA: r.HeadSHA, Changed: true}
 	}
@@ -137,26 +147,27 @@ type receiptDebt struct {
 	epoch         int64
 	rawSeq        int64
 	receiptSeq    int64
+	copySeq       int64
 	delivery      string
 	statusCreated *time.Time
 	statusID      *int64
+	copyWait      int64
 }
 
-func (h *Head) readReceiptGaps(ctx context.Context, q store.Queryer, repo, sha string) error {
-	gaps, err := collect(ctx, q, `select context, bool_and(kind = 'status') from ci_receipt_uncovered
-		where repo = lower($1) and head_sha = $2 group by context order by context`,
-		func(g *Gap) []any { return []any{&g.Name, &g.FromStatus} }, repo, sha)
-	if err != nil {
-		return err
-	}
-	for _, gap := range gaps {
-		gap.Reason = GapCICopyNotApplied
-		h.Missing = append(h.Missing, gap)
-		if gap.Name != "" {
-			h.Statuses = slices.DeleteFunc(h.Statuses, func(st cievidence.Status) bool { return strings.EqualFold(st.Context, gap.Name) })
+func applyReceiptGaps(records []headRecord, sameContext func(string, string) bool) {
+	for i := range records {
+		record := &records[i]
+		for j, name := range record.lane.receiptContexts {
+			record.Missing = append(record.Missing, Gap{
+				Name:       name,
+				Reason:     GapCICopyNotApplied,
+				FromStatus: record.lane.receiptFromStatus[j],
+			})
+			if name != "" {
+				record.Statuses = slices.DeleteFunc(record.Statuses, func(st cievidence.Status) bool { return sameContext(st.Context, name) })
+			}
 		}
 	}
-	return nil
 }
 
 func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applied) error {
@@ -184,15 +195,24 @@ func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applie
 	}
 	var settled int
 	err := tx.QueryRow(ctx, `with settled as (
-			update ci_receipt_debts d set answered_through = greatest(answered_through, $8)
+			update ci_receipt_debts d
+			set answered_through = greatest(answered_through, $8),
+				answered_status_created_at = case when answered_through < $8
+					then greatest(answered_status_created_at, $15::timestamptz) else answered_status_created_at end,
+				answered_status_id = case
+					when answered_through >= $8 then answered_status_id
+					when $15 is not null and (answered_status_created_at is null or answered_status_created_at < $15) then $16::bigint
+					when answered_status_created_at = $15 then greatest(answered_status_id, $16)
+					else answered_status_id end
 			where repo = lower($1) and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
 				and stream_epoch = $7 and raw_seq <= $8
-				and (answered_through < $8 or not exists (
-					select from ci_receipt_settlements s where
-						(s.delivery_guid, s.repo, s.head_sha, s.kind, s.object_id, s.context, s.attempt) =
+				and (answered_through < $8 or exists (
+					select from ci_receipt_debts o where
+						(o.delivery_guid, o.repo, o.head_sha, o.kind, o.object_id, o.context, o.attempt) =
 						(d.delivery_guid, d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt)
-						and ($15::timestamptz is null or
-							(s.status_created_at, coalesce(s.status_id, 0)) >= ($15, coalesce($16::bigint, 0)))))
+						and o.stream_epoch <> d.stream_epoch and o.raw_seq > o.answered_through and o.delivery_settled_at is null
+						and (o.status_created_at is null or ($15::timestamptz is not null
+							and ($15, nullif($16::bigint, 0)) >= (o.status_created_at, coalesce(o.status_id, 0))))))
 				and (status_created_at is null or ($15::timestamptz is not null and (status_created_at < $15 or
 					(status_created_at = $15 and $16::bigint is not null and coalesce(status_id, 0) <= $16))))
 				and ((raw_stream = $9 and $10) or (raw_stream = $11 and $14) or
@@ -206,17 +226,14 @@ func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applie
 						and exists (select 1 from ci_event_positions
 							where durable = $13 and worker = 0 and stream_epoch = $7)))
 			returning delivery_guid, repo, head_sha, kind, object_id, context, attempt
-		), recorded as (
-			insert into ci_receipt_settlements
-				(delivery_guid, repo, head_sha, kind, object_id, context, attempt, status_created_at, status_id)
-			select distinct delivery_guid, repo, head_sha, kind, object_id, context, attempt, $15::timestamptz, $16::bigint
-			from settled
-			on conflict (delivery_guid, repo, head_sha, kind, object_id, context, attempt) do update
-				set status_created_at = excluded.status_created_at, status_id = excluded.status_id
-				where excluded.status_created_at is not null
-					and (ci_receipt_settlements.status_created_at is null
-						or (excluded.status_created_at, coalesce(excluded.status_id, 0)) >
-							(ci_receipt_settlements.status_created_at, coalesce(ci_receipt_settlements.status_id, 0)))
+		), marked as (
+			update ci_receipt_debts o set delivery_settled_at = clock_timestamp()
+			from (select distinct delivery_guid, repo, head_sha, kind, object_id, context, attempt from settled) s
+			where (o.delivery_guid, o.repo, o.head_sha, o.kind, o.object_id, o.context, o.attempt) =
+					(s.delivery_guid, s.repo, s.head_sha, s.kind, s.object_id, s.context, s.attempt)
+				and o.stream_epoch <> $7 and o.raw_seq > o.answered_through and o.delivery_settled_at is null
+				and (o.status_created_at is null or ($15::timestamptz is not null
+					and ($15, nullif($16::bigint, 0)) >= (o.status_created_at, coalesce(o.status_id, 0))))
 		)
 		select count(*) from settled`,
 		r.Repo, r.HeadSHA, r.Kind, r.ObjectID, r.ObjectName, r.Attempt, r.BoundaryEpoch, int64(r.Boundary),
@@ -290,17 +307,34 @@ func (e *receiptDatabaseError) Unwrap() error {
 	return e.cause
 }
 
-func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool) (bool, error) {
+func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, copies bus.NotificationStreamState) error {
+	if s.Publisher.CopyStream() == cievidence.CopiesStream {
+		if d.copySeq <= 0 {
+			return nil
+		}
+		var lost bool
+		if err := s.Pool.QueryRow(ctx, `select exists (select from ci_loss_recovery
+			where stream_epoch=$1 and phase='ready' and $2 between first_seq and last_seq)`, d.epoch, d.copySeq).
+			Scan(&lost); err != nil {
+			return &receiptDatabaseError{cause: err}
+		}
+		if !lost {
+			return nil
+		}
+		if retained, err := s.copyRetained(ctx, d, copies); err != nil || retained {
+			if err != nil {
+				return fmt.Errorf("%s: %w", unreadReceiptResult(0, err), err)
+			}
+			return nil
+		}
+	}
 	o := d.object
 	var claimedTo int64
 	answer, sent, err := s.Publisher.ReadInEpoch(ctx, o, RepairCaller, d.epoch, func(boundary uint64) (bool, error) {
-		if boundary < uint64(d.rawSeq) || boundary > math.MaxInt64 {
+		if boundary < uint64(max(d.rawSeq, d.copySeq)) || boundary > math.MaxInt64 {
 			return false, fmt.Errorf("CI receipt repair cannot prove the read's boundary")
 		}
-		if retained, err := s.copyRetained(ctx, d, boundary); err != nil || retained {
-			return false, err
-		}
-		claimed, err := s.claimExpiredReceipt(ctx, d, int64(boundary), interior)
+		claimed, err := s.claimExpiredReceipt(ctx, d, int64(boundary))
 		if claimed {
 			claimedTo = int64(boundary)
 		}
@@ -312,26 +346,26 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		}
 	}
 	if err != nil {
-		return sent, fmt.Errorf("%s: %w", unreadReceiptResult(0, err), err)
+		return fmt.Errorf("%s: %w", unreadReceiptResult(0, err), err)
 	}
 	if !sent {
-		return false, nil
+		return nil
 	}
-	if answer.BoundaryEpoch != d.epoch || answer.Boundary < uint64(d.rawSeq) || len(answer.Answers) != 1 {
-		return sent, fmt.Errorf("CI receipt repair cannot prove the read's boundary or object")
+	if answer.BoundaryEpoch != d.epoch || answer.Boundary < uint64(max(d.rawSeq, d.copySeq)) || len(answer.Answers) != 1 {
+		return fmt.Errorf("CI receipt repair cannot prove the read's boundary or object")
 	}
 	a := answer.Answers[0]
 	if a.Status == http.StatusOK && !a.TooLarge {
 		matches, _, _ := receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, a.Body)
 		if !matches {
-			return sent, fmt.Errorf("unreadable: GitHub answer does not contain the receipted object")
+			return fmt.Errorf("unreadable: GitHub answer does not contain the receipted object")
 		}
 	}
 	_, err = s.Publisher.PublishRead(ctx, answer, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed})
 	if a.Status != http.StatusOK || a.TooLarge {
-		return sent, errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
+		return errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
 	}
-	return sent, err
+	return err
 }
 
 func (s *RepairStep) releaseReceiptClaim(ctx context.Context, d receiptDebt, claimedTo int64) error {
@@ -368,14 +402,14 @@ func unreadReceiptResult(status int, err error) string {
 	return "unreadable"
 }
 
-func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, through int64, interior bool) (bool, error) {
+func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, through int64) (bool, error) {
 	o := d.object
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return false, &receiptDatabaseError{cause: err}
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
-	if err := lockReceiptObject(ctx, tx, fmt.Sprintf("ci-loss:%s:%d:%v", s.Publisher.CopyStream(), d.epoch, receiptObjectKey(o))); err != nil {
+	if err := lockReceiptObject(ctx, tx, fmt.Sprintf("%s:%d:%v", s.Publisher.CopyStream(), d.epoch, receiptObjectKey(o))); err != nil {
 		return false, &receiptDatabaseError{cause: err}
 	}
 	if err := SettleReceiptsByStatusVersion(ctx, tx); err != nil {
@@ -384,15 +418,18 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 	tag, err := tx.Exec(ctx, `update ci_receipt_debts d set claimed_through = $9, claim_versioned = true
 		where d.repo = $1 and d.head_sha = $2 and d.kind = $3 and d.object_id = $4
 			and d.context = $5 and d.attempt = $6 and d.stream_epoch = $7 and d.claimed_through < d.raw_seq and d.raw_seq <= $9
-			and d.raw_stream = $14
-			and (d.status_created_at, coalesce(d.status_id, 0)) is not distinct from ($16::timestamptz, coalesce($17::bigint, 0))
-			and exists (select 1 from ci_event_positions p where p.durable = $13 and p.worker = 0 and p.stream_epoch = $7)
-			and ($11 or exists (select 1 from ci_loss_recovery l where l.stream_epoch = $7 and l.phase = 'ready'
-				and $8 <= l.last_seq and ($8 >= l.first_seq or $14 = $15)))
+			and d.raw_stream = $12
+			and (d.status_created_at, coalesce(d.status_id, 0)) is not distinct from ($13::timestamptz, coalesce($14::bigint, 0))
+			and exists (select 1 from ci_event_positions p where p.durable = $11 and p.worker = 0 and p.stream_epoch = $7)
+			and exists (select 1 from ci_receipt_debts r join ci_loss_recovery l
+				on l.stream_epoch = r.stream_epoch and l.phase = 'ready'
+					and ci_receipt_exact_copy_seq(r.copy_seq, r.raw_seq) between l.first_seq and l.last_seq
+				where (r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt, r.stream_epoch, r.delivery_guid) =
+					($1, $2, $3, $4, $5, $6, $7, $10))
 			and not exists (select 1 from ci_receipt_debts prior where prior.repo = $1
 				and (prior.kind <> 'status' or prior.head_sha = $2) and prior.kind = $3 and prior.object_id = $4
 				and prior.context = $5 and prior.attempt = $6 and prior.stream_epoch = $7
-				and prior.raw_stream = $14
+				and prior.raw_stream = $12
 				and (prior.claim_versioned or (prior.status_created_at, coalesce(prior.status_id, 0))
 					is not distinct from (d.status_created_at, coalesce(d.status_id, 0)))
 				and prior.claimed_through > 0 and prior.claimed_through >= $8)
@@ -401,11 +438,9 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 				(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch) =
 				($1, $2, $3, $4, $5, $6, $7)
 				and u.raw_seq = $8 and u.delivery_guid = $10 and u.claimed_through < u.raw_seq
-				and u.raw_stream = $14
-				and (not $11 or (u.receipt_seq = $12 and u.receipt_seq > u.raw_seq)))`,
-		o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, d.rawSeq, through, d.delivery, interior,
-		d.receiptSeq, copyPositionKey(s.Publisher.CopyStream()), s.Publisher.CopyStream(), cievidence.CopiesStream,
-		d.statusCreated, d.statusID)
+				and u.raw_stream = $12)`,
+		o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, d.rawSeq, through, d.delivery,
+		copyPositionKey(s.Publisher.CopyStream()), s.Publisher.CopyStream(), d.statusCreated, d.statusID)
 	if err != nil {
 		return false, &receiptDatabaseError{cause: err}
 	}
@@ -418,6 +453,7 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 	return true, nil
 }
 
-func lockReceiptObject(ctx context.Context, tx pgx.Tx, key string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, key)
+func lockReceiptObject(ctx context.Context, tx pgx.Tx, receipt string) error {
+	_, err := advisorystore.LockCILoss(receipt).Exec(ctx, tx)
+	return err
 }

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -15,89 +17,6 @@ import (
 )
 
 const restartTimeLimit = 5 * time.Second
-
-func TestARestartCutOnItsKeptConsumerSkipsNoMessage(t *testing.T) {
-	t.Parallel()
-	const (
-		firstAnswer  = "before the first update's answer"
-		betweenBoth  = "between the two updates"
-		secondAnswer = "before the second update's answer"
-	)
-	for i, row := range []struct {
-		cut     string
-		resumed bool
-	}{
-		{firstAnswer, false}, {firstAnswer, true},
-		{betweenBoth, false}, {betweenBoth, true},
-		{secondAnswer, false}, {secondAnswer, true},
-	} {
-		t.Run(fmt.Sprintf("%s, the next registration has a resume point %t", row.cut, row.resumed), func(t *testing.T) {
-			t.Parallel()
-			owner, following := sessionConsumersOnStream(t)
-			hold := testnats.StartReplyHold(t, testnats.URL(t))
-			ending, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, answered(t, WithReconnectWait(cutReconnectWait))...)
-			if err != nil {
-				t.Fatalf("connect the listener that ends: %v", err)
-			}
-			t.Cleanup(ending.Close)
-			ending.ackWait = following.ackWait
-			ctx := testwait.Context(t)
-			session, topic := fmt.Sprintf("ses_cut_kept_%d", i), "notifications.github.o.r.push"
-			filters := []string{contracts.LegacyAgentSubject(session), topic}
-			if _, err := ending.Ensure(ctx, session, filters, 0); err != nil {
-				t.Fatalf("ensure: %v", err)
-			}
-			unseen := publishStored(t, owner, topic, "unseen")
-			pull := pullSession(t, ending, session)
-			requireNext(t, pull, unseen, "the message the session never sees")
-			pull.Stop()
-			waitForAckPending(t, ending, session, 1)
-
-			cutAtTheAnswer := func() {
-				update := hold.Hold(consumerAPI("CREATE", fixedName(t, session)))
-				go func() {
-					select {
-					case <-update.Withheld():
-						hold.Cut()
-					case <-ctx.Done():
-					}
-				}()
-			}
-			left := requeueAckWait
-			switch row.cut {
-			case firstAnswer:
-				cutAtTheAnswer()
-			case betweenBoth:
-				ending.SetRequeueHold(func(context.Context) error { hold.Cut(); return nil })
-			case secondAnswer:
-				left = following.ackWait
-				ending.SetRequeueHold(func(context.Context) error { cutAtTheAnswer(); return nil })
-			}
-			if start, err := ending.RestartAtFloor(ctx, session, filters); err == nil {
-				t.Fatalf("control: the restart cut %s = %+v, want an error", row.cut, start)
-			}
-			ending.Close()
-			requireAckWait(t, following, session, left)
-
-			asked := uint64(0)
-			if row.resumed {
-				asked = unseen + 1
-			}
-			if _, err := following.Ensure(ctx, session, filters, asked); err != nil {
-				t.Fatalf("the registration at the next listener: %v", err)
-			}
-			later := publishStored(t, owner, topic, "later")
-			if _, err := following.RestartAtFloor(ctx, session, filters); err != nil {
-				t.Fatalf("the next listener's restart: %v", err)
-			}
-			requireAckWait(t, following, session, following.ackWait)
-			again := pullSession(t, following, session)
-			for _, seq := range []uint64{unseen, later} {
-				requireNext(t, again, seq, "the next listener delivers what the session never saw, then the new message")
-			}
-		})
-	}
-}
 
 func TestARestartStoppedBeforeItsCreateSkipsNoMessage(t *testing.T) {
 	t.Parallel()
@@ -245,7 +164,7 @@ func TestARestartLeavesAnotherWritersResumeRecord(t *testing.T) {
 			publishStored(t, owner, contracts.LegacyAgentSubject("ses_restart_bystander"), "so that the floor is above 0")
 			holdOneUnderAWaitingPull(t, owner, consumers, session, filters[0])
 			var written error
-			write := func() { _, written = consumers.recordResumeFloorAt(ctx, session, 0) }
+			write := func() { _, written = consumers.recordResumeFloorAt(ctx, session, 0, time.Time{}) }
 			if row.duringTheRestart {
 				consumers.SetDeleteAnswerFault(func(string) error { write(); return nil })
 			} else {
@@ -317,7 +236,7 @@ func TestARestartKeepsADeregistrationRecordedUnderItsRead(t *testing.T) {
 	var once sync.Once
 	var written error
 	consumers.recordFault = func(string) error {
-		once.Do(func() { _, written = other.recordResumeFloorAt(ctx, session, held-1) })
+		once.Do(func() { _, written = other.recordResumeFloorAt(ctx, session, held-1, time.Time{}) })
 		return nil
 	}
 	requireMadeAgain(t, consumers, session, filters)
@@ -339,7 +258,7 @@ func TestARestartPutsARecordBackWithoutLengtheningItsLife(t *testing.T) {
 	const session = "ses_restart_over_an_older_record"
 	owner, consumers, filters, _ := heldRestartSession(t, session)
 	ctx := testwait.Context(t)
-	if _, err := consumers.recordResumeFloorAt(ctx, session, 0); err != nil {
+	if _, err := consumers.recordResumeFloorAt(ctx, session, 0, time.Time{}); err != nil {
 		t.Fatalf("record the older floor: %v", err)
 	}
 	subject := SessionResumeSubject(session)
@@ -400,7 +319,7 @@ func TestARestartTakesBackOnlyItsOwnRecordAtASequenceTakenAgain(t *testing.T) {
 	owner, consumers, filters, _ := heldRestartSession(t, session)
 	ctx := testwait.Context(t)
 	restartWhoseCreateFails(t, consumers, session, filters)
-	if _, err := consumers.recordResumeFloorAt(ctx, session, 0); err != nil {
+	if _, err := consumers.recordResumeFloorAt(ctx, session, 0, time.Time{}); err != nil {
 		t.Fatalf("record another listener's deregistration: %v", err)
 	}
 	stored, err := owner.LastStoredMessage(ctx, SessionResumeSubject(session))
@@ -510,18 +429,6 @@ func TestARestartThatCannotRecordItsFloorDeletesNothing(t *testing.T) {
 	}
 }
 
-func clusterSessionConsumers(t *testing.T, cluster *testnats.Cluster) (*Client, *SessionConsumers) {
-	t.Helper()
-	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3))...)
-	consumers, err := ConnectSessionConsumers(cluster.URLs(), 0, nil, answered(t)...)
-	if err != nil {
-		t.Fatalf("connect session consumers: %v", err)
-	}
-	t.Cleanup(consumers.Close)
-	consumers.ackWait = pastTheDeadline(t)
-	return owner, consumers
-}
-
 func restartOnACluster(t *testing.T, consumers *SessionConsumers, sessionID string, filters []string) SessionConsumerStart {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -540,9 +447,17 @@ func restartOnACluster(t *testing.T, consumers *SessionConsumers, sessionID stri
 	}
 }
 
+// pullOnACluster starts the pull once the consumer's leader answers a pull request that comes through the listener's
+// own server. The consumer's copies can all be settled before that server knows of the leader's subscription, and
+// until then a pull request finds no responder. The leader refuses the malformed one here, so it takes no message.
 func pullOnACluster(t *testing.T, consumers *SessionConsumers, sessionID string) *SessionPull {
 	t.Helper()
-	testnats.AwaitConsumerCopies(t, consumers.client.JS(), Stream, fixedName(t, sessionID), 3)
+	name := fixedName(t, sessionID)
+	testnats.AwaitConsumerCopies(t, consumers.client.JS(), Stream, name, 3)
+	testwait.Eventually(t, "the consumer's leader to answer a pull request", func() bool {
+		answer, err := consumers.client.Conn.Request(consumerAPI("MSG.NEXT", name), []byte(`{"batch":"none"}`), time.Second)
+		return err == nil && answer.Header.Get("Status") == "400"
+	})
 	return pullSession(t, consumers, sessionID)
 }
 

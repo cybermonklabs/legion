@@ -19,18 +19,19 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -70,8 +71,8 @@ func safeDeleteHookEventCount(t *testing.T, database *store.Store, issue string)
 	return count
 }
 
-// The hooks of the safe delete's tests are routes of the test hooks alone: without
-// DISPATCH_TEST_HOOKS neither their /api/v1 paths nor their /api/v2/_test paths are mounted, and
+// The hooks of the safe delete's tests are routes of the test hooks alone: on a test server built
+// without them (testHooks) neither their /api/v1 paths nor their /api/v2/_test paths are mounted, and
 // each answers 404; with them, a caller with no identity is refused 401 at each, and a person's
 // PUT of the switches sets the switches the server holds. Without the hooks, and before a person
 // calls them, no hook marks the document, appends an event or turns a check off.
@@ -100,11 +101,11 @@ func TestTheSafeDeleteHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 		if count := safeDeleteHookEventCount(t, database, issue.Key); count != before {
 			t.Fatalf("test hooks %v: the issue holds %d events after refused requests, want the original %d", hooks, count, before)
 		}
-		if !deps.SafeDeleteHooks.CapabilityCheckOn() {
+		if !deps.TestHooks.SafeDelete.CapabilityCheckOn() {
 			t.Fatalf("test hooks %v: the capability check reads off before any person set it", hooks)
 		}
 		if !hooks {
-			if deps.SafeDeleteHooks != nil {
+			if deps.TestHooks.SafeDelete != nil {
 				t.Fatal("without the test hooks the server holds switches, want production's nil")
 			}
 			continue
@@ -115,7 +116,7 @@ func TestTheSafeDeleteHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 			if set.Code != http.StatusNoContent {
 				t.Fatalf("PUT %s answered %d %s, want 204", path, set.Code, set.Body.String())
 			}
-			switches := deps.SafeDeleteHooks
+			switches := deps.TestHooks.SafeDelete
 			if switches.CapabilityCheckOn() || switches.GenerationCheckOn() || !switches.DeleteCountFenceOn() ||
 				switches.StoreDelay() != 250*time.Millisecond {
 				t.Fatalf("after PUT %s the switches read capability %t, generation %t, fence %t, delay %v; want the capability and generation checks off, the fence on, 250ms",
@@ -134,9 +135,9 @@ func TestTheSafeDeleteHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 		misspelled := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/artifacts/_test/safe-delete",
 			map[string]any{"capability_check_of": true}, "alice")
 		if code, text := testserver.RefusalOf(t, misspelled); misspelled.Code != http.StatusBadRequest || code != "INVALID_JSON" ||
-			!strings.Contains(text, "capability_check_of") || deps.SafeDeleteHooks.CapabilityCheckOn() {
+			!strings.Contains(text, "capability_check_of") || deps.TestHooks.SafeDelete.CapabilityCheckOn() {
 			t.Fatalf("PUT of a misspelled switch answered %d %s and left the capability check on %t; want 400 INVALID_JSON naming the member, and the check still off",
-				misspelled.Code, misspelled.Body.String(), deps.SafeDeleteHooks.CapabilityCheckOn())
+				misspelled.Code, misspelled.Body.String(), deps.TestHooks.SafeDelete.CapabilityCheckOn())
 		}
 	}
 }
@@ -150,7 +151,7 @@ func TestTheSafeDeleteSwitchesRefuseANegativeTime(t *testing.T) {
 	const path = "/api/v1/artifacts/_test/safe-delete"
 	const document = "0193b4c2-7d1e-7000-8000-00000000a11d"
 	set := map[string]any{"generation_check_off": true, "store_delay_ms": 5, "observer_delay_ms": 7, "hold_off_artifact": document}
-	switches := deps.SafeDeleteHooks
+	switches := deps.TestHooks.SafeDelete
 	for _, member := range []string{"store_delay_ms", "observer_delay_ms"} {
 		t.Run(member, func(t *testing.T) {
 			if answer := apitest.DispatchRequest(t, handler, http.MethodPut, path, set, "alice"); answer.Code != http.StatusNoContent {
@@ -185,13 +186,29 @@ func TestTheSafeDeleteSwitchesTakeADocumentsIDAlone(t *testing.T) {
 		"store_delay_ms": 5, "hold_off_artifact": document, "fail_next_append": document,
 		"settlement_commit_pause": document, "parked_append_pause": document,
 	}
-	switches := deps.SafeDeleteHooks
+	switches := deps.TestHooks.SafeDelete
 	pausedAt := func(await func(*safedeletehooks.Switches, context.Context, string)) func() bool {
 		return func() bool {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			await(switches, ctx, document)
-			return ctx.Err() != nil
+			awaiting, returned := make(chan uint64, 1), make(chan struct{})
+			go func() {
+				defer close(returned)
+				awaiting <- goroutinetest.ID()
+				await(switches, ctx, document)
+			}()
+			waiter := <-awaiting
+			return testwait.Until(t, "the pause of the document to hold its waiter or to let it go", func() (bool, bool) {
+				select {
+				case <-returned:
+					return false, true
+				default:
+				}
+				trace, _ := goroutinetest.Trace(waiter)
+				header, calls, _ := strings.Cut(trace, "\n")
+				held := strings.Contains(header, " [select") && strings.Contains(calls, "(*Switches).awaitUnnamed(")
+				return held, held
+			})
 		}
 	}
 	paused := pausedAt((*safedeletehooks.Switches).AwaitSettlementCommit)
@@ -235,15 +252,20 @@ func TestTheSafeDeleteSwitchesTakeADocumentsIDAlone(t *testing.T) {
 // Another action, and an artifact that is no document, are refused and write nothing.
 func TestTheDeleteMarkHookRaisesTheCount(t *testing.T) {
 	t.Parallel()
-	registry := metrics.New()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{TestHooks: true, Metrics: registry})
+	rooms := docstest.NewSignalRecorder()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{TestHooks: true, Rooms: rooms})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	document := testserver.CreateIssueDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nA line.\n")
-	before := apitest.RoomSyncRemovals(t, registry)
+	var removals int64
 	wantRemovals := func(want int64) {
 		t.Helper()
-		if got := apitest.RoomSyncRemovals(t, registry) - before; got != want {
-			t.Fatalf("delete-mark hook removal sends = %d, want %d", got, want)
+		for _, signal := range takeSignals(t, rooms, handler, issue.Key) {
+			if signal.Change == roombus.ChangeRemoved {
+				removals++
+			}
+		}
+		if removals != want {
+			t.Fatalf("the delete-mark hook sent %d removal signals, want %d", removals, want)
 		}
 	}
 	hook := func(path, action string) *httptest.ResponseRecorder {
@@ -343,7 +365,13 @@ func TestTheEventsHookAppendsOnlyRemovalAndRestore(t *testing.T) {
 	issue := apitest.CreateArtifactIssue(t, handler)
 	before := safeDeleteHookEventCount(t, database, issue.Key)
 	v1 := "/api/v1/issues/" + issue.Key + "/_test/events"
-	v2 := strings.Replace(core.TestHookV2PatternForTest("/api/v1/issues/{key}/_test/events"), "{key}", issue.Key, 1)
+	v2Pattern := core.TestHookV2PatternForTest("/api/v1/issues/{key}/_test/events")
+	v2 := strings.Replace(v2Pattern, "{key}", issue.Key, 1)
+	contract, err := testserver.TourContractOf("https://dispatch.test/test-hooks.json", testserver.CommittedOpenAPIAt(t, api.OpenAPITestHooksDocumentPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2Route := core.ApiRouteForTest{RouteRow: core.RouteRow{Method: http.MethodPost, Pattern: v2Pattern}, Version: core.ApiV2ForTest}
 	for _, call := range []struct {
 		path, eventType string
 	}{
@@ -351,9 +379,12 @@ func TestTheEventsHookAppendsOnlyRemovalAndRestore(t *testing.T) {
 		{v2, "artifact.restored"},
 	} {
 		appended := apitest.DispatchRequest(t, handler, http.MethodPost, call.path,
-			map[string]any{"type": call.eventType, "payload": map[string]any{"n": 1}}, "alice")
+			map[string]any{"type": call.eventType, "payload": map[string]any{"artifact": map[string]any{"name": "gone.md"}}}, "alice")
 		if appended.Code != http.StatusCreated {
 			t.Fatalf("append %s at %s answered %d %s, want 201", call.eventType, call.path, appended.Code, appended.Body.String())
+		}
+		if call.path == v2 {
+			contract.Hold(t, v2Route, appended)
 		}
 		event := apitest.DecodeBody[model.Event](t, appended)
 		if event.Type != call.eventType || event.IssueKey == nil || *event.IssueKey != issue.Key || event.Actor.ID != "alice" || event.ID == 0 {
@@ -361,13 +392,19 @@ func TestTheEventsHookAppendsOnlyRemovalAndRestore(t *testing.T) {
 		}
 	}
 	seen := make(map[string]int)
-	for _, read := range apitest.IssueEvents(t, handler, issue.Key) {
+	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	apitest.RequireTaken(t, "read the issue's events", listed, http.StatusOK)
+	for _, read := range apitest.DecodeBody[[]core.ScopedEvent](t, listed) {
 		if read.Type != "artifact.removed" && read.Type != "artifact.restored" {
 			continue
 		}
-		var payload struct{ N int }
-		if err := json.Unmarshal(read.Payload, &payload); err != nil || payload.N != 1 {
-			t.Fatalf("the issue's event %s holds %s, want {\"n\":1}", read.Type, read.Payload)
+		served, err := json.Marshal(read.Payload)
+		if err != nil {
+			t.Fatalf("encode the served %s payload: %v", read.Type, err)
+		}
+		var payload model.ArtifactRemovalEventPayload
+		if err := json.Unmarshal(served, &payload); err != nil || payload.Artifact.Name != "gone.md" {
+			t.Fatalf("the issue's event %s holds %s, want the artifact gone.md", read.Type, served)
 		}
 		seen[read.Type]++
 	}
@@ -377,18 +414,25 @@ func TestTheEventsHookAppendsOnlyRemovalAndRestore(t *testing.T) {
 	for _, refused := range []struct {
 		what, path, eventType, code string
 		status                      int
+		payload                     any
 	}{
-		{"an issue that does not exist", "/api/v1/issues/TEST-9999/_test/events", "artifact.removed", "ISSUE_NOT_FOUND", http.StatusNotFound},
-		{"a body with no type", v1, "", "INVALID_BODY", http.StatusBadRequest},
-		{"an unknown type", v2, "test.unknown_type", "INVALID_BODY", http.StatusBadRequest},
+		{"an issue that does not exist", "/api/v1/issues/TEST-9999/_test/events", "artifact.removed", "ISSUE_NOT_FOUND", http.StatusNotFound, nil},
+		{"a body with no type", v1, "", "INVALID_BODY", http.StatusBadRequest, nil},
+		{"an unknown type", v2, "test.unknown_type", "INVALID_BODY", http.StatusBadRequest, nil},
+		{"a payload that is not the type's", v1, "artifact.removed", "INVALID_BODY", http.StatusBadRequest, map[string]any{"artifact": "gone.md"}},
 	} {
 		body := map[string]any{}
 		if refused.eventType != "" {
 			body["type"] = refused.eventType
 		}
+		if refused.payload != nil {
+			body["payload"] = refused.payload
+		}
 		answer := apitest.DispatchRequest(t, handler, http.MethodPost, refused.path, body, "alice")
-		code, _ := testserver.RefusalOf(t, answer)
-		if answer.Code != refused.status || code != refused.code {
+		if refused.path == v2 {
+			contract.HoldStatusOrDefault(t, v2Route, answer)
+		}
+		if code := apitest.DecodeBody[core.ErrorBodyForTest](t, answer).Code; answer.Code != refused.status || code != refused.code {
 			t.Fatalf("%s answered %d %s, want %d %s", refused.what, answer.Code, answer.Body.String(), refused.status, refused.code)
 		}
 	}
@@ -399,9 +443,9 @@ func TestTheEventsHookAppendsOnlyRemovalAndRestore(t *testing.T) {
 
 // The delete-mark hook closes the document's room on every process, as a delete does, each case on
 // a document of its own. The process that marks a document closes its own room once the mark has
-// committed (CloseDeletedRoom): it runs no room-sync listener here, so nothing else can close it.
-// Another process closes its room of the other document on the announcement the mark's
-// transaction sends (AnnounceDocumentRemoved). That process holds its room through a socket the
+// committed (CloseDeletedRoom): it runs no room sync here, so nothing else can close it. Another
+// process closes its room of the other document on the signal that the marking process publishes
+// once the mark has committed (PublishRoomSignals). That process holds its room through a socket the
 // test opens; its rooms never idle out (repairRoomsNeverIdleOut), and the close must be the
 // service's own (RoomCounters.RoomCloses), so ygo's retirement of an idle room cannot pass for it.
 // The socket's close is not held: the socket sends no frame, so ygo's own first-read deadline
@@ -412,7 +456,8 @@ func TestADeleteMarkClosesTheDocumentsRoomOnEveryProcess(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	markingClock, holdingClock := clocktest.New(time.Now()), clocktest.New(time.Now())
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{TestHooks: true, DocumentClock: markingClock})
+	wire := docstest.NewSignalWire()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{TestHooks: true, DocumentClock: markingClock, Rooms: wire})
 	marking, ok := deps.Docs.(*docs.Service)
 	if !ok {
 		t.Fatalf("the test server's document service is %T, which holds no rooms to read", deps.Docs)
@@ -420,10 +465,11 @@ func TestADeleteMarkClosesTheDocumentsRoomOnEveryProcess(t *testing.T) {
 	secondStore := storetest.SecondProcess(t, database)
 	holding := docs.New(docs.Deps{
 		Store: secondStore, Identity: apitest.HeaderIdentity(secondStore), Clock: holdingClock,
-		RoomIdleTimeout: apitest.RepairRoomsNeverIdleOut, TestHooks: true,
+		RoomIdleTimeout: apitest.RepairRoomsNeverIdleOut, Rooms: wire, TestHooks: true,
 	})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), holding) })
 	apitest.RunDocumentRoomSync(t, secondStore, holding)
+	wire.AwaitReceiver(t, holding.ProcessID())
 
 	issue := apitest.CreateInteractionIssue(t, handler, "MARK", "Documents two processes hold", "# Spec\n")
 	own := apitest.EmptyDocument(t, handler, issue.Key, "Notes the marking process holds")
@@ -482,7 +528,7 @@ func TestADeleteMarkClosesTheDocumentsRoomOnEveryProcess(t *testing.T) {
 			t.Logf("the second process's last reading of %s: rooms %v, its own closes of the room %d", announced.ID, last.Rooms, last.RoomCloses)
 		}
 	})
-	testwait.Eventually(t, fmt.Sprintf("the second process to close its room of the marked document %s on the mark's announcement "+
+	testwait.Eventually(t, fmt.Sprintf("the second process to close its room of the marked document %s on the mark's signal "+
 		"(the rooms it holds, and its own closes of the room)", announced.ID), func() bool {
 		counters, err := holding.RoomCounters(announced.ID)
 		if err != nil {
@@ -492,7 +538,7 @@ func TestADeleteMarkClosesTheDocumentsRoomOnEveryProcess(t *testing.T) {
 		return !slices.Contains(last.Rooms, announced.ID) && last.RoomCloses >= 1
 	})
 	if last.RoomCloses != 1 {
-		t.Fatalf("the second process closed its room of %s %d times, want the one close the announcement made", announced.ID, last.RoomCloses)
+		t.Fatalf("the second process closed its room of %s %d times, want the one close the signal made", announced.ID, last.RoomCloses)
 	}
 	apitest.SettleArmed(t, "the settlements the two processes had armed before the marks to run", markingClock, holdingClock)
 }

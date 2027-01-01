@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const ServingChannel = "dispatch_ci_serving"
@@ -61,8 +62,8 @@ func SetServing(ctx context.Context, pool *store.Pool, receipts ReceiptStreams, 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if event {
-		var locked bool
-		if err := tx.QueryRow(ctx, tryLaneControlLock).Scan(&locked); err != nil {
+		locked, err := advisorystore.TryCILaneControls().Try(ctx, tx)
+		if err != nil {
 			return err
 		}
 		if !locked {

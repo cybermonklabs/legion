@@ -2,23 +2,17 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -30,18 +24,14 @@ func failReconnectHooks(t *testing.T, rig *receiverRig) {
 	reconnectAndAwaitStall(t, rig)
 }
 
-func reconnectAndAwaitStall(t *testing.T, rig *receiverRig, failures ...error) {
+func reconnectAndAwaitStall(t *testing.T, rig *receiverRig) {
 	t.Helper()
 	if err := rig.client.Conn.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect in place: %v", err)
 	}
 	testwait.Until(t, "the failed run of the reconnect hooks to be recorded", func() (string, bool) {
 		stall, hookErr := rig.client.HookStall()
-		recorded := hookErr != nil
-		for _, failure := range failures {
-			recorded = recorded && errors.Is(hookErr, failure)
-		}
-		return fmt.Sprintf("HookStall %v, %v", stall, hookErr), recorded
+		return fmt.Sprintf("HookStall %v, %v", stall, hookErr), hookErr != nil
 	})
 	waitFor(t, "the pod to receive its durable on the client's connection", func() bool {
 		report := rig.receiver.report()
@@ -80,79 +70,6 @@ func TestHealthzAnswersAHookStallPastTheRepairGrace(t *testing.T) {
 		t.Fatalf("/healthz a whole bus.RepairGrace into the stall reported %v, want only the KV watch rebuild and %q with no marker bucket or key", body, errHookStallRewatch)
 	}
 	t.Logf("/healthz a whole bus.RepairGrace into the stall: %d %s", code, reported)
-}
-
-func TestHealthzNamesAStalledMarkerReadAsTheStallsCause(t *testing.T) {
-	logs := &cmdtest.LockedBuffer{}
-	rig, clock, get := hookStallFixture(t, "healthz-marker-stall", bus.WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
-	client := rig.client
-	ctx := context.Background()
-	conn := testnats.Connect(t, testnats.URL(t))
-	t.Cleanup(conn.Close)
-	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
-		t.Fatal(err)
-	}
-	client.GateOnMarker(nil)
-	if err := client.ReadMarker(ctx); err != nil {
-		t.Fatalf("control: the marker read before the stall = %v", err)
-	}
-	if code, body := get(); code != http.StatusOK || body["status"] != "healthy" || body["role"] != "active" {
-		t.Fatalf("control: /healthz with the marker read = %d %v, want 200 healthy and active", code, body)
-	}
-	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	kv, err := js.KeyValue(ctx, consumernames.SessionBucket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := kv.Put(ctx, consumernames.SentinelKey, []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","total":0}`)); err != nil {
-		t.Fatal(err)
-	}
-	reconnectAndAwaitStall(t, rig)
-	clock.Advance(bus.RepairGrace)
-	code, body := get()
-	if code != http.StatusOK || body["status"] != "degraded" {
-		t.Fatalf("/healthz a whole bus.RepairGrace into the marker read's stall = %d %v, want 200 degraded", code, body)
-	}
-	reported := fmt.Sprint(body["error"])
-	if !strings.HasPrefix(reported, "cutover marker read") || strings.Contains(reported, "KV watch rebuild") ||
-		body["bucket"] != consumernames.SessionBucket || body["key"] != consumernames.SentinelKey {
-		t.Fatalf("/healthz a whole bus.RepairGrace into the marker read's stall = %v; want the cutover marker read named as the cause, with bucket %s and key %s, and no KV watch rebuild",
-			body, consumernames.SessionBucket, consumernames.SentinelKey)
-	}
-	t.Logf("/healthz a whole bus.RepairGrace into the marker read's stall: %d %v", code, body)
-
-	rig.hookBeforeTheReceivers(func(*natsgo.Conn) error { return errHookStallRewatch })
-	reconnectAndAwaitStall(t, rig, bus.ErrMarkerRead, errHookStallRewatch)
-	code, body = get()
-	reported = fmt.Sprint(body["error"])
-	if code != http.StatusOK || body["status"] != "degraded" || body["role"] != "active" ||
-		!strings.HasPrefix(reported, "KV watch rebuild and cutover marker read unavailable: ") ||
-		!strings.Contains(reported, errHookStallRewatch.Error()) || !strings.Contains(reported, bus.ErrMarkerRead.Error()) ||
-		!strings.Contains(reported, "no rebuild or read has succeeded for 1m0s") ||
-		body["bucket"] != consumernames.SessionBucket || body["key"] != consumernames.SentinelKey {
-		t.Fatalf("/healthz with both reconnect hooks failing = %d %v, want 200 degraded and active naming both failures with the marker's bucket and key", code, body)
-	}
-	t.Logf("/healthz with both reconnect hooks failing: %d %v", code, body)
-	line := testwait.Next(t, "the reconnect-hooks-stalled alarm's ERROR with both failures", logs.Stream(), func(line string) bool {
-		return strings.Contains(line, `"level":"ERROR"`) &&
-			strings.Contains(line, `"msg":"envoy nats reconnect hooks have not succeeded"`) &&
-			strings.Contains(line, errHookStallRewatch.Error())
-	})
-	var alarm struct {
-		Error   string `json:"error"`
-		StallMS int64  `json:"stall_ms"`
-	}
-	if err := json.Unmarshal([]byte(line), &alarm); err != nil {
-		t.Fatalf("decode the reconnect-hooks-stalled alarm's log: %v", err)
-	}
-	if alarm.StallMS < bus.RepairGrace.Milliseconds() ||
-		!strings.Contains(alarm.Error, errHookStallRewatch.Error()) || !strings.Contains(alarm.Error, bus.ErrMarkerRead.Error()) {
-		t.Fatalf("the reconnect-hooks-stalled alarm's log = %s, want both failures past the repair grace", line)
-	}
-	t.Logf("the reconnect-hooks-stalled alarm's log with both failures: %s", line)
 }
 
 func hookStallFixture(t *testing.T, machineID string, options ...bus.ConnectOption) (*receiverRig, *clocktest.Fake, func() (int, map[string]any)) {

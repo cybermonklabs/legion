@@ -1,12 +1,13 @@
 package graphstoretest
 
 // StoreWriteCallSites is the register of the store's writers, a fresh map for each caller: every
-// function outside the tests that calls one of graphstore's writers (WriteFunctions), named as
-// docs' register names a pass: the file, from internal/dispatch where it lives under it, and the
-// function, without its receiver. Beside each site is the test that drives its lock steps
-// (internal/dispatch/store/storetest/lockstep) against the order written on api/inbox_read.go's
+// function outside the tests that calls one of graphstore's writers, named as the file, from
+// internal/dispatch where it lives under it, and the function, without its receiver. A name is an
+// identifier that graphcensus's drives repeat: a site keeps the name it was listed under when its
+// function moves or changes case, and so does its test. Beside each site is the test that drives
+// its lock steps (internal/dispatch/store/storetest/lockstep) against the order written on
 // markInboxReadThreads, as "<package dir>#<Test>": the package's directory, named as a site's file
-// is (the code-rule analyzer storewriters' siteKey), and the test's name. Such a test runs the
+// is, and the test's name. Such a test runs the
 // site's real code, holds each step it takes in another transaction, and reads where the write
 // waits and which table locks it holds by then. graphstore's TestEveryStoreWriteTakesOneLockOrder
 // proves the order on that package's own writers. A site no such test drives yet, whose store
@@ -15,16 +16,11 @@ package graphstoretest
 // refs' TestCausedTakesTheStoreLockOrder for Caused, or api's TestEveryCreateStoresItsNode for a
 // create's node before its row), as the comment beside it says. A site that is not listed has had
 // nobody prove its steps, and a site whose driver is missing or names no test of that package is
-// one c-lock-order's run drives no test of, so the code-rule analyzer storewriters reports each
-// until it is put right.
+// one c-lock-order's run drives no test of.
 //
-// It is held in a package that imports no package of the module, so its two readers read one
-// list and neither links the store: the code-rule analyzer storewriters
-// (internal/lint/storewriters), which holds it to the module's source and each site's driver to a
-// test of that site's package, and graphcensus's TestTheSizingCountsEveryTupleTheWritersAppend,
-// which drives every site it lists and reads off graph_tuples what each one appended. It returns
-// its literal and sits beside WriteFunctions, since storewriters reads that literal in the pass of
-// the package that declares WriteFunctions.
+// It is held in a package that imports no package of the module. graphcensus's
+// TestTheSizingCountsEveryTupleTheWritersAppend reads it: it drives every site the register lists
+// and reads off graph_tuples what each one appended.
 func StoreWriteCallSites() map[string]string {
 	return map[string]string{
 		// The follow of an ask, which records the following session's node, in the write phase of its
@@ -109,9 +105,9 @@ func StoreWriteCallSites() map[string]string {
 		// context that carries a run alone, its node as PlanChangedForRun plans it (QueueNodes), its
 		// own event, and what the node states with its changed_by_run under that event (QueueCaused).
 		// api's TestEveryApiStoreWriterTakesTheStoreLockOrder holds each to those steps.
-		"api/comment_delete.go#deleteCommentAs":      "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-		"api/message_corrections.go#editMessageAs":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-		"api/message_corrections.go#deleteMessageAs": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+		"api/comment_delete.go#deleteCommentAs":           "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+		"api/message_corrections.go#editMessageAs":        "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+		"api/message_corrections.go#deleteMessageAttempt": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 		// A run of the command bar (api/going.go), which takes no owner lock: its record writes the
 		// interaction node, its author's node and their tuples in one Write before the going_requests
 		// row, and each frame, in a transaction of its own, takes the run's interaction node row
@@ -229,6 +225,7 @@ func StoreWriteCallSites() map[string]string {
 		"refs/comment_nodes.go#Queue":                           "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 		"graphcensus/backfill_roles.go#writeRoleBatch":          "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 		"graphcensus/backfill_sessions.go#writeSessionBatch":    "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
+		"refs/comment_anchor_spelling.go#Queue":                 "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 		// The backfill's passes over the project of every node: the nodes of the issues, documents,
 		// asks and messages that their marker does not mark, in one node write (PlanUncaused,
 		// QueueNodes) and Caused over each run of the batch's nodes of one cause (a row's own create
@@ -287,6 +284,7 @@ func StoreWriteCallSites() map[string]string {
 		"asks/settle.go#Queue":                      "docs#TestTheCatchUpTakesTheAsksOwnerRowBeforeItsRow",
 		"docs/ask_blocks.go#claimCopies":            "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
 		"docs/ask_blocks.go#planRemovalRetractions": "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
+		"outbox/late_copies.go#nameSessions":        "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 		// The publisher's record of a batch, which splices the store's arms into its statement.
 		"outbox/publisher.go#recordBatch": "outbox#TestRecordBatchTakesAPrefixOfTheStoreLockOrder",
 		// The block index: its nodes inside the revision fence, queued on the write phase of the

@@ -387,6 +387,107 @@ func mpSIGKILLHandsOver(t *testing.T, stall time.Duration) {
 	watch.requireServed(t, killed)
 }
 
+// A take-over under a steady flow to four sessions: the active pod is SIGKILLed just after a
+// renewal of the lease, so the standby's term starts a whole lease after the kill. The flow pauses
+// until each session's consumer holds the acknowledgement of every message published so far and
+// the killed pod is gone, and then runs on: a message that a killed pod sent and did not settle
+// comes again, which TestTwoPodsRepeatAtMostOnceWhatAKilledPodDelivered covers. Every message
+// reaches its session within the take-over bound of 15 s of its publish, exactly once over a quiet
+// window after the last, and in the order it was published, and none is lost. The standby dials
+// through a proxy that passes every request, as in the row that loses one
+// (TestTwoPodsATakeoverWhoseFirstDurableReadIsLostDeliversWithin15s), so the two differ only in
+// that lost answer.
+func TestTwoPodsATakeoverUnderASteadyFlowDeliversWithin15s(t *testing.T) {
+	// Not parallel: every message must reach its session within mpHardBound (15 s) of its publish.
+	mpTakeoverUnderAFlow(t, false)
+}
+
+// The take-over of TestTwoPodsATakeoverUnderASteadyFlowDeliversWithin15s with the first read of
+// the machine's durable by the standby lost, as when the NATS server that would answer it goes down
+// with the active pod's node: the standby's proxy keeps that CONSUMER.INFO from the server and drops
+// it. Every message still reaches its session once, in order and within 15 s of its publish. It
+// catches a take-over whose read of the durable sends its request once and waits out its 10 s
+// bound and a poll before it sends it again: the standby is active about 16 s after the kill, and
+// the messages published first come later than 15 s.
+func TestTwoPodsATakeoverWhoseFirstDurableReadIsLostDeliversWithin15s(t *testing.T) {
+	// Not parallel: every message must reach its session within mpHardBound (15 s) of its publish.
+	mpTakeoverUnderAFlow(t, true)
+}
+
+func mpTakeoverUnderAFlow(t *testing.T, loseFirstRead bool) {
+	t.Helper()
+	uri := mpNATS(t)
+	binary := cmdtest.Build(t, "envoy-listener")
+	a := mpStartPod(t, binary, uri, "pod-a")
+	mpWaitActive(t, a, 30*time.Second)
+	link := testnats.StartProxy(t, mpServerURL(t, uri))
+	b := mpStartPodAt(t, binary, uri, link.URL(), "pod-b")
+	mpWaitStandby(t, b, 30*time.Second)
+	serving := mpStartNATSSessions(t, uri)
+	publisher := mpConnectPublisher(t, uri)
+	sessions := make([]string, 4)
+	var first []mpMessage
+	for index := range sessions {
+		sessions[index] = fmt.Sprintf("ses_mp_flow_%d", index)
+		a.registerNATS(t, serving, sessions[index])
+		first = append(first, publisher.mustPublish(t, sessions[index]))
+	}
+	serving.awaitAll(t, first, 10*time.Second)
+	stop := publisher.every(100*time.Millisecond, sessions...)
+	publisher.awaitPublishedThrough(t, time.Now().Add(2*time.Second))
+
+	read := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + bus.ListenerDurable(mpMachine)
+	readsOf := func(from time.Time) []time.Duration {
+		var reads []time.Duration
+		for _, request := range link.Traffic().APIRequests {
+			if request.Subject == read && !request.At.Before(from) {
+				reads = append(reads, request.At.Sub(from).Round(time.Millisecond))
+			}
+		}
+		return reads
+	}
+	var lost *testnats.Withheld
+	var standing int
+	var killed time.Time
+	publisher.betweenMessages(t, serving, func() {
+		mpAwaitAfterRenewal(t, publisher, 0)
+		if loseFirstRead {
+			lost = link.Withhold(read, "")
+			t.Cleanup(lost.Release)
+		}
+		standing = len(readsOf(time.Time{}))
+		killed = a.kill(t)
+		a.WaitExit(t, "SIGKILL")
+	})
+	if lost != nil {
+		select {
+		case <-lost.Held():
+		case <-time.After(mpHardBound):
+			t.Fatalf("%s sent no read of the machine's durable within %s of the kill", b.instance, mpHardBound)
+		}
+		lost.Drop()
+		dropped := readsOf(killed)
+		if len(dropped) == 0 {
+			t.Fatalf("%s's dropped read of the machine's durable came before the kill, want the first read after it", b.instance)
+		}
+		t.Logf("%s's first read of the machine's durable, %s after the kill, was dropped", b.instance, dropped[0])
+	}
+	mpEventually(t, mpHardBound, b.instance+" to take the lease over", b.active)
+	publisher.awaitPublishedThrough(t, time.Now().Add(3*time.Second))
+	stop()
+
+	t.Logf("%s read the machine's durable %d times while it stood by, and at %v after the kill", b.instance, standing, readsOf(killed))
+	messages := publisher.all()
+	serving.awaitAll(t, messages, mpHardBound+5*time.Second)
+	serving.requireWithin(t, messages, mpHardBound, time.Time{})
+	serving.requireOrder(t, messages)
+	serving.requireOnceFor(t, messages, mpQuiet)
+	serving.requireKnown(t, messages)
+	if reads := readsOf(killed); loseFirstRead && len(reads) < 2 {
+		t.Fatalf("%s read the machine's durable at %v after the kill, want the dropped read and at least one after it", b.instance, reads)
+	}
+}
+
 // A message stored while no relay of its session runs anywhere reaches that session within 10 s
 // of its publish. The active pod is SIGKILLed, and the message is published after the kill and
 // before the standby has taken the lease over: the killed pod's relay is gone and the
@@ -409,8 +510,10 @@ func TestTwoPodsAMessageStoredWhileNoRelayRunsReachesItsSessionWithin10s(t *test
 	warm := publisher.mustPublish(t, sessionID)
 	serving.awaitAll(t, []mpMessage{warm}, 20*time.Second)
 
-	a.kill(t)
-	a.WaitExit(t, "SIGKILL")
+	publisher.betweenMessages(t, serving, func() {
+		a.kill(t)
+		a.WaitExit(t, "SIGKILL")
+	})
 	if b.active() {
 		t.Fatalf("%s had taken the lease over before the publish, so no message of this row is stored without a relay", b.instance)
 	}

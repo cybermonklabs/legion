@@ -54,18 +54,18 @@ func renderKubeconfig(endpoint, ca, name string) string {
 	return fmt.Sprintf(`apiVersion: v1
 kind: Config
 clusters:
-- name: %s
+- name: %q
   cluster:
     server: https://%s
     certificate-authority-data: %s
 contexts:
-- name: %s
+- name: %q
   context:
-    cluster: %s
-    user: %s
-current-context: %s
+    cluster: %q
+    user: %q
+current-context: %q
 users:
-- name: %s
+- name: %q
   user:
     exec:
       apiVersion: client.authentication.k8s.io/v1beta1
@@ -169,7 +169,7 @@ const (
 	dispatchProxyStartupTimeoutSeconds = 5
 	dispatchProxyStartupFailures       = 60
 	dispatchAppStartupPeriodSeconds    = 10
-	dispatchAppStartupFailures         = 180
+	dispatchAppStartupFailures         = core.DispatchStartupBudgetSeconds / dispatchAppStartupPeriodSeconds
 	dispatchStepStartupSeconds         = 2
 	dispatchStepStartupFailures        = 30
 	providerDeploymentAwaitSeconds     = 10 * 60
@@ -349,6 +349,10 @@ func (s dispatchSettings) mountedSecrets() dispatchMountedSecrets {
 		mounted = append(mounted, dispatchMountedSecret{input: "chatTokenSecret", volume: dispatchChatTokenVolume,
 			files: oneFile("token", func(a *DispatchArgs) pulumi.StringInput { return a.ChatTokenSecret })})
 	}
+	if s.webSearch.key {
+		mounted = append(mounted, dispatchMountedSecret{input: "webSearchKeySecret", volume: dispatchWebSearchKeyVolume,
+			files: oneFile(dispatchWebSearchKeyFile, func(a *DispatchArgs) pulumi.StringInput { return a.WebSearchKeySecret })})
+	}
 	if len(s.legionStateTokens) > 0 {
 		mounted = append(mounted, dispatchMountedSecret{input: "legionStateTokens", volume: dispatchLegionStateTokensVolume,
 			files: func(a *DispatchArgs) []dispatchSecretFile {
@@ -395,7 +399,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if err != nil {
 		return dispatchAccountUIDs{}, err
 	}
-	dispatchSecretName := s.hostname + "-dispatch"
+	dispatchSecretName := s.dispatchSecretName()
 	password := database.password.Result
 	if args.DatabasePassword != nil {
 		password = refuseDispatchSeedInSecret(args.DatabasePassword, dispatch, "databasePassword")
@@ -403,42 +407,42 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	databaseURL := password.ApplyT(func(password string) string {
 		return "postgres://" + url.UserPassword(s.databaseUser, password).String() + "@127.0.0.1:5432/" + s.databaseName + "?sslmode=disable"
 	}).(pulumi.StringOutput)
-	results := make(pulumi.StringArray, 0, len(database.signing))
-	for _, key := range database.signing {
-		results = append(results, key.Result)
+	dispatchData := pulumi.StringMap{"DATABASE_URL": databaseURL}
+	if len(database.signing) > 0 {
+		results := make(pulumi.StringArray, 0, len(database.signing))
+		for _, key := range database.signing {
+			results = append(results, key.Result)
+		}
+		dispatchData["DISPATCH_SIGNING_KEY"] = results.ToStringArrayOutput().ApplyT(func(keys []string) string {
+			return strings.Join(keys, " ")
+		}).(pulumi.StringOutput)
 	}
-	signingKey := results.ToStringArrayOutput().ApplyT(func(keys []string) string {
-		return strings.Join(keys, " ")
-	}).(pulumi.StringOutput)
-	pushKey, err := random.NewRandomBytes(ctx, s.hostname+"-push-vapid-key", &random.RandomBytesArgs{
-		Length: pulumi.Int(32),
-	}, pulumi.Parent(comp), pulumi.Protect(s.deletionProtection))
-	if err != nil {
-		return dispatchAccountUIDs{}, err
-	}
-	pushVAPIDKey := pushKey.Base64.ApplyT(func(value string) string {
-		return strings.Map(func(r rune) rune {
-			switch r {
-			case '+':
-				return '-'
-			case '/':
-				return '_'
-			case '=':
-				return -1
-			default:
-				return r
-			}
-		}, value)
-	}).(pulumi.StringOutput)
-	dispatchData := pulumi.StringMap{
-		"DATABASE_URL":            databaseURL,
-		"DISPATCH_SIGNING_KEY":    signingKey,
-		"DISPATCH_PUSH_VAPID_KEY": pushVAPIDKey,
+	if s.generatedPushKey {
+		pushKey, err := random.NewRandomBytes(ctx, s.hostname+"-push-vapid-key", &random.RandomBytesArgs{
+			Length: pulumi.Int(32),
+		}, pulumi.Parent(comp), pulumi.Protect(s.deletionProtection && args.PushKeySecretName == ""))
+		if err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+		dispatchData["DISPATCH_PUSH_VAPID_KEY"] = pushKey.Base64.ApplyT(func(value string) string {
+			return strings.Map(func(r rune) rune {
+				switch r {
+				case '+':
+					return '-'
+				case '/':
+					return '_'
+				case '=':
+					return -1
+				default:
+					return r
+				}
+			}, value)
+		}).(pulumi.StringOutput)
 	}
 	if s.sharedAgentToken {
 		dispatchData["DISPATCH_AGENT_TOKEN"] = database.agentToken
 	}
-	if s.signInOn {
+	if s.signInOn && args.SignInClientSecret != nil {
 		dispatchData["DISPATCH_SIGNIN_CLIENT_SECRET"] = refuseDispatchSeedInSecret(args.SignInClientSecret, dispatch, "signInClientSecret")
 	}
 	if s.eventStore {
@@ -449,11 +453,16 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		return dispatchAccountUIDs{}, err
 	}
 	listenerName := s.hostname + "-listener"
-	listenerSecret, err := corev1.NewSecret(ctx, listenerName, &corev1.SecretArgs{
-		Metadata: metadata(listenerName), StringData: pulumi.StringMap{"ENVOY_API_TOKEN": database.listenerToken.Result},
-	}, child...)
-	if err != nil {
-		return dispatchAccountUIDs{}, err
+	appSecrets := map[string]*corev1.Secret{dispatchSecretName: dispatchSecret}
+	listenerSecrets := map[string]*corev1.Secret{}
+	if s.listenerSharedToken {
+		listenerSecret, err := corev1.NewSecret(ctx, listenerName, &corev1.SecretArgs{
+			Metadata: metadata(listenerName), StringData: pulumi.StringMap{"ENVOY_API_TOKEN": database.listenerToken.Result},
+		}, child...)
+		if err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+		appSecrets[listenerName], listenerSecrets[listenerName] = listenerSecret, listenerSecret
 	}
 	listenerAccount, err := corev1.NewServiceAccount(ctx, listenerName, &corev1.ServiceAccountArgs{Metadata: metadata(listenerName)}, child...)
 	if err != nil {
@@ -681,7 +690,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if nats.seeded {
 			listenerPod.InitContainers = corev1.ContainerArray{seedStatContainer(listenerContainer, natsMount)}
 		}
-		listenerAnnotations := dispatchPodAnnotations(s.disruption.listenerPDBMinAvailable, map[string]*corev1.Secret{listenerName: listenerSecret})
+		listenerAnnotations := dispatchPodAnnotations(s.disruption.listenerPDBMinAvailable, listenerSecrets)
 		if _, err := deployment(listenerName, s.listenerReplicas, dispatchDefaultMaxSurge, false, s.disruption.listenerPDBMinAvailable, listenerAnnotations, listenerPod, true, append([]pulumi.ResourceOption{frontDoor, listenerGrants}, after...)...); err != nil {
 			return err
 		}
@@ -699,10 +708,8 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.sharedAgentToken {
 		appEnv = append(appEnv, secretEnv("DISPATCH_AGENT_TOKEN", dispatchSecretName, "DISPATCH_AGENT_TOKEN"))
 	}
-	appEnv = append(appEnv,
-		secretEnv("DISPATCH_SIGNING_KEY", dispatchSecretName, "DISPATCH_SIGNING_KEY"),
-		secretEnv("DISPATCH_PUSH_VAPID_KEY", dispatchSecretName, "DISPATCH_PUSH_VAPID_KEY"),
-	)
+	appEnv = append(appEnv, secretListEnv("DISPATCH_SIGNING_KEY", s.signingKeys)...)
+	appEnv = append(appEnv, secretEnv("DISPATCH_PUSH_VAPID_KEY", s.pushKey.name, s.pushKey.key))
 	if args.MergeWindowImage != "" {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_WORKER_URL", dispatchMergeWindowURL(s)))
 	}
@@ -711,6 +718,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	if len(args.MergeWindowQueueCaps) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", dispatchMergeWindowQueueCaps(args.MergeWindowQueueCaps)))
+	}
+	if len(args.MergeWindowRunningHolderLimits) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS", dispatchMergeWindowRunningHolderLimits(args.MergeWindowRunningHolderLimits)))
 	}
 	if len(args.MergeBotModes) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_MODES", dispatchMergeBotModes(args.MergeBotModes)))
@@ -725,7 +735,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_CI_GATE", dispatchRepositoryList(args.MergeWindowCIGateRepos)))
 	}
 	if s.signInOn {
-		appEnv = append(appEnv, secretEnv("DISPATCH_SIGNIN_CLIENT_SECRET", dispatchSecretName, "DISPATCH_SIGNIN_CLIENT_SECRET"),
+		appEnv = append(appEnv, secretEnv("DISPATCH_SIGNIN_CLIENT_SECRET", s.signInClientSecret.name, s.signInClientSecret.key),
 			valueEnv("DISPATCH_SIGNIN_ISSUER", "https://accounts.google.com"), valueEnv("DISPATCH_SIGNIN_CLIENT_ID", s.signIn.clientID), valueEnv("DISPATCH_SIGNIN_DOMAIN", s.signIn.domain))
 		if len(s.signInWorkspaceDomains) > 0 {
 			appEnv = append(appEnv, valueEnv("DISPATCH_SIGNIN_WORKSPACE_DOMAINS", strings.Join(s.signInWorkspaceDomains, ",")))
@@ -736,7 +746,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_IAP_AUDIENCE"), Value: dispatchIAPAudience(args.IapAudience, dispatch)},
 			valueEnv("DISPATCH_SIGNIN_DOMAIN", s.signIn.domain))
 	}
-	appEnv = append(appEnv, valueEnv("DISPATCH_SERVER_URL", s.serverURL()))
+	appEnv = append(appEnv, valueEnv(core.EnvDispatchServerURL, s.serverURL()))
 	if len(s.servedOrigins) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_SERVED_ORIGINS", strings.Join(s.servedOrigins, ",")))
 	}
@@ -761,13 +771,44 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.requireOutsideTaskArchitectSession {
 		appEnv = append(appEnv, valueEnv("DISPATCH_REQUIRE_OUTSIDE_TASK_ARCHITECT_SESSION", "on"))
 	}
+	if s.forwardMergeManualResults {
+		appEnv = append(appEnv, valueEnv("DISPATCH_FORWARD_MERGE_MANUAL_RESULTS", "on"))
+	}
 	if len(s.issueCreateOutageProjects) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", strings.Join(s.issueCreateOutageProjects, " ")))
 	}
+	if s.meaningGraphBuildMemory != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_GRAPH_BUILD_MEMORY", *s.meaningGraphBuildMemory))
+	}
+	if s.meaningGraphBuildCPUs != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_GRAPH_BUILD_CPUS", strconv.Itoa(*s.meaningGraphBuildCPUs)))
+	}
+	if s.meaningGraphBuildWorkers != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_GRAPH_BUILD_WORKERS", strconv.Itoa(*s.meaningGraphBuildWorkers)))
+	}
+	if s.meaningVectorArms != nil {
+		arms := "off"
+		if *s.meaningVectorArms {
+			arms = "on"
+		}
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_VECTOR_ARMS", arms))
+	}
+	if s.meaningSlots != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_SLOTS", strconv.Itoa(*s.meaningSlots)))
+	}
+	if s.meaningPrewarmScope != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_PREWARM_SCOPE", *s.meaningPrewarmScope))
+	}
+	if s.meaningPrewarmSessions != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_PREWARM_SESSIONS", strconv.Itoa(*s.meaningPrewarmSessions)))
+	}
 	appEnv = append(appEnv, valueEnv("DISPATCH_LISTEN_HOST", "0.0.0.0"),
-		corev1.EnvVarArgs{Name: pulumi.String("NATS_URLS"), Value: natsURL}, valueEnv("ENVOY_ALLOW_REMOTE_NATS", "1"), nats.env)
+		corev1.EnvVarArgs{Name: pulumi.String(core.EnvNATSURLs), Value: natsURL}, valueEnv("ENVOY_ALLOW_REMOTE_NATS", "1"), nats.env)
 	if s.ownReplyInbox {
 		appEnv = append(appEnv, valueEnv("ENVOY_MACHINE_ID", s.hostname))
+	}
+	if s.roleService {
+		appEnv = append(appEnv, valueEnv("DISPATCH_ROLE_DELIVERY", "service"))
 	}
 	if socks5Proxy != "" {
 		appEnv = append(appEnv, valueEnv("ENVOY_NATS_SOCKS5_PROXY", socks5Proxy))
@@ -775,10 +816,16 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.natsReplicas > 0 {
 		appEnv = append(appEnv, valueEnv("ENVOY_NATS_REPLICAS", strconv.Itoa(s.natsReplicas)))
 	}
+	if s.streamsOperatorMade {
+		appEnv = append(appEnv, valueEnv(bus.StreamsOperatorMadeEnvVar, "1"))
+	}
 	if s.consumerNames != "" {
 		appEnv = append(appEnv, valueEnv(core.EnvConsumerNames, s.consumerNames))
 	}
-	appEnv = append(appEnv, valueEnv("ENVOY_URL", listenerURL), valueEnv("ENVOY_ACCOUNT_TOKEN_FILE", dispatchAccountTokenFile), secretEnv("ENVOY_TOKEN", listenerName, "ENVOY_API_TOKEN"))
+	appEnv = append(appEnv, valueEnv("ENVOY_URL", listenerURL), valueEnv("ENVOY_ACCOUNT_TOKEN_FILE", dispatchAccountTokenFile))
+	if s.listenerSharedToken {
+		appEnv = append(appEnv, secretEnv("ENVOY_TOKEN", listenerName, "ENVOY_API_TOKEN"))
+	}
 	appMounts := corev1.VolumeMountArray{natsMount}
 	tokenMount, tokenVolume := dispatchAccountTokenVolume(listenerURL)
 	appMounts = append(appMounts, tokenMount)
@@ -808,13 +855,13 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appEnv = append(appEnv, valueEnv("DISPATCH_SESSION_MOVE_CONSUMERS", s.sessionMoveConsumers))
 	}
 	if s.projectOwnerFallback != "" {
-		appEnv = append(appEnv, valueEnv("DISPATCH_PROJECT_OWNER_FALLBACK", s.projectOwnerFallback))
+		appEnv = append(appEnv, valueEnv(core.EnvDispatchProjectOwnerFallback, s.projectOwnerFallback))
 	}
 	if s.appClientID != "" {
 		appEnv = append(appEnv, valueEnv("DISPATCH_APP_CLIENT_ID", s.appClientID), valueEnv("DISPATCH_APP_ID", s.appID), secretEnv("DISPATCH_APP_PEM_B64", s.appKeySecretName, s.appKeySecretKey))
-		if s.verdictAppID != "" {
-			appEnv = append(appEnv, valueEnv("DISPATCH_VERDICT_APP_ID", s.verdictAppID))
-		}
+	}
+	if s.verdictAppID != "" && s.githubRead.profile == "" {
+		appEnv = append(appEnv, valueEnv("DISPATCH_VERDICT_APP_ID", s.verdictAppID))
 	}
 	if s.githubLinkClientSecretName != "" {
 		appEnv = append(appEnv,
@@ -874,6 +921,18 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appVolumes = append(appVolumes, token.csiVolume(s))
 		appGrants = append(appGrants, database.chatTokenAccessor)
 	}
+	if s.webSearch.kind != "" {
+		appEnv = append(appEnv, valueEnv("DISPATCH_WEB_SEARCH_KIND", s.webSearch.kind))
+		if args.WebSearchEndpoint != nil {
+			appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_WEB_SEARCH_ENDPOINT"), Value: refuseDispatchSeed(args.WebSearchEndpoint, dispatch, "webSearchEndpoint")})
+		}
+	}
+	if key, ok := secrets.byVolume(dispatchWebSearchKeyVolume); ok {
+		appEnv = append(appEnv, valueEnv("DISPATCH_WEB_SEARCH_KEY_FILE", dispatchWebSearchKeyDir+"/"+dispatchWebSearchKeyFile))
+		appMounts = append(appMounts, corev1.VolumeMountArgs{Name: pulumi.String(key.volume), MountPath: pulumi.String(dispatchWebSearchKeyDir), ReadOnly: pulumi.Bool(true)})
+		appVolumes = append(appVolumes, key.csiVolume(s))
+		appGrants = append(appGrants, database.webSearchKeyAccessor)
+	}
 	if tokens, ok := secrets.byVolume(dispatchLegionStateTokensVolume); ok {
 		appEnv = append(appEnv, valueEnv("DISPATCH_LEGION_STATE_TOKEN_DIR", dispatchLegionStateTokenDir),
 			valueEnv("DISPATCH_LEGION_STATE_TOKEN_URLS", s.legionStateTokenURLs))
@@ -907,9 +966,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		}
 		return slices.Insert(slices.Clone(base), eventStoreAt, eventStoreEnv...)
 	}
-	if s.apiV1End != "" {
-		appEnv = append(appEnv, valueEnv("DISPATCH_API_V1_END", s.apiV1End))
-	}
 	const dispatchCommand = "/usr/local/bin/envoy-dispatch"
 	appContainer := func(cpu, memory string, env corev1.EnvVarArray) corev1.ContainerArgs {
 		return corev1.ContainerArgs{
@@ -939,7 +995,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		env := dispatchRoleEnv(withEventStore(appEnv, entry.hasAPI(), entry.runsWorker()), entry, s.connectionBudgets[entry.name])
 		containers = append(containers, appContainer(entry.cpu, entry.memory, env))
 	}
-	appSecrets := map[string]*corev1.Secret{dispatchSecretName: dispatchSecret, listenerName: listenerSecret}
 	appGrantWait := pulumi.DependsOn(appGrants)
 	appOpts := []pulumi.ResourceOption{appGrantWait}
 	if s.migrateStep {
@@ -1001,6 +1056,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	servingPod := func(container corev1.ContainerArgs) corev1.PodSpecArgs {
 		if s.broker.serviceAccount != "" {
 			container.Env = append(slices.Clone(container.Env.(corev1.EnvVarArray)), valueEnv("DISPATCH_BROKER_SERVICE_ACCOUNT", s.broker.serviceAccount))
+		}
+		if readerEnv := s.githubRead.env(); len(readerEnv) > 0 {
+			if s.verdictAppID != "" {
+				readerEnv = append(readerEnv, valueEnv("DISPATCH_VERDICT_APP_ID", s.verdictAppID))
+			}
+			container.Env = append(slices.Clone(container.Env.(corev1.EnvVarArray)), readerEnv...)
 		}
 		container.Lifecycle, container.StartupProbe, container.LivenessProbe, container.ReadinessProbe = appPreStop, appStartup, appLiveness, appReady
 		return appPod(container)

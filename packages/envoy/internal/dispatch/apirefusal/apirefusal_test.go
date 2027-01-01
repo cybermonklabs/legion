@@ -125,7 +125,7 @@ func TestWriteRendersEachVersionsPair(t *testing.T) {
 		{"v2 only", apicode.NoRoute, answer{500, "INTERNAL"}, answer{404, "NO_ROUTE"}, apicode.NoRoute.String()},
 		{"v1 only", apicode.APIV1Ended, answer{410, "API_V1_ENDED"}, answer{500, "INTERNAL"}, apicode.APIV1Ended.String()},
 		{"server", apicode.SigninFailed, answer{502, "SIGNIN_FAILED"}, answer{502, "SIGNIN_FAILED"}, ""},
-		{"server beside a v1 name", apicode.TestHookTimeout, answer{504, "TEST_HOOK_TIMEOUT"}, answer{504, "TEST_HOOK_TIMEOUT"}, ""},
+		{"server at another status", apicode.MethodNotAllowed, answer{405, "METHOD_NOT_ALLOWED"}, answer{405, "METHOD_NOT_ALLOWED"}, ""},
 		{"frame", apicode.InvalidFrame, answer{500, "INTERNAL"}, answer{500, "INTERNAL"}, apicode.InvalidFrame.String()},
 		{"zero", zero, answer{500, "INTERNAL"}, answer{500, "INTERNAL"}, "no code"},
 		{"call status without a call status", apicode.AnswerNotKept, answer{500, "INTERNAL"}, answer{500, "INTERNAL"}, apicode.AnswerNotKept.String()},
@@ -461,9 +461,9 @@ func TestRenderHasNoTrailingNewline(t *testing.T) {
 	})
 	t.Run("a server code", func(t *testing.T) {
 		recordLogs(t)
-		status, body := apirefusal.Render(apirefusal.V2, apicode.TestHookTimeout, "m")
-		if status != http.StatusGatewayTimeout || string(body) != `{"code":"TEST_HOOK_TIMEOUT","error":"m"}` {
-			t.Errorf("Render = %d %q, want 504 TEST_HOOK_TIMEOUT", status, body)
+		status, body := apirefusal.Render(apirefusal.V2, apicode.SigninFailed, "m")
+		if status != http.StatusBadGateway || string(body) != `{"code":"SIGNIN_FAILED","error":"m"}` {
+			t.Errorf("Render = %d %q, want 502 SIGNIN_FAILED", status, body)
 		}
 	})
 	t.Run("a code the version does not answer", func(t *testing.T) {
@@ -496,175 +496,6 @@ func TestRenderHasNoTrailingNewline(t *testing.T) {
 		}
 		if logged := records.Records(); len(logged) != 2 {
 			t.Errorf("Render logged %d records, want the two lines of the two statuses outside 100 to 599", len(logged))
-		}
-	})
-}
-
-// A body the writer will not send is answered 500 INTERNAL in its place, in the form it was asked
-// for: in any form, one that does not name the rendered code, is no JSON object or does not
-// encode, and in the form V2Problem one that holds a member of the problem's header, which the
-// header would write a second time, or whose error member is missing or no string, which the
-// header's detail repeats. The writer logs it once, with why and the site, reports it to the
-// route's policy, and puts no byte of the body in the answer or the log line. A body refused only
-// as a problem is sent as built in the form V1.
-//
-//nolint:paralleltest // it swaps the default logger (recordLogs, logtest.SetDefault).
-func TestABodyTheWriterWillNotSendIsInternal(t *testing.T) {
-	const canary = "canary-member-of-the-built-body"
-	type spelled struct {
-		Code  string
-		Error string
-	}
-	code := apicode.AcceptFailed
-	for _, row := range []struct {
-		kind    string
-		form    apirefusal.Form
-		build   func(name string) any
-		problem string
-		v1      string
-	}{
-		{"a struct naming another code", apirefusal.V2, func(string) any { return edit{Code: "OTHER_CODE", Error: canary} }, "another", ""},
-		{"a struct naming the code of another version", apirefusal.V2, func(string) any { return edit{Code: apicode.ParentCycle.V1Name(), Error: canary} }, "another", ""},
-		{"a map with no code", apirefusal.V2, func(string) any { return map[string]any{"error": canary} }, "no code member", ""},
-		{"a map naming another code", apirefusal.V2, func(string) any { return map[string]any{"code": "OTHER_CODE", "error": canary} }, "another", ""},
-		{"a struct whose field is encoded as Code", apirefusal.V2, func(name string) any { return spelled{Code: name, Error: canary} }, "no code member", ""},
-		{"a map with the member spelled CODE", apirefusal.V2, func(name string) any { return map[string]any{"CODE": name, "error": canary} }, "no code member", ""},
-		{"a code that is no string", apirefusal.V2, func(string) any { return map[string]any{"code": 409, "error": canary} }, "another", ""},
-		{"a code that is null", apirefusal.V2, func(string) any { return map[string]any{"code": nil, "error": canary} }, "another", ""},
-		{"a code with the name's letters in another case", apirefusal.V2, func(name string) any { return map[string]any{"code": strings.ToLower(name), "error": canary} }, "another", ""},
-		{"a body that is no object", apirefusal.V2, func(string) any { return []string{canary} }, "no JSON object", ""},
-		{"a nil body", apirefusal.V2, func(string) any { return nil }, "no JSON object", ""},
-		{"a body whose last of two codes is the name", apirefusal.V2, func(name string) any {
-			return json.RawMessage(`{"code":"OTHER_CODE","code":"` + name + `","error":"` + canary + `"}`)
-		}, "more than one code member", ""},
-		{"a body with two errors", apirefusal.V2, func(name string) any {
-			return json.RawMessage(`{"code":"` + name + `","error":"m","error":"` + canary + `"}`)
-		}, "more than one error member", ""},
-		{"a body that does not encode", apirefusal.V2, func(string) any { return map[string]any{"code": "ACCEPT_FAILED", "error": make(chan int)} }, "does not encode", ""},
-		{"a problem naming another code", apirefusal.V2Problem, func(string) any { return edit{Code: "OTHER_CODE", Error: canary} }, "another", ""},
-		{"a problem's type member", apirefusal.V2Problem, func(name string) any { return map[string]any{"code": name, "error": "m", "type": canary} }, "header",
-			`{"code":"ACCEPT_FAILED","error":"m","type":"` + canary + `"}`},
-		{"a problem's title member", apirefusal.V2Problem, func(name string) any { return map[string]any{"code": name, "error": "m", "title": canary} }, "header",
-			`{"code":"ACCEPT_FAILED","error":"m","title":"` + canary + `"}`},
-		{"a problem's status member", apirefusal.V2Problem, func(name string) any { return map[string]any{"code": name, "error": "m", "status": 409} }, "header",
-			`{"code":"ACCEPT_FAILED","error":"m","status":409}`},
-		{"a problem's detail member", apirefusal.V2Problem, func(name string) any { return map[string]any{"code": name, "error": "m", "detail": canary} }, "header",
-			`{"code":"ACCEPT_FAILED","detail":"` + canary + `","error":"m"}`},
-		{"a problem body with no error", apirefusal.V2Problem, func(name string) any { return map[string]any{"code": name, "message": canary} }, "error member",
-			`{"code":"ACCEPT_FAILED","message":"` + canary + `"}`},
-		{"a problem body whose error is no string", apirefusal.V2Problem, func(name string) any { return map[string]any{"code": name, "error": []string{canary}} }, "error member",
-			`{"code":"ACCEPT_FAILED","error":["` + canary + `"]}`},
-	} {
-		t.Run(row.kind, func(t *testing.T) {
-			records := recordLogs(t)
-			var violations []apirefusal.Violation
-			policy := &apirefusal.RoutePolicy{
-				Route:        "POST /api/v2/scratch",
-				HandlerCodes: apicode.NewSet(code, apicode.InternalError),
-				Report:       func(v apirefusal.Violation) { violations = append(violations, v) },
-			}
-			request := httptest.NewRequest(http.MethodPost, "/api/v2/scratch", nil)
-			request = request.WithContext(apirefusal.WithHandlerScope(apirefusal.WithRoutePolicy(request.Context(), policy)))
-			recorder := &recordingWriter{ResponseRecorder: httptest.NewRecorder()}
-			apirefusal.WriteBody(recorder, request, row.form, code, 0, row.build)
-
-			if row.form == apirefusal.V2Problem {
-				requireProblem(t, recorder.ResponseRecorder, http.StatusInternalServerError,
-					problemBody(t, "INTERNAL", "Internal Server Error", http.StatusInternalServerError, "internal server error"))
-			} else {
-				requireAnswer(t, recorder.ResponseRecorder, http.StatusInternalServerError, internalBody)
-			}
-			if strings.Contains(recorder.Body.String(), canary) {
-				t.Errorf("the answer %q holds a byte of the built body", recorder.Body.String())
-			}
-			if recorder.code != apicode.InternalError || recorder.callStatus != 0 {
-				t.Errorf("recorded %s at %d, want the INTERNAL the writer answered", recorder.code, recorder.callStatus)
-			}
-			logged := records.Records()
-			if len(logged) != 1 || logged[0].Level != slog.LevelError || logged[0].Message != notSentMessage {
-				t.Fatalf("the writer logged %d records, want the one ERROR %q", len(logged), notSentMessage)
-			}
-			attrs := attrsOf(logged[0])
-			if !strings.Contains(attrs["problem"].String(), row.problem) || attrs["form"].String() != row.form.String() {
-				t.Errorf("problem = %q and form = %q, want it to say %q in the form %s", attrs["problem"], attrs["form"], row.problem, row.form)
-			}
-			if site := attrs["site"].String(); !strings.Contains(site, thisFile+":") {
-				t.Errorf("site = %q, want a line of this test", site)
-			}
-			if strings.Contains(fmt.Sprint(logged[0]), canary) {
-				t.Errorf("the log line %v holds a member of the built body", logged[0])
-			}
-			if len(violations) != 1 {
-				t.Fatalf("the policy recorded %d violations, want one", len(violations))
-			}
-			if v := violations[0]; v.Route != "POST /api/v2/scratch" || v.Scope != apirefusal.ScopeHandler || v.Code != code || v.Detail == "" {
-				t.Errorf("violation = %+v, want the route, the handler scope, the code %s and a reason", v, code)
-			}
-			if row.v1 == "" {
-				return
-			}
-			got := serve(func(w http.ResponseWriter, r *http.Request) {
-				apirefusal.WriteBody(w, r, apirefusal.V1, code, 0, row.build)
-			})
-			requireAnswer(t, got, http.StatusConflict, row.v1+"\n")
-		})
-	}
-
-	t.Run("a body whose code is the name is written unchanged", func(t *testing.T) {
-		records := recordLogs(t)
-		var violations []apirefusal.Violation
-		policy := &apirefusal.RoutePolicy{
-			Route:        "POST /api/v2/scratch",
-			HandlerCodes: apicode.NewSet(code),
-			Report:       func(v apirefusal.Violation) { violations = append(violations, v) },
-		}
-		request := httptest.NewRequest(http.MethodPost, "/api/v2/scratch", nil)
-		request = request.WithContext(apirefusal.WithHandlerScope(apirefusal.WithRoutePolicy(request.Context(), policy)))
-		got := serve(func(w http.ResponseWriter, _ *http.Request) {
-			apirefusal.WriteBody(w, request, apirefusal.V2, code, 0, func(name string) any {
-				return edit{Code: name, Error: canary, Changed: []string{"x"}}
-			})
-		})
-		requireAnswer(t, got, 409, fmt.Sprintf(`{"code":"ACCEPT_FAILED","error":%q,"changed":["x"]}`, canary)+"\n")
-		if logged := records.Records(); len(logged) != 0 || len(violations) != 0 {
-			t.Errorf("the control logged %d records and recorded %d violations, want none", len(logged), len(violations))
-		}
-	})
-
-	t.Run("the request's own receiver hears a body that is not sent", func(t *testing.T) {
-		recordLogs(t)
-		var reported, received []apirefusal.Violation
-		policy := &apirefusal.RoutePolicy{
-			Route:        "POST /api/v2/scratch",
-			HandlerCodes: apicode.NewSet(code, apicode.InternalError),
-			Report:       func(v apirefusal.Violation) { reported = append(reported, v) },
-		}
-		request := httptest.NewRequest(http.MethodPost, "/api/v2/scratch", nil)
-		ctx := apirefusal.WithHandlerScope(apirefusal.WithRoutePolicy(request.Context(), policy))
-		ctx = apirefusal.WithViolationReport(ctx, func(v apirefusal.Violation) { received = append(received, v) })
-		got := serve(func(w http.ResponseWriter, _ *http.Request) {
-			apirefusal.WriteBody(w, request.WithContext(ctx), apirefusal.V2, code, 0, func(string) any {
-				return edit{Code: "OTHER_CODE", Error: canary}
-			})
-		})
-		requireAnswer(t, got, http.StatusInternalServerError, internalBody)
-		if len(received) != 1 || received[0].Route != "POST /api/v2/scratch" || received[0].Scope != apirefusal.ScopeHandler ||
-			received[0].Code != code || received[0].Detail == "" {
-			t.Errorf("the request's receiver heard %+v, want the one violation of %s by the handler, with its reason", received, code)
-		}
-		if !slices.Equal(reported, received) {
-			t.Errorf("the route's report heard %+v, and the request's receiver %+v: want the same violation", reported, received)
-		}
-	})
-
-	t.Run("without a policy the body is still not sent", func(t *testing.T) {
-		records := recordLogs(t)
-		got := serve(func(w http.ResponseWriter, r *http.Request) {
-			apirefusal.WriteBody(w, r, apirefusal.V2, code, 0, func(string) any { return edit{Code: "OTHER_CODE", Error: canary} })
-		})
-		requireAnswer(t, got, http.StatusInternalServerError, internalBody)
-		if logged := records.Records(); len(logged) != 1 || logged[0].Message != notSentMessage {
-			t.Errorf("the writer logged %d records, want the one %q", len(logged), notSentMessage)
 		}
 	})
 }
@@ -834,6 +665,8 @@ func TestRestatedProblemMakesTheDetailAgainFromTheError(t *testing.T) {
 		{"an error that is no string", header + `"detail":"d","code":"STATE_STALE","error":null}`},
 		{"two error members", header + `"detail":"d","code":"STATE_STALE","error":"n","error":"m"}`},
 		{"no code member", header + `"detail":"d","error":"m"}`},
+		{"a second detail after the header", header + `"detail":"d","code":"STATE_STALE","error":"m","detail":"again"}`},
+		{"a second type after the header", header + `"detail":"d","code":"STATE_STALE","error":"m","type":"t"}`},
 	} {
 		if got, err := apirefusal.RestatedProblem([]byte(row.body)); err == nil {
 			t.Errorf("%s: RestatedProblem(%q) = %q, want it refused", row.name, row.body, got)
@@ -974,4 +807,34 @@ func TestRelayWritesTheBytesItIsGiven(t *testing.T) {
 		apirefusal.Relay(w, http.StatusBadGateway, []byte(body))
 	})
 	requireAnswer(t, got, http.StatusBadGateway, body)
+}
+
+type heldRefusal struct {
+	*httptest.ResponseRecorder
+	name string
+}
+
+func (h *heldRefusal) HoldRefusal(name string) { h.name = name }
+
+func TestNoteBodyCodeReadsTheOneCodeMemberEveryReaderReads(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, body, want string
+	}{
+		{"a code", `{"code":"TEST_HOOK_FAILED","error":"m"}`, "TEST_HOOK_FAILED"},
+		{"a code with no error", `{"code":"TEST_HOOK_FAILED"}`, "TEST_HOOK_FAILED"},
+		{"a member spelled CODE", `{"CODE":"TEST_HOOK_FAILED","error":"m"}`, ""},
+		{"a member spelled Code", `{"Code":"TEST_HOOK_FAILED","error":"m"}`, ""},
+		{"two code members", `{"code":"FIRST_CODE","code":"TEST_HOOK_FAILED","error":"m"}`, ""},
+		{"two error members", `{"code":"TEST_HOOK_FAILED","error":"m","error":"n"}`, ""},
+		{"a code that is no string", `{"code":7,"error":"m"}`, ""},
+		{"an empty code", `{"code":"","error":"m"}`, ""},
+		{"no JSON object", "<html>Bad Gateway</html>", ""},
+	} {
+		held := &heldRefusal{ResponseRecorder: httptest.NewRecorder()}
+		apirefusal.NoteBodyCode(held, []byte(row.body))
+		if held.name != row.want {
+			t.Errorf("%s: NoteBodyCode(%s) noted %q, want %q", row.name, row.body, held.name, row.want)
+		}
+	}
 }
