@@ -233,8 +233,13 @@ func promptRetirementStartsOnce(t *testing.T, taskOnly, closing bool) {
 			rig.observe(runtime.Alive, false)
 		}
 	}
+	// No start of the tester comes from outside the test's own calls: the rig runs no reconcile loop and no worker
+	// stream (its workflow runtime has no issue queue, so the machine's ask of the roster only records the ask), its
+	// clock fires a timer only when the test passes it, and the test feeds the runtime's observations. So once the
+	// machine's decisions in flight end, every start so far is counted, and only the roster's pass below (answer) can
+	// make another. The test waits for that end, not for a fixed span.
 	if closing {
-		testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool { return rig.starts() > before })
+		testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
 		ran := asks.answer(rig, "after the refused retirement")
 		c, errs := rig.claim(), loggedErrors(asks.logs.String()[logged:])
 		refused := len(errs) > 0
@@ -260,7 +265,7 @@ func promptRetirementStartsOnce(t *testing.T, taskOnly, closing bool) {
 			"want one retirement that stopped its process%s\n%s", what, limit, retired.Budgets.PromptFailures, retired.Budgets.PromptRetires, retired.State,
 			len(rig.rt.CallsOf("Stop"))-stops, why, asks.log())
 	}
-	testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool { return rig.starts() > before+1 })
+	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
 	ran := asks.answer(rig, "after the retirement")
 	c := rig.claim()
 	t.Logf("after the retirement: %d asks of the roster, %d passes; starts %d -> %d; claim %s generation %d at tree epoch %d, process %+v (ended %+v), pending %+v",
