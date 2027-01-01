@@ -741,8 +741,16 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 		if taskSlotTakes(slot, pending) {
 			architect, why := takenTaskWorkerIsArchitect(snapshot, slot)
 			unknown = cmp.Or(unknown, why)
-			if architect && !(pending && marks.StopHoldsTake(take.ReservedOutboxRow)) {
+			if !architect {
+				continue
+			}
+			if !pending || !marks.StopHoldsTake(take.ReservedOutboxRow) {
 				return starts()
+			}
+			if taskTakeStale(slot, take) {
+				unknown = cmp.Or(unknown, fmt.Sprintf("%s holds a take of ready task %s from before the stop, at readiness revision %d, older than the task's %d; "+
+					"the task roster sends that take again, and Dispatch's answer decides: a refused take is taken again after the stop and starts the architect, "+
+					"and a granted one keeps the stop", token, slot.Key, take.ReadinessRevision, slot.ReadinessRevision))
 			}
 			continue
 		}
