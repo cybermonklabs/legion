@@ -25,6 +25,7 @@ type sessionMailVector struct {
 	Reason   string          `json:"reason"`
 	Faults   []string        `json:"faults"`
 	Session  string          `json:"session"`
+	Subject  string          `json:"subject"`
 	Headers  [][2]string     `json:"headers"`
 	Written  *struct {
 		Headers [][2]string `json:"headers"`
