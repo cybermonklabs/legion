@@ -61,9 +61,11 @@ type landingGitHub struct {
 	texts         map[string]string
 	messages      []string
 	runs          map[postedRun]int64
-	// stagingChecks and stagingStatuses are what GitHub holds at a commit (ChecksAt); checksReadAt
-	// lists the commits ChecksAt read.
-	stagingChecks   map[string][]mergewindow.CheckRun
+	// stagingChecks and stagingStatuses are what GitHub holds at a commit (ChecksAt) where the test
+	// sets them, for the staging's verdict and the landing's proof alike; where it sets none, the
+	// stand-in's own checks answer (stagingReads.ChecksAt). checksReadAt lists the commits ChecksAt
+	// read.
+	stagingChecks   map[string][]mergebot.StagingCheck
 	stagingStatuses map[string][]mergewindow.CommitStatus
 	checksReadAt    []string
 }
@@ -249,13 +251,19 @@ func (g *landingGitHub) MergeBotCheck(_ context.Context, _ string, head string) 
 	return g.checks[head], nil
 }
 
-// ChecksAt answers the check runs of names the test put at sha, and the statuses there.
-func (g *landingGitHub) ChecksAt(_ context.Context, _ string, sha string, names []string) ([]mergewindow.CheckRun, []mergewindow.CommitStatus, error) {
+// ChecksAt answers the check runs of names the test put at sha, and the statuses there; where the
+// test put none at any commit, the stand-in's own (stagingReads.ChecksAt).
+func (g *landingGitHub) ChecksAt(ctx context.Context, repo string, sha string, names []string) ([]mergebot.StagingCheck, []mergewindow.CommitStatus, error) {
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	g.checksReadAt = append(g.checksReadAt, sha)
-	runs := slices.DeleteFunc(slices.Clone(g.stagingChecks[sha]), func(run mergewindow.CheckRun) bool { return !slices.Contains(names, run.Name) })
-	return runs, slices.Clone(g.stagingStatuses[sha]), nil
+	set := g.stagingChecks != nil || g.stagingStatuses != nil
+	runs := slices.DeleteFunc(slices.Clone(g.stagingChecks[sha]), func(run mergebot.StagingCheck) bool { return !slices.Contains(names, run.Name) })
+	statuses := slices.Clone(g.stagingStatuses[sha])
+	g.mu.Unlock()
+	if !set {
+		return g.stagingReads.ChecksAt(ctx, repo, sha, names)
+	}
+	return runs, statuses, nil
 }
 
 func (g *landingGitHub) checksRead() []string {

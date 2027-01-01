@@ -1,0 +1,310 @@
+package mergebot
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+)
+
+// StagingCheck is one check run at a staging commit, the newest of its name from its App: its
+// id, its name, the App that posted it, GitHub's status of it (queued, in_progress, completed, …)
+// and its conclusion ("" before it completes).
+type StagingCheck struct {
+	ID                 int64
+	Name               string
+	App                int64
+	Status, Conclusion string
+}
+
+// StagingCheckLists is a deployment's own list of the checks that must pass at a staging commit,
+// by repository (DISPATCH_MERGE_BOT_STAGING_CHECKS, spec R21). A repository's list replaces the
+// default, the checks the rules of its default branch require: for example where a required check
+// does not run on a test branch. The bot still finds each check of it by name and by the App that
+// the rules take it from.
+type StagingCheckLists map[string][]string
+
+// ParseStagingCheckLists reads the setting, raw: a JSON object from owner/name to a list of check
+// names. Each repository is trimmed and lowercased, one of repos and named once. Each list holds
+// one name at least, each name once, and none of the checks Dispatch posts itself. A blank raw
+// sets no list.
+func ParseStagingCheckLists(raw string, repos []string) (StagingCheckLists, error) {
+	return parseStagingCheckLists(raw, repos, true)
+}
+
+// CheckStagingCheckLists checks the setting as ParseStagingCheckLists does, without the
+// repository list.
+func CheckStagingCheckLists(raw string) error {
+	_, err := parseStagingCheckLists(raw, nil, false)
+	return err
+}
+
+func parseStagingCheckLists(raw string, repos []string, listed bool) (StagingCheckLists, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var read map[string][]string
+	if err := json.Unmarshal([]byte(raw), &read); err != nil {
+		return nil, fmt.Errorf("want a JSON object from owner/name to a list of check names: %w", err)
+	}
+	lists := StagingCheckLists{}
+	for _, key := range slices.Sorted(maps.Keys(read)) {
+		repo := strings.ToLower(strings.TrimSpace(key))
+		switch {
+		case !listed && conflicts.CheckRepo(repo) != nil:
+			return nil, fmt.Errorf("entry %q: %s is not a GitHub owner/name", key, repo)
+		case listed && !slices.Contains(repos, repo):
+			return nil, fmt.Errorf("entry %q: %s is not one of the merge window's repositories", key, repo)
+		case lists[repo] != nil:
+			return nil, fmt.Errorf("entry %q: %s is named twice", key, repo)
+		case len(read[key]) == 0:
+			return nil, fmt.Errorf("entry %q: the list names no check, and an empty list starts no group", key)
+		}
+		list := make([]string, 0, len(read[key]))
+		for _, name := range read[key] {
+			switch {
+			case strings.TrimSpace(name) != name || name == "":
+				return nil, fmt.Errorf("entry %q: check name %q is blank or has spaces at an end", key, name)
+			case dispatchPosts(name):
+				return nil, fmt.Errorf("entry %q: Dispatch posts the check %s itself, on pull request heads alone", key, name)
+			case slices.Contains(list, name):
+				return nil, fmt.Errorf("entry %q: check %s is named twice", key, name)
+			}
+			list = append(list, name)
+		}
+		lists[repo] = list
+	}
+	return lists, nil
+}
+
+// dispatchPosts reports whether Dispatch posts the check name itself: such a check is on no list.
+func dispatchPosts(name string) bool {
+	return name == checknames.MergeBotCheck || name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck ||
+		name == checknames.DispatchVerificationCheck
+}
+
+// stagingApps is the Apps that the rules take the check name from at a staging commit, none for any
+// App, and whether the commit owes that check at all (spec R21): Dispatch posts its own checks on
+// pull request heads alone, so none of them is asked for there.
+func stagingApps(s mergewindow.Snapshot, name string) ([]int64, bool) {
+	pins := s.Rules.CheckApps[name]
+	var own int64
+	switch {
+	case name == checknames.DispatchVerificationCheck:
+		return nil, false
+	case name == checknames.MergeBotCheck:
+		own = mergewindow.MergeBotApp
+	default:
+		return pins, true
+	}
+	pins = slices.DeleteFunc(slices.Clone(pins), func(app int64) bool { return app == own })
+	return pins, len(pins) > 0
+}
+
+// stagingCheckList is the default list of checks that must pass at a staging commit (spec R21): the
+// checks that the rules require, the whole-CI gate first, less the window's checks and those
+// Dispatch posts itself.
+func stagingCheckList(s mergewindow.Snapshot) []string {
+	list := make([]string, 0, len(s.RequiredChecks))
+	for _, gate := range []string{CIOKCheck, CICheck} {
+		if slices.Contains(s.RequiredChecks, gate) {
+			list = append(list, gate)
+		}
+	}
+	for _, name := range s.RequiredChecks {
+		if name != checknames.MergeWindowCheck && name != checknames.MergeOrderCheck && !slices.Contains(list, name) {
+			list = append(list, name)
+		}
+	}
+	return slices.DeleteFunc(list, func(name string) bool {
+		_, owed := stagingApps(s, name)
+		return !owed
+	})
+}
+
+// stagingChecks is the list of checks that must pass at a staging commit of repo under the
+// judgment s (spec R21): the deployment's own list where it sets one (StagingChecks), else the
+// default (stagingCheckList). It answers false where the rules of the default branch were not read,
+// so that no one knows which App a check needs: such a list cannot be read.
+func (b *Bot) stagingChecks(repo string, s mergewindow.Snapshot) ([]string, bool) {
+	if !s.Rules.Read {
+		return nil, false
+	}
+	if list, set := b.StagingChecks[repo]; set {
+		return slices.Clone(list), true
+	}
+	return stagingCheckList(s), true
+}
+
+// checksJudgement is what the checks of a staging's list say at its commit (spec R21). Failed holds
+// each listed check run that failed there and FailedNames the name of each listed check that failed,
+// a status's included. Waiting names the first listed check that is missing there or still runs.
+// NoResult names each listed check that ended as no result (cancelled, stale or startup_failure).
+// Succeeded is whether one listed check at least ended with success.
+type checksJudgement struct {
+	Failed      []StagingCheck
+	FailedNames []string
+	Waiting     string
+	NoResult    []string
+	Succeeded   bool
+}
+
+// noSuccessWork is the lost work that a list whose checks all passed with no success names: such a
+// commit tested nothing, so it is no result.
+const noSuccessWork = "no listed check ended with success"
+
+// State is the judgement as a run's state: red where a listed check failed, else incomplete where
+// one is missing or runs, where one ended with no result, or where none ended with success; else
+// green. Wait is whether the bot waits for a check: a failure does not wait for a check that runs.
+func (j checksJudgement) State() (state RunState, wait bool) {
+	switch {
+	case len(j.FailedNames) > 0:
+		return RunRed, false
+	case j.Waiting != "":
+		return RunIncomplete, true
+	case len(j.NoResult) > 0 || !j.Succeeded:
+		return RunIncomplete, false
+	}
+	return RunGreen, false
+}
+
+// LostWork names the checks of a judgement with no result, for the count of runs with no result.
+func (j checksJudgement) LostWork() []string {
+	if len(j.NoResult) > 0 {
+		return slices.Clone(j.NoResult)
+	}
+	return []string{noSuccessWork}
+}
+
+// judgeStagingChecks judges the checks of list at a staging commit from runs, the newest run of each
+// name from each App there, and statuses, the newest status of each context there (spec R21). The
+// bot finds each check by name and App: where the rules take the check from Apps (stagingApps), the
+// newest run of each of those Apps, and no run of another App; else each run and status of its
+// name, of which there is one at least. It reads no job name. success, neutral and skipped pass, and
+// success counts as the list's success; cancelled, stale and startup_failure are no result; a run
+// with no conclusion, or a pending status, still runs; any other conclusion fails.
+func judgeStagingChecks(s mergewindow.Snapshot, list []string, runs []StagingCheck, statuses []mergewindow.CommitStatus) checksJudgement {
+	var j checksJudgement
+	wait := func(name string) {
+		if j.Waiting == "" {
+			j.Waiting = name
+		}
+	}
+	for _, name := range list {
+		var found []StagingCheck
+		if pins, _ := stagingApps(s, name); len(pins) > 0 {
+			for _, app := range pins {
+				at := slices.IndexFunc(runs, func(run StagingCheck) bool { return run.Name == name && run.App == app })
+				if at < 0 {
+					wait(name)
+					continue
+				}
+				found = append(found, runs[at])
+			}
+		} else {
+			for _, run := range runs {
+				if run.Name == name {
+					found = append(found, run)
+				}
+			}
+			for _, status := range statuses {
+				if status.Context == name {
+					found = append(found, statusCheck(status))
+				}
+			}
+			if len(found) == 0 {
+				wait(name)
+			}
+		}
+		failed := false
+		for _, check := range found {
+			switch checkEnd(check) {
+			case checkRuns:
+				wait(name)
+			case checkSucceeded:
+				j.Succeeded = true
+			case checkNoResult:
+				if !slices.Contains(j.NoResult, name) {
+					j.NoResult = append(j.NoResult, name)
+				}
+			case checkFailed:
+				failed = true
+				if check.ID > 0 {
+					j.Failed = append(j.Failed, check)
+				}
+			}
+		}
+		if failed {
+			j.FailedNames = append(j.FailedNames, name)
+		}
+	}
+	return j
+}
+
+type checkEndClass int
+
+const (
+	checkRuns checkEndClass = iota
+	checkPassed
+	checkSucceeded
+	checkNoResult
+	checkFailed
+)
+
+func checkEnd(check StagingCheck) checkEndClass {
+	if check.Status != "completed" || check.Conclusion == "" {
+		return checkRuns
+	}
+	switch c := cievidence.Conclusion(check.Conclusion); c {
+	case cievidence.ConclusionSuccess:
+		return checkSucceeded
+	case cievidence.ConclusionNeutral, cievidence.ConclusionSkipped:
+		return checkPassed
+	case cievidence.ConclusionCancelled, cievidence.ConclusionStale, cievidence.ConclusionStartupFailure:
+		return checkNoResult
+	}
+	return checkFailed
+}
+
+// statusCheck reads a commit status as a check: success succeeds, pending runs, and failure and
+// error fail.
+func statusCheck(status mergewindow.CommitStatus) StagingCheck {
+	check := StagingCheck{Name: status.Context, Status: "completed"}
+	switch status.State {
+	case "success":
+		check.Conclusion = string(cievidence.ConclusionSuccess)
+	case "pending", "":
+		check.Status = "pending"
+	default:
+		check.Conclusion = string(cievidence.ConclusionFailure)
+	}
+	return check
+}
+
+// readStagingChecks reads the checks of the staging's list at its commit and judges them, under the
+// judgment the bot holds for the repository. It answers false where the bot holds no judgment or
+// where the list cannot be read or is empty: the caller waits.
+func (b *Bot) readStagingChecks(ctx context.Context, reads interface {
+	ChecksAt(context.Context, string, string, []string) ([]StagingCheck, []mergewindow.CommitStatus, error)
+}, s Staging) (checksJudgement, bool, error) {
+	seen, judged := b.latest[s.Repo]
+	if !judged {
+		return checksJudgement{}, false, nil
+	}
+	list, read := b.stagingChecks(s.Repo, seen.snapshot)
+	if !read || len(list) == 0 {
+		return checksJudgement{}, false, nil
+	}
+	runs, statuses, err := reads.ChecksAt(ctx, s.Repo, s.SHA, list)
+	if err != nil {
+		return checksJudgement{}, false, err
+	}
+	return judgeStagingChecks(seen.snapshot, list, runs, statuses), true, nil
+}

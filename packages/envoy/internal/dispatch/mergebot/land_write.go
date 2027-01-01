@@ -54,8 +54,8 @@ type LandReads interface {
 	MergeBotCheck(ctx context.Context, repo, head string) (string, error)
 	CheckRunForPost(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error)
 	// ChecksAt reads, at the commit sha, the newest check run of each of names from each App, and
-	// the newest status of each context, for the GitHub tester's landing proof.
-	ChecksAt(ctx context.Context, repo, sha string, names []string) ([]mergewindow.CheckRun, []mergewindow.CommitStatus, error)
+	// the newest status of each context, for the GitHub tester's verdict and landing proof.
+	ChecksAt(ctx context.Context, repo, sha string, names []string) ([]StagingCheck, []mergewindow.CommitStatus, error)
 }
 
 type HeadCheck struct {

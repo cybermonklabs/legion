@@ -19731,7 +19731,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestGroupPassAtAndTemporalCutUseDatabaseClock"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestGroupPassAtAndTemporalCutUseDatabaseClock"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestIncompleteQueueCanBeResolvedByTheHeadMerging"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestIncompleteQueueCanBeResolvedByTheHeadMerging"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestIssueResultReadsCarryTheMergeBotCaller"]	300	-
-//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestJudgeRunReadsTheStagingGates"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestJudgeRunReadsTheStagingGates"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestLostBuildCASPreservesTheOtherPodsProgress"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestLostBuildCASPreservesTheOtherPodsProgress"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotBuildLeavesOutAnExcludedHead"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotBuildReadsExclusionsOnlyForStageAndLand"]	300	-
@@ -19923,7 +19922,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStagingIgnoresAReRunAttempt"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStagingIndependentAdjacentLineEditsNameTheConflict"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotStagingIndependentAdjacentLineEditsNameTheConflict"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStagingInitialBuildAuthenticatesItsFetch"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotStagingInitialBuildAuthenticatesItsFetch"]]
-//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStagingNamesTheConflictingMemberAndPushesNothing"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStagingNeverMovesARef"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestMergeBotStagingNeverMovesARef"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestMergeBotStagingPassesOverAPermanentlyEmptyHalf"]	300	-

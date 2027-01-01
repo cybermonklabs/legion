@@ -41,6 +41,7 @@ go_library(
         "stacks.go",
         "staging.go",
         "staging_base.go",
+        "staging_checks.go",
         "staging_contracts.go",
         "staging_drops.go",
         "staging_errors.go",

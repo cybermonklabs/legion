@@ -121,6 +121,10 @@ type Bot struct {
 	Modes         Modes
 	GroupSizes    GroupSizes
 	Stacks        Stacks
+	// StagingChecks is the deployment's own list of the checks that must pass at a GitHub-tested
+	// staging commit, by repository; a repository it names no list for takes the checks its rules
+	// require (stagingChecks, spec R21).
+	StagingChecks StagingCheckLists
 	Store         BotStore
 	GitHub        GitHubReads
 	Stagings      StagingStore

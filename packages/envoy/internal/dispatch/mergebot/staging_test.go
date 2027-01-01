@@ -64,6 +64,94 @@ type stagingReads struct {
 	pullErr         error
 	pullErrs        map[int]error
 	attemptFailures map[int]map[int64]mergebot.RunFailures
+	// checks and statuses are what GitHub holds at a commit where the test sets them (ChecksAt);
+	// where it sets none, the checks at a commit are the jobs of the newest push run as GitHub
+	// Actions' check runs, with pr-title passed and legion-verdict's status success
+	// (jobsAsChecks). checksAsked lists the names each ChecksAt asked for, and checkRunsAsked the
+	// check runs each ActionsRunsOfChecks asked about.
+	checks         map[string][]mergebot.StagingCheck
+	statuses       map[string][]mergewindow.CommitStatus
+	checksAsked    [][]string
+	checkRunsAsked [][]int64
+	// actionsRuns answers ActionsRunsOfChecks where the test sets it.
+	actionsRuns func(ids []int64) []mergebot.GroupRun
+}
+
+// jobCheckRun is the check run id of the index-th job of run: its own where the job names one,
+// else one the stand-in gives it.
+func jobCheckRun(run int64, index int, job mergebot.RunJob) int64 {
+	if job.CheckRunID > 0 {
+		return job.CheckRunID
+	}
+	return run*1000 + int64(index) + 1
+}
+
+// jobsAsChecks is the checks at the staging commit that the newest push run's jobs make, each job a
+// check run of GitHub Actions by its name, beside the other checks the rig's rules require: pr-title
+// from GitHub Actions and legion-verdict's status, both passed.
+func (g *stagingReads) jobsAsChecks(ctx context.Context) ([]mergebot.StagingCheck, []mergewindow.CommitStatus) {
+	runs, _ := g.EventRuns(ctx, stagingRepo, "sha", mergebot.StagingRunEvent)
+	var newest int64
+	for _, run := range runs {
+		newest = max(newest, run.ID)
+	}
+	checks := []mergebot.StagingCheck{{ID: 7, Name: "pr-title", App: actionsApp, Status: "completed", Conclusion: "success"}}
+	if newest > 0 {
+		g.mu.Lock()
+		jobs := g.jobsOf(newest)
+		g.mu.Unlock()
+		for i, job := range jobs {
+			checks = append(checks, mergebot.StagingCheck{ID: jobCheckRun(newest, i, job), Name: job.Name, App: actionsApp, Status: job.Status, Conclusion: job.Conclusion})
+		}
+	}
+	return checks, []mergewindow.CommitStatus{{Context: "legion-verdict", State: "success"}}
+}
+
+func (g *stagingReads) ChecksAt(ctx context.Context, _ string, sha string, names []string) ([]mergebot.StagingCheck, []mergewindow.CommitStatus, error) {
+	g.mu.Lock()
+	g.checksAsked = append(g.checksAsked, slices.Clone(names))
+	checks, statuses, set := slices.Clone(g.checks[sha]), slices.Clone(g.statuses[sha]), g.checks != nil
+	g.mu.Unlock()
+	if !set {
+		checks, statuses = g.jobsAsChecks(ctx)
+	}
+	checks = slices.DeleteFunc(checks, func(check mergebot.StagingCheck) bool { return !slices.Contains(names, check.Name) })
+	statuses = slices.DeleteFunc(statuses, func(status mergewindow.CommitStatus) bool { return !slices.Contains(names, status.Context) })
+	return checks, statuses, nil
+}
+
+// ActionsRunsOfChecks answers the runs the test set (actionsRuns), else each push run whose job
+// made one of ids (jobCheckRun), at its first attempt.
+func (g *stagingReads) ActionsRunsOfChecks(ctx context.Context, _, _ string, ids []int64) ([]mergebot.GroupRun, error) {
+	g.mu.Lock()
+	g.checkRunsAsked = append(g.checkRunsAsked, slices.Clone(ids))
+	set := g.actionsRuns
+	g.mu.Unlock()
+	if set != nil {
+		return set(ids), nil
+	}
+	runs, err := g.EventRuns(ctx, stagingRepo, "sha", mergebot.StagingRunEvent)
+	if err != nil {
+		return nil, err
+	}
+	var out []mergebot.GroupRun
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, run := range runs {
+		for i, job := range g.jobsOf(run.ID) {
+			if slices.Contains(ids, jobCheckRun(run.ID, i, job)) {
+				out = append(out, mergebot.GroupRun{ID: run.ID, Attempt: 1})
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (g *stagingReads) asked() ([][]string, [][]int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.checksAsked), slices.Clone(g.checkRunsAsked)
 }
 
 func (g *stagingReads) RunJobs(_ context.Context, _ string, run int64) ([]mergebot.RunJob, error) {

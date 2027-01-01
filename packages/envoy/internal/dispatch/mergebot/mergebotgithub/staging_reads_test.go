@@ -465,10 +465,10 @@ func TestChecksAtReadsTheNewestRunOfEachNameFromEachApp(t *testing.T) {
 	if want := []string{"ci-ok", "pr-title", "legion-verdict"}; !slices.Equal(listed, want) {
 		t.Fatalf("listed the check runs of %v, want one listing of each asked name %v", listed, want)
 	}
-	wantRuns := []mergewindow.CheckRun{
-		{Name: "ci-ok", Conclusion: "success", App: 99},
-		{Name: "ci-ok", Conclusion: "success", App: 15368},
-		{Name: "pr-title", App: 15368, Running: true},
+	wantRuns := []mergebot.StagingCheck{
+		{ID: 11, Name: "ci-ok", App: 99, Status: "completed", Conclusion: "success"},
+		{ID: 12, Name: "ci-ok", App: 15368, Status: "completed", Conclusion: "success"},
+		{ID: 13, Name: "pr-title", App: 15368, Status: "in_progress"},
 	}
 	if !slices.Equal(runs, wantRuns) {
 		t.Fatalf("runs = %+v, want %+v: the newest run of each asked name from each App", runs, wantRuns)

@@ -110,6 +110,7 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		GroupSizes:    boot.MergeBotGroupSizes,
 		Intervals:     boot.mergeBotIntervals(),
 		Stacks:        boot.MergeBotStacks,
+		StagingChecks: boot.MergeBotStagingChecks,
 		Store:         records,
 		GitHub:        &reads,
 		Stagings:      records,

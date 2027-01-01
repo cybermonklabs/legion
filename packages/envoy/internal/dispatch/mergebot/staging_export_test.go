@@ -80,19 +80,6 @@ func TestMergeBotStagingTokenRefusalLogsOncePerRepositoryPerHour(t *testing.T) {
 	}
 }
 
-func TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding(t *testing.T) {
-	t.Parallel()
-	for _, jobs := range [][]RunJob{
-		{{Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
-		{{Name: CIOKCheck, HeadSHA: "other", Status: "completed", Conclusion: "failure"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
-		{{Name: CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "skipped"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
-	} {
-		if got := judgeRun(jobs, "sha"); got != RunIncomplete {
-			t.Fatalf("missing mandatory work can reach cause-based landing: %s", got)
-		}
-	}
-}
-
 type stagingRequestTestTokens struct{}
 
 func (stagingRequestTestTokens) StagingAccess(context.Context, string, bool) (StagingAccess, error) {
@@ -131,48 +118,9 @@ func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {
 	}
 }
 
-func TestJudgeRunReadsTheStagingGates(t *testing.T) {
-	job := func(name, conclusion string) RunJob {
-		return RunJob{Name: name, HeadSHA: "sha", Status: "completed", Conclusion: conclusion}
-	}
-	at := func(head string) RunJob {
-		j := job(CIOKCheck, "success")
-		j.HeadSHA = head
-		return j
-	}
-	for _, tc := range []struct {
-		name string
-		jobs []RunJob
-		want RunState
-	}{
-		{"completed push jobs", []RunJob{job(CIOKCheck, "success"), job("test-arm64 (1)", "success")}, RunGreen},
-		{"ci-ok alone", []RunJob{job(CIOKCheck, "success")}, RunGreen},
-		{"failed job beside ci-ok", []RunJob{job(CIOKCheck, "success"), job("test-arm64 (1)", "failure")}, RunRed},
-		{"unfinished job beside ci-ok", []RunJob{job(CIOKCheck, "success"), {Name: "test-arm64 (1)", Status: "in_progress"}}, RunIncomplete},
-		{"failed ci-ok", []RunJob{job(CIOKCheck, "failure")}, RunRed},
-		{"one-job workflow passes", []RunJob{job("ci", "success")}, RunGreen},
-		{"one-job workflow fails", []RunJob{job("ci", "failure")}, RunRed},
-		{"one-job workflow skipped", []RunJob{job(CICheck, "skipped")}, RunIncomplete},
-		{"one-job verdict at another head", []RunJob{{Name: CICheck, HeadSHA: "other", Status: "completed", Conclusion: "success"}}, RunIncomplete},
-		{"one-job verdict with no head", []RunJob{{Name: CICheck, Status: "completed", Conclusion: "success"}}, RunIncomplete},
-		{"ci from another workflow layout", []RunJob{job("ci", "success"), job("lint", "success")}, RunIncomplete},
-		{"legacy verdict cannot be replaced by ci", []RunJob{job(CIOKCheck, "skipped"), job("ci", "success")}, RunIncomplete},
-		{"wrong sole job cannot pass", []RunJob{job("ci (dispatch)", "success")}, RunIncomplete},
-		{"dispatch verdict", []RunJob{job("ci-ok (dispatch)", "success")}, RunIncomplete},
-		{"push-mode verdict", []RunJob{job("ci-ok (staging)", "success")}, RunIncomplete},
-		{"ci-ok at another head", []RunJob{at("other")}, RunIncomplete},
-		{"ci-ok with no head", []RunJob{at("")}, RunIncomplete},
-		{"two ci-ok jobs", []RunJob{job(CIOKCheck, "success"), job(CIOKCheck, "success")}, RunIncomplete},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := judgeRun(tc.jobs, "sha"); got != tc.want {
-				t.Fatalf("judgeRun = %s, want %s", got, tc.want)
-			}
-		})
-	}
-}
-
-func TestStagingCIIndexAndVerdictWithPackageJobs(t *testing.T) {
+// StagingCIIndex finds the one whole-CI job of the package layout, whose failed tests are the
+// run's evidence; it judges nothing (the checks of the staging's list do, judgeStagingChecks).
+func TestStagingCIIndexWithPackageJobs(t *testing.T) {
 	t.Parallel()
 	ci := RunJob{Name: "ci", HeadSHA: "sha", Status: "completed", Conclusion: "success", Steps: 4}
 	prepare := RunJob{Name: "prepare-packages", HeadSHA: "sha", Status: "completed", Conclusion: "skipped"}
@@ -205,13 +153,6 @@ func TestStagingCIIndexAndVerdictWithPackageJobs(t *testing.T) {
 			if got := StagingCIIndex(test.jobs); got != test.want {
 				t.Fatalf("StagingCIIndex = %d, want %d", got, test.want)
 			}
-			want := RunGreen
-			if test.want < 0 {
-				want = RunIncomplete
-			}
-			if got := judgeRun(test.jobs, "sha"); got != want {
-				t.Fatalf("judgeRun = %s, want %s", got, want)
-			}
 		})
 	}
 	for _, change := range []struct {
@@ -231,7 +172,7 @@ func TestStagingCIIndexAndVerdictWithPackageJobs(t *testing.T) {
 			jobs := []RunJob{prepare, ci, part}
 			t.Run(jobs[index].Name+"/"+change.name, func(t *testing.T) {
 				change.edit(&jobs[index])
-				if StagingCIIndex(jobs) != -1 || judgeRun(jobs, "sha") != RunIncomplete {
+				if StagingCIIndex(jobs) != -1 {
 					t.Fatalf("accepted malformed placeholder: %+v", jobs[index])
 				}
 			})
@@ -243,18 +184,6 @@ func TestStagingCIIndexAndVerdictWithPackageJobs(t *testing.T) {
 	}
 	if StagingCIIndex(jobs) != -1 {
 		t.Fatal("accepted three jobs without a head")
-	}
-	jobs = []RunJob{prepare, ci, part}
-	if judgeRun(jobs, "other") != RunIncomplete {
-		t.Fatal("accepted ci from a different staging head")
-	}
-	jobs[1].Conclusion = "failure"
-	if judgeRun(jobs, "sha") != RunRed {
-		t.Fatal("lost the ci failure")
-	}
-	jobs[1].Conclusion, jobs[1].Steps = "skipped", 0
-	if judgeRun(jobs, "sha") != RunIncomplete {
-		t.Fatal("accepted a skipped ci with skipped package jobs")
 	}
 }
 
