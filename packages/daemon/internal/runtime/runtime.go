@@ -44,6 +44,13 @@ type TaskProcessFinder interface {
 	FindTaskProcess(context.Context, claim.Token, uint64) (Locator, bool, error)
 }
 
+// RepositoryCacheNotifier passes a GitHub push notice to the repository's cache, which
+// then fetches instead of waiting for its backstop. An empty branch means the repository
+// itself changed: a rename, a transfer or a new default branch.
+type RepositoryCacheNotifier interface {
+	NoteRepositoryChange(repo ghrepo.Repository, branch string)
+}
+
 type MissingCheckout interface {
 	error
 	CheckoutMismatchRevision() string
@@ -71,6 +78,49 @@ type RepositoryCacheSweeper interface {
 type RepositoryCacheGate interface {
 	IssueRepositoryCacheWait(issue string, repo ghrepo.Repository) error
 	CheckIssueRepositoryCache(ctx context.Context, issue string, repo ghrepo.Repository) error
+}
+
+// ActorDeleter is a runtime that deletes an issue's actor and its volume on the operator's word that
+// the issue's work is rescued (`legion actor delete --issue KEY --rescued`). It deletes nothing while
+// the actor holds a saved report with no final answer, or a saved request it cannot read, and
+// returns *ActorHeldError then. It checks and deletes one actor, named by its UID, so a new actor of
+// the issue that starts between the check and the delete stays. An issue with no actor and no
+// volume returns an error that wraps ErrNoActor. A second call finishes a delete that stopped
+// halfway, with the actor gone and its volume left.
+type ActorDeleter interface {
+	DeleteRescuedIssueActor(ctx context.Context, issue string) error
+}
+
+// ErrNoActor is the refusal of DeleteRescuedIssueActor for an issue that has no actor and no volume
+// of one, as for a key that was typed wrong.
+var ErrNoActor = errors.New("the issue has no actor")
+
+// ActorHeldError is the refusal of DeleteRescuedIssueActor: the issue's actor keeps its volume. Keys
+// are its saved reports with no final answer, Unread the saved requests it could not read, and
+// Reason why the list could not be read at all (the actor is not running, or its link is down), or
+// empty.
+type ActorHeldError struct {
+	Issue  string
+	Keys   []string
+	Unread []string
+	Reason string
+}
+
+func (e *ActorHeldError) Error() string {
+	var held []string
+	if len(e.Keys) > 0 {
+		held = append(held, "saved reports with no final answer: "+strings.Join(e.Keys, ", "))
+	}
+	if len(e.Unread) > 0 {
+		held = append(held, "saved requests it cannot read: "+strings.Join(e.Unread, ", "))
+	}
+	if e.Reason != "" {
+		held = append(held, e.Reason)
+	}
+	if len(held) == 0 {
+		held = append(held, "no reason given")
+	}
+	return fmt.Sprintf("issue %s's actor keeps its volume: %s", e.Issue, strings.Join(held, "; "))
 }
 
 var ErrSessionFileMissing = errors.New("the recorded session file is missing")
@@ -129,6 +179,8 @@ func RoundReasons(reasons []string) string {
 	return strings.Join(ordered, ", ")
 }
 
+// TakenPod is a launch's own replacement of a live pod or of a kept volume, which the daemon
+// records before the runtime acts (`pod_replacements`).
 type TakenPod struct {
 	Operation  string
 	Claim      claim.Token
@@ -177,6 +229,28 @@ var ErrTurnBusy = errors.New("another holds the pod's launch turn")
 type ActRead func(ctx context.Context, act RecordedAct) (ActState, error)
 
 var ErrPodGone = errors.New("the pod the locator records is not there")
+
+// PodFailure is one failed start of an issue's pod, one try of an update whose old pod did not go (Update), or
+// one pod whose launcher stopped answering (Frozen), which the daemon then ends. A failure of one agent in a
+// pod that runs is none. Claim is the agent whose start failed, and empty for a frozen pod and an update. WaitedIn
+// is the UID of the pod in which the start waited for its launcher: when that pod is found frozen too, both are one
+// failure. Round is the round of the issue's tries in which the start began. Only the daemon knows it, so a runtime
+// leaves it 0, and a failure without one belongs to the round in which it is recorded.
+type PodFailure struct {
+	Issue             string
+	Claim             claim.Token
+	Pod, PodUID, Node string
+	Created           time.Time
+	WaitedIn          string
+	Round             int64
+	Frozen, Update    bool
+	At                time.Time
+	Cause             string
+}
+
+// ErrPodFailed is a start that failed because of the issue's pod. The daemon counts it for the pod, so the
+// agent is not charged for it.
+var ErrPodFailed = errors.New("the pod of the issue failed")
 
 type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
@@ -300,8 +374,8 @@ type UnsentReportReader interface {
 }
 
 // UnsentReports counts the saved reports without a final answer that end with the disk of a pod. Unknown
-// has one reason for each launcher whose reports are not in Count. It is empty again when nobody has known
-// for five minutes, since a pod does not wait for ever for a launcher that is gone.
+// has one reason for each launcher whose reports are not in Count. It is empty again UnknownReportsBound after the
+// last moment at which a launcher of the pod could still tell.
 type UnsentReports struct {
 	Count   int
 	Unknown []string
@@ -316,6 +390,17 @@ func (u UnsentReports) Keeps(podUID string) string {
 		return fmt.Sprintf("it is not known if the pod %s holds unsent reports: %s", podUID, strings.Join(u.Unknown, "; "))
 	}
 	return ""
+}
+
+// UnknownReportsBound is how long a pod stays, or an ended launch stays open, for reports that nobody knows of: where
+// no launcher can tell of them any more, where a start needs another pod, and while the launcher of an ended process
+// is away.
+const UnknownReportsBound = 5 * time.Minute
+
+// UnansweredReportReader reads what the launcher of an ended process said of the reports that the process left
+// and that Dispatch has not answered. known is false while that launcher can still tell and has not.
+type UnansweredReportReader interface {
+	UnansweredReports(loc Locator) (count int, known bool)
 }
 
 type LaunchSessionNamer interface {
@@ -860,6 +945,8 @@ const (
 	DeathDiskLimit       DeathCauseKind = "disk_limit"
 	DeathDiskRequest     DeathCauseKind = "disk_request"
 	DeathMissingCheckout DeathCauseKind = "checkout_mismatch"
+	// DeathPodFroze is the end of a pod whose launcher did not answer. The daemon counts it for the pod.
+	DeathPodFroze DeathCauseKind = "pod_froze"
 )
 
 type DeathCause struct {

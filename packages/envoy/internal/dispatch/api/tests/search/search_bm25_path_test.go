@@ -119,7 +119,7 @@ func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 		{"BIG and MID, for a restricted member who sees only SMALL", with(pathSearch("", "BIG", "MID"), func(p *searchkit.SearchParametersForTest) { (*searchkit.SearchParametersViewerForTest(p)) = restricted }), searchkit.SearchBM25NarrowForTest},
 		{"BIG and SMALL, for a restricted member who sees only BIG", with(pathSearch("", "BIG", "SMALL"), func(p *searchkit.SearchParametersForTest) { (*searchkit.SearchParametersViewerForTest(p)) = seesBig }), searchkit.SearchBM25WideForTest},
 	} {
-		for _, lists := range []core.SearchKeywordListsForTest{kindLists, oneList} {
+		for _, lists := range []searchkit.SearchKeywordListsForTest{kindLists, oneList} {
 			parameters := row.parameters
 			*searchkit.SearchParametersListsForTest(&parameters), *searchkit.SearchParametersWideRowsForTest(&parameters) = lists, 1
 			if got := testserver.SearchPathOf(t, database, parameters); got != row.want {

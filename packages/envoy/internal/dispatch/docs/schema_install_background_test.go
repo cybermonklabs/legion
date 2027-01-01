@@ -317,11 +317,20 @@ func insertStoredVersion(ctx context.Context, t *testing.T, tx pgx.Tx, id string
 func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 	useCalloutKindUncreatable(t)
 	edit := model.EditOp{Op: "replace", Find: "Last paragraph.", With: "Last paragraph, edited by an agent."}
+	const plainDocument = "Outside paragraph.\n\nLast paragraph.\n"
+	upload := func(t *testing.T, service *Service, id string) error {
+		base := liveDocumentToken(t, service, id)
+		return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
+			_, err := service.ReplaceText(ctx, id, strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1), reuseAgent, base)
+			return err
+		})
+	}
 	for _, kind := range []struct {
-		name string
-		run  func(t *testing.T, service *Service, id string) error
+		name     string
+		document string
+		run      func(t *testing.T, service *Service, id string) error
 	}{
-		{"live edit and its version", func(t *testing.T, service *Service, id string) error {
+		{"live edit and its version", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
 				if _, err := service.ApplyOps(ctx, id, []model.EditOp{edit}, reuseAgent, nil); err != nil {
 					return err
@@ -330,32 +339,13 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 				return err
 			})
 		}},
-		{"live edit under a sealed queue", func(t *testing.T, service *Service, id string) error {
-			ctx := context.Background()
-			tx, err := service.store.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin: %v", err)
-			}
-			defer tx.Rollback(ctx)
-			joined, ledger := service.joinAtOnce(ctx, tx)
-			defer ledger.Discard()
-			if _, err := service.ApplyOps(joined, id, []model.EditOp{edit}, reuseAgent, nil); err != nil {
-				return err
-			}
-			return ledger.Commit(ctx)
-		}},
-		{"upload", func(t *testing.T, service *Service, id string) error {
-			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
-				_, err := service.ReplaceText(ctx, id, strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1), reuseAgent, nil)
-				return err
-			})
-		}},
-		{"live edit that takes a comment's words out", func(t *testing.T, service *Service, id string) error {
+		{"upload", plainDocument, upload},
+		{"live edit that takes a comment's words out", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			markOccurrence(t, service, id, uploadCommentID(0), "Last paragraph", nil)
 			_, err := joinedApplyOps(service, id, []model.EditOp{{Op: "delete", Find: "Last paragraph"}}, reuseAgent, nil)
 			return err
 		}},
-		{"live edit that takes a comment's mark off a copy", func(t *testing.T, service *Service, id string) error {
+		{"live edit that takes a comment's mark off a copy", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			markOccurrence(t, service, id, uploadCommentID(0), "Last", nil)
 			editLiveTree(t, service, id, func(tree *pmdoc.Node) *pmdoc.Node {
 				copyWords(3, "Last", 1, "Outside paragraph.")(t, tree)
@@ -364,37 +354,34 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 			_, err := joinedApplyOps(service, id, []model.EditOp{edit}, reuseAgent, nil)
 			return err
 		}},
-		{"upload that loses a comment's words", func(t *testing.T, service *Service, id string) error {
+		{"upload that loses a comment's words", plainDocument, func(t *testing.T, service *Service, id string) error {
 			markOccurrence(t, service, id, uploadCommentID(0), "Last paragraph.", nil)
-			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
-				_, err := service.ReplaceText(ctx, id, strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1), reuseAgent, nil)
-				return err
-			})
+			return upload(t, service, id)
 		}},
-		{"margin", func(t *testing.T, service *Service, id string) error {
+		{"margin", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			return joinedProjectMark(service, id, "c-step", MarkRecord{Kind: "comment", By: "user:alice", CreatedAt: "2026-12-02T00:00:00Z", Text: "note"}, reuseAlice)
 		}},
-		{"seed", func(t *testing.T, service *Service, _ string) error {
+		{"seed", calloutsDocument, func(t *testing.T, service *Service, _ string) error {
 			second := createIssueDocument(t, service.store, 2, "# Second")
 			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
 				_, err := service.SeedText(ctx, second, calloutsDocument, model.Actor{Kind: "user", ID: "seed"})
 				return err
 			})
 		}},
-		{"named version", func(t *testing.T, service *Service, id string) error {
+		{"named version", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
 				_, err := service.NamedVersion(ctx, id, "Named across installs", reuseAgent)
 				return err
 			})
 		}},
-		{"rebuild", func(t *testing.T, service *Service, id string) error {
+		{"rebuild", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			closeDocumentRoom(t, service, id)
 			corruptStoredHistory(t, service.store, id)
 			markdown := calloutsDocument
 			_, _, err := rebuildDocument(t, service, id, &markdown)
 			return err
 		}},
-		{"approval move", func(t *testing.T, service *Service, id string) error {
+		{"approval move", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			openStoredApprovalAsk(t, service.store, id, 1)
 			const moved = "# First\n\nA second paragraph.\n"
 			return joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
@@ -402,22 +389,22 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 				return MoveApprovalAsk(ctx, tx, service.events, id, model.Version{Number: 2}, moved, reuseAlice, true)
 			})
 		}},
-		{"approval carry", func(t *testing.T, service *Service, id string) error {
+		{"approval carry", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			service.SetFormGate(formKept)
 			approved := storedVersionMarkdown(t, service.store, id, 1)
 			approveStoredVersion(t, service.store, id, 1, "alice")
 			return joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
 				insertStoredVersion(ctx, t, tx, id, 2, approved)
-				return CarryUploadedApproval(ctx, tx, service.events, formKept, id, 2, approved, nil)
+				return CarryUploadedApproval(ctx, tx, service.events, formKept, id, model.Version{Number: 2}, approved, nil)
 			})
 		}},
-		{"issue close", func(t *testing.T, service *Service, id string) error {
+		{"issue close", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			typeUnstampedBlock(t, newRoomPeer(t, service, id, 1, reuseAlice, nil), askTypedOnAPage)
 			waitForLandedAppends(t, service, id)
 			_, err := closeIssue(t, service, id)
 			return err
 		}},
-		{"settlement", func(t *testing.T, service *Service, id string) error {
+		{"settlement", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
 			outside := peer.text("Outside paragraph")
 			peer.send(func(tx *crdt.Transaction) { outside.Insert(tx, len("Outside paragraph"), ", typed on a page", nil) })
@@ -427,7 +414,7 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 		}},
 	} {
 		t.Run(kind.name, func(t *testing.T) {
-			service, id := newResidentReadService(t, calloutsDocument)
+			service, id := newResidentReadService(t, kind.document)
 			watch := watchWriteSteps(t, service)
 			if err := kind.run(t, service, id); err != nil {
 				t.Fatalf("the %s across installs answered %v, want it taken", kind.name, err)

@@ -71,7 +71,7 @@ func TestTaskReviewerReportDecidesAtBoundHead(t *testing.T) {
 				return report.Facts{Summary: "Review complete", Verdict: tc.verdict, Commit: head,
 					Body: fmt.Sprintf(`{"head":%q,"note":"Reviewed the joined work."}`, head)}
 			}
-			apitest.AssertRankRouteRefusal(t, f.Submit(t, attempt, binding, reviewer, factsAt(apitest.LifecycleNextHead)),
+			apitest.RequireRefused(t, f.Submit(t, attempt, binding, reviewer, factsAt(apitest.LifecycleNextHead)),
 				http.StatusBadRequest, "RUN_REPORT_INPUT")
 			facts := factsAt(apitest.TaskWorkflowHead)
 			withoutCommit := facts

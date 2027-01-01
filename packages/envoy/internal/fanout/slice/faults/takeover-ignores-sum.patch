@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/stretch.go b/packages/envoy/internal/fanout/slice/stretch.go
+--- a/packages/envoy/internal/fanout/slice/stretch.go
++++ b/packages/envoy/internal/fanout/slice/stretch.go
+@@ -65,7 +65,7 @@
+ 	if s.reached || s.wrong || seq < s.found.LogSeq {
+ 		return
+ 	}
+-	s.reached = s.endedThrough != 0 || s.found.LookSum == "" || sumOf(s.above, s.found.LogSeq) == s.found.LookSum
++	s.reached = true
+ 	s.wrong = !s.reached
+ }
+ 

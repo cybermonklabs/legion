@@ -135,6 +135,9 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			w = line
 			defer line.write()
 			malformed = json.Unmarshal(body, &payload)
+			if malformed == nil && event == "pull_request" {
+				preserveGithubPullIDs(body, payload)
+			}
 			line.action, _ = payload["action"].(string)
 		}
 		if delivery == "" || event == "" {
@@ -457,30 +460,30 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		if trigger == "" {
 			trigger = "@legion"
 		}
-		ordinary := len(obs) == 0 && event != "status" && event != "repository_ruleset"
+		// A repository_ruleset delivery from the readiness App only starts the merge window's decisions
+		// (contracts.GithubReadinessEnvelope): Dispatch reads a branch's rules from GitHub where it
+		// decides on them, so no envelope carries the ruleset or GitHub's body of it.
+		ruleset := event == "repository_ruleset"
+		ordinary := len(obs) == 0 && event != "status" && !ruleset
 		if ordinary || readiness {
 			input.EventID, input.TraceID = id.New(), id.New()
-			if options.bodies {
-				if readiness && event == "repository_ruleset" {
-					input.BodyProjection = string(body)
-				} else {
-					projection, err := githubbody.Project(event, body)
-					var slim string
-					if err == nil {
-						slim, err = githubbody.ProjectSlim(event, body)
-					}
-					// A body that lacks a field ctx-memory needs goes as the marker, whose readers read the
-					// delivery's object from GitHub, rather than as a body they would take for whole.
-					if errors.Is(err, githubbody.ErrIncomplete) {
-						input.BodyOmitted, input.BodyBytes, err = err.Error(), len(body), nil
-						projection, slim = "", ""
-					}
-					if err != nil {
-						failures.deliveryFailed(w, githubPublishAction, fmt.Errorf("project GitHub body: %w", err), failedOn{delivery: delivery, event: event})
-						return
-					}
-					input.BodyProjection, input.SlimBody = projection, slim
+			if options.bodies && !ruleset {
+				projection, err := githubbody.Project(event, body)
+				var slim string
+				if err == nil {
+					slim, err = githubbody.ProjectSlim(event, body)
 				}
+				// A body that lacks a field ctx-memory needs goes as the marker, whose readers read the
+				// delivery's object from GitHub, rather than as a body they would take for whole.
+				if errors.Is(err, githubbody.ErrIncomplete) {
+					input.BodyOmitted, input.BodyBytes, err = err.Error(), len(body), nil
+					projection, slim = "", ""
+				}
+				if err != nil {
+					failures.deliveryFailed(w, githubPublishAction, fmt.Errorf("project GitHub body: %w", err), failedOn{delivery: delivery, event: event})
+					return
+				}
+				input.BodyProjection, input.SlimBody = projection, slim
 			}
 		}
 		var items []contracts.Envelope
@@ -724,6 +727,32 @@ func githubLogBodyField(value string) string {
 	return value
 }
 
+func preserveGithubPullIDs(body []byte, payload map[string]any) {
+	pull, _ := payload["pull_request"].(map[string]any)
+	if pull == nil {
+		return
+	}
+	base, _ := pull["base"].(map[string]any)
+	repo, _ := base["repo"].(map[string]any)
+	object := func(raw []byte) map[string]json.RawMessage {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) != nil {
+			return nil
+		}
+		return fields
+	}
+	rawPull := object(object(body)["pull_request"])
+	rawRepo := object(object(rawPull["base"])["repo"])
+	for _, id := range []struct {
+		fields map[string]any
+		raw    json.RawMessage
+	}{{pull, rawPull["id"]}, {repo, rawRepo["id"]}} {
+		if _, numeric := id.fields["id"].(float64); numeric {
+			id.fields["id"] = json.Number(id.raw)
+		}
+	}
+}
+
 func githubIdentityValue(body map[string]any, path ...string) (string, bool) {
 	var value any = body
 	for _, key := range path {
@@ -736,6 +765,12 @@ func githubIdentityValue(body map[string]any, path ...string) (string, bool) {
 	switch value := value.(type) {
 	case string:
 		return value, value != ""
+	case json.Number:
+		id, err := value.Int64()
+		if err != nil || id < 0 {
+			return "", false
+		}
+		return strconv.FormatInt(id, 10), true
 	case float64:
 		if value < 0 || value > 1<<53-1 || value != math.Trunc(value) {
 			return "", false

@@ -93,18 +93,19 @@ var MixStatuses = []string{"1xx", "2xx", "3xx", "4xx", "5xx"}
 
 // MixedElsewhere are the routes a mix can hold that no server of the run mounts, each with why.
 var MixedElsewhere = map[string]string{
-	"GET unmatched":                 "a request no route takes",
-	"POST unmatched":                "a request no route takes",
-	"PUT unmatched":                 "a request no route takes",
-	"PATCH unmatched":               "a request no route takes",
-	"DELETE unmatched":              "a request no route takes",
-	"GET /auth/callback":            elsewhere,
-	"GET /auth/start":               elsewhere,
-	"GET /auth/whoami":              elsewhere,
-	"GET /api/github/rest/":         elsewhere,
-	"POST /api/v2/rum/forward":      elsewhere,
-	"GET /api/v1/delivery/pipeline": elsewhere,
-	"GET /api/v1/delivery/timeline": elsewhere,
+	"GET unmatched":                  "a request no route takes",
+	"POST unmatched":                 "a request no route takes",
+	"PUT unmatched":                  "a request no route takes",
+	"PATCH unmatched":                "a request no route takes",
+	"DELETE unmatched":               "a request no route takes",
+	"GET /auth/callback":             elsewhere,
+	"GET /auth/start":                elsewhere,
+	"GET /auth/whoami":               elsewhere,
+	"GET /api/github/rest/":          elsewhere,
+	"POST /api/v2/rum/forward":       elsewhere,
+	"POST /api/internal/rum/forward": elsewhere,
+	"GET /api/v1/delivery/pipeline":  elsewhere,
+	"GET /api/v1/delivery/timeline":  elsewhere,
 }
 
 const elsewhere = "envoy-dispatch's own wiring mounts it beside package api's routes, and the run serves those alone"

@@ -334,6 +334,34 @@ describe("focus by a block's id", () => {
     });
   });
 
+  test("focusBlock puts a block taller than the window at its start, and a shorter one in the middle", async () => {
+    await withEditor(`${Q}\n\n${P}\n`, ({ handle, view }) => {
+      const { pos } = blockOf(view.state.doc, Q);
+      const id = idOf(view.state.doc, Q);
+      const drawn = view.nodeDOM(pos) as HTMLElement;
+      const room = drawn.ownerDocument.defaultView?.innerHeight ?? 0;
+      expect(room).toBeGreaterThan(0);
+      const scrolled = spyOn(drawn, "scrollIntoView").mockImplementation(() => {});
+      const size = spyOn(drawn, "getBoundingClientRect");
+      try {
+        for (const [height, block] of [
+          [room + 1, "start"],
+          [room, "center"],
+        ] as const) {
+          size.mockReturnValue({ height } as DOMRect);
+          scrolled.mockClear();
+          expect(handle.focusBlock(id)).toBe(true);
+          expect(scrolled.mock.calls, `a block ${height} px tall in ${room} px`).toEqual([
+            [{ behavior: "auto", block }],
+          ]);
+        }
+      } finally {
+        size.mockRestore();
+        scrolled.mockRestore();
+      }
+    });
+  });
+
   test("focusBlock on a destroyed editor answers false and throws nothing", async () => {
     await withEditor(`${Q}\n`, async ({ handle, view }) => {
       const id = idOf(view.state.doc, Q);

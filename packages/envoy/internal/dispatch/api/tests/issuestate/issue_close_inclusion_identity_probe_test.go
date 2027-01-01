@@ -4,7 +4,6 @@ package issuestate_test
 
 import (
 	"fmt"
-	"io/fs"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -14,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -31,6 +29,7 @@ func TestAVerifiedCloseKeepsTheRepositoryIdentityFromReportAcceptance(t *testing
 		{name: "reused name after a comparison was cached", change: "reuse", cached: true, knownAtTake: true},
 		{name: "same repository renamed before the first comparison", change: "rename", knownAtTake: true},
 		{name: "same repository renamed after a comparison was cached", change: "rename", cached: true, knownAtTake: true},
+		{name: "same repository renamed and replaced by an unrelated open pull", change: "rename with replacement", knownAtTake: true},
 		{name: "current identity known but the original binding was unknown"},
 		{name: "a different pull shares the same Git objects", change: "other", knownAtTake: true},
 	} {
@@ -82,10 +81,16 @@ func TestAVerifiedCloseKeepsTheRepositoryIdentityFromReportAcceptance(t *testing
 						`update pull_request_heads set issue_key = null where repo = $1 and number = $2`, apitest.InclusionRepo, inclusionPull)
 					apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, inclusionPull, apitest.NearHeadCommit, rig.Issue, "main", apitest.MergeCommit)
 					rig.setRepositoryID(t, apitest.CloseRepo, reusedID)
+				} else if tc.change == "rename with replacement" {
+					apitest.WriteHeadOnBase(t, rig.Database, apitest.CloseRepo, inclusionPull, apitest.NearHeadCommit, "open", "", "main")
+					rig.setRepositoryID(t, apitest.CloseRepo, reusedID)
+					apitest.SeedExec(t, rig.Database, "the replacement open pull credits no issue", `
+						update pull_request_heads set attribution_complete = true where repo = $1 and number = $2`,
+						apitest.CloseRepo, inclusionPull)
 				}
 			}
 			response := rig.requestClose(t)
-			if tc.change == "rename" {
+			if tc.change == "rename" || tc.change == "rename with replacement" {
 				testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
 				rig.requireDelivered(t, attempt, true)
 				rig.requireCompares(t, 1)
@@ -114,7 +119,7 @@ func TestAVerifiedCloseKeepsTheRepositoryIdentityFromReportAcceptance(t *testing
 	}
 }
 
-func TestAVerifiedCloseUsesARefreshedPullForAnUpgradedReceipt(t *testing.T) {
+func TestAVerifiedCloseUsesARefreshedPullForAReceiptWithoutIDs(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
@@ -131,7 +136,7 @@ func TestAVerifiedCloseUsesARefreshedPullForAnUpgradedReceipt(t *testing.T) {
 			t.Parallel()
 			rig := newInclusionCloseRig(t)
 			attempt := rig.Setup(t, apitest.CloseRepo, tc.head, apitest.MergeCommit, inclusionPull)
-			receipt := rig.upgradeLegacyReceipt(t, attempt)
+			receipt := rig.takeReceiptsIDs(t, attempt)
 			rig.anchorLaunch(t, attempt, apitest.InclusionRepoID)
 			rig.requireAcceptedPullIDs(t, receipt, 0, 0)
 			missing := testserver.WantCloseRefused(t, rig.requestClose(t), apicode.CloseDeliveryMissing)
@@ -156,6 +161,10 @@ func TestAVerifiedCloseUsesARefreshedPullForAnUpgradedReceipt(t *testing.T) {
 				apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.InclusionRepo, inclusionPull, tc.head, rig.Issue, "main", apitest.MergeCommit)
 				apitest.VerifyFixturePullRepository(t, rig.Database, apitest.InclusionRepo, inclusionPull)
 				rig.setRepositoryID(t, apitest.InclusionRepo, apitest.InclusionRepoID)
+				testserver.WantCloseRefused(t, rig.requestClose(t), apicode.CloseDeliveryMissing, inclusionTask)
+				rig.requireDelivered(t, attempt, false)
+				rig.requireCompares(t, 0)
+				apitest.VerifyFixturePullRepository(t, rig.Database, apitest.InclusionRepo, inclusionPull)
 				testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
 				rig.requireDelivered(t, attempt, true)
 			default:
@@ -184,7 +193,7 @@ func TestAVerifiedCloseCreditsALegacyReceiptOnlyThroughItsLaunchIDs(t *testing.T
 			t.Parallel()
 			rig := newInclusionCloseRig(t)
 			attempt := rig.Setup(t, apitest.CloseRepo, apitest.HeadCommit, apitest.MergeCommit, inclusionPull)
-			receipt := rig.upgradeLegacyReceipt(t, attempt)
+			receipt := rig.takeReceiptsIDs(t, attempt)
 			observed := int64(apitest.InclusionRepoID)
 			if tc.anchor {
 				rig.anchorLaunch(t, attempt, apitest.InclusionRepoID)
@@ -203,26 +212,16 @@ func TestAVerifiedCloseCreditsALegacyReceiptOnlyThroughItsLaunchIDs(t *testing.T
 	}
 }
 
-func (rig *inclusionCloseRig) upgradeLegacyReceipt(t *testing.T, attempt string) string {
+func (rig *inclusionCloseRig) takeReceiptsIDs(t *testing.T, attempt string) string {
 	t.Helper()
-	const version = 20261226044647
-	const downPath = "migrations/20261226044647_workflow_merge_inclusions_attempt.down.sql"
-	down, err := fs.ReadFile(store.Migrations(), downPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := storetest.RunScript(t.Context(), rig.Database.Pool, string(down)); err != nil {
-		t.Fatalf("restore the schema that predates identity columns: %v", err)
-	}
-	apitest.SeedExec(t, rig.Database, "restore the earlier schema migration history", `delete from schema_migrations where version = $1`, int64(version))
+	apitest.SeedExec(t, rig.Database, "the accepted reports from before their pull request's ids", `
+		delete from workflow_merge_inclusions where pull_number <> 0 or repository_id <> 0 or pull_request_id <> 0;
+		update workflow_run_reports set pull_repository_id = null, pull_request_id = null, pull_identity_checked = false;
+		update pull_request_heads set pull_repository_id = null, pull_request_id = null`)
 	var receipt string
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select id::text from workflow_run_reports
 		where run_id = $1 and state = 'accepted'`, attempt).Scan(&receipt); err != nil {
 		t.Fatal(err)
-	}
-	applied, err := storetest.MigrateVersions(t.Context(), rig.Database, []int{version})
-	if err != nil || len(applied) != 1 || applied[0] != version {
-		t.Fatalf("identity upgrade applied %v, %v, want version %d", applied, err, version)
 	}
 	return receipt
 }

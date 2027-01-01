@@ -15,7 +15,7 @@ function uptimeMs(): number | undefined {
   }
 }
 
-function wallNow(): number {
+export function wallNow(): number {
   if (!jest.isFakeTimers()) return performance.timeOrigin + performance.now();
   realm ??= runInNewContext("() => Date.now()") as () => number;
   return realm();

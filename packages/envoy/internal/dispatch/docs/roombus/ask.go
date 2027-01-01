@@ -101,21 +101,19 @@ func (b *Bus) askOwner(ctx context.Context, q Query) (wireAnswer, error) {
 }
 
 func (b *Bus) request(ctx context.Context, kind Kind, document string, q Query, answered func(wireAnswer) (done bool)) error {
-	if b.faults.dropsSent(kind) {
-		<-ctx.Done()
-		return ctx.Err()
-	}
-	subject, err := envoybus.RoomSubject(document, string(kind))
-	if err != nil {
+	return b.faults.aroundRequest(ctx, kind, func() error {
+		subject, err := envoybus.RoomSubject(document, string(kind))
+		if err != nil {
+			return err
+		}
+		body, err := json.Marshal(q)
+		if err != nil {
+			return err
+		}
+		_, err = b.transport.Request(ctx, subject, body, queryBound, func(m envoybus.RoomMessage) bool {
+			var answer wireAnswer
+			return json.Unmarshal(m.Data, &answer) == nil && answer.ID == q.ID && answered(answer)
+		})
 		return err
-	}
-	body, err := json.Marshal(q)
-	if err != nil {
-		return err
-	}
-	_, err = b.transport.Request(ctx, subject, body, queryBound, func(m envoybus.RoomMessage) bool {
-		var answer wireAnswer
-		return json.Unmarshal(m.Data, &answer) == nil && answer.ID == q.ID && answered(answer)
-	})
-	return err
+	})()
 }

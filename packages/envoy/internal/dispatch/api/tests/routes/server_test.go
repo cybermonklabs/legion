@@ -1285,8 +1285,9 @@ func TestConcurrentPartialUserStateUpdatesPreserveFields(t *testing.T) {
 		}, "alice")
 	}()
 	apitest.WaitForDatabaseLocks(t, lock, 1)
+	elsewhere := testserver.AnotherProcess(t, database)
 	go func() {
-		responses <- apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/me/issues/"+issue.Key+"/state", map[string]any{
+		responses <- apitest.DispatchRequest(t, elsewhere, http.MethodPut, "/api/v1/me/issues/"+issue.Key+"/state", map[string]any{
 			"last_read_seq": 7,
 		}, "alice")
 	}()
@@ -1606,8 +1607,4 @@ func TestUnauthenticatedLargeIssueBodyIsRejectedBeforeDecoding(t *testing.T) {
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated large body status = %d body=%s, want %d", response.Code, response.Body.String(), http.StatusUnauthorized)
 	}
-}
-
-func watchQuietDocuments(atEnd func(func()), database *store.Store, served *api.ServerForTest, documents *docs.Service) {
-	testserver.AddQuietServer(atEnd, database, &testserver.QuietServer{Served: served, Documents: documents})
 }

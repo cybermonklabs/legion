@@ -67,12 +67,25 @@ func noCluster(t *testing.T) accountgate.Opener {
 	}
 }
 
+// The comparison's Job names a list of the stores to come. Without that list the command asks nobody and fails.
+func TestAccountGateReadersNeedTheListThatTheCommandNames(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	args := []string{"accounts-compare", "--namespace", "envoy", "--statefulset", "envoy-nats", "--service", "envoy-hub", "--stores", filepath.Join(t.TempDir(), "stores.json")}
+	if code := run(t.Context(), args, &stdout, &stderr, closed(t)); code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	if want := "envoy-infra accounts-compare: the list of the stores that this deploy makes: "; !strings.HasPrefix(stderr.String(), want) || stdout.Len() != 0 {
+		t.Errorf("stdout %q, stderr %q, want it to start with %q", stdout.String(), stderr.String(), want)
+	}
+}
+
 func TestAccountGateCompareIsACommandOfThisBinary(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	open := func() (kubernetes.Interface, error) { return nil, errors.New("no cluster here") }
 	args := []string{"accounts-compare", "--namespace", "envoy", "--statefulset", "envoy-nats", "--service", "envoy-hub"}
-	if code := run(t.Context(), args, &stdout, &stderr, noStore(t), noHub(t), noStack(t), open); code != 1 {
+	if code := run(t.Context(), args, &stdout, &stderr, closed(t, func(o *openers) { o.cluster = open })); code != 1 {
 		t.Fatalf("exit %d, want 1", code)
 	}
 	if want := "envoy-infra accounts-compare: no cluster here\n"; stderr.String() != want || stdout.Len() != 0 {
@@ -95,6 +108,14 @@ func noStore(t *testing.T) seed.Stores {
 	}}}
 }
 
+func closed(t *testing.T, opened ...func(o *openers)) openers {
+	o := openers{stores: noStore(t), routes: noHub(t), stack: noStack(t), cluster: noCluster(t)}
+	for _, open := range opened {
+		open(&o)
+	}
+	return o
+}
+
 type brokenStdout struct{}
 
 func (brokenStdout) Write([]byte) (int, error) {
@@ -104,7 +125,7 @@ func (brokenStdout) Write([]byte) (int, error) {
 // If this test fails because it is brittle, delete it.
 func TestVersionItCannotPrintExitsOne(t *testing.T) {
 	var stderr bytes.Buffer
-	if code := run(context.Background(), []string{"--version"}, brokenStdout{}, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t)); code != 1 {
+	if code := run(context.Background(), []string{"--version"}, brokenStdout{}, &stderr, closed(t)); code != 1 {
 		t.Fatalf("exit %d, want 1", code)
 	}
 	if want := "envoy-infra: could not print the version: write /dev/stdout: bad file descriptor\n"; stderr.String() != want {
@@ -115,7 +136,7 @@ func TestVersionItCannotPrintExitsOne(t *testing.T) {
 func TestVersionStandsAlone(t *testing.T) {
 	const canary = "SUCANARYNOTASEED"
 	var stdout, stderr bytes.Buffer
-	if code := run(context.Background(), []string{"--version", canary}, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t)); code != 2 {
+	if code := run(context.Background(), []string{"--version", canary}, &stdout, &stderr, closed(t)); code != 2 {
 		t.Fatalf("exit %d, want 2", code)
 	}
 	if stdout.Len() != 0 {
@@ -131,7 +152,7 @@ func TestVersionStandsAlone(t *testing.T) {
 
 func TestHelpNamesVersion(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := run(context.Background(), []string{"--help"}, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t)); code != 0 {
+	if code := run(context.Background(), []string{"--help"}, &stdout, &stderr, closed(t)); code != 0 {
 		t.Fatalf("exit %d, want 0", code)
 	}
 	for _, line := range []string{
@@ -159,7 +180,7 @@ func TestHelpNamesVersion(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheCommandKnowsBothStores(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	code := run(context.Background(), []string{"seed", "check", "--store", "elsewhere", "--name", "example"}, &stdout, &stderr, stores, noHub(t), noStack(t), noCluster(t))
+	code := run(context.Background(), []string{"seed", "check", "--store", "elsewhere", "--name", "example"}, &stdout, &stderr, closed(t, func(o *openers) { o.stores = stores }))
 	if code != 2 {
 		t.Fatalf("exit %d, want 2", code)
 	}
@@ -176,7 +197,7 @@ func TestRoutesOpensTheHubItIsGiven(t *testing.T) {
 		return nil, errors.New("no kubeconfig here")
 	}
 	code := run(context.Background(), []string{"routes", "record", "--namespace", "envoy", "--statefulset", "envoy-nats", "--out", filepath.Join(t.TempDir(), "r.json")},
-		&stdout, &stderr, noStore(t), open, noStack(t), noCluster(t))
+		&stdout, &stderr, closed(t, func(o *openers) { o.routes = open }))
 	if code != 2 || opened.Namespace != "envoy" || opened.StatefulSet != "envoy-nats" || opened.Kubectl != "kubectl" {
 		t.Fatalf("exit %d, opened %+v; want 2 and envoy/envoy-nats through kubectl", code, opened)
 	}
@@ -190,7 +211,7 @@ func TestRenderPrintsToStdout(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	args := []string{"render", "metric-filters", "--component", "nats-service", "--metric-namespace", "example/NATS",
 		"--logical-name-prefix", "example-bus", "--json"}
-	if code := run(context.Background(), args, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t)); code != 0 {
+	if code := run(context.Background(), args, &stdout, &stderr, closed(t)); code != 0 {
 		t.Fatalf("exit %d, want 0; stderr %q", code, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), `"logicalName": "example-bus-route-disconnect-filter"`) || stderr.Len() != 0 {
@@ -232,7 +253,7 @@ func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		args := []string{"render", "nats-start-script", "--authorization-file", path,
 			"--config-header", "x", "--server-arg", "-js", "--config-path", "/tmp/n.conf"}
-		code := run(context.Background(), args, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t))
+		code := run(context.Background(), args, &stdout, &stderr, closed(t))
 		return stdout.String(), stderr.String(), code
 	}
 

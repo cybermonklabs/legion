@@ -511,7 +511,7 @@ func TestTheShadowReportWithNoMergeBotRecordsIsFeatureOff(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{NoMergeBot: true})
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow?repo="+shadowRepo+"&day=2026-12-06", nil, "alice")
-	apitest.AssertRankRouteRefusal(t, response, http.StatusNotFound, "FEATURE_OFF")
+	apitest.RequireRefused(t, response, http.StatusNotFound, "FEATURE_OFF")
 }
 
 func TestTheShadowReportRefusesADayThatIsNoDate(t *testing.T) {
@@ -519,7 +519,7 @@ func TestTheShadowReportRefusesADayThatIsNoDate(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	for _, day := range []string{"2026-12-6", "yesterday", "2026-12-06T00:00:00Z"} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow?repo="+shadowRepo+"&day="+day, nil, "alice")
-		apitest.AssertRankRouteRefusal(t, response, http.StatusBadRequest, "INVALID_QUERY")
+		apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_QUERY")
 	}
 }
 
@@ -527,7 +527,7 @@ func TestTheShadowReportNeedsAnIdentityAndIsNoV1Route(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	query := "?repo=" + shadowRepo + "&day=2026-12-06"
-	apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow"+query, nil, ""), http.StatusUnauthorized, "NO_IDENTITY")
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow"+query, nil, ""), http.StatusUnauthorized, "NO_IDENTITY")
 }
 
 func TestTheShadowReportIncludesEarlierEntriesInACumulativeMergeGroup(t *testing.T) {
@@ -1033,8 +1033,9 @@ func TestTheShadowReportKeepsGitHubsWordsOutOfItsRefusalAndLog(t *testing.T) {
 	}
 	handler, _ := shadowServer(t, records, nil, nil)
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow?repo="+shadowRepo+"&day="+shadowDay.Format(time.DateOnly), nil, "alice")
-	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadGateway || code != "GITHUB_UNREADABLE" {
-		t.Fatalf("GET /api/v2/merge-bot/shadow = %d %s, want 502 GITHUB_UNREADABLE", response.Code, response.Body.String())
+	want := "Dispatch could not read the .github/workflows/ci.yaml merge_group runs of " + shadowRepo + " from GitHub"
+	if code, words := testserver.RefusalOf(t, response); response.Code != http.StatusBadGateway || code != "GITHUB_UNREADABLE" || words != want {
+		t.Fatalf("GET /api/v2/merge-bot/shadow = %d %s, want 502 GITHUB_UNREADABLE saying %q", response.Code, response.Body.String(), want)
 	}
 	if strings.Contains(response.Body.String(), canary) {
 		t.Errorf("the refusal holds GitHub's words: %s", response.Body.String())

@@ -192,17 +192,6 @@ const validCalls = {
   dispatch_steps: { issue: "DSP-1" },
   dispatch_plans: { project: "INFRA" },
   dispatch_inbox: {},
-  dispatch_lens: specFor("dispatch_lens").example,
-  dispatch_finding: specFor("dispatch_finding").example,
-  dispatch_risk: specFor("dispatch_risk").example,
-  dispatch_constraint: specFor("dispatch_constraint").example,
-  dispatch_constraints: { issue: "DSP-1" },
-  dispatch_pointer: specFor("dispatch_pointer").example,
-  dispatch_lenses: { on: "dispatch://DSP-1/spec" },
-  dispatch_state: specFor("dispatch_state").example,
-  dispatch_settle: specFor("dispatch_settle").example,
-  dispatch_proposed: { issue: "DSP-1" },
-  dispatch_premortem_convert: specFor("dispatch_premortem_convert").example,
 } as const;
 
 function schemaFor(name: keyof typeof validCalls) {
@@ -634,23 +623,6 @@ describe("dispatchToolSpecs", () => {
         schema.safeParse({ ...carry, [counter]: 0 }).error?.issues.map((issue) => issue.message)
       ).toEqual([`--carried-from cannot be used with --${counter}.`]);
     }
-  });
-
-  test("dispatch_pointer takes from with a retarget alone, and refuses a call that breaks either half", () => {
-    const schema = schemaFor("dispatch_pointer");
-    const retarget: Record<string, unknown> = validCalls.dispatch_pointer;
-    const { from: _from, ...withoutFrom } = retarget;
-    const refusal = (args: Record<string, unknown>) =>
-      schema.safeParse(args).error?.issues.map((issue) => issue.message);
-
-    expect(schema.safeParse(retarget).success).toBe(true);
-    expect(schema.safeParse({ ...withoutFrom, action: "append" }).success).toBe(true);
-    const rules = refusal(withoutFrom) ?? [];
-    expect(rules).toHaveLength(1);
-    expect(rules[0]).toMatch(/\bfrom\b/);
-    expect(rules[0]).toMatch(/\bretarget\b/);
-    expect(refusal({ ...retarget, action: "append" })).toEqual(rules);
-    expect(refusal({ ...retarget, action: "retract" })).toEqual(rules);
   });
 
   test("dispatch_result with project is a CI job's result of a check of the spec files, and takes check, verdict, commit and observed alone", () => {

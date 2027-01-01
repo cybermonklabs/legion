@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 
 import { decisionEntries } from "./tree-views";
 import {
-  Byline,
   Empty,
   Item,
   PAIR_SECOND,
@@ -38,10 +37,11 @@ export function DecisionsView(): ReactNode {
       <div className={PAIR_WIDE_FIRST} data-view-decision={question.id} key={question.id}>
         <Item row={question}>
           <Words row={question} tone="text-page-words" />
-          <div className="mt-2" data-view-answer="">
-            <SaidWords row={answer} />
+          <div className="mt-2">
+            <Item data-view-answer="" row={answer}>
+              <SaidWords row={answer} />
+            </Item>
           </div>
-          <Byline row={answer} />
         </Item>
         {entry.requirements.length === 0 ? null : (
           <div className={PAIR_SECOND}>

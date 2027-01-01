@@ -159,7 +159,10 @@ func (o *CIPurgeOperator) streamInfo(ctx context.Context) (ciPurgeStream, error)
 	var response struct {
 		Created time.Time `json:"created"`
 		Now     time.Time `json:"ts"`
-		State   struct {
+		Config  struct {
+			Name string `json:"name"`
+		} `json:"config"`
+		State struct {
 			LastSeq uint64 `json:"last_seq"`
 		} `json:"state"`
 		Error *jetstream.APIError `json:"error"`
@@ -170,6 +173,9 @@ func (o *CIPurgeOperator) streamInfo(ctx context.Context) (ciPurgeStream, error)
 	if response.Error != nil {
 		eventline.APIErrorCode("CIPurgeOperator.streamInfo", "STREAM.INFO", int(response.Error.ErrorCode))
 		return ciPurgeStream{}, fmt.Errorf("read stream: %w", response.Error)
+	}
+	if err := RefuseOtherStream(cievidence.CopiesStream, response.Config.Name); err != nil {
+		return ciPurgeStream{}, fmt.Errorf("read stream: %w", err)
 	}
 	if response.Now.IsZero() {
 		return ciPurgeStream{}, errors.New("read stream: the server's answer carries no time")
@@ -198,8 +204,11 @@ func (o *CIPurgeOperator) nextCIPurgeMessage(ctx context.Context, seq uint64) (c
 		return ciPurgeMessage{}, false, fmt.Errorf("read pending messages: %w", o.failed(err))
 	}
 	var response struct {
-		Message *ciPurgeMessage     `json:"message"`
-		Error   *jetstream.APIError `json:"error"`
+		Message *struct {
+			ciPurgeMessage
+			Subject string `json:"subject"`
+		} `json:"message"`
+		Error *jetstream.APIError `json:"error"`
 	}
 	if err := json.Unmarshal(reply.Data, &response); err != nil {
 		return ciPurgeMessage{}, false, err
@@ -214,7 +223,10 @@ func (o *CIPurgeOperator) nextCIPurgeMessage(ctx context.Context, seq uint64) (c
 	if response.Message == nil {
 		return ciPurgeMessage{}, false, errors.New("stream message response has no message")
 	}
-	return *response.Message, true, nil
+	if err := RefuseOutside(cievidence.CopiesSubjects, response.Message.Subject); err != nil {
+		return ciPurgeMessage{}, false, fmt.Errorf("read pending messages: %w", err)
+	}
+	return response.Message.ciPurgeMessage, true, nil
 }
 
 // PurgeCIThrough deletes only CI copies below the inspected exclusive cutoff.

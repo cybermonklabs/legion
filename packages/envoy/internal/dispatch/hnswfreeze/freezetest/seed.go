@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/meaningwork"
 )
 
 func (h Harness) Warm(ctx context.Context, p Process, label string) error {
@@ -33,8 +34,7 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) error {
 			return err
 		}
 		var health struct {
-			Commit    *string `json:"commit"`
-			Decisions *int64  `json:"decisions_step_owed"`
+			Commit *string `json:"commit"`
 		}
 		decoded := json.NewDecoder(response.Body).Decode(&health)
 		_, _ = io.Copy(io.Discard, response.Body)
@@ -42,13 +42,16 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) error {
 		if decoded != nil {
 			return decoded
 		}
-		probes["health_commit"], probes["decisions_step_owed"] = health.Commit, health.Decisions
+		probes["health_commit"] = health.Commit
 		for _, probe := range []struct {
 			name string
 			read func(context.Context) (bool, error)
 		}{
 			{"search_indexes", h.DB.SearchIndexesReady},
-			{"meaning_vector_graphs", h.DB.MeaningVectorWorkSettled},
+			{"meaning_vector_graphs", func(ctx context.Context) (bool, error) {
+				return meaningwork.Settled(ctx, h.DB.Pool,
+					store.MeaningPartitionOwedSQL, store.MeaningPartitionMustGoSQL, store.MeaningPartitionAwaitsGraphSQL)
+			}},
 		} {
 			done, err := probe.read(ctx)
 			if err != nil {
@@ -115,7 +118,7 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) error {
 			ready = ready && len(items) == 0
 		}
 		probes["at"] = time.Now().UTC()
-		ready = ready && response.StatusCode == http.StatusOK && health.Decisions != nil && *health.Decisions == 0
+		ready = ready && response.StatusCode == http.StatusOK
 		if err := h.record(label+"-completion-probes", probes); err != nil {
 			return err
 		}

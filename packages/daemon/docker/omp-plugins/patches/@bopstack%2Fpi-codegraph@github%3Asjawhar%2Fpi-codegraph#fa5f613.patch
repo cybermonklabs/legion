@@ -943,7 +943,7 @@ index 05b249f53fc2af97f392740635e0d6dd9f85d734..47fa3b4a4609b30b3f24d84f4b72b6d8
  			};
  		}
 diff --git a/src/run.ts b/src/run.ts
-index e764ae26f9ba171db86e411cd9b4c9a011747b77..ce1e1600e5761513bcb5d785d6b9ecd0bbc74dad 100644
+index e764ae26f9ba171db86e411cd9b4c9a011747b77..417493af52894bb280ea1881664773b4a2e7b0ef 100644
 --- a/src/run.ts
 +++ b/src/run.ts
 @@ -1,16 +1,16 @@
@@ -959,7 +959,7 @@ index e764ae26f9ba171db86e411cd9b4c9a011747b77..ce1e1600e5761513bcb5d785d6b9ecd0
  import { type ChildProcess, spawn } from "node:child_process";
  import { randomBytes } from "node:crypto";
 -import { createWriteStream, type WriteStream } from "node:fs";
-+import { createWriteStream } from "node:fs";
++import { createWriteStream, fstatSync } from "node:fs";
 +import { rm } from "node:fs/promises";
  import { tmpdir } from "node:os";
  import { dirname, join } from "node:path";
@@ -1087,7 +1087,7 @@ index e764ae26f9ba171db86e411cd9b4c9a011747b77..ce1e1600e5761513bcb5d785d6b9ecd0
  				return;
  			}
  			if (directory && (write_action || action === "unlock")) {
-@@ -330,16 +354,17 @@ export const run_codegraph = (
+@@ -330,19 +354,29 @@ export const run_codegraph = (
  				);
  			if (background.signal.aborted) return;
  			const changed = project_dir_changed(action, project, cli_dir);
@@ -1110,10 +1110,23 @@ index e764ae26f9ba171db86e411cd9b4c9a011747b77..ce1e1600e5761513bcb5d785d6b9ecd0
 +				stderr: spill(`${temp_base}.err`),
 +			};
 +			raw = spilled;
++			// The image's codegraph takes the lock on the child's descriptor 3 as
++			// its caller's only when this names it, with its device and inode:
++			// gVisor lists no flock(2) lock in fdinfo, where it would read it.
++			const env: NodeJS.ProcessEnv = { ...cli.env };
++			delete env.CODEGRAPH_BUILD_LOCK_FD;
++			if (gate?.fd !== undefined) {
++				const { dev, ino } = fstatSync(gate.fd, { bigint: true });
++				env.CODEGRAPH_BUILD_LOCK_FD = `3:${dev}:${ino}`;
++			}
  			const running = spawn(cli.executable, cli.args, {
  				cwd: working_dir,
- 				env: cli.env,
-@@ -354,6 +379,7 @@ export const run_codegraph = (
+-				env: cli.env,
++				env,
+ 				// The CLI inherits the build lock, so it outlives a session that dies.
+ 				stdio:
+ 					gate?.fd === undefined
+@@ -354,6 +388,7 @@ export const run_codegraph = (
  			const stdout_text = output_text(alias);
  			const stderr_text = output_text(alias);
  			let launch_error: string | undefined;
@@ -1121,7 +1134,7 @@ index e764ae26f9ba171db86e411cd9b4c9a011747b77..ce1e1600e5761513bcb5d785d6b9ecd0
  			const capture = (stream: "stdout" | "stderr", chunk?: Buffer) => {
  				if (chunk) activity++;
  				const text =
-@@ -361,8 +387,21 @@ export const run_codegraph = (
+@@ -361,8 +396,21 @@ export const run_codegraph = (
  				if (!text && !chunk) return;
  				if (stream === "stdout")
  					stdout_head = append_bounded(stdout_head, text, MAX_HEAD_BYTES);
@@ -1145,7 +1158,7 @@ index e764ae26f9ba171db86e411cd9b4c9a011747b77..ce1e1600e5761513bcb5d785d6b9ecd0
  			};
  			running.stdout?.on("data", (chunk: Buffer) => capture("stdout", chunk));
  			running.stderr?.on("data", (chunk: Buffer) => capture("stderr", chunk));
-@@ -382,7 +421,7 @@ export const run_codegraph = (
+@@ -382,7 +430,7 @@ export const run_codegraph = (
  					void descendants_exited(known_children).then((exited) => {
  						// A silent worker can outlive the launcher and its pipes.
  						// Keep hard escalation armed until that worker has gone.
@@ -1154,7 +1167,7 @@ index e764ae26f9ba171db86e411cd9b4c9a011747b77..ce1e1600e5761513bcb5d785d6b9ecd0
  					});
  				} else if (launch_error) {
  					void close(failed(launch_error));
-@@ -397,7 +436,7 @@ export const run_codegraph = (
+@@ -397,7 +445,7 @@ export const run_codegraph = (
  							: undefined;
  						if (holder) return describe_holder(holder);
  						if (directory && (await reused_lock_pid(directory)) !== undefined)
@@ -1163,7 +1176,7 @@ index e764ae26f9ba171db86e411cd9b4c9a011747b77..ce1e1600e5761513bcb5d785d6b9ecd0
  						return busy_message(undefined, undefined, pid);
  					};
  					void Promise.race([
-@@ -472,7 +511,7 @@ function output_text(alias: IndexAlias | undefined) {
+@@ -472,7 +520,7 @@ function output_text(alias: IndexAlias | undefined) {
  	const decoder = new StringDecoder("utf8");
  	let prefix = "";
  	return (chunk?: Buffer): string => {

@@ -13,7 +13,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightDeploymentForAPI,
 		Read:  core.ReadNoHistory,
 		Description: fmt.Sprintf("The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 "+
-			"routes: every tool spec agents operate Dispatch with that writes but %s%s, "+
+			"routes: every tool spec agents operate Dispatch with that writes but %s, "+
 			"each carried whole - its own name (action), its own description, the arguments it takes (request), each "+
 			"with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a "+
 			"number's value, both left out where it states none), with "+
@@ -24,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"is sent to neither. "+
 			"It leaves them out on purpose: %s. The actions are on one page unless the "+
 			"request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
-			goingToolsLeftOutNames(), goingToolsAwaitingV2(), goingToolsLeftOutReasons()),
+			goingToolsLeftOutNames(), goingToolsLeftOutReasons()),
 		Handler:  (&Server{Server: s}).listGoingActionsV2,
 		Resource: "going-actions", Kind: core.KindCollectionForAPI,
 		Query:    goingActionsV2Query{},

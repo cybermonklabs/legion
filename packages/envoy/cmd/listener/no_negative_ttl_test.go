@@ -24,35 +24,11 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
-
-func notificationsTTLSource(t *testing.T, client *bus.Client) {
-	t.Helper()
-	testnats.CreateKeyValueOn(t, client.Conn, &nats.KeyValueConfig{Bucket: native.ContextRecordsBucket})
-	info, err := client.JS().StreamInfo(bus.Stream, nats.Context(testwait.Context(t)))
-	if err != nil {
-		t.Fatalf("read the notification stream: %v", err)
-	}
-	config := info.Config
-	config.Sources = []*nats.StreamSource{{
-		Name: "KV_" + native.ContextRecordsBucket,
-		SubjectTransforms: []nats.SubjectTransformConfig{
-			{Source: "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + ".*.*", Destination: native.ContextPrefix + "{{wildcard(1)}}.{{wildcard(2)}}"},
-			{Source: native.ContextSyncKeySubject, Destination: native.ContextSyncSubject},
-		},
-	}}
-	if _, err := client.JS().UpdateStream(&config, nats.Context(testwait.Context(t))); err != nil {
-		t.Fatalf("source context records into the notification stream: %v", err)
-	}
-	if config.AllowMsgTTL {
-		t.Fatal("the notification stream permits message TTLs; the writer proof requires the declared disabled capability")
-	}
-}
 
 func notificationsTTLHeaders(t *testing.T, client *bus.Client) {
 	t.Helper()
@@ -60,8 +36,8 @@ func notificationsTTLHeaders(t *testing.T, client *bus.Client) {
 	if err != nil {
 		t.Fatalf("read the written notification stream: %v", err)
 	}
-	if info.Config.AllowMsgTTL || len(info.Config.Sources) != 1 || info.Config.Sources[0].Name != "KV_"+native.ContextRecordsBucket {
-		t.Fatalf("the writer fixture changed its TTL capability or context source: %+v", info.Config)
+	if info.Config.AllowMsgTTL {
+		t.Fatalf("the notification stream permits message TTLs: %+v", info.Config)
 	}
 	messages := streamMessages(t, client.JS(), bus.Stream)
 	if len(messages) == 0 {
@@ -136,7 +112,6 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		rig := newCrashRig(t)
 		client, cfg := rig.harness.client, rig.cfg()
 		addStreamSubject(t, client.JS(), "notifications.envoy.notice.>")
-		notificationsTTLSource(t, client)
 		defer notificationsTTLHeaders(t, client)
 		post := func(path string, fields map[string]any, dispatch bool, status int) contracts.Envelope {
 			t.Helper()
@@ -354,7 +329,6 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 	t.Run("enrolled direct send and relay records", func(t *testing.T) {
 		rig := newRelayRig(t)
 		client := rig.harness.client
-		notificationsTTLSource(t, client)
 		defer notificationsTTLHeaders(t, client)
 		rig.deps.confirmed = newConfirmedRecord(t)
 		useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
@@ -418,7 +392,6 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		withPublishRoute(t, rig.deps)
 		holdDeliveryBounds(rig.deps.delivery)
 		rig.deps.delivery.handoff = rig.handoff
-		notificationsTTLSource(t, rig.client)
 		defer notificationsTTLHeaders(t, rig.client)
 		rig.register(t, handoffAgent, "INFRA-204", "implementer", "2026-10-26T03:00:00Z")
 		rig.register(t, handoffArchitect, "INFRA-204", "architect", "2026-10-26T03:00:00Z")
@@ -447,7 +420,6 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 	t.Run("wake publications", func(t *testing.T) {
 		rig := newWakeCopiesRig(t)
 		client := rig.harness.client
-		notificationsTTLSource(t, client)
 		defer notificationsTTLHeaders(t, client)
 		for _, producer := range wakeProducers() {
 			raised := producer.raise(t, rig, wakeRowProject)
@@ -477,7 +449,6 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 
 	t.Run("webhooks and derived CI and merge publications", func(t *testing.T) {
 		client := setupPublishTestClient(t)
-		notificationsTTLSource(t, client)
 		defer notificationsTTLHeaders(t, client)
 		ctx := testwait.Context(t)
 		logger := logging.New("ttl-webhook")

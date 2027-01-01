@@ -275,7 +275,6 @@
 ["TestMigrationsPartitionTextTreesByVersionAndAttachTheTableAsItStands"]	1800
 ["TestMissingSearchIndexesNamesEachIndexThatIsNotBuilt"]	1800
 ["TestMomentOnHandsNoMomentWithoutAClockAndTheClocksReadingWithOne"]	1800
-["TestNoArtifactIsLeftWithAWrongVersionCount"]	1800
 ["TestNoMigrationWritesAKeywordVersion"]	1800
 ["TestOpenRefusesAConnectionStringThatSetsThePoolSize"]	1800
 ["TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools"]	1800

@@ -182,14 +182,26 @@ func (w *world) step() *RepairStep {
 	return NewRepairStep(w.pool, &lanerepair.Publisher{}, DefaultWaits, nil, metrics.New())
 }
 
+func (w *world) searched(step *RepairStep, m intakeMoment) *needSearch {
+	w.t.Helper()
+	w.exec(`delete from ci_repair_looks`)
+	search := step.searchNeeds(w.t.Context(), m)
+	if !search.compared || !search.wholeRead || len(search.left) != 0 {
+		w.t.Fatalf("the search left %d commits; compared %t, read whole %t", len(search.left), search.compared, search.wholeRead)
+	}
+	return search
+}
+
+func (w *world) noteGaveUp(step *RepairStep, now time.Time) error {
+	w.t.Helper()
+	return step.noteGaveUp(w.t.Context(), w.searched(step, intakeMoment{now: now, cutoff: now, answersThrough: now}), now)
+}
+
 func (w *world) due(cutoff time.Time) []string {
 	w.t.Helper()
-	needs, err := w.step().dueNeeds(w.t.Context(), w.pool, cutoff, cutoff, cutoff)
-	if err != nil {
-		w.t.Fatal(err)
-	}
+	step, m := w.step(), intakeMoment{now: cutoff, cutoff: cutoff, answersThrough: cutoff, known: true}
 	var reads []string
-	for _, n := range choose(needs) {
+	for _, n := range choose(w.searched(step, m).due(m, step.Waits.W)) {
 		reads = append(reads, n.String())
 	}
 	return reads

@@ -756,7 +756,7 @@ func TestAMessageRestoredDuringTheExpiryWalkOutlivesTheReadBeforeTheWalk(t *test
 			met := countOutcomes(relay)
 			rig := unwalkedExpiryRigOn(t, relay, session.WithKnownSessionBucketWrap(reads.wrap))
 			reads.open(t, rig.url)
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			rig.pass(t, 0)
 			item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
 			standIn := startSessionStandIn(t, rig.url, holder, nil)

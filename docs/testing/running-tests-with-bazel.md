@@ -3,13 +3,26 @@
 Run a Go test, Bun suite, or shell or Python harness through its Bazel target:
 
 ```sh
-bazel test //packages/daemon/internal/api:api_test                 # one Go test target
-bazel test --config=race //packages/envoy/internal/bus:bus_test    # first bus shard, under the race detector (also --config=e2e, memory, multiprocess, natslive, serverchange, smoke, twobuild)
+bazel test //packages/daemon/internal/api:api_test                 # one Go test, every part of it
+bazel test --config=race //packages/envoy/internal/bus:bus_test_shard_1  # its first shard alone, under the race detector (also --config=e2e, memory, multiprocess, natslive, serverchange, smoke, twobuild)
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
 bazel test //bazel/go:go_name_lists_test                            # one shell harness, in its four parts
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
 bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target, and the Go test name lists (bazel/go/go_name_lists.py)
 ```
+
+A Go test with `shards` is the suite of everything made from it: its shards `<test>_shard_1` to `<test>_shard_<n>`, each `go_test_part` and `go_tagged_test` of it, and the other targets that run tests which it skips.
+So a pass of `<test>` is a pass of the whole test.
+The suite leaves out a `manual` part, which runs only by its own name: `gcp_hubkind_test` in `packages/envoy/infra/gcp`, and each `on_request_test` under `packages/envoy/internal/dispatch/api/tests`.
+A part is in the suite by its tag `part-of:<test>`.
+`go_test_part` and `go_tagged_test` give it, and another rule takes it from `part_of("<test>")` of `bazel/go/test_pipeline.bzl`.
+
+To run one test by its name, give the filter to one shard, such as `<test>_shard_1`: with a filter, each shard selects from the whole test binary.
+The suite would start each of its parts for that one test.
+
+A Go test that other targets are made from has `shards`, with `shards = 1` where one target runs its own tests.
+A part that other parts are made from, such as `gcp_natslive_test`, needs no `shards`: its parts are in the suite of the Go test that it is made from, here `gcp_test`.
+So the name of a part is that part's own tests alone.
 
 Use [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md) to run a named Go test on the build cluster, including tests that need private inputs, unpushed commits or the worker image.
 
@@ -164,16 +177,17 @@ The exception's `from` field records where its cap came from, not where the case
 To locate a `Test…` function in a sharded Go suite, find its one-based line number in `test.outputs/declared-tests.txt` from an unfiltered shard at that commit.
 The one-based shard number is `((line_number - 1) % shards) + 1`, where `shards` is the suite's count in `BUILD.bazel`.
 Each shard receives the full list of `Fuzz…` and `Example…` functions.
-Shard 1 uses the suite's base label, such as `dispatch_test`.
-Shard N uses `<target>_shard_N`.
+Shard N is the target `<target>_shard_N`, such as `dispatch_test_shard_1`.
 The test's own log counts from 0, so `wrapper.sh: shard 13 of 48` is `_shard_14`.
 `declared-tests.txt` includes cases the wrapper excludes with `-test.skip`.
 Where a `go_test_part` takes those cases, run them under that part instead.
-For example, `sandbox_test` and its shards skip the cases that `sandbox_postgres_test` runs.
+For example, the shards of `sandbox_test` skip the cases that `sandbox_postgres_test` runs.
 `bazel query 'tests(//packages/envoy/cmd/dispatch:all)'` lists the shards and the package's other tests, such as `dispatch_memory_test`.
 
 A case can be in another shard at another commit.
 The shards take the tests by their place in the binary's list, so one test added before a case moves the case to the next shard.
+Two tests that share a fixture of their process, such as a stored copy of `memorySnapshot`, therefore share it only while they fall in the same shard.
+Name both in one target of their own, so that the fixture is made once whatever tests come before them.
 To compare a slow or failing test at two commits, compare the unfiltered runs of the shard that contains it at each commit.
 
 Remove stale rows when deleting statically enumerated cases.

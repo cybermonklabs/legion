@@ -1,5 +1,5 @@
 import { Button } from "@legion/design/ui";
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   memo,
   type ReactNode,
@@ -10,22 +10,28 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
-import { type ComparedRead, comparedTexts, isText } from "../../api/artifact-version";
-import { api, isReadRefusal } from "../../api/client";
+import {
+  type ComparedRead,
+  comparedTexts,
+  isText,
+  versionsNewestFirst,
+} from "../../api/artifact-version";
+import { errorWorthRetry, isReadRefusal } from "../../api/client";
 import { artifactQueryOptions, artifactReviewsQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, ArtifactReview, AskApproval, InboxRow } from "../../api/types";
+import type { Artifact, ArtifactReview, AskApproval, AskRead, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { StripMeasure } from "../../components/strip-measure";
 import { pagePaneBg } from "../../theme/classes";
 import { pageMutedText } from "../../theme/shell-classes";
-import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import type { ApprovalFootPress } from "../ask-body/AskBody";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { CHANGED_BLOCK_CLASS, changeCount, REMOVED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
-import { liveTextQueryOptions } from "../doc/live-text";
+import { useDocumentQuoteReply } from "../doc/document-quote";
+import { liveTextQueryOptions, versionRead } from "../doc/live-text";
 import { ownerAsksQueryOptions } from "../doc/ProofDocument";
 import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
@@ -48,22 +54,23 @@ import { isDecisionAsk } from "./ask-decision";
 import { useBlockQuestionHeld } from "./block-question";
 import { AnsweredPane } from "./DonePane";
 import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
-import { type InboxListRow, rowApprovalGate, rowId } from "./list-row";
+import { askPagePath, type InboxListRow, rowApprovalGate, rowId } from "./list-row";
 import { DocumentLoading, DocumentPane, PaneFrame, useSettledOnDocument } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
-import { ApprovalLines, askPagePath, waitingRequestLead } from "./ReadingPaneHead";
+import { ApprovalLines, waitingRequestLead } from "./ReadingPaneHead";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { isUnassigned } from "./sections";
 import { ThreadPane } from "./ThreadPane";
+import { editedAfter } from "./version-hold";
 
 type PaneSubject =
-  | { kind: "approval"; approval: AskApproval; artifactId: string }
+  | { kind: "approval"; approval: AskApproval }
   | { kind: "decision"; artifactId: string; blockId: string }
   | { kind: "card" };
 
 function subjectOf(ask: InboxRow): PaneSubject {
   if (ask.kind === "approval" && ask.approval !== undefined) {
-    return { approval: ask.approval, artifactId: ask.approval.artifact_id, kind: "approval" };
+    return { approval: ask.approval, kind: "approval" };
   }
   if (isDecisionAsk(ask)) {
     return { artifactId: ask.block_artifact.id, blockId: ask.block_id, kind: "decision" };
@@ -110,7 +117,7 @@ function ApprovalFoot({
   ask: InboxRow;
   onAnswered: AskAnswered;
 }): ReactNode {
-  const documents = useRequestDocuments(ask.approval, artifact !== undefined);
+  const documents = useRequestDocuments(ask, artifact !== undefined);
   return (
     <ApprovalRequestReview
       artifact={artifact}
@@ -140,7 +147,7 @@ function questionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
 }
 
 function CardBody(flow: PaneFlowProps): ReactNode {
-  return <PaneFrame head={null}>{questionCard(flow)}</PaneFrame>;
+  return <PaneFrame>{questionCard(flow)}</PaneFrame>;
 }
 
 const MARKED_CHANGES = `.${CHANGED_BLOCK_CLASS}, .${REMOVED_BLOCK_CLASS}`;
@@ -198,7 +205,12 @@ type MarkedAgainst = { by?: NonNullable<AskApproval["approved"]>["by"]; version:
 type ApprovedMark =
   | { readonly approved: MarkedAgainst | undefined; readonly read: "settled" }
   | { readonly read: "reading" }
-  | { readonly read: "failed"; readonly retry: () => void; readonly retrying: boolean };
+  | {
+      readonly error: unknown;
+      readonly read: "failed";
+      readonly retry: () => void;
+      readonly retrying: boolean;
+    };
 
 function markedWords(
   name: string,
@@ -251,6 +263,7 @@ function MarkingLine({
     return (
       <div className="mb-2" data-approval-marking="">
         <QueryError
+          error={mark.error}
           message={markedWords(name, version, mark, counted)}
           onRetry={mark.retry}
           retrying={mark.retrying}
@@ -331,32 +344,47 @@ function useApprovedMark(
   if (read !== undefined) return { approved: latestApproval(read), read: "settled" };
   if (!reviews.isError) return { read: "reading" };
   return {
+    error: reviews.error,
     read: "failed",
     retry: () => void reviews.refetch(),
     retrying: reviews.isFetching,
   };
 }
 
-function versionRead(artifactId: string, version: number | undefined, enabled: boolean) {
-  return queryOptions({
-    enabled: enabled && version !== undefined,
-    queryFn: () => {
-      if (version === undefined) {
-        throw new Error("A version read needs the version to read.");
-      }
-      return api.getArtifactVersion(artifactId, version);
+function useNewestRow(listed: InboxRow): InboxRow {
+  const queryClient = useQueryClient();
+  const threadKey = useMemo(() => ["ask-thread", listed.id], [listed.id]);
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      const threadHash = hashKey(threadKey);
+      return queryClient.getQueryCache().subscribe(({ query }) => {
+        if (query.queryHash === threadHash) onChange();
+      });
     },
-    queryKey: ["artifact", artifactId, "version", version],
-  });
+    [queryClient, threadKey]
+  );
+  const read = useSyncExternalStore(
+    subscribe,
+    () => queryClient.getQueryData<AskRead>(threadKey)?.ask
+  );
+  return useMemo(
+    () =>
+      read !== undefined && editedAfter(read.edited_at, listed.edited_at)
+        ? { ...listed, ...read }
+        : listed,
+    [listed, read]
+  );
 }
 
 function ApprovalBody({
-  approval,
-  artifactId,
-  ask,
+  approval: listedApproval,
+  ask: listed,
   onAnswered,
   viewer,
-}: PaneFlowProps & { approval: AskApproval; artifactId: string }): ReactNode {
+}: PaneFlowProps & { approval: AskApproval }): ReactNode {
+  const ask = useNewestRow(listed);
+  const approval = ask.approval ?? listedApproval;
+  const artifactId = approval.artifact_id;
   const scroller = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const nextChangeAt = useRef({ at: 0, of: "" });
@@ -373,7 +401,7 @@ function ApprovalBody({
   const user = useQuery(whoAmIQuery()).data;
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: leadSettled });
   const artifact = artifactQuery.data;
-  const documents = useRequestDocuments(approval, artifact !== undefined);
+  const documents = useRequestDocuments(ask, artifact !== undefined);
   const opensOn = askedHere === undefined ? documentToOpen(documents, artifactId) : undefined;
   if (opensOn !== undefined) setAsked({ artifactId: opensOn, askId: ask.id });
   const pickedId = askedHere?.artifactId ?? artifactId;
@@ -397,6 +425,10 @@ function ApprovalBody({
     (pickedVersionQuery.isSuccess && !isText(pickedVersionQuery.data));
   const pickFailed =
     documentUnread || versionUnread || (picked !== undefined && latestVersion === undefined);
+  const pickUnread = [
+    ...(documentUnread || latestVersion === undefined ? [pickedQuery] : []),
+    ...(versionUnread ? [pickedVersionQuery] : []),
+  ];
   const pickReady =
     settled &&
     picked !== undefined &&
@@ -452,6 +484,8 @@ function ApprovalBody({
     enabled: readsAsks,
   });
   const liveTextQuery = useQuery({ ...liveTextQueryOptions(shownId), enabled: readsAsks });
+  const [quoteRefusal, setQuoteRefusal] = useState<string>();
+  const quoteReply = useDocumentQuoteReply(shownArtifact, false, shownVersion, setQuoteRefusal);
   const servedAsk = (blockId: string): ServedAsk | undefined =>
     servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, shownId, blockId);
   const opened = isText(versionQuery.data) ? ask.id : undefined;
@@ -513,7 +547,7 @@ function ApprovalBody({
   const head = columnHead({ ask, viewer });
 
   return (
-    <PaneFrame content={content} head={null} scroller={scroller}>
+    <PaneFrame content={content} scroller={scroller}>
       <AskCard
         approvalAwaits={requestAwaitsDecision(documents)}
         approvalFoot={
@@ -578,15 +612,9 @@ function ApprovalBody({
               )}
               {pickFailed ? (
                 <QueryError
+                  error={errorWorthRetry(pickUnread.map((read) => read.error))}
                   message={documentUnread ? `Could not open ${pickedName}.` : DOCUMENT_READ_FAILED}
-                  onRetry={() =>
-                    Promise.all([
-                      documentUnread || latestVersion === undefined
-                        ? pickedQuery.refetch()
-                        : undefined,
-                      versionUnread ? pickedVersionQuery.refetch() : undefined,
-                    ])
-                  }
+                  onRetry={() => Promise.all(pickUnread.map((read) => read.refetch()))}
                   retrying={pickedQuery.isFetching || pickedVersionQuery.isFetching}
                 />
               ) : null}
@@ -606,6 +634,7 @@ function ApprovalBody({
                     onNextChange={offersNextChange ? nextChange : undefined}
                     version={shown.version}
                   />
+                  {quoteRefusal === undefined ? null : <p role="status">{quoteRefusal}</p>}
                   <VersionView
                     artifactId={shown.artifact.id}
                     asks={[]}
@@ -621,6 +650,7 @@ function ApprovalBody({
                     keepsDrawnOnRefusal
                     key={`${shown.artifact.id}:${shown.version}`}
                     keyScope="inbox"
+                    onQuoteReply={quoteReply}
                     owner={
                       shown.artifact.issue_key === null
                         ? { project: shown.artifact.project, slug: shown.artifact.slug }
@@ -724,7 +754,7 @@ export const ReadingPane = memo(function ReadingPane({
   const subject = subjectOf(ask);
   const flow = { ask, onAnswered, viewer };
   return subject.kind === "approval" ? (
-    <ApprovalBody {...flow} approval={subject.approval} artifactId={subject.artifactId} />
+    <ApprovalBody {...flow} approval={subject.approval} />
   ) : subject.kind === "decision" ? (
     <DecisionBody {...flow} artifactId={subject.artifactId} blockId={subject.blockId} />
   ) : (

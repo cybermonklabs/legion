@@ -3,16 +3,16 @@
 # must fail: TestASignInWritesItsPresenceOnlyBeforeItsList
 --- a/packages/envoy/internal/catchup/calls/list.go
 +++ b/packages/envoy/internal/catchup/calls/list.go
-@@ -45,6 +45,12 @@
- 		if err := c.queue(ctx, store, caller.Session); err != nil {
+@@ -48,6 +48,12 @@
  			return native.SessionListResult{}, err
  		}
-+	}
+ 	}
 +	if request.Start {
 +		if err := writePresence(ctx); err != nil {
 +			return native.SessionListResult{}, err
 +		}
 +		call.present = true
- 	}
++	}
  	answer := call.try
  	if request.End != "" {
+ 		answer = call.end

@@ -132,7 +132,7 @@ func TestAPublishToALaneTheListenerOwnsIsRefused(t *testing.T) {
 	}
 	for _, own := range bus.ListenerOwnLanes() {
 		refusal := cannot + lane
-		if own == bus.DirectSendReceiptPrefix {
+		if !strings.HasPrefix(own, bus.NotificationTopicPrefix) {
 			refusal = "topic must begin with notifications."
 		}
 		refusals[own+"example.more"] = refusal
@@ -280,7 +280,7 @@ func TestTheConsumerDeleteReadsTheSessionBucketsLeader(t *testing.T) {
 	}
 	directGets.Store(0)
 
-	gone := rig.deps.consumers.deleteConsumer(ctx, rig.deps, sessionID, nil)
+	gone := rig.deps.consumers.deleteConsumer(ctx, rig.deps, sessionID, nil, nil)
 
 	if gone {
 		t.Error("the delete reported the consumer gone; the bucket's leader holds this session's registration, so the consumer that delivers to it must stand")

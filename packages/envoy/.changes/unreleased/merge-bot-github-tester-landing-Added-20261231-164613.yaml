@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  In land mode, the merge bot lands a group that GitHub's own CI passed, in a
+  repository with no build service. Before the first merge of each landing
+  step, it reads the checks at the staging commit: each required check of the
+  rules it judged with must pass there, from each App the rules take it from,
+  and one must end with success (spec R21). The checks Dispatch posts on pull
+  request heads alone are not asked for. A group whose checks did not pass
+  merges nothing; its staging ends stalled, and the same heads wait 30 minutes,
+  then longer, up to 4 hours, before the bot tests them again.
+time: 2026-12-31T16:46:13Z
+custom:
+  Issue: INFRA-7964

@@ -349,6 +349,11 @@ type LegacyCompletionPull struct {
 
 // WithEndedReports recovers exact pending positional completions in the decoded import source.
 func (s LegacyTaskSource) WithEndedReports(issue string) (LegacyTaskSource, error) {
+	return s.WithEndedReportsForImport(issue, 0)
+}
+
+// WithEndedReportsForImport also recovers failed implementation and join work before the selected generation.
+func (s LegacyTaskSource) WithEndedReportsForImport(issue string, generation int64) (LegacyTaskSource, error) {
 	if s.endedReportsNormalized || len(s.Outbox) == 0 {
 		return s, nil
 	}
@@ -408,8 +413,13 @@ func (s LegacyTaskSource) WithEndedReports(issue string) (LegacyTaskSource, erro
 			run.StartedAt == nil || write.StartedAt == nil || run.StartedAt.UnixMicro() != write.StartedAt.UnixMicro() ||
 			write.EndedAt.Before(*run.StartedAt) || write.Generation != uint64(run.Generation) ||
 			write.Task != run.Task || write.Kind != run.Kind || write.Step != run.Place || write.Role != run.Role ||
-			write.Agent != run.Claim || (*write.Result != "passed" && (*write.Result != "failed" || run.Role != "tester")) || write.EndCommit == nil ||
+			write.Agent != run.Claim || write.EndCommit == nil ||
 			!commitid.Valid(run.EndCommit) || *write.EndCommit != run.EndCommit {
+			continue
+		}
+		earlierWork := generation > 0 && run.Generation < generation &&
+			(run.Role == string(claim.RoleImplementer) || run.Role == "joiner")
+		if result := *write.Result; result != "passed" && (result != "failed" || run.Role != "tester" && !earlierWork) {
 			continue
 		}
 		if target := write.LegacyCompletionPull; target != nil {

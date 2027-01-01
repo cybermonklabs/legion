@@ -4,10 +4,8 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/checknames"
@@ -23,8 +21,8 @@ import (
 // #1 and #6 are at rank 20; #4 and #7 at rank 40, below #1, or 20, tied with it. #9, at rank 5,
 // conflicts with nothing; every layer asks about it, so its answer carries a member's conflict
 // with main. Peer #3 can conflict with #6's change (so with #1's landing), peer #10 with #7's
-// change, or with #4's own where #4 is alone. #11 is a queue entry with no recorded head. #20
-// takes one place of a queue cap of three (room) or of one (full).
+// change, or with #4's own where #4 is alone. #11, at rank 15, above both members, is a queue entry
+// with no recorded head. #20 takes one place of a queue cap of three (room) or of one (full).
 
 type sharedLanding int
 
@@ -350,7 +348,7 @@ func (c sharedHeadCase) build(apart bool) (mergewindow.PassWindow, mergewindow.S
 		case ownRank:
 			upper.Rank = rankOwed(r.number)
 		case ownReadiness:
-			upper.Unread = []string{mergewindow.UnreadChecks}
+			unreadChecks(&upper)
 		case ownStrict:
 			strict = true
 			upper.Unread = []string{mergewindow.UnreadQueue}
@@ -377,12 +375,14 @@ func (c sharedHeadCase) build(apart bool) (mergewindow.PassWindow, mergewindow.S
 	prs = append(prs, pull(9, issueAt("ACME", 5)))
 	switch c.noHead {
 	case noHeadQueued:
-		prs = append(prs, pull(11, issueAt("ACME", 45), queued, func(p *mergewindow.PullRequest) {
+		prs = append(prs, pull(11, issueAt("ACME", 15), queued, func(p *mergewindow.PullRequest) {
 			p.Head, p.FactsHead, p.ChecksHead = "", "", ""
 		}))
 	case noHeadQueueUnread:
-		prs = append(prs, pull(11, issueAt("ACME", 45), func(p *mergewindow.PullRequest) {
-			p.Approvals = nil
+		prs = append(prs, pull(11, issueAt("ACME", 15), func(p *mergewindow.PullRequest) {
+			if p.GitHubReadiness != nil {
+				p.GitHubReadiness.Review = "REVIEW_REQUIRED"
+			}
 			p.Unread = []string{mergewindow.UnreadQueue}
 			p.Head, p.FactsHead, p.ChecksHead = "", "", ""
 		}))
@@ -400,11 +400,11 @@ func (c sharedHeadCase) build(apart bool) (mergewindow.PassWindow, mergewindow.S
 		}
 	}
 	if strict {
-		s.BotHeadChecks = true
+		strictBot(&s)
 		for k := range s.PullRequests {
 			p := &s.PullRequests[k]
-			if !slices.Contains(p.Unread, mergewindow.UnreadQueue) {
-				p.SuccessfulChecks = []string{"ci-ok"}
+			if slices.Contains(p.Unread, mergewindow.UnreadQueue) && p.GitHubReadiness.HeadChecks != nil {
+				headCIOKPending(p)
 			}
 		}
 	}
@@ -606,20 +606,9 @@ func requireSharedHeadRule(t *testing.T, queueCap sharedCap, ties []bool) {
 	}
 	cases := sharedHeadCases(queueCap, ties)
 	failures := make([][]sharedHeadFailure, len(cases))
-	var wg sync.WaitGroup
-	next := make(chan int)
-	for range runtime.GOMAXPROCS(0) {
-		wg.Go(func() {
-			for k := range next {
-				failures[k] = sharedHeadFailures(cases[k])
-			}
-		})
-	}
-	for k := range cases {
-		next <- k
-	}
-	close(next)
-	wg.Wait()
+	inParallel(len(cases), func() func(int) {
+		return func(k int) { failures[k] = sharedHeadFailures(cases[k]) }
+	})
 	failing, counts, first := 0, map[string]int{}, map[string]string{}
 	var classes []string
 	for _, f := range failures {

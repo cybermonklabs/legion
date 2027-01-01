@@ -87,6 +87,11 @@ type TaskIssueLifecycle struct {
 	SessionResume bool
 }
 
+// Stops reports whether this change stops work at the status and label the handler sees.
+func (change TaskIssueLifecycle) Stops(status string, labeled bool) bool {
+	return change.RemovedLabel && !labeled || change.Parked && TaskIssueParked(status)
+}
+
 type taskLifecyclePayload struct {
 	Key               string   `json:"key"`
 	Status            string   `json:"status"`
@@ -155,9 +160,9 @@ func readTaskIssueEvent(ctx context.Context, read taskIssueEventReader, hint Iss
 	return event, true, nil
 }
 
-// DispatchEventNotStoredError is an issue worker's answer to a notification whose event Dispatch does
-// not store: Dispatch holds no event of the notification's id under its issue. The intake drops such
-// a notification once, as the read back of each Dispatch event drops it.
+// DispatchEventNotStoredError reports a required event that Dispatch does not store. The intake
+// drops a notification only when that event matches the notification and the worker had no other
+// failure.
 type DispatchEventNotStoredError struct {
 	Issue    string
 	Event    int64
@@ -168,10 +173,9 @@ func (e *DispatchEventNotStoredError) Error() string {
 	return fmt.Sprintf("Dispatch stores no event %d for %s (notified at revision %d)", e.Event, e.Issue, e.Revision)
 }
 
-// DispatchEventUnconfirmedError is an issue worker's answer to a notification whose revision the
-// issue's workflow read does not reach yet. Dispatch's read usually catches up within moments, so the
-// intake gives the notification back. Once the notification is older than unconfirmedNotificationAge,
-// the intake reads its event by id, and drops it once if Dispatch does not store it.
+// DispatchEventUnconfirmedError reports a workflow read that has yet to reach the notification's
+// revision. When this is the worker's only failure and the notification is old enough, intake
+// checks the event by ID and drops the notification if Dispatch does not store it.
 type DispatchEventUnconfirmedError struct {
 	Issue    string
 	Event    int64
@@ -183,8 +187,6 @@ func (e *DispatchEventUnconfirmedError) Error() string { return e.Err.Error() }
 
 func (e *DispatchEventUnconfirmedError) Unwrap() error { return e.Err }
 
-// unconfirmedNotificationAge is how long a notification whose revision the workflow read does not
-// reach is given back before the intake asks Dispatch whether it stores the event at all.
 const unconfirmedNotificationAge = 10 * time.Second
 
 // ReadTaskIssueFact reads an actionable event by its stored identity before applying it.
@@ -194,15 +196,13 @@ func ReadTaskIssueFact(ctx context.Context, read taskIssueEventReader, hint Issu
 		return nil, err
 	}
 	if !found {
-		return nil, fmt.Errorf("Dispatch event %d for %s at revision %d is unavailable", hint.Event, hint.Issue, hint.Revision)
+		return nil, &DispatchEventNotStoredError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision}
 	}
 	return taskCloseFactOf(event)
 }
 
-// ReadTaskStopReached reads back the stop another issue's stop delivered to this one, by the stored
-// identity its notification named, as the regular consumer reads every Dispatch fact back before it
-// applies. Found is false where Dispatch does not store that event: the regular consumer drops such
-// a notification, and so does the issue worker.
+// ReadTaskStopReached reads the stop notice by the event identity in the notification.
+// It returns found=false and no error when Dispatch does not store the event.
 func ReadTaskStopReached(ctx context.Context, read taskIssueEventReader, hint IssueHint) (StopReached, bool, error) {
 	if hint.Kind != StopReachedEventType {
 		return StopReached{}, false, fmt.Errorf("the notification of %s at revision %d is %s, not %s", hint.Issue, hint.Revision, hint.Kind, StopReachedEventType)
@@ -291,7 +291,7 @@ func ReadVerifiedTaskChildClosure(ctx context.Context, read taskIssueEventReader
 		return TaskCloseObservation{}, err
 	}
 	if !found {
-		return TaskCloseObservation{}, fmt.Errorf("Dispatch status event %d of %s is unavailable", source.EventID, snapshot.Issue)
+		return TaskCloseObservation{}, &DispatchEventNotStoredError{Issue: snapshot.Issue, Event: source.EventID, Revision: source.Sequence}
 	}
 	var event dispatchEvent
 	if err := json.Unmarshal(raw, &event); err != nil {
@@ -371,11 +371,16 @@ func (close TaskChildClose) Result() DispatchResultChanged { return close.result
 func ReadTaskChildReopen(ctx context.Context, read taskIssueEventReader, pages func(context.Context, string, int64) (dispatch.EventPage, error),
 	snapshot dispatch.WorkflowSnapshot, local record.Issue,
 ) (*TaskChildReopen, error) {
-	parent := snapshot.Parent
-	if !snapshot.Open || snapshot.Status != "todo" || parent == nil || parent.TaskKey == "" ||
-		parent.Issue == local.Key || !claim.KeyOfProject(snapshot.Project, parent.Issue) || snapshot.People == nil ||
-		local.Key != snapshot.Issue || local.Project != snapshot.Project || local.Parent == nil || *local.Parent != parent.Issue ||
-		local.Tree == "" || claim.IsTreeRoot(local.Key, local.Tree) {
+	todo, err := ReadTaskChildTodoSource(ctx, read, snapshot, local)
+	if err != nil || todo == nil {
+		return nil, err
+	}
+	return ReadMissedTaskChildReopen(ctx, pages, snapshot, local, *todo)
+}
+
+// ReadTaskChildTodoSource checks the stored event behind a bound child's current Todo.
+func ReadTaskChildTodoSource(ctx context.Context, read taskIssueEventReader, snapshot dispatch.WorkflowSnapshot, local record.Issue) (*TaskStopEvent, error) {
+	if !snapshot.Open || snapshot.Status != "todo" || snapshot.People == nil || !boundTaskChild(snapshot, local) {
 		return nil, nil
 	}
 	status := snapshot.People.Status
@@ -389,7 +394,7 @@ func ReadTaskChildReopen(ctx context.Context, read taskIssueEventReader, pages f
 		return nil, err
 	}
 	if !found {
-		return nil, fmt.Errorf("Dispatch todo event %d of %s is unavailable", source.EventID, local.Key)
+		return nil, &DispatchEventNotStoredError{Issue: local.Key, Event: source.EventID, Revision: source.Sequence}
 	}
 	var event dispatchEvent
 	if err := json.Unmarshal(raw, &event); err != nil {
@@ -403,11 +408,32 @@ func ReadTaskChildReopen(ctx context.Context, read taskIssueEventReader, pages f
 		return nil, nil
 	}
 	change, fact, err := decodeTaskIssueLifecycle(event)
-	if err != nil || !change.Reopened || change.ParentChanged || fact.Parent != parent.Issue {
+	if err != nil {
 		return nil, err
 	}
-	recovered := &TaskChildReopen{Hint: IssueHint{Issue: fact.Key, Event: event.ID, Revision: event.Seq, Kind: event.Type, Lifecycle: true},
-		Issue: fact, Change: change, project: local.Project, tree: local.Tree, generation: local.Generation, through: snapshot.Revision}
+	return &TaskStopEvent{Hint: IssueHint{Issue: fact.Key, Event: event.ID, Revision: event.Seq, Kind: event.Type, Lifecycle: true},
+		Issue: fact, Change: change}, nil
+}
+
+func boundTaskChild(snapshot dispatch.WorkflowSnapshot, local record.Issue) bool {
+	parent := snapshot.Parent
+	return parent != nil && parent.TaskKey != "" &&
+		parent.Issue != local.Key && claim.KeyOfProject(snapshot.Project, parent.Issue) &&
+		local.Key == snapshot.Issue && local.Project == snapshot.Project && local.Parent != nil && *local.Parent == parent.Issue &&
+		local.Tree != "" && !claim.IsTreeRoot(local.Key, local.Tree)
+}
+
+// ReadMissedTaskChildReopen recovers the closed period of a stored Todo while its parent still owns
+// the child. The current status can have moved on since Todo.
+func ReadMissedTaskChildReopen(ctx context.Context, pages func(context.Context, string, int64) (dispatch.EventPage, error),
+	snapshot dispatch.WorkflowSnapshot, local record.Issue, todo TaskStopEvent,
+) (*TaskChildReopen, error) {
+	if !snapshot.Open || !todo.Change.Reopened || todo.Change.ParentChanged || !boundTaskChild(snapshot, local) ||
+		todo.Issue.Parent != snapshot.Parent.Issue || todo.Hint.Revision <= local.LastDispatchSeq || todo.Hint.Revision > snapshot.Revision {
+		return nil, nil
+	}
+	recovered := &TaskChildReopen{Hint: todo.Hint, Issue: todo.Issue, Change: todo.Change,
+		project: local.Project, tree: local.Tree, generation: local.Generation, through: snapshot.Revision}
 	after := local.LastDispatchSeq
 	if local.Status == record.DoneStatus {
 		after = max(0, after-1)
@@ -456,8 +482,10 @@ func (reopen *TaskChildReopen) readClosedPeriod(ctx context.Context, pages func(
 				if err != nil {
 					return err
 				}
+				statusMoved := statusChanged(event.Type, payload.Changed)
+				beforeReopen := event.Seq < reopen.Hint.Revision
 				if slices.Contains(payload.Changed, "parent") || slices.Contains(payload.Changed, "closed_at") ||
-					statusChanged(event.Type, payload.Changed) && payload.Status != record.DoneStatus {
+					statusMoved && (beforeReopen && payload.Status != record.DoneStatus || !beforeReopen && payload.Status == "todo") {
 					boundary, closedAt = true, nil
 					reopen.Failures, reopen.Retractions = nil, nil
 				}
@@ -492,6 +520,151 @@ func (reopen *TaskChildReopen) readClosedPeriod(ctx context.Context, pages func(
 	return boundary, err
 }
 
+// TaskChildFold describes the one admission, if any, owed after a verified close.
+type TaskChildFold struct {
+	Reopen           TaskChildReopen
+	Close            TaskCloseObservation
+	Stops            []TaskMissedEvent
+	EarlierStops     []TaskMissedEvent
+	CheckEvents      []int64
+	Terminal         bool
+	OwnershipChanged bool
+}
+
+func ReadTaskChildFold(ctx context.Context, pages func(context.Context, string, int64) (dispatch.EventPage, error),
+	snapshot dispatch.WorkflowSnapshot, local record.Issue,
+) (*TaskChildFold, error) {
+	if !boundTaskChild(snapshot, local) || !local.Behind(snapshot.Revision) {
+		return nil, nil
+	}
+	after := local.LastDispatchSeq
+	if local.Status == record.DoneStatus {
+		after = max(0, after-1)
+	}
+	fold, err := readTaskChildFold(ctx, pages, snapshot, local, max(after, local.ReadmittedSeq))
+	if err == nil && fold == nil && after > local.ReadmittedSeq && local.ClosedOnChecksAt != nil {
+		fold, err = readTaskChildFold(ctx, pages, snapshot, local, local.ReadmittedSeq)
+	}
+	if err != nil || fold == nil || fold.Reopen.Hint.Revision <= local.LastDispatchSeq {
+		return nil, err
+	}
+	return fold, nil
+}
+
+func readTaskChildFold(ctx context.Context, pages func(context.Context, string, int64) (dispatch.EventPage, error),
+	snapshot dispatch.WorkflowSnapshot, local record.Issue, after int64,
+) (*TaskChildFold, error) {
+	var fold *TaskChildFold
+	var closedAt *time.Time
+	var status string
+	err := walkTaskIssueRange(ctx, pages, local.Key, after, snapshot.Revision, func(event dispatchEvent) error {
+		hint := IssueHint{Issue: local.Key, Kind: event.Type, Event: event.ID, Revision: event.Seq, Lifecycle: true}
+		switch event.Type {
+		case "issue.closed":
+			fact, err := taskCloseFactOf(event)
+			if err != nil {
+				return err
+			}
+			closed := fact.(DispatchIssue)
+			status = closed.Status
+			if closed.VerifiedCloseAt != nil && closed.Parent == snapshot.Parent.Issue && event.Actor.Kind != "" && event.Actor.ID != "" {
+				var earlier []TaskMissedEvent
+				if fold != nil {
+					earlier = append(fold.EarlierStops, fold.Stops...)
+				}
+				earlier = append(earlier, TaskMissedEvent{Lifecycle: &TaskStopEvent{Hint: hint, Issue: closed}})
+				fold = &TaskChildFold{
+					Close:        TaskCloseObservation{Event: event.ID, Fact: fact},
+					Reopen:       TaskChildReopen{project: local.Project, tree: local.Tree, generation: local.Generation, through: snapshot.Revision},
+					EarlierStops: earlier,
+				}
+				closedAt = closed.VerifiedCloseAt
+			}
+			if fold != nil {
+				fold.Terminal = true
+				if closed.VerifiedCloseAt == nil && fold.Reopen.Hint.Event != 0 {
+					fold.Stops = append(fold.Stops, TaskMissedEvent{Lifecycle: &TaskStopEvent{Hint: hint, Issue: closed}})
+				}
+			}
+		case "issue.updated":
+			if fold == nil {
+				return nil
+			}
+			change, issue, err := decodeTaskIssueLifecycle(event)
+			if err != nil {
+				return err
+			}
+			if change.ParentChanged || issue.Parent != "" && issue.Parent != snapshot.Parent.Issue {
+				fold.OwnershipChanged = true
+				fold.EarlierStops, fold.Stops = nil, nil
+				fold.CheckEvents = nil
+				fold.Reopen.Failures, fold.Reopen.Retractions = nil, nil
+				closedAt = nil
+			}
+			wasParked := TaskIssueParked(status)
+			if issue.Status != "" {
+				status = issue.Status
+				fold.Terminal = status == record.DoneStatus || TaskIssueParked(status)
+			}
+			if change.Resumed && issue.Parent == snapshot.Parent.Issue && (change.Reopened || fold.Reopen.Hint.Event != 0 || fold.OwnershipChanged) {
+				fold.EarlierStops = append(fold.EarlierStops, fold.Stops...)
+				fold.Reopen.Hint, fold.Reopen.Issue, fold.Reopen.Change = hint, issue, change
+				fold.Stops = nil
+				fold.OwnershipChanged = false
+			}
+			if fold.OwnershipChanged || fold.Reopen.Hint.Event == 0 {
+				return nil
+			}
+			if change.Stops(issue.Status, issue.HandedOver) && (!change.Parked || !wasParked || issue.ExplicitStop) {
+				fold.Stops = append(fold.Stops, TaskMissedEvent{Lifecycle: &TaskStopEvent{Hint: hint, Change: change, Issue: issue}})
+			}
+		case StopReachedEventType:
+			if fold == nil {
+				return nil
+			}
+			fact, err := decodeStopReached(event)
+			if err != nil {
+				return err
+			}
+			if fold.Reopen.Hint.Event != 0 {
+				fold.Stops = append(fold.Stops, TaskMissedEvent{Notice: &TaskStopNotice{Event: event.ID, Fact: fact.(StopReached)}})
+			}
+		case "result.recorded", "result.retracted":
+			if fold == nil || closedAt == nil {
+				return nil
+			}
+			fact, err := taskCloseFactOf(event)
+			if err != nil {
+				return err
+			}
+			if fold.Reopen.addFoldedCheck(fact.(DispatchResultChanged), *closedAt, snapshot.Parent.Issue) {
+				fold.CheckEvents = append(fold.CheckEvents, event.ID)
+			}
+		}
+		return nil
+	})
+	return fold, err
+}
+
+func (reopen *TaskChildReopen) addFoldedCheck(result DispatchResultChanged, closedAt time.Time, parent string) bool {
+	if !result.RecordsOwnCheck() || result.Check == "" || uuid.Validate(result.ResultID) != nil ||
+		!commitid.Valid(result.Commit) || result.RecordedAt.Before(closedAt) {
+		return false
+	}
+	if result.Retracted {
+		reopen.Retractions = append(reopen.Retractions, result)
+		reopen.Failures = slices.DeleteFunc(reopen.Failures, func(failure TaskChildClose) bool {
+			return retractsCheckResult(result, failure.result)
+		})
+		return true
+	} else if result.Verdict == "fail" && reopen.Hint.Event == 0 {
+		reopen.Failures = append(reopen.Failures, TaskChildClose{result: result, project: reopen.project,
+			parent: parent, tree: reopen.tree, generation: reopen.generation, through: reopen.through})
+		return true
+	}
+	return false
+}
+
 // ReadTaskIssueLifecycle takes the transition from the event Dispatch committed.
 func ReadTaskIssueLifecycle(ctx context.Context, read taskIssueEventReader, hint IssueHint) (TaskIssueLifecycle, DispatchIssue, error) {
 	if !hint.Lifecycle && !hint.ParentChanged {
@@ -511,7 +684,7 @@ func ReadTaskIssueChange(ctx context.Context, read taskIssueEventReader, hint Is
 		return TaskIssueLifecycle{}, DispatchIssue{}, err
 	}
 	if !found {
-		return TaskIssueLifecycle{}, DispatchIssue{}, fmt.Errorf("Dispatch event %d for %s at revision %d is unavailable", hint.Event, hint.Issue, hint.Revision)
+		return TaskIssueLifecycle{}, DispatchIssue{}, &DispatchEventNotStoredError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision}
 	}
 	return decodeTaskIssueLifecycle(event)
 }
@@ -769,9 +942,6 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 				case change.Resumed && fact.HandedOver:
 					recovered.Hint, recovered.Issue, recovered.Change = hint, fact, change
 				case change.OwnTodo:
-					// The daemon's own todo is no person's admission (only the custody write settles who
-					// asked for it), so it neither admits the root here nor ends the authorized reopen: a
-					// person's later todo still admits it.
 				case !change.Parked && !change.RemovedLabel:
 					return TaskReopenRecovery{}, fmt.Errorf("status at revision %d of %s does not continue its authorized reopen", event.Seq, issue)
 				}
@@ -980,7 +1150,59 @@ func TaskParentSuperseded(ctx context.Context, read func(context.Context, string
 	return superseded, err
 }
 
+func ReadNewestStatusChangeThrough(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (*StatusChangeTo, error) {
+	var events []json.RawMessage
+	if err := walkTaskIssueRawRange(ctx, read, issue, after, through, func(raw json.RawMessage, _ dispatchEvent) error {
+		events = append(events, raw)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return NewestStatusChangeUpTo(events, through)
+}
+
+// StandingStatusReadCoversHistory reports whether the current title and open status
+// account for every revision after the recorded cursor.
+func StandingStatusReadCoversHistory(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error),
+	issue string, after, through int64,
+) (bool, error) {
+	covered := true
+	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
+		if event.Type != "issue.updated" {
+			covered = false
+			return nil
+		}
+		payload, err := taskLifecyclePayloadOf(event)
+		if err != nil {
+			return err
+		}
+		if payload.Key != issue || payload.LegionLabelChange != "" || len(payload.Changed) == 0 {
+			covered = false
+		}
+		for _, field := range payload.Changed {
+			switch field {
+			case "title":
+			case "status":
+				if !dispatch.ByPerson(event.Actor.Actor, nil) || payload.Status == "" ||
+					payload.Status == "todo" || record.OutOfWorkflow(payload.Status) {
+					covered = false
+				}
+			default:
+				covered = false
+			}
+		}
+		return nil
+	})
+	return covered, err
+}
+
 func walkTaskIssueRange(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, observe func(dispatchEvent) error) error {
+	return walkTaskIssueRawRange(ctx, read, issue, after, through, func(_ json.RawMessage, event dispatchEvent) error {
+		return observe(event)
+	})
+}
+
+func walkTaskIssueRawRange(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, observe func(json.RawMessage, dispatchEvent) error) error {
 	for after < through {
 		start := after
 		page, err := read(ctx, issue, after)
@@ -999,7 +1221,7 @@ func walkTaskIssueRange(ctx context.Context, read func(context.Context, string, 
 				return fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
 			}
 			after = event.Seq
-			if err := observe(event); err != nil {
+			if err := observe(raw, event); err != nil {
 				return err
 			}
 		}
@@ -1183,7 +1405,8 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 			err = errors.Join(err, readErr)
 		}
 		if err != nil {
-			logMessage(c.spec.Logger, run.warned.level(hint.Issue, c.spec.Clock.Now()), "intake: the issue worker could not settle the notification", message,
+			logMessage(c.spec.Logger, run.warned.level(hint.Issue, c.spec.Clock.Now()),
+				"intake: the issue worker could not settle the notification and is returning it for retry", message,
 				"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "delivered", metadata.NumDelivered, "error", err)
 			c.returnDispatchMessage(message, metadata)
 			return
@@ -1196,26 +1419,44 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 	return true
 }
 
-// unstoredNotification reports whether the worker's answer err shows that Dispatch does not store the
-// event hint names. A not-stored answer about this notification is taken as it is. For a notification
-// whose revision the workflow read does not reach, Dispatch is asked by the event's id once the
-// notification is older than unconfirmedNotificationAge. A failed read leaves the notification to be
-// read again and comes back as readErr.
+func soleIssueNotificationError(err error) error {
+	for err != nil {
+		switch cause := err.(type) {
+		case *DispatchEventNotStoredError, *DispatchEventUnconfirmedError:
+			return cause
+		case interface{ Unwrap() []error }:
+			children := cause.Unwrap()
+			if len(children) != 1 {
+				return nil
+			}
+			err = children[0]
+		default:
+			err = errors.Unwrap(err)
+		}
+	}
+	return nil
+}
+
 func (c *Consumers) unstoredNotification(ctx context.Context, hint IssueHint, metadata *jetstream.MsgMetadata, err error) (unstored bool, readErr error) {
+	if hint.Event <= 0 || hint.Revision <= 0 || !projectIssueKey(hint.Issue, c.spec.Project) {
+		return false, nil
+	}
 	names := func(issue string, event, revision int64) bool {
 		return issue == hint.Issue && event == hint.Event && revision == hint.Revision
 	}
-	var notStored *DispatchEventNotStoredError
-	if errors.As(err, &notStored) && names(notStored.Issue, notStored.Event, notStored.Revision) {
-		return true, nil
-	}
-	var unconfirmed *DispatchEventUnconfirmedError
-	if !errors.As(err, &unconfirmed) || !names(unconfirmed.Issue, unconfirmed.Event, unconfirmed.Revision) ||
-		c.spec.Clock.Now().Sub(metadata.Timestamp) < unconfirmedNotificationAge {
+	switch cause := soleIssueNotificationError(err).(type) {
+	case *DispatchEventNotStoredError:
+		return cause != nil && names(cause.Issue, cause.Event, cause.Revision), nil
+	case *DispatchEventUnconfirmedError:
+		if cause == nil || !names(cause.Issue, cause.Event, cause.Revision) ||
+			c.spec.Clock.Now().Sub(metadata.Timestamp) < unconfirmedNotificationAge {
+			return false, nil
+		}
+		_, found, readErr := c.spec.ReadDispatchEvent(ctx, hint.Issue, hint.Event)
+		return readErr == nil && !found, readErr
+	default:
 		return false, nil
 	}
-	_, found, readErr := c.spec.ReadDispatchEvent(ctx, hint.Issue, hint.Event)
-	return readErr == nil && !found, readErr
 }
 
 func (c *Consumers) returnDispatchMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata) {

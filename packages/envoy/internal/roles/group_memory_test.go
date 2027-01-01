@@ -18,11 +18,13 @@ type leader struct {
 }
 
 func (l leader) answer() GroupAnswer {
-	answer := GroupAnswer{Said: l.said, Group: l.group}
-	if l.failsAfterThat && l.said != GroupNewer {
-		answer.Said = GroupUnread
+	switch {
+	case l.failsAfterThat && l.said != GroupNewer:
+		return GroupAnswer{Said: GroupUnread, Read: l.group}
+	case l.said == GroupGood:
+		return GroupAnswer{Said: GroupGood, Group: l.group, Read: l.group}
 	}
-	return answer
+	return GroupAnswer{Said: l.said, Read: l.group}
 }
 
 func (l leader) fails() leader { l.failsAfterThat = true; return l }

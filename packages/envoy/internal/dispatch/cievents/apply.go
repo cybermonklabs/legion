@@ -418,12 +418,18 @@ func applyHandlers(ctx context.Context, tx pgx.Tx, handlers []Handler, msg Messa
 	return applied, nil
 }
 
+const claimEffectQuery = `insert into applied_deliveries (delivery_id, effect) values ($1, $2)
+		on conflict (delivery_id, effect) do nothing`
+
+// QueueEffect queues on batch the record that the message id applied effect.
+func QueueEffect(batch *store.WriteBatch, id, effect string) {
+	batch.Queue("", claimEffectQuery, id, effect)
+}
+
 // ClaimEffect records in tx that the message id applied effect, and answers whether tx is to apply
-// it: false where it was applied before. It is delivery.claimEffect's statement, the key
-// (delivery_id, effect) of applied_deliveries.
+// it: false where it was applied before.
 func ClaimEffect(ctx context.Context, tx pgx.Tx, id, effect string) (bool, error) {
-	tag, err := tx.Exec(ctx, `insert into applied_deliveries (delivery_id, effect) values ($1, $2)
-		on conflict (delivery_id, effect) do nothing`, id, effect)
+	tag, err := tx.Exec(ctx, claimEffectQuery, id, effect)
 	if err != nil {
 		return false, err
 	}

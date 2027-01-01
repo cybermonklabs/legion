@@ -28,15 +28,18 @@ const RenderStampValues = `(select version from head),
 		(select u.xmin::text from doc_updates u
 			where u.artifact_id = $1 and u.version = (select version from head) and not $10::boolean)`
 
-func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node, schema pmdoc.Schema) RenderStamp {
-	if tree == nil {
+func renderStampOf(logger *slog.Logger, artifactID string, rendered renderedTree, schema pmdoc.Schema) RenderStamp {
+	if rendered.tree == nil {
 		return RenderStamp{}
 	}
-	token, err := nodeToken(tree)
-	if err != nil {
-		logTo(logger).Warn("dispatch: a document version stored no render stamp: its tree has no document token",
-			"artifact", artifactID, "error", err)
-		return RenderStamp{}
+	token := rendered.token
+	if token == "" {
+		var err error
+		if token, err = nodeToken(rendered.tree); err != nil {
+			logTo(logger).Warn("dispatch: a document version stored no render stamp: its tree has no document token",
+				"artifact", artifactID, "error", err)
+			return RenderStamp{}
+		}
 	}
 	renderer := pmdoc.RendererVersion
 	return RenderStamp{Token: &token, Renderer: &renderer, schema: schema.Digest()}

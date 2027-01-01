@@ -7,7 +7,7 @@
 # must fail: TestAPrivateRowIsJudgedByItsFirstProject/no_project_without_a_list
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -243,7 +243,9 @@
+@@ -380,7 +380,9 @@
  		if name.Err != nil {
  			return Withheld, name.Err
  		}
@@ -16,5 +16,5 @@
 +			worst = reader.seesPrivate(name.Project, private)
 +		}
  	}
+ 	worst = max(worst, reader.seesLogin(facts.Login))
  	verdict := judge(reader, private, worst, facts.Projects, facts.ProjectErr, &eventFacts{undelivered: facts.Undelivered, cut: func(by frameprojects.Reader) ([]byte, bool, error) {
- 		mentionHidden, resultHidden := false, false

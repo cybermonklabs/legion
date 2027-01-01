@@ -340,7 +340,7 @@ func TestAnAnswerRunsSearchWaitsForItsEmbeddingPastTheBudget(t *testing.T) {
 		})
 		searched <- answerRunSearch{response, err}
 	})
-	testwait.Receive(t, "the answer run's capped count to answer while its embedding runs", reads.counted)
+	testwait.Receive(t, "the answer run's BM25 read to answer while its embedding runs", reads.answered)
 	f.clock.Set(began.Add(searchkit.SearchEmbedBudgetForTest))
 	apitest.AwaitParked(t, "the answer run's search", <-searching, "select", "(*QueryEmbedding).collect", func() string {
 		if len(searched) > 0 {

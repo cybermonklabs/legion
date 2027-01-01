@@ -226,7 +226,7 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 // If this test fails because it is brittle, delete it.
 func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	built := newCutReadsCorpus(t, cutScenarioCounts(), cutReadsCorpusOptions{unindexed: true})
 	database, cut := built.database, built.cut
 	args := searchMeaningArgumentsAtACut(t, database, cut, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: built.project, Limit: searchkit.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}), true, (&apitest.FakeEmbedder{}).Identity())
@@ -565,7 +565,6 @@ func cutScenarioCounts() asOfSyntheticCounts {
 	counts := cutReadsCounts
 	counts.issues, counts.issueWindows = 700, 700
 	counts.documents, counts.issueComments = 400, 600
-	counts.documentWindows, counts.commentWindows = 320, 320
 	return counts
 }
 
@@ -1427,6 +1426,9 @@ func cutRoutedStatement(t *testing.T, routed, live explaintest.Statement, offset
 			}
 			continue
 		}
+		if encoded, bytes := expected[at].([]byte); bytes {
+			expected[at] = string(encoded)
+		}
 		if !reflect.DeepEqual(routed.Args[at], expected[at]) {
 			t.Errorf("%s: the route sent $%d as %#v, the head's statement takes %#v", label, at+1, routed.Args[at], expected[at])
 		}
@@ -1473,8 +1475,8 @@ func cutExpectedAbsent(t *testing.T, served *api.ServerForTest, cut asof.Cut, pa
 	t.Helper()
 	answer := core.NewPastAnswerForTest(core.PastAnswerFieldsForTest{ResponseWriter: httptest.NewRecorder(), Route: cutSearchRoute, Absent: testserver.DeclaredAbsent(cutSearchRoute), Cut: cut, Misnamed: requestkit.MisnamedAbsentForTest})
 	ctx := asof.WithLeaver(asof.WithCut(t.Context(), cut), core.PastAnswerLeaveFuncForTest(answer))
-	if err := searchkit.ServerSearchAsksAtTheCutForTest(served.Server, ctx, api.ServerDepsForTest(served).Store.Pool, page.Results, searchkit.PageItemsAsksForTest(page.Results), false); err != nil {
-		t.Fatalf("searchAsksAtTheCut over main's page: %v", err)
+	if err := searchkit.LeaveOutAsksAtTheCutForTest(ctx, api.ServerDepsForTest(served).Store.Pool, page.Results, searchkit.PageItemsAsksForTest(page.Results), false); err != nil {
+		t.Fatalf("read the asks of main's page at the cut: %v", err)
 	}
 	answer.WriteHeader(http.StatusOK)
 	return answer.Header().Get(contracts.DispatchAsOfAbsentHeader)
@@ -1621,13 +1623,16 @@ func seedCutIssueWalk(t *testing.T, database *store.Store, embedder *apitest.Fak
 			select $1 || '-' || n, $1, n, $4, '{"kind":"user","id":"alice"}', 'V' || n
 			  from generate_series($2::int, $3::int) n
 			returning key, number, title, created_by, rank, created_at, updated_at
+		), written as (
+			insert into public.events (issue_key, seq, type, actor, payload, notify, created_at)
+			select key, 1, 'issue.created', created_by,
+			       jsonb_build_object('key', key, 'number', number, 'project', $1, 'title', title, 'status', 'triage',
+			                          'rank', rank, 'created_at', created_at, 'updated_at', updated_at),
+			       false, created_at
+			  from extra
+			returning id, created_at
 		)
-		insert into public.events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
-		select key, 1, 'issue.created', created_by,
-		       jsonb_build_object('key', key, 'number', number, 'project', $1, 'title', title, 'status', 'triage',
-		                          'rank', rank, 'created_at', created_at, 'updated_at', updated_at),
-		       false, created_at, created_at
-		  from extra`, project, last+1, last+added, title)
+		insert into event_delivery_state (id, published_at) select id, created_at from written`, project, last+1, last+added, title)
 	vectors := make([]string, added)
 	for at := range vectors {
 		vectors[at] = embed.Literal(apitest.AngledVector(0.1+0.1*float64(at)/float64(added), 2))

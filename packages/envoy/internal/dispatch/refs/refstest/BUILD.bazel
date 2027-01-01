@@ -6,6 +6,7 @@ go_library(
         "backlink_counts.go",
         "backlink_kinds.go",
         "block_texts.go",
+        "edge_names.go",
         "main_16d6d3e2_backlink_count.go",
         "main_1c54deae_backlink_count.go",
         "main_c38ec898_loaders.go",

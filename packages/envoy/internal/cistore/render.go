@@ -147,7 +147,7 @@ func SummaryOf(s State) Summary {
 	return sum
 }
 
-func summaryOf(s State) (sum Summary, reported, current []projectedRun) {
+func summaryOf(s State) (sum Summary, reported, eligible []projectedRun) {
 	groups := map[category][]string{}
 	checkRuns := make([]CheckRunRef, 0)
 	var concludedRuns []ConcludedRunRef
@@ -192,6 +192,8 @@ func summaryOf(s State) (sum Summary, reported, current []projectedRun) {
 		ConcludedRuns:    concludedRuns,
 	}
 	seen := observed(s, view)
+	eligible = observedRuns(s, view.runs)
+	sum.keepHoldingStatus(eligible)
 	sum.reportRuns(s, seen)
 	if contexts := statusContexts(s.Statuses); contexts != nil {
 		sum.Statuses = make([]StatusRef, len(contexts))
@@ -203,7 +205,23 @@ func summaryOf(s State) (sum Summary, reported, current []projectedRun) {
 	if s.EmittedCount > 0 {
 		sum.SupersededSettlement = "true"
 	}
-	return sum, seen.runs, view.runs
+	return sum, seen.runs, eligible
+}
+
+func (s *Summary) keepHoldingStatus(runs []projectedRun) {
+	holding := map[uint64]bool{}
+	for _, run := range runs {
+		if run.holds() {
+			holding[uint64(run.CheckRunID)] = true
+		}
+	}
+	for _, refs := range [][]CheckRunRef{s.CheckRuns, s.CheckRunsByApp} {
+		for i, ref := range refs {
+			if !holding[ref.ID] {
+				refs[i].Status = ""
+			}
+		}
+	}
 }
 
 func (s *Summary) reportRuns(st State, view runView) {
@@ -242,4 +260,54 @@ func (s Summary) FailedChecks() []string {
 	}
 	slices.Sort(names)
 	return slices.Compact(append([]string{}, names...))
+}
+
+func (s *Summary) groupUnfinishedNames(runs, eligible []projectedRun) {
+	untold := map[string]bool{}
+	for _, run := range eligible {
+		untold[run.Name] = untold[run.Name] || run.ended
+		for _, named := range run.possible {
+			untold[named.Name] = untold[named.Name] || run.ended
+		}
+	}
+	names := slices.Concat(s.Running.Checks, s.Queued.Checks)
+	s.Running, s.Queued = group(nil), group(nil)
+	for _, name := range s.Passed.Checks {
+		if untold[name] {
+			names = append(names, name)
+		}
+	}
+	s.Passed = group(slices.DeleteFunc(s.Passed.Checks, func(name string) bool { return untold[name] }))
+	for i, run := range s.CheckRuns {
+		if untold[run.Name] && classify(Check{Status: "completed", Conclusion: run.Conclusion}) == catPassed {
+			s.CheckRuns[i].Conclusion = ""
+		}
+	}
+	for _, name := range names {
+		of := catSkipped
+		for _, run := range runs {
+			next := classify(*run.Check)
+			if run.Name != name || next == catRunning || next == catQueued || next == catPassed && (run.unresolved || untold[name]) {
+				continue
+			}
+			if of != catFailed && (of != catCancelled || next == catFailed) {
+				of = next
+			}
+		}
+		into := s.groupOf(of)
+		*into = group(append(slices.Clone(into.Checks), name))
+	}
+}
+
+func (s *Summary) groupOf(of category) *StatusGroup {
+	switch of {
+	case catPassed:
+		return &s.Passed
+	case catFailed:
+		return &s.Failed
+	case catCancelled:
+		return &s.Cancelled
+	default:
+		return &s.Skipped
+	}
 }

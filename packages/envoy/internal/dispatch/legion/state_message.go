@@ -91,15 +91,16 @@ func recordEvents(ctx context.Context, tx pgx.Tx, project string, at time.Time, 
 		with moved as (
 			select moved.issue_key, moved.field, moved.value::jsonb as value
 			from unnest($2::text[], $3::text[], $4::text[]) as moved(issue_key, field, value)
-		)
-		insert into legion_observations (project, issue_key, field, value, observed_at, changed_at)
-		select $1, moved.issue_key, moved.field, moved.value,
-			greatest($5::timestamptz, newest.observed_at + interval '1 microsecond'), $5::timestamptz
-		from moved
-		left join legion_current newest
-			on newest.project = $1 and newest.issue_key = moved.issue_key and newest.field = moved.field
-		where coalesce(newest.value, 'null'::jsonb) is distinct from moved.value
-	`, project, issueKeys, fields, values, at)
+		), written as (
+			insert into legion_observations (project, issue_key, field, value, observed_at, changed_at)
+			select $1, moved.issue_key, moved.field, moved.value,
+				greatest($5::timestamptz, newest.observed_at + interval '1 microsecond'), $5::timestamptz
+			from moved
+			left join legion_current newest
+				on newest.project = $1 and newest.issue_key = moved.issue_key and newest.field = moved.field
+			where coalesce(newest.value, 'null'::jsonb) is distinct from moved.value
+			returning project, issue_key, field, value, observed_at, changed_at
+		)`+projectObservations, project, issueKeys, fields, values, at)
 	if err != nil {
 		return 0, fmt.Errorf("store the Legion observations of %s's state events: %w", project, err)
 	}
@@ -118,12 +119,13 @@ func clearBootGenerations(ctx context.Context, tx pgx.Tx, project string, at tim
 		with generations as (
 			select issue_key, value, observed_at
 			from legion_current where project = $1 and field = $2
-		), cleared as (
+		), written as (
 			insert into legion_observations (project, issue_key, field, value, observed_at)
 			select $1, issue_key, $2, 'null'::jsonb,
 				greatest($3::timestamptz, observed_at + interval '1 microsecond')
 			from generations where value <> 'null'::jsonb
-		)
+			returning project, issue_key, field, value, observed_at, changed_at
+		), cleared as (`+projectObservations+`)
 		select exists (select 1 from generations)
 	`, project, FieldGeneration, at).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&tracked)

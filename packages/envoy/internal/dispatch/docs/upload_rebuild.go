@@ -19,7 +19,7 @@ import (
 func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pmdoc.Node) ([]byte, persistence.Version, error) {
 	artifactID := op.write.artifactID
 	if !op.write.cold {
-		return nil, 0, op.rebuildRefused(roomOpenHere)
+		return nil, 0, capRebuildRefused(op.capRebuild, roomOpenHere)
 	}
 	retired := op.fork.StateVector()
 	seed, err := encodeDocumentTreeHolding(tree, tree, op.fork.GetMap(marksMapName))
@@ -33,19 +33,19 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	waiting := readCapRebuildWaiting(ctx, op.tx, artifactID, stored.head, op.fork, op.write.rebuilt)
 	claim, cause, err := s.holdRoomForRebuild(ctx, op.tx, artifactID, s.roomHeld)
 	if errors.Is(err, ErrDocumentLive) {
-		return nil, 0, op.rebuildRefused(roomRebuilding)
+		return nil, 0, capRebuildRefused(op.capRebuild, roomRebuilding)
 	}
 	if err != nil {
 		return nil, 0, err
 	}
 	if cause != "" {
-		return nil, 0, op.rebuildRefused(cause)
+		return nil, 0, capRebuildRefused(op.capRebuild, cause)
 	}
 	report, err := s.persistence.RebuildTx(ctx, op.tx, artifactID, persistence.Version(stored.head), stored.generation, seed, claim)
 	var refusal *liveRebuildError
 	if errors.As(err, &refusal) {
 		s.log().Warn("dispatch: refuse a write's rebuild of the document", "room", artifactID, "error", err)
-		return nil, 0, op.rebuildRefused(refusal.cause)
+		return nil, 0, capRebuildRefused(op.capRebuild, refusal.cause)
 	}
 	if err != nil {
 		return nil, 0, err
@@ -62,22 +62,13 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	}
 	op.fork = fork
 	op.write.loss = nil
-	ledger, operation := ledgerFrom(ctx), "an "+op.capRebuild.words().noun
-	// kept for one release: decisions-step
-	if op.decisionsStep {
-		operation = "a decisions step"
-		ledger.stepRebuilt = append(ledger.stepRebuilt, RebuiltDocument{
-			Artifact: artifactID, RemovedUpdates: report.RemovedUpdates, RemovedSnapshots: report.RemovedSnapshots,
-			Head: report.Head, ReplacedHistoryClients: len(retired),
-		})
-	}
 	fields := []any{
 		"room", artifactID, "removed_updates", report.RemovedUpdates, "removed_snapshots", report.RemovedSnapshots,
 		"head", report.Head, "replaced_history_clients", len(retired),
 	}
 	fields = append(fields, waiting.fields()...)
-	ledger.AfterPublish(func() {
-		s.log().Info("dispatch: "+operation+" past the decode cap rebuilt its document's history in its transaction", fields...)
+	ledgerFrom(ctx).AfterPublish(func() {
+		s.log().Info("dispatch: an "+op.capRebuild.words().noun+" past the decode cap rebuilt its document's history in its transaction", fields...)
 	})
 	return seed, persistence.Version(report.Head), nil
 }

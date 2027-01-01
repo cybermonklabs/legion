@@ -154,6 +154,10 @@ func (s *St) finish(e Ent, g int8, mark *rules.WholeWanted) {
 	s.put(c)
 }
 
+func (c *Copy) notes(d rules.ReconcileDecision) {
+	c.Rl, c.Ra = max(c.Rl, int8(d.NotedListLost)), max(c.Ra, int8(d.NotedListAgain))
+}
+
 func (s *St) noteLost(mark *rules.WholeWanted) (f fault) {
 	if mark == nil || mark.Above.LogID != modelLogs[s.G] || s.marked() && mark.Above.LogSeq <= uint64(s.C.WAb) {
 		return ""
@@ -169,11 +173,15 @@ func (s *St) noteLost(mark *rules.WholeWanted) (f fault) {
 }
 
 func (s *St) reconcile(r Req) (moved bool, d rules.ReconcileDecision, f fault) {
+	if s.recordLog() != modelLogs[s.G] {
+		s.C.Rl, s.C.Ra = 0, 0
+	}
 	facts := rules.ReconcileFacts{
+		NotedListLost: uint64(s.C.Rl), NotedListAgain: uint64(s.C.Ra),
 		LogID: modelLogs[s.G], RecordLogID: s.recordLog(), LogLast: uint64(s.Last), NewestRead: true,
 		Finished: optionalEntry(s.C.E, s.C.G), Before: optionalEntry(s.C.Prev, s.C.PG), Newest: optionalEntry(s.top(), s.G),
 		AtFinished: optionalEntry(s.at(s.C.E.S), s.G), AtRow: optionalEntry(s.at(s.Row.S), s.G),
-		Row: s.row(), RowID: modelID(s.Row.I), RowKnown: true, Fanout: s.place(), WholeWanted: s.mark(),
+		Row: s.row(), RowID: modelID(s.Row.I), RowLogID: modelLogs[s.RG], RowKnown: true, Fanout: s.place(), WholeWanted: s.mark(),
 		LastCount: uint64(s.C.LC), Now: 1, AllSlicesPlaced: true, RecordsCurrent: s.counts(), BackupReached: s.Pl >= s.Back,
 		BothStoresChanged: !s.counts(), Start: r.Start != 0, Whole: r.Whole != 0, OpenLostGap: s.Gap != 0,
 		RowExpired: s.RG == s.G && s.Row.S != 0 && s.Row.S < s.First, Copied: true,
@@ -214,6 +222,7 @@ func (s *St) reconcile(r Req) (moved bool, d rules.ReconcileDecision, f fault) {
 			c.E = entry
 		}
 		c.setMark(d.WholeWanted)
+		c.notes(d)
 		if d.Gap {
 			s.noteGap()
 		}
@@ -224,6 +233,7 @@ func (s *St) reconcile(r Req) (moved bool, d rules.ReconcileDecision, f fault) {
 		c := s.C
 		c.E, c.Prev, c.PG, c.G, c.LC = Ent{}, Ent{}, 0, s.G, int8(d.LastCount)
 		c.setMark(d.WholeWanted)
+		c.notes(d)
 		if d.Gap {
 			s.noteGap()
 		}
@@ -247,13 +257,15 @@ func (s *St) reconcile(r Req) (moved bool, d rules.ReconcileDecision, f fault) {
 	}
 	if replaces || entry.S != s.C.E.S || g != s.C.G {
 		s.finish(entry, g, d.WholeWanted)
+		s.C.notes(d)
 		return true, d, f
 	}
 	if d.Status == "take_over" && !replaces && entry.S == s.C.E.S && g == s.C.G {
 		return false, d, fault("TAKEOVER the selected entry did not change the finished copy")
 	}
 	c := s.C
-	if c.setMark(d.WholeWanted); c != s.C {
+	c.setMark(d.WholeWanted)
+	if c.notes(d); c != s.C {
 		s.put(c)
 	}
 	return false, d, f
@@ -272,7 +284,7 @@ func (s *St) repair(recovered *rules.ListEntry, above *rules.LogPosition, mark *
 	}
 	facts := rules.LandingFacts{
 		LogID: modelLogs[s.G], RecordLogID: s.recordLog(), LogLast: uint64(s.Last), Finished: finished, Recovered: recovered,
-		Before: optionalEntry(s.C.Prev, s.C.PG), Landing: optionalEntry(s.top(), s.G), Fanout: s.place(), Row: s.row(), RowID: modelID(s.Row.I), Above: above,
+		Before: optionalEntry(s.C.Prev, s.C.PG), Landing: optionalEntry(s.top(), s.G), Fanout: s.place(), Row: s.row(), RowID: modelID(s.Row.I), RowLogID: modelLogs[s.RG], Above: above,
 	}
 	d := rules.BeforeListRewrite(facts)
 	if first := d.ReadFirst; first != nil {

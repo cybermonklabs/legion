@@ -50,10 +50,15 @@ type upkeepSource struct {
 
 func openCurrent(t *testing.T) *store.Store { return storetest.Open(t) }
 
+const issueBlockerDeliveriesMigration = 20261231222745
+
 func openBefore(version int) func(*testing.T) *store.Store {
 	return func(t *testing.T) *store.Store {
 		t.Helper()
 		earlier := storetest.OpenThrough(t, storetest.MigrationBefore(t, version))
+		if _, err := storetest.MigrateVersions(t.Context(), earlier, []int{issueBlockerDeliveriesMigration}); err != nil {
+			t.Fatalf("add the function that this build's issue answers call: %v", err)
+		}
 		if _, err := earlier.BuildSearchIndexes(t.Context()); err != nil {
 			t.Fatalf("build the search indexes of the schema before %d: %v", version, err)
 		}
@@ -214,7 +219,7 @@ func TestARestoredDumpServesTheSameReads(t *testing.T) {
 			}
 			restored := restoreDumpOf(t, source)
 			dumped.migrateCopy(t, restored)
-			read := func(db *store.Store) ([]string, []searchmodel.SearchCoverage, []string) {
+			read := func(db *store.Store) ([]string, searchmodel.SearchCoverage, []string) {
 				t.Helper()
 				reader := &store.Store{Pool: storetest.Traced(t, db.Pool, nil, map[string]string{
 					"search_path": "public, pg_catalog", "enable_indexscan": "off", "enable_bitmapscan": "off",
@@ -232,23 +237,15 @@ func TestARestoredDumpServesTheSameReads(t *testing.T) {
 				if result.Degraded != "" {
 					t.Fatalf("restored search degraded: %q", result.Degraded)
 				}
-				var coverage []searchmodel.SearchCoverage
-				for _, path := range []string{"/api/v1/search/coverage", "/api/v2/search-coverage"} {
-					response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-					if response.Code != http.StatusOK {
-						t.Fatalf("%s returned %d: %s", path, response.Code, response.Body.String())
-					}
-					coverage = append(coverage, apitest.DecodeBody[searchmodel.SearchCoverage](t, response))
-				}
-				return ranked, coverage, queuedItems(t, db)
+				return ranked, apitest.SearchCoverageResponse(t, handler), queuedItems(t, db)
 			}
 			wantRank, wantCoverage, wantQueue := read(source)
 			gotRank, gotCoverage, gotQueue := read(restored)
 			if !slices.Equal(wantRank, []string{first.Key, second.Key}) || !slices.Equal(gotRank, wantRank) {
 				t.Errorf("ranked ids before dump %v, after restore %v; want [%s %s] in both", wantRank, gotRank, first.Key, second.Key)
 			}
-			if !reflect.DeepEqual(gotCoverage, wantCoverage) || wantCoverage[0].Kinds.Issue.OldestLackingSeconds == nil ||
-				wantCoverage[0].Kinds.DocumentBlock.OldestLackingSeconds == nil {
+			if !reflect.DeepEqual(gotCoverage, wantCoverage) || wantCoverage.Kinds.Issue.OldestLackingSeconds == nil ||
+				wantCoverage.Kinds.DocumentBlock.OldestLackingSeconds == nil {
 				t.Errorf("restored coverage differs: before %+v, after %+v", wantCoverage, gotCoverage)
 			}
 			waiting := []string{"document_block/" + waitingWindow, "issue/" + pending.Key}

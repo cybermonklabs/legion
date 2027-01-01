@@ -172,12 +172,16 @@ func TestAuthAndOriginRefusalsCarryACode(t *testing.T) {
 	t.Run("a cross-origin cookie write", func(t *testing.T) {
 		handler, cookie, _ := cookieRouter(t, "https://dispatch.example")
 		for _, path := range []string{"/auth/logout", "/api/v1/issues", "/api/v2/issues"} {
-			request := httptest.NewRequest(http.MethodPost, "https://dispatch.example"+path, strings.NewReader(`{}`))
-			request.AddCookie(cookie)
-			request.Header.Set("Origin", "https://other.dispatch.example")
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			requireCodedRefusal(t, "foreign-origin POST "+path, response, http.StatusForbidden, "ORIGIN_REFUSED")
+			for name, origin := range map[string]string{"foreign-origin": "https://other.dispatch.example", "origin-less": ""} {
+				request := httptest.NewRequest(http.MethodPost, "https://dispatch.example"+path, strings.NewReader(`{}`))
+				request.AddCookie(cookie)
+				if origin != "" {
+					request.Header.Set("Origin", origin)
+				}
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				requireCodedRefusal(t, name+" POST "+path, response, http.StatusForbidden, "ORIGIN_REFUSED")
+			}
 		}
 	})
 
@@ -197,24 +201,4 @@ func TestAuthAndOriginRefusalsCarryACode(t *testing.T) {
 			}
 		}
 	})
-}
-
-func TestABrowserCheckWithoutAnOriginIsRefused(t *testing.T) {
-	t.Parallel()
-	handler, cookie, _ := cookieRouter(t, "https://dispatch.example")
-	answer := func(path string) *httptest.ResponseRecorder {
-		request := httptest.NewRequest(http.MethodPost, "https://dispatch.example"+path,
-			strings.NewReader(`{"command":"dispatch_issue_update","targets":{"issue":"ACME-1"},"policy":{"title":"Renamed"}}`))
-		request.Header.Set("Content-Type", "application/json")
-		request.AddCookie(cookie)
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		return response
-	}
-	check, write := answer("/api/v2/me/capability-checks"), answer("/api/v2/issues")
-	requireCodedRefusal(t, "a browser's capability check without an Origin", check, http.StatusForbidden, "ORIGIN_REFUSED")
-	if check.Code != write.Code || check.Body.String() != write.Body.String() {
-		t.Fatalf("the check without an Origin answered %d %s, and a write without one %d %s; want the same refusal",
-			check.Code, check.Body, write.Code, write.Body)
-	}
 }

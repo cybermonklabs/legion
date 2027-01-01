@@ -497,13 +497,17 @@ def _meta(line, faults):
     return obj["meta"]
 
 
+def _invalid_gzip():
+    return with_diagnostics(SetRefused("set: invalid gzip"), Diagnostic("set", "invalid gzipped JSON Lines"))
+
+
 def read_set_header(data: bytes) -> dict:
     """Read the header alone to select a frozen artifact before validating its rows."""
     try:
         with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
             line = stream.readline()
     except _GZIP_ERRORS as error:
-        raise SetRefused("set: invalid gzip") from error
+        raise _invalid_gzip() from error
     faults = []
     meta = _meta(line, faults)
     if faults:
@@ -516,7 +520,7 @@ def read_set(data: bytes, issue: str) -> QuerySet:
     try:
         lines = iter(gzip.decompress(data).splitlines())
     except _GZIP_ERRORS as error:
-        raise SetRefused("set: invalid gzip") from error
+        raise _invalid_gzip() from error
     faults = []
     meta = _meta(next(lines, b""), faults)
     for name in _HEADER_FIELDS:

@@ -101,7 +101,7 @@ func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *t
 						enqueueWindow(t, tx, refs.DocumentWindowKind, id, "first", "Upgrade notes\n\n"+markdown, "first", secondID)
 						return nil
 					}
-					return refs.WriteDocumentWindows(ctx, tx, id, markdown, blocks)
+					return refsindex.WriteDocumentWindows(ctx, tx, id, markdown, blocks)
 				}); err != nil {
 					t.Fatalf("write and window version %d of %s through refs: %v", version[id], id, err)
 				}

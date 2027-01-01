@@ -64,7 +64,7 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 			rig, fake := newRelayRigUnownedOnFakeClockAs(t, edge, answeredPublishes(t))
 			var publishes atomic.Int32
 			rig.relays.cfg.publishDeadLetter = countingPublish(&publishes, 0)(rig.relays.cfg.publishDeadLetter)
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			session := startSessionStandIn(t, rig.url, holder, nil)
 			rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
 			item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
@@ -169,7 +169,7 @@ func TestATakenOverProbeIsForgottenAndItsLateDoneCountsOnce(t *testing.T) {
 	holdRouteBounds(base.deps)
 	rig := outcomeRigOver(base)
 	_, lines := withRelayLog(t, rig)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.register(t, holder)
 	item, header, _ := owedFrame(role, receiptDaemon, holder, key, true)
@@ -229,7 +229,7 @@ func TestAProbeTakeoversAcknowledgementSettlesTheMessage(t *testing.T) {
 	base := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	holdRouteBounds(base.deps)
 	rig := outcomeRigOver(base)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.register(t, holder)
 	item, header, _ := owedFrame(role, receiptDaemon, holder, key, false)
@@ -505,7 +505,7 @@ func TestAStopSendsTheReceiptOfAProbeWhoseStreamIsGone(t *testing.T) {
 	r := newOrderRelay(orderMessage{role: true, age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 0}}})
 	defer close(r.abandoned)
 	m := r.relays
-	m.probeIncarnationRead = func(context.Context, *relayRun, *relayFrame) (*jetstream.ConsumerInfo, *natsgo.RawStreamMsg, probeIncarnation) {
+	m.probeIncarnationRead = func(context.Context, *relayRun, *relayFrame) (*jetstream.ConsumerInfo, *bus.StreamValue, probeIncarnation) {
 		return nil, nil, probeMismatch
 	}
 	r.probed(2)
@@ -698,6 +698,51 @@ func TestAPausedRelayStartsAgainWhereTheServerCannotReadItsMessage(t *testing.T)
 	restart()
 	if got := judged(); got != probeMatches {
 		t.Errorf("with the message whole again the probe judges its delivery %d, want %d", got, probeMatches)
+	}
+}
+
+func TestARetainedProbeAnsweredDoneLeavesItsFrameWhenTheReceiptFailsPastTheHandOver(t *testing.T) {
+	t.Parallel()
+	const holder, role, key = "ses_probe_left", "probe-left", "legion-outbox:32"
+	rig, fake := newRelayRigUnownedOnFakeClock(t, answeredPublishes(t))
+	var publishes atomic.Int32
+	rig.relays.cfg.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error {
+		publishes.Add(1)
+		return natsgo.ErrTimeout
+	}
+	var left atomic.Int64
+	left.Store(int64(time.Minute))
+	rig.relays.setOwned(&relayTerm{ctx: t.Context(), handedOver: func() time.Duration { return time.Duration(left.Load()) }})
+	session := startSessionStandIn(t, rig.url, holder, nil)
+	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
+	item, header, _ := owedFrame(role, receiptDaemon, holder, key, true)
+	seq := storeOwed(t, rig, holder, item, header)
+	requireFrames(t, session.receive(t, 1), item)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, holder)
+	ctx := testwait.Context(t)
+	consumer, err := rig.consumers.Info(ctx, holder)
+	if err != nil {
+		t.Fatalf("read %s's consumer: %v", holder, err)
+	}
+	stored, err := rig.harness.client.JS().GetMsg(bus.Stream, seq)
+	if err != nil {
+		t.Fatalf("read the probe's message at %d: %v", seq, err)
+	}
+	run := &relayRun{sessionID: holder, consumerName: consumer.Name, consumerCreated: consumer.Created}
+	answers := &countingAcker{}
+	owed := &relayRoleReceipt{owed: bus.KeepOf(contracts.LegacyAgentSubject(holder), header).Receipt, item: roleReceiptItem(item), storedAt: stored.Time, delivered: 1}
+	run.probe = &relayFrame{run: run, acker: answers, receipt: owed, wholeDone: true, delivered: 1,
+		streamID: rig.streamID(t), streamSeq: seq, subject: stored.Subject, storedAt: stored.Time, probeReply: bus.RelayReplyDone}
+	fake.StepWall(time.Second)
+	left.Store(0)
+	var goesOn bool
+	var why relayCancelReason
+	testwait.Returns(t, "the settle of the probe to return with no wait", func() { goesOn, why = rig.relays.settleProbeBeforeRewind(ctx, run) })
+	if n := publishes.Load(); n != 1 || !goesOn || why != relayCancelUnknown {
+		t.Fatalf("UNKNOWN: the settle attempted %d receipt publishes and returned %t, %v; want 1 attempt and true, %v", n, goesOn, why, relayCancelUnknown)
+	}
+	if acks, naks := answers.acks.Load(), answers.naks.Load(); acks != 0 || naks != 0 {
+		t.Fatalf("the probe's frame got %d acknowledgements and %d refusals, want none: its receipt failed past the hand-over, so the frame is the next relay's", acks, naks)
 	}
 }
 

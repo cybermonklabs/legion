@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { utf8Bytes } from "./dispatch-text-rules";
-import { JSON_SEQUENCE_MAX, STREAM_ID_MAX_BYTES } from "./envoy-native-frames";
+import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import {
   decodeEnvoyPresence,
   ENVOY_PRESENCE_LIMITS,
@@ -11,7 +11,6 @@ import {
   type EnvoyPresenceMail,
   encodeEnvoyPresence,
   envoyPresenceKey,
-  registrationStream,
 } from "./envoy-native-records";
 import { ENVOY_NATIVE_SESSION_ID_MAX_BYTES } from "./envoy-native-subjects";
 import { textBytes } from "./envoy-native-text";
@@ -45,11 +44,6 @@ const presence = vectors<{
   refused: Refused[];
   mail_ignored: { name: string; mail: string }[];
 }>("presence");
-
-const streams = vectors<{
-  registration_streams: { name: string; identity: string; registration_stream: string }[];
-  registration_stream_identity_refused: { name: string; identity: string }[];
-}>("context-records");
 
 test("each presence decodes to its record under its key, and a missing instance id stays missing", () => {
   const keys = new Set<string>();
@@ -138,24 +132,6 @@ test("the largest presence, with mail of the most mailboxes, has the exported ma
   const encoded = encodeEnvoyPresence(largest);
   expect(utf8Bytes(encoded)).toBe(ENVOY_PRESENCE_MAX_BYTES);
   expect(decodeEnvoyPresence(encoded)).toEqual(largest);
-});
-
-test("a registration's stream is the digest of its log's identity", () => {
-  expect(
-    streams.registration_streams.map((row) => ({
-      ...row,
-      registration_stream: registrationStream(row.identity),
-    }))
-  ).toEqual(streams.registration_streams);
-  expect(streams.registration_streams.map((row) => row.identity.length)).toEqual(
-    expect.arrayContaining([1, STREAM_ID_MAX_BYTES])
-  );
-  for (const row of streams.registration_stream_identity_refused) {
-    expect(() => registrationStream(row.identity), row.name).toThrow();
-  }
-  expect(streams.registration_stream_identity_refused.map((row) => row.identity.length)).toContain(
-    STREAM_ID_MAX_BYTES + 1
-  );
 });
 
 test("each presence encodes back to the exact bytes Go's encoder writes", () => {

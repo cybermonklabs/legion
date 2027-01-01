@@ -8,8 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const deliveryRankTriggerOwners = 20261229063508
-
 var deliveryRankTables = []string{"delivery_rank_issue_revisions", "delivery_rank_project_revisions", "delivery_rank_order_wakes"}
 
 var deliveryRankHelpers = []string{"delivery_rank_advance_issue(text)", "delivery_rank_advance_project(text)", "delivery_rank_order_projects(text[])"}
@@ -23,6 +21,7 @@ const bothOrdersMoved = "PRIV=1 PUB=1 wake:PRIV wake:PUB"
 
 type deliveryRankWrite struct {
 	name, function, before, write, stored string
+	byServer                              bool
 }
 
 func (write deliveryRankWrite) movesOrders() bool { return write.stored == bothOrdersMoved }
@@ -56,8 +55,8 @@ var deliveryRankWrites = []deliveryRankWrite{
 		before: `update pull_request_heads set state = 'merged' where repo = 'acme/widgets' and number = 7`,
 		write:  `update merge_window_repositories set default_branch = 'trunk' where repo = 'acme/widgets'`, stored: bothOrdersMoved},
 	{name: "a merge is finalized", function: "delivery_rank_queue_inputs()",
-		write:  `insert into events (issue_key, seq, type, actor, payload, notify) values ('PUB-1', 9001, 'pull_request.finalized', '@alice', '{"protected": true}', false)`,
-		stored: bothOrdersMoved},
+		write:  `insert into events (issue_key, seq, type, actor, payload, notify) values ('PUB-1', 9001, 'pull_request.finalized', '@alice', '{"repository": "acme/widgets", "number": 7, "protected": true}', false)`,
+		stored: bothOrdersMoved, byServer: true},
 	{name: "a run reports", function: "delivery_rank_queue_inputs()",
 		write:  `insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks) values ('PUB-1', '@b1', 1, 'Done', 'pass', 'abc', '{}')`,
 		stored: bothOrdersMoved},
@@ -150,6 +149,15 @@ func TestARequestsWriteMovesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
 	seedDeliveryRankRows(t, database)
 	for _, test := range deliveryRankWrites {
 		t.Run(test.name, func(t *testing.T) {
+			if test.byServer {
+				inDeliveryRankTx(t, database, test.before, func(tx pgx.Tx) {
+					deliveryRankExec(t, tx, test.write, "set constraints all immediate")
+					if stored := deliveryRankRows(t, tx); stored != test.stored {
+						t.Errorf("the server's write stores %q, want %q", stored, test.stored)
+					}
+				})
+				return
+			}
 			inDeliveryRankTx(t, database, test.before, func(tx pgx.Tx) {
 				closeDeliveryRankTables(t, tx)
 				asOutsiderOfThePrivateProject(t, tx)
@@ -162,24 +170,32 @@ func TestARequestsWriteMovesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
 					t.Errorf("the write stores %q, want %q", stored, test.stored)
 				}
 			})
-			inDeliveryRankTx(t, database, test.before, func(tx pgx.Tx) {
-				closeDeliveryRankTables(t, tx)
-				giveCallersRights(t, tx, test.function)
-				asOutsiderOfThePrivateProject(t, tx)
-				_, err := tx.Exec(t.Context(), deliveryRankSQL(test.write))
-				wantInsufficientPrivilege(t, "the write while "+test.function+" has the rights of its caller", err)
-			})
+			withCallersRights := func(closed bool) (string, error) {
+				var stored string
+				var refused error
+				inDeliveryRankTx(t, database, test.before, func(tx pgx.Tx) {
+					if closed {
+						closeDeliveryRankTables(t, tx)
+					}
+					giveCallersRights(t, tx, test.function)
+					asOutsiderOfThePrivateProject(t, tx)
+					if _, refused = tx.Exec(t.Context(), deliveryRankSQL(test.write)); refused == nil {
+						deliveryRankExec(t, tx, "set constraints all immediate", "reset role")
+						stored = deliveryRankRows(t, tx)
+					}
+				})
+				return stored, refused
+			}
 			if !test.movesOrders() {
+				_, err := withCallersRights(true)
+				wantInsufficientPrivilege(t, "the write while "+test.function+" has the rights of its caller", err)
 				return
 			}
-			inDeliveryRankTx(t, database, test.before, func(tx pgx.Tx) {
-				giveCallersRights(t, tx, test.function)
-				asOutsiderOfThePrivateProject(t, tx)
-				deliveryRankExec(t, tx, test.write, "set constraints all immediate", "reset role")
-				if stored := deliveryRankRows(t, tx); stored != "PUB=1 wake:PUB" {
-					t.Errorf("with the rights of its caller and the tables open the write stores %q, want no move of the private project's order", stored)
+			for _, closed := range []bool{true, false} {
+				if stored, err := withCallersRights(closed); err != nil || stored != "" {
+					t.Errorf("with the rights of its caller and its tables closed %t the write stores %q (%v), want no move, because the policy hides the issue that it blocks", closed, stored, err)
 				}
-			})
+			}
 		})
 	}
 }
@@ -231,25 +247,6 @@ func TestAnOrderIsCountedAtTheCommitWhoeverStagedIt(t *testing.T) {
 	})
 }
 
-func TestTheServersOwnWritesMoveTheSameOrdersAsBeforeTheMigration(t *testing.T) {
-	t.Parallel()
-	earlier, current := openMigratedTestStore(t, deliveryRankTriggerOwners-1), openTestStore(t)
-	seedDeliveryRankRows(t, earlier)
-	seedDeliveryRankRows(t, current)
-	for _, test := range deliveryRankWrites {
-		stored := map[*Store]string{}
-		for _, database := range []*Store{earlier, current} {
-			inDeliveryRankTx(t, database, test.before, func(tx pgx.Tx) {
-				deliveryRankExec(t, tx, test.write, "set constraints all immediate")
-				stored[database] = deliveryRankRows(t, tx)
-			})
-		}
-		if stored[earlier] != test.stored || stored[current] != test.stored {
-			t.Errorf("%s: stored %q before the migration and %q after it, want %q both times", test.name, stored[earlier], stored[current], test.stored)
-		}
-	}
-}
-
 func TestNoRequestCallsTheDeliveryRankFunctionsItself(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -283,51 +280,6 @@ func TestNoRequestCallsTheDeliveryRankFunctionsItself(t *testing.T) {
 			asOutsiderOfThePrivateProject(t, tx)
 			_, err := tx.Exec(t.Context(), call)
 			wantInsufficientPrivilege(t, call, err)
-		})
-	}
-}
-
-func TestTheDeliveryRankFunctionsChangeOwnerBesideHeldTables(t *testing.T) {
-	t.Parallel()
-	database := openMigratedTestStore(t, deliveryRankTriggerOwners-1)
-	holder, err := database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = holder.Rollback(context.WithoutCancel(t.Context())) }()
-	deliveryRankExec(t, holder, `lock table issues, issue_links, project_rank_orders, projects, workflow_task_slots, workflow_task_pull_requests, pull_request_heads,
-		merge_window_repositories, events, workflow_run_reports, workflow_run_launches, `+strings.Join(deliveryRankTables, ", ")+` in access exclusive mode`)
-	migrateThrough(t, database, deliveryRankTriggerOwners)
-	var owners int
-	if err := database.Pool.QueryRow(t.Context(), `select count(*) from pg_proc where prosecdef and proname = 'delivery_rank_queue_inputs'`).Scan(&owners); err != nil || owners != 1 {
-		t.Fatalf("after the migration %d functions delivery_rank_queue_inputs run as their owner: %v, want 1", owners, err)
-	}
-}
-
-func TestAnUpgradeAfterADeliveryRankRollbackAppliesTheMigrationAgain(t *testing.T) {
-	t.Parallel()
-	for script, applied := range map[string]string{
-		"20261228185300_rank_revision_readers":        `select to_regprocedure('public.dispatch_issue_rank_revision(text)') is not null`,
-		"20261229063508_delivery_rank_trigger_owners": `select prosecdef from pg_proc where oid = 'public.delivery_rank_queue_inputs()'::regprocedure`,
-	} {
-		t.Run(script, func(t *testing.T) {
-			t.Parallel()
-			database := openTestStore(t)
-			require := func(when string, want bool) {
-				t.Helper()
-				var got bool
-				if err := database.Pool.QueryRow(t.Context(), applied).Scan(&got); err != nil || got != want {
-					t.Fatalf("%s the functions stand as the migration left them: %t, %v, want %t", when, got, err, want)
-				}
-			}
-			if err := runDownScript(t, database, script, psqlStops); err != nil {
-				t.Fatal(err)
-			}
-			require("after the rollback", false)
-			if err := database.Migrate(t.Context()); err != nil {
-				t.Fatalf("upgrade after the rollback: %v", err)
-			}
-			require("after the next upgrade", true)
 		})
 	}
 }

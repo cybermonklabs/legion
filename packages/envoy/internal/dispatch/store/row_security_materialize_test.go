@@ -1,8 +1,9 @@
+//go:build testhooks
+
 package store
 
 import (
 	"context"
-	"flag"
 	"fmt"
 	"io/fs"
 	"os"
@@ -13,8 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-var updateContentRowSecurity = flag.Bool("update-content-row-security", false, "Write fixed content row-security migration SQL")
 
 // TestContentRowSecurityMigrationMatchesRegistry compares each generated migration with what the registry renders.
 func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
@@ -28,7 +27,29 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		rendered[path] = true
 		matchContentMigration(t, path, migration.Up)
 	}
+	matchRequestRules(t, rendered)
+	posts, err := RowSecurityDirectPostMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range posts {
+		path := "migrations/" + migration.Name + ".up.sql"
+		rendered[path] = true
+		matchContentMigration(t, path, migration.Up)
+	}
 	requireNoOtherContentFile(t, rendered)
+	for name, render := range map[string]func() (string, error){
+		"20270101140020_direct_post_stamps":  RowSecurityDirectPostStampsSQL,
+		"20270101140050_direct_post_lookups": RowSecurityDirectPostLookupsSQL,
+		"20270101160000_going_rows_closed":   RowSecurityClosedRowsSQL,
+		"20270101161000_reply_event_keys":    RowSecurityReplyPreviewsSQL,
+	} {
+		sql, err := render()
+		if err != nil {
+			t.Fatal(err)
+		}
+		matchContentMigration(t, "migrations/"+name+".up.sql", sql)
+	}
 	for _, stage := range []struct {
 		name string
 		up   func() (string, error)
@@ -48,6 +69,9 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		{"20261231060000_one_plan", RowSecurityOnePlanSQL, RowSecurityOnePlanDownSQL},
 		{"20261231093547_role_failed_event_keys", RowSecurityRoleFailedSQL, RowSecurityRoleFailedDownSQL},
 		{"20261231231143_primary_key_stamp_read", RowSecurityPrimaryKeyReadSQL, RowSecurityPrimaryKeyReadDownSQL},
+		{"20270101090000_messages_reach_unseen_agents", RowSecurityUnseenReadersSQL, RowSecurityUnseenReadersDownSQL},
+		{checkInEventsMigration, RowSecurityCheckInEventsSQL, RowSecurityCheckInEventsDownSQL},
+		{"20270101125500_insert_pass", RowSecurityInsertPassSQL, RowSecurityInsertPassDownSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up
@@ -73,24 +97,21 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	matchContentMigration(t, "migrations/20261229080300_role_holder_revision_keys.up.sql", revisions)
 	matchCoverageStamps(t)
 	matchIssueListStamps(t)
+	matchCheckInRowSecurity(t)
 }
 
-func matchContentMigration(t *testing.T, path, rendered string) {
+func matchCheckInRowSecurity(t *testing.T) {
 	t.Helper()
-	if *updateContentRowSecurity {
-		if err := os.WriteFile(path, []byte(rendered), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return
+	const path = "migrations/" + checkInTableMigration + ".up.sql"
+	written, _, found := strings.Cut(heldMigration(t, path), checkInRowSecurityStart)
+	if !found {
+		t.Fatalf("%s has no start of its generated project protection", path)
 	}
-	held, err := migrationFiles.ReadFile(path)
+	protection, err := checkInRowSecuritySQL()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(held) != rendered {
-		writer, _, _ := strings.Cut(t.Name(), "/")
-		t.Errorf("%s differs from its renderer. A migration that main holds is never written again: put the change into a new one. Only a file that no release has can be regenerated, with -run '^%s$' -update-content-row-security", path, writer)
-	}
+	matchContentMigration(t, path, written+checkInRowSecurityStart+protection+checkInKeyFillDone)
 }
 
 func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
@@ -99,33 +120,24 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 	if *updateContentRowSecurity {
 		files = os.DirFS(".")
 	}
-	held, err := fs.Glob(files, "migrations/*_"+contentStampsAlone.Step+"*.up.sql")
-	if err != nil {
-		t.Fatal(err)
+	var held []string
+	for _, step := range []string{contentStampsAlone.Step, contentPolicies.Step, directPostColumns.Step, directPostPolicies.Step} {
+		found, err := fs.Glob(files, "migrations/*_"+step+"*.up.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, found...)
 	}
 	for _, path := range held {
 		if rendered[path] {
 			continue
 		}
 		if !*updateContentRowSecurity {
-			t.Errorf("%s has no renderer. A migration that main holds stays: keep its renderer. Only a file that no release has can be removed, with -run '^%s$' -update-content-row-security", path, t.Name())
+			t.Errorf("%s has no renderer. A migration that main holds stays: keep its renderer. Only a file that no release has can be removed, with -tags testhooks -run '^%s$' -update-content-row-security", path, t.Name())
 		} else if err := os.Remove(path); err != nil {
 			t.Fatal(err)
 		}
 	}
-}
-
-func heldMigration(t *testing.T, path string) string {
-	t.Helper()
-	read := migrationFiles.ReadFile
-	if *updateContentRowSecurity {
-		read = os.ReadFile
-	}
-	held, err := read(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(held)
 }
 
 func matchCoverageStamps(t *testing.T) {

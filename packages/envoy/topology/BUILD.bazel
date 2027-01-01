@@ -6,12 +6,13 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "topology",
     srcs = [
-        "context_source.go",
-        "control_names.go",
+        "catchup_names.go",
+        "catchup_old_mail.go",
         "fanout_names.go",
         "fanout_stores.go",
         "intake.go",
         "lacking_servers.go",
+        "mailboxes.go",
         "request_info.go",
         "role_mail.go",
         "role_service_stores.go",
@@ -34,6 +35,7 @@ go_test(
     name = "topology_test",
     size = "small",
     srcs = [
+        "catchup_old_mail_test.go",
         "fanout_slice_test.go",
         "fanout_stores_test.go",
         "lacking_servers_test.go",
@@ -72,30 +74,13 @@ go_control_run_test(
 )
 
 # keep
-go_control_run_test(
-    name = "control_webhook_handled_without_its_mark",
-    size = "small",
-    timeout = "short",
-    filter = "TestOnlyTheStoresOfAHubWithAccountsHaveNoMark",
-    library = ":topology",
-    message = "a store that is not made on a hub without accounts",
-    patch = "faults/webhook-handled-without-its-mark.patch",
-    services = [],
-    target_compatible_with = ["@platforms//os:linux"],
-    test = ":topology_test",
-)
-
-# keep
 control_run_inventory_test(
     name = "control_run_inventory_test",
     size = "small",
     timeout = "short",
     patches = glob(["faults/*.patch"]),
     roots = ["packages/envoy/topology/faults/"],
-    runs = [
-        ":control_fanout_ttl_disabled",
-        ":control_webhook_handled_without_its_mark",
-    ],
+    runs = [":control_fanout_ttl_disabled"],
 )
 
 exports_files(

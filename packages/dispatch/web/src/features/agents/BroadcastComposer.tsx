@@ -1,6 +1,6 @@
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Button, Chip } from "@legion/design/ui";
+import { Button, Chip, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { type ReactNode, type Ref, useId, useRef, useState } from "react";
 
 import type { Agent, MessageDeliveryMode } from "../../api/types";
@@ -19,7 +19,7 @@ import {
   textMutedOnSurface,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
-import { capabilityLabel, deliveryMode } from "../conversation/delivery";
+import { capabilityLabel, deliveryCapabilities, deliveryMode } from "../conversation/delivery";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { NARROW_OR_SHORT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
@@ -87,7 +87,7 @@ export function BroadcastComposer({
   const asideOnly =
     isBroadcast && mode.defaulted && delivery === "aside"
       ? agents.filter((agent) => {
-          const capabilities = agent.capabilities ?? [];
+          const capabilities = deliveryCapabilities(agent);
           return (
             selected.has(agent.session_id) &&
             capabilities.includes("aside") &&
@@ -128,6 +128,7 @@ export function BroadcastComposer({
           key: mode.composed.key,
           picked: !mode.defaulted,
           selected: [...selected],
+          unseen: mode.composed.unseen,
         },
         mode.composed.plan
       );
@@ -184,7 +185,7 @@ export function BroadcastComposer({
         {heading}
       </h2>
       <CappedGroup
-        className="mt-2 flex flex-wrap items-center gap-2 xl:any-pointer-coarse:gap-y-6 narrow-or-short:col-span-full narrow-or-short:mt-0 short:col-span-3 [&>li]:min-w-0 [&>li]:max-w-full"
+        className={`mt-2 flex flex-wrap items-center gap-2 ${XL_CLEARANCE_FOR_28} narrow-or-short:col-span-full narrow-or-short:mt-0 short:col-span-3 [&>li]:min-w-0 [&>li]:max-w-full`}
         label="agents"
         list="Selected agents"
         max={compact ? COMPACT_RECIPIENTS_SHOWN : LAYOUT_GROUP_MAX}

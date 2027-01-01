@@ -46,18 +46,19 @@ const releaseBeforeStartTotals = `{"generation": 0, "live": false, "fromZero": 0
 type leftIssue struct {
 	beforeUpgrade *upgradeHook
 
-	source            string
-	task              string
-	steps             []string
-	place             int
-	held              bool
-	child             bool
-	failed            bool
-	finishedUncounted bool
-	leftUncounted     bool
-	readmitted        leftReadmission
-	testerNoCommit    bool
-	noPull            bool
+	source             string
+	task               string
+	steps              []string
+	place              int
+	held               bool
+	child              bool
+	failed             bool
+	finishedUncounted  bool
+	leftUncounted      bool
+	readmitted         leftReadmission
+	testerNoCommit     bool
+	noPull             bool
+	countedImplementer bool
 }
 
 var stepPhases = map[string]phase.Phase{"implementer": phase.Implementing, "tester": phase.Testing, "reviewer": phase.Reviewing}
@@ -278,6 +279,16 @@ func (r *leftIssueRig) seedLeft(created, parent createdIssue, spec string) {
 			values ($1, $2, $3, $4, 0, 0, $5, 'done before the release', $6, now() - interval '2 hours', 1, $9, $10, $11, $9, 1, 1, $7, $8)`,
 			key, role, string(r.token(claim.Role(role))), commit, verdict, role+"-record-"+key, left.task, i+1, task, at, r.enteredFrom(i+1))
 		if left.finishedUncounted {
+			continue
+		}
+		if role == string(claim.RoleImplementer) && left.countedImplementer {
+			run := store.LegacyTaskRun{Generation: 1, Task: left.task, Kind: "step", Place: i + 1, Starts: 1}
+			exec("the counted implementation of "+key, `insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record)
+				select issue, step_task, 'step', step_place, 1, claim, completed_at - interval '1 hour', 'ended',
+					jsonb_build_object('id', $5::text, 'generation', 1, 'type', 'implementation', 'result', 'passed',
+						'endCommit', handoff_commit, 'ended_at', completed_at, 'session', $6::text)
+				from phases where issue = $1 and role = $2 and step_task = $3 and step_place = $4`,
+				key, role, left.task, i+1, run.ID(key), "ses_"+role+"_"+strings.ToLower(key))
 			continue
 		}
 		r.seedRun(i+1, "ended", at)

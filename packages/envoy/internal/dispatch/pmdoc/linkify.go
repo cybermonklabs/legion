@@ -47,6 +47,7 @@ type linkifyBlock struct {
 	asked        int
 	head         int
 	cut, cutHead int
+	sign         addressSign
 }
 
 func linkifyBlockOf(pc parser.Context, parent ast.Node) *linkifyBlock {
@@ -66,7 +67,7 @@ func (linkifyGuard) Parse(parent ast.Node, block text.Reader, pc parser.Context)
 	last, isText := parent.LastChild().(*ast.Text)
 	ended := isText && last.Segment.Stop == at && last.Segment.Start <= state.asked
 	state.asked, state.cut = at, -1
-	if !pc.IsInLinkLabel() {
+	if !pc.IsInLinkLabel() && state.sign.inWordAt(block.Source(), at, segment.Stop) {
 		if link := readLiteralAddress(parent, block, pc, segment); link != nil {
 			return link
 		}
@@ -123,6 +124,33 @@ func (linkifyGuard) CloseBlock(parent ast.Node, block text.Reader, pc parser.Con
 		linkTextAddresses(parent, block.Source())
 	}
 }
+
+type addressSign struct {
+	from, word, at, stop int
+}
+
+func (sign *addressSign) inWordAt(source []byte, at, stop int) bool {
+	if sign.stop != stop || at < sign.from || at > sign.at {
+		*sign = nextAddressSign(source, at, stop)
+	}
+	return sign.at < stop && at >= sign.word
+}
+
+func nextAddressSign(source []byte, from, stop int) addressSign {
+	for at := from; at < stop; at++ {
+		if addressBytes[source[at]] && opensAddressSign(source[at:stop]) {
+			word := from + max(0, bytes.LastIndexByte(source[from:at], ' '))
+			return addressSign{from: from, word: word, at: at, stop: stop}
+		}
+	}
+	return addressSign{from: from, at: stop, stop: stop}
+}
+
+func opensAddressSign(text []byte) bool {
+	return text[0] == '@' || bytes.HasPrefix(text, []byte("://")) || literalURLPrefix(text)
+}
+
+var addressBytes = [256]bool{'@': true, ':': true, '&': true, 'w': true, 'W': true}
 
 func readLiteralAddress(parent ast.Node, block text.Reader, pc parser.Context, segment text.Segment) ast.Node {
 	source, stop := block.Source(), segment.Stop

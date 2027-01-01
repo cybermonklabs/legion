@@ -1,0 +1,14 @@
+# nats-calls-confirmed-without-the-yes: a receipt counts the copies that another replica has confirmed
+# package: ./internal/catchup/
+# must fail: TestAReceiptMovesThePlaceOnceAndForward/the_same_receipt_at_two_replicas
+--- a/packages/envoy/internal/catchup/calls/receipt.go
++++ b/packages/envoy/internal/catchup/calls/receipt.go
+@@ -190,7 +190,7 @@
+ 	if err != nil {
+ 		return at, native.SessionPlace{}, err
+ 	}
+-	if confirmed != 0 && written.Wrote {
++	if confirmed != 0 {
+ 		c.settings.Copies(Confirmed, confirmed)
+ 	}
+ 	numbers, err := forms.Numbers(at.Session, written.Record)

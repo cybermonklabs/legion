@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
@@ -27,11 +28,11 @@ const (
 	internalCallsLimit = 31
 )
 
-// TestTheInternalCallsAreFewAndEachNamesItsPrograms holds the routes under /api/internal to the files
+// TestTheInternalCallsAreListedAndFew holds the routes under /api/internal to the files
 // of testdata/internal-routes/, one empty file for each, named as those of testdata/v1-routes/, so that
 // two pull requests that add different calls change different files. The document of the calls is beside
 // the limit.
-func TestTheInternalCallsAreFewAndEachNamesItsPrograms(t *testing.T) {
+func TestTheInternalCallsAreListedAndFew(t *testing.T) {
 	t.Parallel()
 	listed, served := listedRoutes(t, routeList{dir: internalRoutesDir, root: core.InternalPrefix}), servedRoutes(t, core.InternalPrefix)
 	for _, name := range served {
@@ -44,21 +45,62 @@ func TestTheInternalCallsAreFewAndEachNamesItsPrograms(t *testing.T) {
 			t.Errorf("%s is listed and not served: delete testdata/internal-routes/%s", name, url.PathEscape(name))
 		}
 	}
-	calls := slices.DeleteFunc(slices.Clone(served), func(name string) bool { return name == "GET "+api.OpenAPIInternalPath })
+	calls := slices.DeleteFunc(slices.Clone(served), func(name string) bool { return name == "GET "+requestkit.OpenAPIInternalPath })
 	if len(calls) == 0 || len(calls) > internalCallsLimit {
 		t.Errorf("/api/internal holds %d calls, want 1 to %d: a new call takes the place of one that goes", len(calls), internalCallsLimit)
 	}
-	for _, route := range composed(t, apptest.WithoutTestHooks()) {
-		if !route.Route.AtInternal() {
-			continue
-		}
-		call := route.Method() + " " + route.Pattern()
-		if len(route.Route.Internal.Programs) == 0 {
-			t.Errorf("%s names no program that it is for", call)
-		}
-		if held, want := core.PatternWildcards(route.Pattern()), core.PatternWildcards(route.Route.RowAddress().Pattern); !slices.Equal(held, want) {
-			t.Errorf("%s holds the path values %v, want those of its row, by which its project, its sight and its digest are found: %v", call, held, want)
-		}
+}
+
+func TestTheServerRefusesAnInternalAddressThatBreaksItsRow(t *testing.T) {
+	t.Parallel()
+	const workflow = "GET /issues/{key}/workflow"
+	programs := []core.Program{core.LegionDaemon}
+	for _, broken := range []struct {
+		why, row, want string
+		change         func(*core.RouteRow)
+	}{
+		{"an address that names no program", workflow, "GET /api/internal/issues/{key}/state names no program", func(row *core.RouteRow) {
+			row.Internal = core.InternalAddress{Pattern: "/issues/{key}/state"}
+		}},
+		{"an address that drops a path value of its row", workflow, "GET /api/internal/workflow holds the path values []", func(row *core.RouteRow) {
+			row.Internal = core.InternalAddress{Programs: programs, Pattern: "/workflow"}
+		}},
+		{"an address that renames a path value of its row", workflow, "GET /api/internal/issues/{issue}/workflow holds the path values [issue]", func(row *core.RouteRow) {
+			row.Internal = core.InternalAddress{Programs: programs, Pattern: "/issues/{issue}/workflow"}
+		}},
+		{"a row at /api/internal itself that names no program", "GET /settings/delivery", "GET /api/internal names no program", func(row *core.RouteRow) {
+			row.Versions, row.Pattern = core.OnlyInternal, ""
+		}},
+		{"a row with cases at an address that names no program", workflow, "GET /api/internal/made-up-workflows/{key} names no program", func(row *core.RouteRow) {
+			entry := *row
+			entry.Versions, entry.Internal = core.OnlyV2, core.InternalAddress{}
+			*row = core.RouteRow{
+				Method: entry.Method, Pattern: "/made-up-workflows/{key}", Versions: core.OnlyV2, Internal: core.InternalAddress{Pattern: "/made-up-workflows/{key}"},
+				Query: entry.Query, Shape: entry.Shape, Refusals: entry.Refusals, Cases: core.Cases{"workflow": {Entry: entry}},
+			}
+		}},
+	} {
+		t.Run(broken.why, func(t *testing.T) {
+			t.Parallel()
+			registries := testserver.WithRouteRegistry(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()))
+			rows := core.RouteRegistryRowsForTest(core.RouteRegistriesApiForTest(&registries))
+			changed := 0
+			planted := slices.Clone(*rows)
+			for at, build := range planted {
+				planted[at] = func(s *core.Server) core.RouteRow {
+					declared := build(s)
+					if declared.Method+" "+declared.Pattern == broken.row {
+						broken.change(&declared)
+						changed++
+					}
+					return declared
+				}
+			}
+			*rows = planted
+			if refusal := testserver.RegisterRefusalOf(t, registries); changed == 0 || !strings.Contains(refusal, broken.want) {
+				t.Errorf("the server started with the %d changed rows, or refused them with %q, want a refusal that says %q", changed, refusal, broken.want)
+			}
+		})
 	}
 }
 
@@ -139,76 +181,6 @@ func TestARowKeepsItsRulesAtItsInternalAddress(t *testing.T) {
 	}
 }
 
-func (mount callerMount) targetAt(pattern, target string) string {
-	values := mount.pathValues(target)
-	segments := strings.Split(pattern, "/")
-	for at, segment := range segments {
-		if name, wildcard := strings.CutPrefix(segment, "{"); wildcard {
-			segments[at] = url.PathEscape(values[strings.TrimSuffix(name, "}")])
-		}
-	}
-	moved := strings.Join(segments, "/")
-	if _, query, asked := strings.Cut(target, "?"); asked {
-		moved += "?" + query
-	}
-	return moved
-}
-
-// TestASecondAddressAnswersEachCallerAsThePublicOne sends the valid request of each row that has both
-// addresses to the internal one, as each kind of caller, and holds the answer to the one that is
-// recorded for the public address.
-func TestASecondAddressAnswersEachCallerAsThePublicOne(t *testing.T) {
-	t.Parallel()
-	if *captureCallerAnswers {
-		t.Skip("a capture is the walk of TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit alone")
-	}
-	mounts, requests, want := sharedCallerParts(t)
-	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
-	compared := 0
-	for _, route := range apptest.ReadOnlyTable() {
-		if !route.AtSecondAddress() {
-			continue
-		}
-		method, pattern := route.KeyedAddress()
-		at := slices.IndexFunc(mounts, func(mount callerMount) bool { return mount.method == method && mount.pattern == pattern })
-		if at < 0 {
-			t.Fatalf("no server mounts %s %s, the public address of %s %s", method, pattern, route.Method, route.Pattern)
-		}
-		public := mounts[at]
-		for _, server := range callerServers {
-			if !server.sends(public) {
-				continue
-			}
-			compared++
-			t.Run(route.Method+" "+route.Pattern+", "+server.String(), func(t *testing.T) {
-				t.Parallel()
-				newWorld := newCallerWrites
-				if method == http.MethodGet {
-					newWorld = newCallerReads
-				}
-				world := newWorld(t, server, service, iap, callerQuiet)
-				run := &callerRun{want: want, held: map[callerRow]bool{}, failures: map[string][]string{}, counts: map[string]map[string]int{},
-					reached: map[callerReach]bool{}, moved: func(send callerSend) callerSend {
-						send.method, send.target = route.Method, public.targetAt(route.Pattern, send.target)
-						return send
-					}}
-				run.Answers(t, world, public, requests[public.Name()](t, world, public))
-				for pass, failures := range run.failures {
-					for _, failure := range failures {
-						t.Errorf("at the internal address, %s: %s", pass, failure)
-					}
-				}
-				if len(run.held) == 0 {
-					t.Error("no answer was compared")
-				}
-			})
-		}
-	}
-	if compared == 0 {
-		t.Error("no row has an internal address beside its public one")
-	}
-}
-
 func readDocument(t *testing.T, mux http.Handler, path string) map[string]map[string]map[string]any {
 	t.Helper()
 	response := httptest.NewRecorder()
@@ -225,20 +197,31 @@ func TestTheInternalCallsStandInTheirOwnDocumentAlone(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
 	served := api.RegisterForTest(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
-	want := map[string]string{}
-	for _, route := range api.ServerRoutesForTest(served) {
-		if route.AtInternal() {
-			want[route.Method+" "+route.Pattern] = fmt.Sprint(route.Internal.Programs)
-		}
-	}
-	got := map[string]string{}
-	for path, operations := range readDocument(t, mux, core.InternalPrefix+"/openapi") {
+	const document = core.InternalPrefix + "/openapi"
+	programs := map[string][]string{}
+	for path, operations := range readDocument(t, mux, document) {
 		for method, operation := range operations {
-			got[strings.ToUpper(method)+" "+path] = fmt.Sprint(operation["x-programs"])
+			call := strings.ToUpper(method) + " " + path
+			programs[call] = nil
+			named, _ := operation["x-programs"].([]any)
+			for _, program := range named {
+				programs[call] = append(programs[call], fmt.Sprint(program))
+			}
 		}
 	}
-	if !maps.Equal(got, want) {
-		t.Errorf("GET %s/openapi describes %v, want each internal route with its programs: %v", core.InternalPrefix, got, want)
+	for _, call := range servedRoutes(t, core.InternalPrefix) {
+		if named, entry := programs[call]; !entry || len(named) == 0 {
+			t.Errorf("%s is served, and its entry in GET %s (there: %t) names the programs %q, want an entry with one at least: "+
+				"a row states them in Internal, a mount in api/internal_mounts.go", call, document, entry, named)
+		}
+	}
+	for _, route := range api.ServerRoutesForTest(served) {
+		if call := route.Method + " " + route.Pattern; route.AtInternal() && fmt.Sprint(programs[call]) != fmt.Sprint(route.Internal.Programs) {
+			t.Errorf("GET %s names the programs %q for %s, want those of its row: %q", document, programs[call], call, route.Internal.Programs)
+		}
+	}
+	if served := servedRoutes(t, core.InternalPrefix); len(programs) != len(served) {
+		t.Errorf("GET %s describes %v, want each address that is served and no other: %v", document, slices.Sorted(maps.Keys(programs)), served)
 	}
 
 	public := readDocument(t, mux, requestkit.OpenAPIV2Path)

@@ -37,14 +37,13 @@ type TaskPlanClient interface {
 }
 
 type TaskPlanWrite struct {
-	Generation          uint64  `json:"generation"`
-	Source              string  `json:"source"`
-	Group               string  `json:"plan_group,omitempty"`
-	PreviousVersion     *int    `json:"previous_version,omitempty"`
-	PassesOverVersion   *int    `json:"passes_over_version,omitempty"`
-	ProductionCheckRole *string `json:"production_check_role,omitempty"`
-	PlanAttempt         string  `json:"plan_attempt,omitempty"`
-	ArchitectSession    string  `json:"architect_session,omitempty"`
+	Generation        uint64 `json:"generation"`
+	Source            string `json:"source"`
+	Group             string `json:"plan_group,omitempty"`
+	PreviousVersion   *int   `json:"previous_version,omitempty"`
+	PassesOverVersion *int   `json:"passes_over_version,omitempty"`
+	PlanAttempt       string `json:"plan_attempt,omitempty"`
+	ArchitectSession  string `json:"architect_session,omitempty"`
 	*PlanDocument
 	Tasks         []WorkflowTask                `json:"tasks"`
 	Cancellations []report.PlanTaskCancellation `json:"cancellations,omitempty"`
@@ -90,6 +89,7 @@ type WorkflowSnapshot struct {
 	Defects                []WorkflowDefect                `json:"defects"`
 	CIFailures             []WorkflowCIFailure             `json:"ci_failures"`
 	People                 *WorkflowPeople                 `json:"people,omitempty"`
+	Lifecycle              *report.TaskLifecycle           `json:"lifecycle,omitempty"`
 }
 
 type WorkflowOpeningGitHubReference struct {
@@ -146,7 +146,6 @@ type WorkflowPlan struct {
 	Generation          int64                `json:"generation"`
 	Source              string               `json:"source"`
 	Group               string               `json:"plan_group"`
-	ProductionCheckRole string               `json:"production_check_role,omitempty"`
 	ArtifactID          *string              `json:"artifact_id"`
 	Version             *int                 `json:"version"`
 	TextEditBaseVersion *int                 `json:"text_edit_base_version,omitempty"`
@@ -239,6 +238,7 @@ type WorkflowAttempt struct {
 	Definition        WorkflowTask      `json:"definition"`
 	RoleType          string            `json:"role_type,omitempty"`
 	Previous          string            `json:"previous_attempt,omitempty"`
+	HeldWork          *string           `json:"held_work,omitempty"`
 	CustodyPrevious   *string           `json:"custody_previous,omitempty"`
 	FixCheck          string            `json:"fix_check,omitempty"`
 	Inputs            []WorkflowInput   `json:"inputs"`

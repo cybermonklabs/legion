@@ -12,7 +12,13 @@ import { ApiError, api } from "../../api/client";
 import { prependEventToLog } from "../../api/event-feed";
 import type { Query } from "../../api/paths";
 import { DispatchQueryClient } from "../../api/query-client";
-import { backgroundRead, readContext, readingAs } from "../../api/read-purpose";
+import {
+  backgroundRead,
+  limitBackgroundReads,
+  readContext,
+  readingAs,
+  waitForStart,
+} from "../../api/read-purpose";
 import type { DispatchEvent, UserIssueState, UserState } from "../../api/types";
 import { runningAgent } from "../credentials/agent-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -99,7 +105,7 @@ test.each([
     name: "a refused Activity refresh replaces the cached list",
     error: new ApiError(404, { code: "ISSUE_NOT_FOUND", error: "Issue not found" }),
     message: "Could not load the activity.",
-    retry: "Retry",
+    retry: undefined,
     keepRows: false,
   },
   {
@@ -123,7 +129,12 @@ test.each([
     const alert = await screen.findByRole("alert");
     expect(document.querySelector('[data-event-seq="14"]') !== null).toBe(keepRows);
     expect(alert).toHaveTextContent(failure);
-    await userEvent.setup().click(screen.getByRole("button", { name: retry }));
+    if (retry === undefined) {
+      expect(within(alert).queryByRole("button")).toBeNull();
+      await act(() => queryClient.refetchQueries({ queryKey: ["events", "CORE-1"] }));
+    } else {
+      await userEvent.setup().click(screen.getByRole("button", { name: retry }));
+    }
     await waitFor(() => expect(document.querySelector('[data-event-seq="15"]')).not.toBeNull());
     expect(screen.queryByRole("alert")).toBeNull();
     expect(getIssueEvents).toHaveBeenCalledTimes(3);
@@ -755,6 +766,77 @@ test("the older page that a background refresh brings to the end on the screen i
     getIssueEvents.mockRestore();
   }
 });
+
+for (const { goOn, name, newest } of [
+  {
+    goOn: () => scrollTo(LIST_TOP + 200 * ROW_STEP),
+    name: "reaches the end of the log",
+    newest: 401,
+  },
+  {
+    goOn: () => {
+      fireEvent.click(screen.getByRole("button", { name: "Load older" }));
+    },
+    name: "presses Load older",
+    newest: 400,
+  },
+]) {
+  test(`a person who ${name} during its refresh ends the refresh's wait for the budget, and reads the older page`, async () => {
+    const reads: [before: number | undefined, purpose: string][] = [];
+    const pageFrom = (first: number) =>
+      Array.from({ length: 200 }, (_, index) => message(first - index));
+    let firstPage = pageFrom(400);
+    const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(
+      async (_key, options) => {
+        const before = options?.before;
+        const context = readContext();
+        await waitForStart(context);
+        reads.push([before, context.purpose]);
+        return before === undefined ? firstPage : [message(before - 1)];
+      }
+    );
+    const layout = installRowLayout();
+    const queryClient = new DispatchQueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    const view = renderTab({}, queryClient);
+
+    try {
+      const list = await screen.findByRole("list", { name: "Issue activity" });
+      await waitFor(() => expect(list.querySelector("[data-event-seq]")).not.toBeNull());
+      reads.splice(0);
+      firstPage = pageFrom(newest);
+      limitBackgroundReads({
+        claim: (_costs, signal) => {
+          const { promise, reject } = Promise.withResolvers<number>();
+          signal?.addEventListener("abort", () => reject(signal.reason));
+          return promise;
+        },
+      });
+      await act(async () => {
+        void readingAs(backgroundRead(), () =>
+          queryClient.refetchQueries({ queryKey: ["events", "CORE-1"] })
+        );
+        await afterFrameAndTasks();
+      });
+      expect(reads).toEqual([]);
+
+      act(goOn);
+      await waitFor(() =>
+        expect(reads).toEqual([
+          [undefined, "interactive"],
+          [newest - 199, "interactive"],
+        ])
+      );
+    } finally {
+      limitBackgroundReads(undefined);
+      view.unmount();
+      layout.restore();
+      queryClient.clear();
+      getIssueEvents.mockRestore();
+    }
+  });
+}
 
 function deferred<Value>(): {
   readonly promise: Promise<Value>;

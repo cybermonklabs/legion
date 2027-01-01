@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -172,6 +174,116 @@ func (r *leftIssueRig) namesTheRunsPull(brief string) {
 	if !slices.Equal(named, want) || strings.Contains(brief, "#0") {
 		r.t.Fatalf("the resumed brief of the review of %s names the pull requests %v, want %v, the one its upgraded run holds: %q",
 			r.key, named, want, brief)
+	}
+}
+
+func TestAnImportedTesterEndsItsOwnAttemptAndStartsTheReviewer(t *testing.T) {
+	t.Parallel()
+	natsURL := workflowNATS(t)
+	left := defaultStepsAtTesting
+	left.countedImplementer = true
+	r := seedLeftIssueRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), left)
+	branch := claim.IssueBranch(r.key)
+	head := r.repo.Head(t, branch)
+	r.repo.Identify(attestationRepositoryID)
+	var pull struct {
+		attestationPullObservation
+		Title string `json:"title"`
+	}
+	r.hub(r.left.task, http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, r.number), nil, http.StatusOK, &pull)
+	if pull.ID == 0 || pull.Title == "" || pull.UpdatedAt.IsZero() || pull.Head.SHA != head {
+		t.Fatalf("the retained pull %d does not identify its provider head %s: %+v", r.number, head, pull)
+	}
+	recordAttestationPull(r.tasksRig, attestationProvider(r.tasksRig), r.number, pull.ID, pull.Title, branch, head, r.repo.Head(t, "main"), pull.UpdatedAt)
+	r.boot()
+	r.meet(claim.RoleArchitect)
+	r.resumedInItsSession(claim.RoleArchitect)
+	tester := r.meet(claim.RoleTester)
+	r.resumedInItsSession(claim.RoleTester)
+	client := typedPlanDispatchClient(t, r.cfg)
+	plan := readTypedPlan(t, client, r.key).Plan
+	if plan == nil || len(plan.Tasks) != 3 || plan.Tasks[1].Role != "tester" || plan.Tasks[2].Role != "reviewer" {
+		t.Fatalf("the import of %s did not keep its testing and review: %+v", r.key, plan)
+	}
+	identityOf := func(step walkedStep) reportTaskIdentity {
+		t.Helper()
+		got := taskIdentityPattern.FindStringSubmatch(step.text)
+		var identity reportTaskIdentity
+		if got == nil || json.Unmarshal([]byte(got[1]), &identity) != nil || identity.Run == "" ||
+			identity.BindingID == "" || identity.Launch == 0 || identity.ReportWriteRoute != report.DurableWriteRoute {
+			t.Fatalf("task for %s has no durable report identity: %s", step.token, step.text)
+		}
+		return identity
+	}
+	r.resumedStep("the imported tester's task")
+	r.wentOnFromItsStep(tester.token)
+	start := identityOf(r.walked[0])
+	attempt, found := r.importedAttempt(start.Run)
+	if !found || attempt.LegacyTask != defaultStepsAtTesting.task || attempt.LegacyPlace != defaultStepsAtTesting.place {
+		t.Fatalf("the tester received attempt %+v (found %t), want its imported step %d of %s", attempt, found, defaultStepsAtTesting.place, defaultStepsAtTesting.task)
+	}
+	before := readTypedPlan(t, client, r.key)
+	test := typedPlanSlot(t, before, plan.Tasks[1].ID)
+	retained := attestationAttempt(t, before, start.Run)
+	if len(retained.Inputs) != 1 || !retained.Inputs[0].Attests {
+		t.Fatalf("the retained tester has inputs %+v, want the earlier implementation", retained.Inputs)
+	}
+	producer := attestationAttempt(t, before, retained.Inputs[0].Attempt)
+	if producer.Report == nil || producer.Report.Commit != head || producer.Report.PullRequest == nil ||
+		producer.Report.PullRequest.Repository != liveRepo || producer.Report.PullRequest.Number != r.number {
+		t.Fatalf("the retained producer has report %+v, want %s pull %d at %s", producer.Report, liveRepo, r.number, head)
+	}
+	saved, present, err := r.st.LatestTaskLaunch(t.Context(), r.key, test.Key, start.Run)
+	if err != nil || !present || test.Attempt != start.Run || saved.Launch != start.Launch ||
+		saved.BindingID != start.BindingID || saved.Claim != tester.token || saved.Session != tester.session ||
+		saved.ProcessLocator == nil || saved.ProcessGeneration == 0 {
+		t.Fatalf("the imported tester received %+v with saved launch %+v (%v), want the selected attempt %s on %s", start, saved, err, test.Attempt, tester.token)
+	}
+	verification := r.document("verification.md", `:::check{#retained-proof when="before_merge" surface="cli" run="check retained work" negative_control="The check fails when the retained change is removed."}
+Verify the change the earlier release left on the issue branch.
+:::
+`)
+	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	facts := report.Facts{Summary: "Tested the retained change.", Verdict: "pass", Commit: head, Body: "{}"}
+	receipt := submitTypedPlanReport(t, client, tester, start, facts)
+	decided := readTypedPlan(t, client, r.key)
+	reported := attestationAttempt(t, decided, start.Run)
+	if reported.Decision != "waiting" || reported.Report == nil || reported.Report.ID != receipt.ID {
+		t.Fatalf("Dispatch recorded imported tester receipt %s as %s and decided %q before it had check evidence", receipt.ID, receipt.Status, reported.Decision)
+	}
+	if held := typedPlanSlot(t, decided, plan.Tasks[2].ID); held.Attempt != "" || held.Ready || held.LaunchReady {
+		t.Fatalf("the review slot %+v could be taken or launched while imported tester receipt %s waited for check evidence", held, receipt.ID)
+	}
+	r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]string{
+		"check": "retained-proof", "verdict": "pass", "commit": head,
+		"surface": "cli", "run": "check retained work", "observed": "The retained change passed the check.",
+		"negative_control": "The check failed when the retained change was removed.",
+	}, http.StatusCreated, nil)
+	var checked dispatch.WorkflowAttempt
+	var checkSets []dispatch.WorkflowCheckSet
+	if !testwait.Holds(r.stepWait(), testwait.Poll, func() bool {
+		view := readTypedPlan(t, client, r.key)
+		checked, checkSets = attestationAttempt(t, view, start.Run), view.Checks
+		return checked.Decision == "pass" && checked.CheckSerial > 0 &&
+			slices.ContainsFunc(checkSets, func(set dispatch.WorkflowCheckSet) bool {
+				return set.Repository == liveRepo && set.Head == head && set.Current && set.Serial == checked.CheckSerial &&
+					slices.ContainsFunc(set.Checks, func(check dispatch.WorkflowCheck) bool {
+						return check.ID == "retained-proof" && check.State == "yes" && check.Cursor > 0
+					})
+			})
+	}) {
+		t.Fatalf("Dispatch left imported tester receipt %s at %+v after the passing check for %s; current checks: %+v", receipt.ID, checked, head, checkSets)
+	}
+	tester.endTurn()
+	r.resumedStep("the reviewer after the imported test passed")
+	reviewer := identityOf(r.walked[1])
+	snapshot := readTypedPlan(t, client, r.key)
+	after := attestationAttempt(t, snapshot, start.Run)
+	review := typedPlanSlot(t, snapshot, plan.Tasks[2].ID)
+	if after.Decision != "pass" || after.Report == nil || after.Report.ID != receipt.ID ||
+		!after.Report.ForLaunch(r.key, start.Run, start.Launch, tester.session) || !after.Report.Facts.SameAs(facts) ||
+		reviewer.Run == start.Run || review.Attempt != reviewer.Run || reviewer.Phase != phase.Reviewing {
+		t.Fatalf("report %s left the tester on %+v and gave the distinct reviewer task %+v for slot %+v", receipt.ID, after, reviewer, review)
 	}
 }
 

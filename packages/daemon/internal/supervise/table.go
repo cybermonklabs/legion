@@ -32,9 +32,14 @@ type StreamHello struct {
 	TurnEnds bool
 }
 
+// StreamTurnStart is the start of a turn of the claim's agent. Generation is the launch that began it, 0 from a stream
+// that does not say it. Again is true when that launch told the start before: only a claim that reads ready takes it,
+// because it was not ready at the first telling.
 type StreamTurnStart struct {
 	Claim      claim.Token
 	DeliveryID string
+	Generation uint64
+	Again      bool
 }
 
 // StreamTurnEnd is the end of the claim's turn the shim reported. Number is the shim's number of
@@ -205,6 +210,9 @@ type RequestSpawn struct {
 	Place                  *wakepace.Place
 }
 
+// RequestRegister records the session of the process that a launch started. Launcher says that the daemon
+// asks it itself, because the agent's launcher told the session. Such a request leaves a session whose
+// registration in this launch is complete as it is, and its refusal is the claim's last start failure.
 type RequestRegister struct {
 	Claim          claim.Token
 	Generation     uint64
@@ -212,12 +220,17 @@ type RequestRegister struct {
 	SessionFile    string
 	CapabilityHash []byte
 	PluginContract int
+	Launcher       bool
+	Accepted       func(context.Context, Claim)
 }
 
+// RequestReady says that the registered session takes work. With Launcher it follows the daemon's own
+// registration, and it does nothing unless that session is registered and its ready is not complete yet.
 type RequestReady struct {
 	Claim      claim.Token
 	Generation uint64
 	Session    string
+	Launcher   bool
 	Publish    func(context.Context, Claim) error
 	Accepted   func(context.Context, Claim)
 }
@@ -1528,6 +1541,7 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	m.claim.LastTurnEnd = m.deps.Clock.Now()
 	m.claim.Budgets.Deaths = 0
 	m.claim.SessionRun.Ends, m.claim.SessionRun.Endings, m.claim.SessionRun.TurnFinished = 0, nil, true
+	m.claim.SessionRun.TurnFinishedAt = m.claim.LastTurnEnd
 	m.endUnreported = true
 	if m.compacting != nil {
 		m.log.Info("supervise: a turn ended while this claim's session is being compacted; the claim stays working until the compaction ends")

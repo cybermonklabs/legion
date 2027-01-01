@@ -5,7 +5,13 @@ import {
   setLiveSessions,
   setSessionLive,
 } from "./agents";
-import { createAsk, createIssue, createMessage, seedAgentStreamConversations } from "./api";
+import {
+  createAsk,
+  createIssue,
+  createMessage,
+  queueIssue,
+  seedAgentStreamConversations,
+} from "./api";
 import { expectTimeout } from "./expect-timeout";
 import { seedFillers, seedRefusedMove, seedRefusedMoves } from "./foot-floats";
 import { seedApprovalPlace } from "./inbox-pane-scroll";
@@ -14,6 +20,7 @@ import type { ReviewSeed } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
 import { reviewSessions } from "./workspace";
 
+const QUEUE_HEAD_TITLE = "Seed the local corpus";
 const REFUSED_TITLE = "Snooze an Inbox row until tomorrow";
 
 // The review corpus, with the video issue only where includeVideo asks for it, as the foot sweep's
@@ -27,9 +34,14 @@ export function reviewCorpus(
     params: { includeVideo },
     run: async (api) => {
       const review = await seedReviewRoutes({ boundMs: expectTimeout, includeVideo });
-      const refused = (await api.listIssues("CORE")).find((issue) => issue.title === REFUSED_TITLE);
-      if (refused === undefined) throw new Error(`The review corpus holds no "${REFUSED_TITLE}"`);
-      return { refused: refused.key, review };
+      const issues = await api.listIssues("CORE");
+      const queue = async (title: string) => {
+        const issue = issues.find((one) => one.title === title);
+        if (issue === undefined) throw new Error(`The review corpus holds no "${title}"`);
+        return queueIssue(issue.key);
+      };
+      await queue(QUEUE_HEAD_TITLE);
+      return { refused: (await queue(REFUSED_TITLE)).key, review };
     },
   };
 }

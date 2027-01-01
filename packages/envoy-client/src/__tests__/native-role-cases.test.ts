@@ -211,6 +211,21 @@ describe("reading", () => {
     expect(bench.service.waiting()).toBe(0);
   });
 
+  test("R13, second run: the call for the last copy of a page fails, and the next page is read only once that copy has been given", async () => {
+    const bench = await held();
+    bench.service.pageSize = 3;
+    bench.host = (what) => (what === "m3" ? "throws" : "handled");
+    for (const name of names(1, 7)) bench.service.store(name, { push: false });
+    bench.service.push("reviewer");
+    await bench.run(4);
+    expect(bench.hears()).toEqual(names(1, 3));
+    expect(bench.asked("catchup")).toHaveLength(1);
+    bench.host = () => "handled";
+    await bench.run(10);
+    expect(bench.hears()).toEqual(names(3, 7));
+    expect(bench.service.waiting()).toBe(0);
+  });
+
   test("R14: a push during an unanswered read starts one more read", async () => {
     const bench = await held();
     bench.service.plan("catchup", { answer: { lateBy: 2_000 } });

@@ -3239,7 +3239,7 @@ github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	LockSess
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	LockSpecTermsForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		LockSpecTermsForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	LockWithdrawnMessagesForTest	github.com/sjawhar/envoy/internal/dispatch/api		LockWithdrawnMessagesForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	MarksBesideTheInboxForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		MarksBesideTheInboxForTest	const
-github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	MessageEventForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		MessageEventForTest	var
+github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	MessageEventForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		MessageEventForTest	func
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	MessageReplyChainsQueryForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		MessageReplyChainsQueryForTest	const
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	MessageReplyPreviewForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		MessageReplyPreviewForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_rest_testhooks.go	MessageReplyThreadForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		MessageReplyThreadForTest	type

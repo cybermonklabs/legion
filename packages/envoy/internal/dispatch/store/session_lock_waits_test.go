@@ -414,10 +414,10 @@ func TestASessionLockWaitTakesTheCallSitesLocks(t *testing.T) {
 		args []any
 		pool *Pool
 	}{
-		{"the decision step", `select pg_advisory_lock($1)`, []any{int64(41009)}, legacyPool},
+		{"an unqualified integer", `select pg_advisory_lock($1)`, []any{int64(41009)}, legacyPool},
 		{"a document room", `select pg_advisory_lock(hashtext($1))`, []any{"dispatch-test-session-room"}, legacyPool},
 		{"a GraphQL slot", `select pg_advisory_lock(` + graphQLSlotSQLKey + `)`, []any{int64(41010), false}, legacyPool},
-		{"a qualified decision step bypasses public shadows", `select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`, []any{int64(41009)}, pool},
+		{"a qualified integer bypasses public shadows", `select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`, []any{int64(41009)}, pool},
 		{"a qualified room bypasses public shadows", `select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1::pg_catalog.text))`, []any{"dispatch-test-session-room"}, pool},
 	} {
 		t.Run(row.name, func(t *testing.T) {

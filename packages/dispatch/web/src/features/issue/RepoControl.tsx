@@ -16,7 +16,7 @@ import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { badgeLow, badgePrimary, pageFailedText } from "../../theme/classes";
 import { pageInkText, pageMutedText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { PageField } from "../issue-page/PageField";
-import type { EVENT_FRESH } from "../refs/reference-target";
+import type { EVENT_FRESH } from "../refs/reference-queries";
 import { NOT_OWNER_NAME } from "../settings/classes";
 import { focusOnDocument } from "../shell/roving";
 import {
@@ -72,7 +72,7 @@ export function repoTextControlName(
 export type RepoControlFailure = {
   readonly message: string;
   readonly retry: (() => void) | undefined;
-  readonly stopped: boolean;
+  readonly stopped: Error | undefined;
 };
 
 export function RepoControl({
@@ -122,9 +122,8 @@ function RepositoryList({
   const [wanted, setWanted] = useState(false);
   const write = useIssueRepo(issueKey, hostRepo);
   useDetailsRefusal(
-    write.failed && write.stopped === undefined
-      ? (write.error ?? `Could not update the repository of ${issueKey}.`)
-      : null
+    write.failed ? (write.error ?? `Could not update the repository of ${issueKey}.`) : null,
+    write.stopped
   );
   const repo = write.shown;
   const resolvedRepo =
@@ -209,6 +208,7 @@ function RepositoryList({
       </span>
       {failure === null ? null : (
         <QueryError
+          error={projects.error}
           message={failure}
           onRetry={() => projects.refetch()}
           retrying={projects.isFetching}
@@ -252,10 +252,10 @@ function RepositoryBox({
   const write = useIssueRepo(issueKey, hostRepo);
   const refusal = refused
     ? NOT_OWNER_NAME
-    : write.failed && write.stopped === undefined
+    : write.failed
       ? (write.error ?? `Could not update the repository of ${issueKey}.`)
       : null;
-  useDetailsRefusal(refusal);
+  useDetailsRefusal(refusal, refused ? undefined : write.stopped);
   const repo = write.shown;
   const resolvedRepo =
     repo === hostRepo
@@ -489,7 +489,7 @@ function RepositoryBox({
         ? sayFailure({
             message: write.error ?? `Could not update the repository of ${issueKey}.`,
             retry: write.retry,
-            stopped: write.stopped !== undefined,
+            stopped: write.stopped,
           })
         : null}
     </div>

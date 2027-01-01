@@ -4,11 +4,14 @@ package legion_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -45,12 +48,31 @@ type testerWait struct {
 // head names the checks that apply.
 func newTesterWait(t *testing.T, publish bool) testerWait {
 	t.Helper()
-	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"},
-		map[string]any{"id": "next", "role": "reviewer", "needs": []string{"test"}})
-	architect := f.Worker(t, "session-tester-wait-architect")
+	return testerWaitOf(t, testserver.NewTaskSettlementFixture(t, testerWaitPlan...), publish)
+}
+
+var testerWaitPlan = []map[string]any{{"id": "test", "role": "tester"}, {"id": "next", "role": "reviewer", "needs": []string{"test"}}}
+
+func (w testerWait) besideAnotherIssue(t *testing.T) testerWait {
+	t.Helper()
+	f := w.f
+	created := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/issues", map[string]string{
+		"project": core.LegionProjectOfForTest(f.Issue.Key), "title": "Another issue", "spec": "# Spec\n\nWhat the other issue asks for.",
+	}, "alice")
+	f.Issue = apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create another issue", created, http.StatusCreated))
+	testserver.AwaitSettled(t, f.Database, f.Issue.Document)
+	f.SetPlan(t, testerWaitPlan...)
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
+	f.Team = uuid.NewString()
+	return testerWaitOf(t, f, false)
+}
+
+func testerWaitOf(t *testing.T, f testserver.TaskSettlementFixture, publish bool) testerWait {
+	t.Helper()
+	architect := f.Worker(t, "session-tester-wait-architect-"+f.Issue.Key)
 	apitest.WantStatus(t, "record the issue's architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
 		map[string]any{"holders": []map[string]any{{"role": "architect", "session": architect.Token}}}), http.StatusOK)
-	w := testerWait{f: f, architect: architect.Token, attempt: f.Take(t, "test", f.Team), tester: f.Worker(t, "session-tester")}
+	w := testerWait{f: f, architect: architect.Token, attempt: f.Take(t, "test", f.Team), tester: f.Worker(t, "session-tester-"+f.Issue.Key)}
 	w.binding = f.ConfirmAt(t, w.attempt, w.tester, apitest.TaskWorkflowHead)
 	w.proof = *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "functional-proof", State: "no", Reason: "no_result", Version: 1})
 	w.suite = *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "unit-suite", State: "yes", Version: 1})
@@ -126,6 +148,19 @@ func (w testerWait) resolve(t *testing.T) {
 	w.f.RequireStoredDecision(t, w.receipt.ID, "pass")
 }
 
+func TestAPassOfTheTesterWaitNoticesLetsTheWritesGoFirstForOneTime(t *testing.T) {
+	t.Parallel()
+	w := newTesterWait(t, false)
+	other := w.besideAnotherIssue(t)
+	storetest.RequireOneTimeToGiveWay(t, w.f.Database, store.IssueOwner(w.f.Issue.Key), store.IssueOwner(other.f.Issue.Key), func(ctx context.Context) error {
+		sent, err := api.NoticeTesterWaitsForTest(ctx, *api.ServerDepsForTest(w.f.Served), other.received.Add(testerWaitTenMinutes), time.Minute)
+		if err == nil && sent != 2 {
+			err = fmt.Errorf("the pass sent %d notices, want one for each issue", sent)
+		}
+		return err
+	})
+}
+
 // v-testing-completion-serial: a tester report whose decision still waits ten minutes after its
 // receipt gives the issue's architect one notice naming the task, the receipt and the applicable
 // check with no decisive state, and the task stays in testing. Two processes whose passes both
@@ -198,6 +233,58 @@ func TestATesterReportStillWaitingAtTenMinutesTellsTheArchitectOnce(t *testing.T
 	if notices := w.notices(t); len(notices) != 1 {
 		t.Fatalf("the architect holds %q, want the one notice", notices)
 	}
+}
+
+// The workflow snapshot gives a stored report the time Dispatch received it
+// (workflow_run_reports.received_at), the time from which the report's ten-minute notice counts, so
+// a daemon that reads the snapshot measures a report's age on the same clock. The answer holds to
+// the route's published schema, and report.Receipt, the type the daemon decodes a report into,
+// reads the time.
+func TestTheWorkflowSnapshotGivesAReportTheTimeDispatchReceivedIt(t *testing.T) {
+	t.Parallel()
+	w := newTesterWait(t, true)
+	response := apitest.WantStatus(t, "read the task workflow",
+		w.f.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)
+	testserver.NewTourContract(t).Hold(t, w.f.RequireMounted(t, http.MethodGet, "/issues/{key}/workflow"), response)
+
+	var wire struct {
+		Attempts []struct {
+			ID     string                     `json:"id"`
+			Report map[string]json.RawMessage `json:"report"`
+		} `json:"attempts"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &wire); err != nil {
+		t.Fatalf("decode the workflow answer: %v: %s", err, response.Body)
+	}
+	var sent map[string]json.RawMessage
+	for _, attempt := range wire.Attempts {
+		if attempt.ID == w.attempt {
+			sent = attempt.Report
+		}
+	}
+	if id, _ := json.Marshal(w.receipt.ID); sent == nil || string(sent["id"]) != string(id) {
+		t.Fatalf("the workflow answer gives attempt %s the report %s, want receipt %s: %s", w.attempt, sent["id"], w.receipt.ID, response.Body)
+	}
+	field, present := sent["received_at"]
+	if !present {
+		t.Fatalf("the workflow answer's report %s has no received_at, want %s: %s", w.receipt.ID, w.received.Format(time.RFC3339Nano), response.Body)
+	}
+	var at time.Time
+	if err := json.Unmarshal(field, &at); err != nil || !at.Equal(w.received) {
+		t.Fatalf("the workflow answer's report %s has received_at %s (%v), want the stored %s", w.receipt.ID, field, err, w.received.Format(time.RFC3339Nano))
+	}
+
+	decoded := apitest.DecodeBody[report.IssueWorkflowSnapshot](t, response)
+	for _, attempt := range decoded.Attempts {
+		if attempt.ID != w.attempt {
+			continue
+		}
+		if attempt.Report == nil || attempt.Report.ReceivedAt == nil || !attempt.Report.ReceivedAt.Equal(w.received) {
+			t.Fatalf("report.Receipt reads the report of attempt %s as %+v, want received_at %s", w.attempt, attempt.Report, w.received.Format(time.RFC3339Nano))
+		}
+		return
+	}
+	t.Fatalf("report.IssueWorkflowSnapshot reads no attempt %s: %s", w.attempt, response.Body)
 }
 
 // v-testing-completion-serial: where no current check set at the tested revision names the checks

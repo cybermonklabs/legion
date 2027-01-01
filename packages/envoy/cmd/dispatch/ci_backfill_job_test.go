@@ -195,7 +195,7 @@ func onlyKeys(t *testing.T, what string, object any, keys ...string) {
 }
 
 func TestTheBackfillJobNeverRestarts(t *testing.T) {
-	job := renderBackfillJob(t, backfillDeployment, "--steady-hour", "acme=5400")
+	job := renderBackfillJob(t, backfillDeployment)
 	if kind := jsonAt(job, "kind"); kind != "Job" {
 		t.Errorf("kind %v, want Job", kind)
 	}
@@ -215,7 +215,7 @@ func TestTheBackfillJobNeverRestarts(t *testing.T) {
 }
 
 func TestTheBackfillJobTakesTheAppsSettingsProxyAndNATSCredentialAlone(t *testing.T) {
-	args := []string{"--steady-hour", "acme=5400", "--steady-hour", "beta=120", "--hours", "00-06"}
+	args := []string{"--hours", "00-06", "--statuses-only"}
 	job := renderBackfillJob(t, backfillDeployment, args...)
 	var deployment any
 	if err := json.Unmarshal([]byte(backfillDeployment), &deployment); err != nil {
@@ -299,12 +299,15 @@ func TestTheBackfillJobCarriesEverySettingTheCommandReads(t *testing.T) {
 		value, set := rig.env[name]
 		carried[name] = settingValue{value: value, set: set}
 	}
-	code, out, unread := runBackfillWithSettings(t, rig, carried, []string{"--steady-hour", "acme=0"})
+	code, out, unread := runBackfillWithSettings(t, rig, carried, nil)
 	if unread != nil {
 		t.Fatalf("the backfill read a setting the Job does not carry (the Job carries %v): %v\n%s", slices.Sorted(maps.Keys(carried)), unread, out)
 	}
 	if code != 0 {
 		t.Fatalf("the backfill with the Job's settings alone exited %d:\n%s", code, out)
+	}
+	if _, compared, unread := runBackfillWithSettings(t, rig, carried, []string{"--compare"}); unread != nil || !strings.Contains(compared, "1 heads read") {
+		t.Fatalf("the comparison with the Job's settings alone: panic %v, output %q; want the one open head read", unread, compared)
 	}
 	for _, forbidden := range []string{rig.env["ENVOY_MESSAGE_ID_KEY_FILE"], strings.Repeat("a", 64)} {
 		if strings.Contains(out, forbidden) {
@@ -315,7 +318,7 @@ func TestTheBackfillJobCarriesEverySettingTheCommandReads(t *testing.T) {
 		value: writeFile(t, "invalid-message-id-key", strings.Repeat("!", 64)),
 		set:   true,
 	}
-	code, out, unread = runBackfillWithSettings(t, rig, carried, []string{"--steady-hour", "acme=0"})
+	code, out, unread = runBackfillWithSettings(t, rig, carried, nil)
 	if unread != nil || code != 1 || !strings.Contains(out, "ENVOY_MESSAGE_ID_KEY_FILE") {
 		t.Fatalf("the backfill with an invalid key: exit %d, panic %v, output %q; want a refusal naming the setting", code, unread, out)
 	}
@@ -334,6 +337,6 @@ func runBackfillWithSettings(t *testing.T, rig *backfillRig, values settingValue
 			code, out, panicked = -1, buffer.String(), recovered
 		}
 	}()
-	code = runCIBackfill(t.Context(), args, values, &buffer, &buffer, rig.clock, rig.network)
+	code = runCIBackfill(t.Context(), args, values, &buffer, &buffer, rig.clock, rig.network, rig.natsLog)
 	return code, buffer.String(), nil
 }

@@ -19,6 +19,14 @@ import (
 	"github.com/sjawhar/envoy/cmd/merge-bot-check/internal/evidence"
 )
 
+// readyCI is the draft-skipping name a workflow gives the job that emits the check "ci", written
+// out here rather than built by the code under test.
+const readyCI = "${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (not run)' }}"
+
+// plannedCI is the name of that job beside the two package helpers, which also tests a draft's run
+// when prepare-packages read that the pull request is ready at the run's head.
+const plannedCI = "${{ (github.event_name == 'push' || github.event_name == 'pull_request' && (!github.event.pull_request.draft || needs.prepare-packages.outputs.ready == 'true')) && 'ci' || 'ci (not run)' }}"
+
 type requiredSetRecord struct {
 	requiredSetIdentity
 	Ruleset                 ruleset           `json:"ruleset"`
@@ -37,7 +45,9 @@ const (
 )
 
 func legionRequiredSetFlags() []string {
-	return []string{"--ruleset-id", "12331919", "--branch", "main", "--workflow", ".github/workflows/ci.yaml", "--ci-app-id", "15368", "--merge-bot-app-id", "5341240"}
+	return []string{"--ruleset-id", "12331919", "--branch", "main", "--workflow", ".github/workflows/ci.yaml",
+		"--ci-app-id", "15368", "--merge-bot-app-id", "5341240", "--ci-job", "ci", "--ci-check", "ci",
+		"--merge-bot-check", "merge-bot", "--ref-prefix", "automation/merge-bot/"}
 }
 
 func runRequiredSet(t *testing.T, r requiredSetRecord, raw func(map[string]any)) (int, string) {
@@ -45,6 +55,7 @@ func runRequiredSet(t *testing.T, r requiredSetRecord, raw func(map[string]any))
 	r.Target = &requiredSetTarget{
 		RulesetID: 12331919, Branch: "main", Workflow: ".github/workflows/ci.yaml",
 		CIAppID: githubActionsAppID, MergeBotAppID: legionAppID,
+		CIJob: "ci", CICheck: "ci", MergeBotCheck: "merge-bot", RefPrefix: "automation/merge-bot/",
 	}
 	return replayRequiredSet(t, r, raw)
 }
@@ -84,6 +95,22 @@ func withCI(text string) func(*requiredSetRecord) {
 	return func(r *requiredSetRecord) {
 		r.CIWorkflow.Text = text
 		r.CIWorkflow.SHA = fmt.Sprintf("%x", sha1.Sum(fmt.Appendf(nil, "blob %d\x00%s", len(text), text)))
+	}
+}
+
+// withCI hashes each fixture workflow with gitBlobSHA, the function the audit checks the
+// recorded SHA with, so the fixtures alone cannot catch a wrong hash. These values are what
+// `git hash-object --stdin` printed for each text.
+func TestGitBlobSHAMatchesGit(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string]string{
+		"":                       "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+		"hello\n":                "ce013625030ba8dba906f756967f9e9ca394464a",
+		"on:\n  pull_request:\n": "18863022c3efb8a7e4a742cdf8ab6a4c99d65688",
+	} {
+		if got, err := gitBlobSHA(text, want); err != nil || got != want {
+			t.Errorf("gitBlobSHA(%q) = %s, %v; want %s", text, got, err, want)
+		}
 	}
 }
 
@@ -464,11 +491,7 @@ jobs:
 
 func TestRequiredSetPackageJobs(t *testing.T) {
 	t.Parallel()
-	const prepare = `  prepare-packages:
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required') && (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]' || vars.LEGION_BUILD_SERVICE == 'off')
-    runs-on: ubuntu-24.04
-    steps: [{run: 'prepare'}]
-`
+	const prepare = "  prepare-packages:\n    if: " + ciPrepareCondition + "\n    runs-on: ubuntu-24.04\n    steps: [{run: 'prepare'}]\n"
 	const worker = `  package-part:
     needs: prepare-packages
     if: github.event_name == 'pull_request' && needs.prepare-packages.outputs.parts != ''
@@ -484,9 +507,9 @@ func TestRequiredSetPackageJobs(t *testing.T) {
     types: [opened, synchronize, reopened, ready_for_review]
 ` + stagingPush + `jobs:
   ci:
-    name: ` + ciReadyName + `
+    name: ` + plannedCI + `
     needs: [prepare-packages, package-part]
-    if: (!cancelled() || needs.prepare-packages.result == 'cancelled' || needs.package-part.result == 'cancelled') && (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft)
+    if: (!cancelled() || needs.prepare-packages.result == 'cancelled' || needs.package-part.result == 'cancelled') && (github.event_name == 'push' || github.event_name == 'pull_request' && (!github.event.pull_request.draft || needs.prepare-packages.outputs.ready == 'true'))
     runs-on: ubuntu-24.04
     steps: &checks
       - run: 'test'
@@ -512,8 +535,9 @@ func TestRequiredSetPackageJobs(t *testing.T) {
 		{"extra job", worker, worker + "  extra: {if: false}\n", 1, `unexpected job "extra"`},
 		{"named prepare", "  prepare-packages:\n", "  prepare-packages:\n    name: ci\n", 1, `job "prepare-packages" must not set a name`},
 		{"named worker", partNeeds, partNeeds + "    name: package-part\n", 1, `job "package-part" must not set a name`},
-		{"unnamed ci", "    name: " + ciReadyName + "\n", "", 1, `job "ci" must use the name`},
-		{"draft passes as ci", ciReadyName, "ci", 1, `job "ci" must use the name`},
+		{"unnamed ci", "    name: " + plannedCI + "\n", "", 1, `job "ci" must use the name`},
+		{"draft passes as ci", plannedCI, "ci", 1, `job "ci" must use the name`},
+		{"ci's name reads only the event's draft flag", plannedCI, readyCI, 1, `job "ci" must use the name`},
 		{"prepare depends on ci", "  prepare-packages:\n", "  prepare-packages:\n    needs: ci\n", 1, `job "prepare-packages" must not depend`},
 		{"worker missing needs", partNeeds, "", 1, `job "package-part" must have needs: prepare-packages`},
 		{"worker depends on ci", partNeeds, "    needs: ci\n", 1, `job "package-part" must have needs`},
@@ -522,14 +546,16 @@ func TestRequiredSetPackageJobs(t *testing.T) {
 		{"ci repeats worker", ciNeeds, "    needs: [package-part, package-part]\n", 1, `job "ci" must have needs`},
 		{"prepare threshold", "!inputs.selection", "!inputs.selection && github.event.pull_request.changed_files >= 6", 1, `job "prepare-packages" must run with if:`},
 		{"prepare ignores selection", " && (!inputs.selection || inputs.selection == 'required')", "", 1, `job "prepare-packages" must run with if:`},
+		{"prepare skips drafts", "(github.event.pull_request.draft || ", "(", 1, `job "prepare-packages" must run with if:`},
 		{"prepare skips explicit required", "(!inputs.selection || inputs.selection == 'required')", "!inputs.selection", 1, `job "prepare-packages" must run with if:`},
 		{"worker on push", "github.event_name == 'pull_request' && needs.", "needs.", 1, `job "package-part" must run with if:`},
 		{"worker on empty parts", "outputs.parts != ''", "outputs.parts == ''", 1, `job "package-part" must run with if:`},
-		{"ci skips after skipped helpers", ciJoinCondition, ciReadyCondition, 1, `job "ci" must run with if:`},
+		{"ci skips after skipped helpers", ciJoinCondition, ciPlannedReadyCondition, 1, `job "ci" must run with if:`},
+		{"ci reads only the event's draft flag", "    if: " + ciJoinCondition + "\n", "    if: (!cancelled() || needs.prepare-packages.result == 'cancelled' || needs.package-part.result == 'cancelled') && (" + ciReadyCondition + ")\n", 1, `job "ci" must run with if:`},
 		{"ci skips on push", ") && (github.event_name == 'push' || ", ") && (", 1, `job "ci" must run with if:`},
 		{"ci skips on failure", "!cancelled()", "success()", 1, `job "ci" must run with if:`},
 		{"ci skips cancelled workers", " || needs.package-part.result == 'cancelled'", "", 1, `job "ci" must run with if:`},
-		{"ci ignores superseding heads", ciJoinCondition, "always() && (" + ciReadyCondition + ")", 1, `job "ci" must run with if:`},
+		{"ci ignores superseding heads", ciJoinCondition, "always() && (" + ciPlannedReadyCondition + ")", 1, `job "ci" must run with if:`},
 		{"missing ci condition", "    if: " + ciJoinCondition + "\n", "", 1, `job "ci" must run with if:`},
 		{"missing prepare condition", "    if: " + ciPrepareCondition + "\n", "", 1, `job "prepare-packages" must run with if:`},
 		{"missing worker condition", "    if: " + ciPartCondition + "\n", "", 1, `job "package-part" must run with if:`},
@@ -558,6 +584,69 @@ func TestRequiredSetPackageJobs(t *testing.T) {
 			record := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
 			withCI(strings.Replace(workflow, tc.old, tc.replacement, 1))(&record)
 			code, output := runRequiredSet(t, record, nil)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, output)
+		})
+	}
+}
+
+// The partitioned layout needs a CI job apart from its two helpers: a configured CI job key that
+// names a helper must not let the helper stand in for the join job that emits the check.
+func TestRequiredSetCIJobIsNotAPackageHelper(t *testing.T) {
+	t.Parallel()
+	const helpers = `  prepare-packages:
+    if: ` + ciPrepareCondition + `
+    runs-on: ubuntu-24.04
+    steps: [{run: 'prepare'}]
+  package-part:
+    needs: prepare-packages
+    if: github.event_name == 'pull_request' && needs.prepare-packages.outputs.parts != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.prepare-packages.outputs.parts) }}
+    runs-on: ubuntu-24.04
+    steps: [{run: 'test'}]
+`
+	const triggers = `on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: ['automation/merge-bot/**']
+jobs:
+`
+	const join = `  validate:
+    name: ` + plannedCI + `
+    needs: [prepare-packages, package-part]
+    if: (!cancelled() || needs.prepare-packages.result == 'cancelled' || needs.package-part.result == 'cancelled') && (github.event_name == 'push' || github.event_name == 'pull_request' && (!github.event.pull_request.draft || needs.prepare-packages.outputs.ready == 'true'))
+    runs-on: ubuntu-24.04
+    steps: [{run: 'test'}]
+`
+	const lone = `  package-part:
+    name: ci
+    runs-on: ubuntu-24.04
+    steps: [{run: 'test'}]
+`
+	for _, tc := range []struct {
+		name, job, jobs string
+		code            int
+		fault           string
+	}{
+		{"ci job is the prepare helper", "prepare-packages", helpers, 1, `job "prepare-packages" cannot be both the CI job and a package helper`},
+		{"ci job is the part helper", "package-part", helpers, 1, `job "package-part" cannot be both the CI job and a package helper`},
+		{"separate join job", "validate", join + helpers, 0, "PASS: required-set"},
+		{"missing join job", "validate", helpers, 1, "has no job validate"},
+		{"single job named like a helper", "package-part", lone, 0, "PASS: required-set"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			record := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
+			withCI(triggers + tc.jobs)(&record)
+			record.Target = &requiredSetTarget{
+				RulesetID: 12331919, Branch: "main", Workflow: ".github/workflows/ci.yaml",
+				CIAppID: githubActionsAppID, MergeBotAppID: legionAppID,
+				CIJob: tc.job, CICheck: "ci", MergeBotCheck: "merge-bot", RefPrefix: "automation/merge-bot/",
+			}
+			code, output := replayRequiredSet(t, record, nil)
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, output)
 		})
 	}
@@ -995,6 +1084,45 @@ func TestRequiredSetHasNoLegionDefaults(t *testing.T) {
 	checkResult(t, fixtureCase{"repository omitted", 2, "--repo"}, code, stdout.String()+stderr.String())
 }
 
+func TestRequiredSetUsesOperatorCheckAndJobNames(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, job, check, prefix, diagnostic string
+		code                                 int
+	}{
+		{"matching deployment", "validate", "release assurance", "scratch/candidate/", "PASS: required-set", 0},
+		{"wrong job", "wrong_job", "release assurance", "scratch/candidate/", `unexpected job "validate"`, 1},
+		{"wrong check", "validate", "other assurance", "scratch/candidate/", "must keep the check name", 1},
+		{"wrong trigger", "validate", "release assurance", "scratch/another/", "has no push trigger for scratch/another/**", 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := operatorRequiredSetRecord(t)
+			fixture.Target.CIJob, fixture.Target.CICheck = "", ""
+			fixture.Target.MergeBotCheck, fixture.Target.RefPrefix = "", ""
+			editChecks(func(checks []requiredCheck) []requiredCheck {
+				checks[0].Context = "queue approval"
+				return checks
+			})(&fixture)
+			before := strings.ReplaceAll(string(fixture.Before), `"context":"ci"`, `"context":"release assurance"`)
+			fixture.Before = json.RawMessage(before)
+			withCI(`on:
+  pull_request:
+  push:
+    branches: ['scratch/candidate/**']
+jobs:
+  validate:
+    name: release assurance
+    runs-on: [self-hosted, linux]
+    steps:
+      - run: "true"
+`)(&fixture)
+			code, text := replayRequiredSet(t, fixture, nil,
+				"--ci-job", test.job, "--ci-check", test.check, "--merge-bot-check", "queue approval", "--ref-prefix", test.prefix)
+			checkResult(t, fixtureCase{test.name, test.code, test.diagnostic}, code, text)
+		})
+	}
+}
+
 func operatorRequiredSetRecord(t *testing.T) requiredSetRecord {
 	t.Helper()
 	const rulesetID, ciApp, mergeBotApp = 7462, int64(902), int64(903)
@@ -1003,6 +1131,7 @@ func operatorRequiredSetRecord(t *testing.T) requiredSetRecord {
 	fixture.Target = &requiredSetTarget{
 		RulesetID: rulesetID, Branch: "release/stable", Workflow: ".github/workflows/verify.yml",
 		CIAppID: ciApp, MergeBotAppID: mergeBotApp,
+		CIJob: "ci", CICheck: "ci", MergeBotCheck: "merge-bot", RefPrefix: "automation/merge-bot/",
 	}
 	fixture.Ruleset.ID = rulesetID
 	fixture.Ruleset.Source = fixture.Repo
@@ -1135,7 +1264,8 @@ func TestRequiredSetUsesRepositoryDefaults(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			args := []string{"required-set", "--repo", tc.repo, "--github-api", server.URL,
 				"--profile", "cutover", "--before", before, "--record", record, "--workflow", ".github/workflows/verify.yml",
-				"--ci-app-id", "902", "--merge-bot-app-id", "903"}
+				"--ci-app-id", "902", "--merge-bot-app-id", "903", "--ci-job", "ci", "--ci-check", "ci",
+				"--merge-bot-check", "merge-bot", "--ref-prefix", "automation/merge-bot/"}
 			code := run(t.Context(), append(args, tc.flags...), &stdout, &stderr)
 			want := "ruleset: 7462 on " + tc.branch + " (acme/widgets)"
 			checkResult(t, fixtureCase{"live operator repository", 0, want}, code, stdout.String()+stderr.String())
@@ -1180,17 +1310,45 @@ func TestRequiredSetReplayRejectsDifferentRecordedInputs(t *testing.T) {
 	}{
 		{"--ruleset-id", "7463", "7462"},
 		{"--branch", "maintenance", "release/stable"},
+		{"--branch", "refs/topic", "release/stable"},
 		{"--workflow", ".github/workflows/other.yml", ".github/workflows/verify.yml"},
 		{"--ci-app-id", "901", "902"},
 		{"--merge-bot-app-id", "904", "903"},
-		{"--ci-app-id", "0", "902"},
-		{"--merge-bot-app-id", "0", "903"},
 	} {
 		t.Run(tc.flag+"="+tc.supplied, func(t *testing.T) {
 			want := fmt.Sprintf("UNKNOWN: %s=%q differs from recorded %q", tc.flag, tc.supplied, tc.recorded)
 			code, text := replayRequiredSet(t, fixture, nil, tc.flag, tc.supplied)
 			t.Logf("conflicting target exit=%d\n%s", code, text)
 			checkResult(t, fixtureCase{"conflicting replay", 3, want}, code, text)
+		})
+	}
+}
+
+func TestRequiredSetReplayInvalidSelectors(t *testing.T) {
+	t.Parallel()
+	fixture := operatorRequiredSetRecord(t)
+	for _, arg := range []string{
+		"--branch=", "--workflow=", "--ci-job=", "--ci-check=", "--merge-bot-check=", "--ref-prefix=",
+		"--ruleset-id=0", "--ci-app-id=0", "--merge-bot-app-id=0",
+	} {
+		t.Run(arg, func(t *testing.T) {
+			name, _, _ := strings.Cut(arg, "=")
+			code, text := replayRequiredSet(t, fixture, nil, arg)
+			checkReplayUsage(t, name, code, text)
+		})
+	}
+}
+
+func TestRequiredSetReplayEmptyLiveOnlyFlags(t *testing.T) {
+	t.Parallel()
+	fixture := operatorRequiredSetRecord(t)
+	const want = "--profile, --before, --before-taken and --rollback-started apply to a live run, not to --from-file: the record names its own"
+	for _, name := range []string{"--profile", "--before", "--before-taken", "--rollback-started"} {
+		t.Run(name, func(t *testing.T) {
+			code, text := replayRequiredSet(t, fixture, nil, name+"=")
+			lines := strings.Split(strings.TrimSpace(text), "\n")
+			t.Logf("exit %d: %s", code, lines[len(lines)-1])
+			checkResult(t, fixtureCase{name, 2, want}, code, text)
 		})
 	}
 }
@@ -1244,6 +1402,7 @@ func TestRequiredSetReplayNamesMissingConditionalInputs(t *testing.T) {
 	target := &requiredSetTarget{
 		RulesetID: 12331919, Branch: "main", Workflow: ".github/workflows/ci.yaml",
 		CIAppID: 15368, MergeBotAppID: 5341240,
+		CIJob: "ci", CICheck: "ci", MergeBotCheck: "merge-bot", RefPrefix: "automation/merge-bot/",
 	}
 	for _, tc := range []struct{ field, fixture string }{
 		{"dispatch_app_id", "profile-cutover"},
@@ -1290,7 +1449,7 @@ func TestRequiredSetReplayBindsIdentityBeforeVerdict(t *testing.T) {
 	withMember := func(data []byte, member string) []byte {
 		return []byte(strings.TrimSuffix(strings.TrimSpace(string(data)), "}") + "," + member + "}")
 	}
-	fixture = withMember(fixture, `"target":{"ruleset_id":12331919,"branch":"main","workflow":".github/workflows/ci.yaml","ci_app_id":15368,"merge_bot_app_id":5341240}`)
+	fixture = withMember(fixture, `"target":{"ruleset_id":12331919,"branch":"main","workflow":".github/workflows/ci.yaml","ci_app_id":15368,"merge_bot_app_id":5341240,"ci_job":"ci","ci_check":"ci","merge_bot_check":"merge-bot","ref_prefix":"automation/merge-bot/"}`)
 
 	code, output := replayRequiredSetJSON(t, fixture)
 	t.Logf("intact: exit=%d\n%s", code, output)
@@ -1378,6 +1537,7 @@ func TestRequiredSetReplayBindsIdentityBeforeVerdict(t *testing.T) {
 		{name: "repeated-repo", field: "repo", member: `"repo":"acme/widgets"`},
 		{name: "unknown-top-level-key", field: "extra", member: `"extra":true`},
 		{name: "unknown-target-key", field: "target.extra", edit: func(m map[string]any) { m["target"].(map[string]any)["extra"] = true }},
+		{name: "missing-ci-job", field: "target.ci_job", edit: func(m map[string]any) { delete(m["target"].(map[string]any), "ci_job") }},
 		{name: "unknown-workflow-key", field: "ci_workflow.extra", edit: func(m map[string]any) { m["ci_workflow"].(map[string]any)["extra"] = true }},
 		{name: "case-folded-before-id", field: "before.ID", edit: func(m map[string]any) { m["before"].(map[string]any)["ID"] = 99 }},
 	} {
@@ -1691,6 +1851,13 @@ func TestRequiredSetNeedsEvidenceThatTheJobCanRun(t *testing.T) {
 		{"referenced workflow without its check evidence", "    uses: ./.github/workflows/shared.yml\n", "jobs.ci.uses", 3},
 		{"conflicting step", "    runs-on: ubuntu-24.04\n    steps: [{run: 'true', uses: actions/checkout@v4}]\n", "jobs.ci.steps[0]", 3},
 		{"readable runner and step", "    runs-on: [self-hosted, linux]\n    steps: [{run: 'true'}]\n", "PASS: required-set", 0},
+		// GitHub selects a self-hosted runner group with a mapping, which is neither a label
+		// nor a list of labels: https://docs.github.com/en/actions/writing-workflows/workflow-syntax-for-github-actions#jobsjob_idruns-on
+		{"a self-hosted runner group", "    runs-on:\n      group: builders\n      labels: [linux, x64]\n    steps: [{run: 'true'}]\n", "PASS: required-set", 0},
+		{"a runner group alone", "    runs-on: {group: builders}\n    steps: [{run: 'true'}]\n", "PASS: required-set", 0},
+		{"runner labels alone in a mapping", "    runs-on: {labels: [linux]}\n    steps: [{run: 'true'}]\n", "PASS: required-set", 0},
+		{"a runner mapping that names neither", "    runs-on: {other: x}\n    steps: [{run: 'true'}]\n", "jobs.ci.runs-on", 3},
+		{"a runner group that is not a name", "    runs-on: {group: [builders]}\n    steps: [{run: 'true'}]\n", "jobs.ci.runs-on.group", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := readFixture[requiredSetRecord](t, "required-set", "profile-cutover")

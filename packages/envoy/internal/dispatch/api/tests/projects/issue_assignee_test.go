@@ -13,8 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -276,6 +277,8 @@ func TestPatchMovingStatusAndAssigneeNamesBothMovesLogins(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Handed over", "A spec")
 	ask := apitest.CreateAnswerListAsk(t, handler, issue.Key, "Still needed?")
 	apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Is this still needed?", "ask_id": ask.ID}, "alice")
+	storetest.LetThreadRowsLackAPart(t, database)
+	storetest.PlantSnoozeAlone(t, database, "dave", "ask", ask.ID)
 	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
 		"status": "in_progress", "assignee": "bob",
 	}, "bob"); response.Code != http.StatusOK {
@@ -573,7 +576,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			},
 			kind:         "agent",
 			scopes:       []string{"legion-status"},
-			projectScope: ciphertoken.ProjectScopeNamed,
+			projectScope: cipheroauth.ProjectScopeNamed,
 		},
 		{
 			name: "a named broker token whose answer holds legion-status and names a person and no project",
@@ -586,7 +589,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			},
 			kind:         "agent",
 			scopes:       []string{},
-			projectScope: ciphertoken.ProjectScopeNamed,
+			projectScope: cipheroauth.ProjectScopeNamed,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
