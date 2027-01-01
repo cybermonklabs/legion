@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/followers"
 	"github.com/sjawhar/envoy/internal/fanout/quietlimit"
 	"github.com/sjawhar/envoy/internal/fanout/state"
+	"github.com/sjawhar/envoy/internal/privatelist"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -65,7 +66,7 @@ type Stores struct {
 	QuietCopies                int
 
 	liveness bus.KeyValue
-	private  *privateList
+	private  *privatelist.Reader
 }
 
 type answering struct {
@@ -305,7 +306,7 @@ func (s *Service) openStores(life *Life, pairs map[*servers]*pair) (_ *Stores, e
 	if err != nil {
 		return nil, err
 	}
-	on.private = s.startPrivateList(life, projects.read.Conn)
+	on.private = s.privateList(life, projects.read.Conn)
 	return on, nil
 }
 
@@ -343,7 +344,7 @@ func (s *Service) openAnswering(on *Stores) (_ *answering, err error) {
 	if err := s.begin(life, own, until); err != nil {
 		return nil, err
 	}
-	server, err := followers.Serve(conn.Conn, memory{service: s, life: life, on: on}, s.now)
+	server, err := followers.Serve(conn.Conn, memory{service: s, life: life, on: on})
 	if err != nil {
 		return nil, err
 	}

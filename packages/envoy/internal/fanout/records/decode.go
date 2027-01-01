@@ -31,11 +31,7 @@ func (r rights) Projects() []string { return r.scope.Projects }
 // not read open nothing.
 func ReaderOf(session string, of route.Rights) visible.Reader {
 	stated, _ := of.(rights)
-	member := visible.LimitedMember
-	if stated.scope.Member == native.TokenMemberFull {
-		member = visible.FullMember
-	}
-	return visible.ReaderOf(session, stated.scope, member)
+	return visible.ReaderOf(session, stated.scope)
 }
 
 // DecodeList reads an entry without its number and its stored time, which the message has.

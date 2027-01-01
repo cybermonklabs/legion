@@ -108,6 +108,7 @@ type Writer interface {
 	Recover(session string, before uint64, at int64, condition uint64) bool
 	Send(c route.Copy, m route.Message, done func(copywrite.Result))
 	TakeBack(session string)
+	Missing(seq uint64)
 }
 
 // OwnCopies judges a session's own copy where the mailboxes name a lower number; *look.Mailboxes is one.
@@ -136,12 +137,7 @@ type Dependencies struct {
 	// gives the new turn, so that what it gave before counts for nothing. It runs on the slice's own
 	// goroutine and must not block.
 	Marked func(session string, mark native.FanoutBehind, turn uint64)
-	// Stored tells of a session's newest copy once its row is stored. It must not block either.
-	Stored func(session string, row native.FanoutRow)
 	Wakes  *Wakes
-	// ListChanged tells that an entry has changed the list of a session of the slice, or has made it the end of
-	// a replacement chain. It is called before the place can pass the entry, and must not block either.
-	ListChanged func(session string)
 }
 
 // Row is a stored row and its revision; revision zero is a session without one.
@@ -213,6 +209,7 @@ type Start struct {
 	copies      []readMessage
 	missing     []uint64
 	copiesRead  uint64
+	stoodAt     map[string]uint64
 	right       int
 	limit       *look.Known
 	compared    []readMessage
@@ -238,6 +235,10 @@ type Counts struct {
 	// entry in twenty tries.
 	MissingCopies  int64
 	Refused, Ended int64
+	// Forged are the messages refused as forged, by route's reason. Each of the eight slices reads every
+	// message, so only the one whose number is the message's number modulo eight counts it: the sum over the
+	// slices is the number of messages.
+	Forged map[string]int64
 	// FormsRefused are the rows, marks and places that could not be written because their own form refused
 	// them, each time again.
 	FormsRefused int64
@@ -249,6 +250,7 @@ type counters struct {
 	read, copies, covered, rows, olderRows, places, marks, marksEnded                      atomic.Int64
 	rowReads, rowsLost, passedNewer, looks, heldBack, missing, copyMissing, copyImpossible atomic.Int64
 	refused, ended, formsRefused, noBorder                                                 atomic.Int64
+	forged                                                                                 forgedCount
 }
 
 func (c *counters) endedByAge(first, last uint64) {
@@ -291,7 +293,7 @@ func (r *Runner) Counts() Counts {
 		Marks: r.count.marks.Load(), MarksEnded: r.count.marksEnded.Load(),
 		RowReads: r.count.rowReads.Load(), RowsLost: r.count.rowsLost.Load(), PassedNewer: r.count.passedNewer.Load(), Looks: r.count.looks.Load(),
 		HeldBack: r.count.heldBack.Load(), CopiesMissing: r.count.copyMissing.Load(), CopiesImpossible: r.count.copyImpossible.Load(), MissingCopies: r.count.missing.Load(),
-		Refused: r.count.refused.Load(), Ended: r.count.ended.Load(),
+		Refused: r.count.refused.Load(), Ended: r.count.ended.Load(), Forged: r.count.forged.all(),
 		FormsRefused: r.count.formsRefused.Load(), NoBorder: r.count.noBorder.Load(),
 	}
 }
@@ -316,8 +318,9 @@ func (r *Runner) Read(m route.Message) {
 
 // CaughtUp says that the pass gave a session everything it is owed through log number through. Where that
 // is all the slice has read, the session gets its mail live again and joined is true; its mark ends after
-// the last owed copy and its row are stored. Otherwise the pass goes on up to read and asks again. An older
-// turn gets ErrOwedAgain.
+// the last owed copy and its row are stored. Otherwise the pass goes on up to read and asks again. A slice
+// that has not read the mark's list yet takes no session back: it counts that list only from its own number,
+// and the mark can count it from an earlier one. An older turn gets ErrOwedAgain.
 func (r *Runner) CaughtUp(ctx context.Context, session string, turn, through uint64) (joined bool, read uint64, err error) {
 	type answer struct {
 		joined bool

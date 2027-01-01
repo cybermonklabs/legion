@@ -254,7 +254,14 @@ func readUpload(parse uploadParser, live *pmdoc.Node, markdown string) (uploadRe
 	if stored.markdown, stored.offsets, stored.layout, err = renderTreeWithLayout(stored.tree); err != nil {
 		return uploadReading{}, &textRefusalError{err}
 	}
+	upload.read = stored.readAs(upload.read)
 	return upload, nil
+}
+
+func (r *renderedTree) readAs(written pmdoc.WrittenReadBack) pmdoc.WrittenReadBack {
+	read, reading := written.AsStored(&pmdoc.RenderedDocument{Tree: r.tree, Markdown: r.markdown, Offsets: r.offsets, Layout: r.layout})
+	r.layout = r.layout.WithReading(reading)
+	return read
 }
 
 func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, *pmdoc.StandIns, pmdoc.WrittenReadBack, error) {

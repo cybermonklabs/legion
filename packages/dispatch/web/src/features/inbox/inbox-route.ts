@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo } from "react";
-
-import { INBOX_PATH } from "../../app-route-paths";
+import { EVERYONE_FILTER_VALUE } from "../../api/inbox-one-read";
+import { INBOX_PATH } from "../../lib/app-route-paths";
 import {
   addressPath,
   choiceParam,
@@ -25,7 +25,6 @@ import {
   type InboxSort,
   inboxFilterType,
 } from "../refs/routes";
-import { EVERYONE_FILTER_VALUE } from "./sections";
 
 export interface InboxRoute {
   agent?: string;
