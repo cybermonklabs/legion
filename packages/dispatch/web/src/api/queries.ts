@@ -842,9 +842,12 @@ export function isProxyLedgerName(name: string): boolean {
 export const myAgreementsKey = ["me", "agreements"] as const;
 
 export const MY_AGREEMENTS_PAGE = 200;
-export const myAgreementsQuery = (askIds: readonly string[]) =>
+export const myAgreementsQuery = (
+  askIds: readonly string[],
+  currentAnswerEvents: readonly (number | null)[] = []
+) =>
   queryOptions({
-    queryKey: [...myAgreementsKey, askIds],
+    queryKey: [...myAgreementsKey, askIds, currentAnswerEvents],
     queryFn: async (): Promise<MyAgreementsResponse> => {
       const same = sameRead();
       const ask = askIds.join(",");

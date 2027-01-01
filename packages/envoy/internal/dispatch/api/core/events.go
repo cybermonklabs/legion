@@ -48,11 +48,6 @@ const eventFrom = `
 // EventOwnersSQL joins each event to its issue and document.
 const EventOwnersSQL = eventFrom
 
-// EventSelectWithPayload selects an event with a caller-supplied payload expression.
-func EventSelectWithPayload(payload string) string {
-	return eventHeaderColumns + `, ` + payload + EventOwnersSQL
-}
-
 const EventSelect = eventColumns + eventFrom
 
 // EventLogSelect is EventSelect with the access that chose each recorded plan, in
