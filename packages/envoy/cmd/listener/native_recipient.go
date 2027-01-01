@@ -39,13 +39,17 @@ var (
 	errRecipientAbsenceUnknown = errors.New("nobody can say now whether the session runs, since the service that hears it was away")
 )
 
+const nobodysSession = "ses_nobody"
+
 type nativeRecipient struct {
-	path  recipientPath
-	last  *loggedEntry
-	entry session.SessionEntry
-	known session.KnownSession
-	runs  bool
-	err   error
+	path   recipientPath
+	logged bool
+	last   *loggedEntry
+	entry  session.SessionEntry
+	known  session.KnownSession
+	end    string
+	runs   bool
+	err    error
 }
 
 type nativeRecipients struct {
@@ -66,6 +70,13 @@ func (d *listenerDeps) recipientOf(ctx context.Context, sessionID string, entry 
 		return nativeRecipient{}
 	}
 	return d.delivery.recipients.look(ctx, sessionID, entry, err == nil)
+}
+
+func (d *listenerDeps) recipientAsUnknown(ctx context.Context, sessionID string, away nativeRecipient) nativeRecipient {
+	if d.delivery == nil {
+		return away
+	}
+	return d.delivery.recipients.asUnknown(ctx, sessionID, away)
 }
 
 func (n *nativeRecipients) look(ctx context.Context, sessionID string, entry session.SessionEntry, registered bool) nativeRecipient {
@@ -90,20 +101,48 @@ func (n *nativeRecipients) look(ctx context.Context, sessionID string, entry ses
 		return n.pathUnread(sessionID, err)
 	case side.Moved:
 	case last != nil && last.Kind() == listentry.MoveEnd:
-		return nativeRecipient{}
+		return nativeRecipient{logged: true}
 	case last != nil, side.Side == sessionpath.NotOld && !side.Word, side.Side == sessionpath.NotKnown && side.Lack == sessionpath.LacksSide:
 	case side.Side == sessionpath.NotKnown:
 		return n.pathUnread(sessionID, &sideNotKnownError{lack: side.Lack})
 	default:
-		return nativeRecipient{}
+		return nativeRecipient{logged: true}
 	}
-	found := nativeRecipient{path: onNewPath, last: last}
+	found := nativeRecipient{path: onNewPath, logged: true, last: last}
 	if last != nil {
 		if found.entry, err = last.registration(sessionID, n.clock.Now()); err != nil {
 			return n.pathUnread(sessionID, err)
 		}
 	}
 	return found
+}
+
+func (n *nativeRecipients) asUnknown(ctx context.Context, sessionID string, away nativeRecipient) nativeRecipient {
+	if n == nil || away.path == pathNotKnown || !native.ValidNativeSessionID(sessionID) {
+		return away
+	}
+	ctx, cancel := clock.WithShownTimeout(n.clock, ctx, sendRequestBound(sendSessionReadTimeout))
+	defer cancel()
+	side := n.delivery.lastSide(nobodysSession, nil)
+	if side.Side == sessionpath.NotKnown && side.Lack == sessionpath.LacksRead {
+		side = n.delivery.askSide(ctx, nobodysSession, nil)
+	}
+	if !away.logged {
+		if _, err := n.client.LastStoredMessage(ctx, native.SessionListPrefix+sessionID); err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
+			return n.pathUnread(sessionID, err)
+		}
+	}
+	if side.Side == sessionpath.NotKnown {
+		return n.pathUnread(sessionID, &sideNotKnownError{lack: side.Lack})
+	}
+	return nativeRecipient{logged: true}
+}
+
+func (r nativeRecipient) woken(sessionID string, read legionEntryRead) (string, legionEntryRead) {
+	if r.end == "" || r.end == sessionID {
+		return sessionID, read
+	}
+	return r.end, legionEntryRead{}
 }
 
 func (n *nativeRecipients) present(ctx context.Context, sessionID string, found nativeRecipient) nativeRecipient {
@@ -114,6 +153,7 @@ func (n *nativeRecipients) present(ctx context.Context, sessionID string, found 
 	if err == nil && reader == "" {
 		return found
 	}
+	found.end = reader
 	var held heardPresence
 	if err == nil {
 		held, err = n.readPresence(ctx, reader)

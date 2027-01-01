@@ -4905,11 +4905,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A listener keeps no registration of a session on the native path, so for a direct message it reads the session's last list entry in the notification stream (`nativeRecipients`).
   The record of a move counts before that entry, because a move that runs or has just ended can be newer than the last list.
-  The send route, the answer to Dispatch before a send and the shared consumer all ask this one reader, so no two of them can judge a recipient differently.
+  The send route, the endpoint `sends_resolve`, which Dispatch asks before a send, and the shared consumer all ask this one reader, so no two of them can judge a recipient differently.
+  The routes that look a session up or list sessions (`/v1/registry/{session_id}`, `/v1/sessions`) do not ask it, and know a session that began on the native path as little as one that does not exist.
+  So a Dispatch that still asks those routes (`DISPATCH_SESSION_DELIVERY=listener`) takes such a session for gone.
   A message to such a session is stored on the session's own subject and never handed to its Legion daemon: fan-out delivers what is stored, and a hand-off would bring the message a second time.
   The projects that decide who may reach the session come from the entry, and a session that the sender may not see is answered as one that does not exist.
+  For that session the listener makes the same reads as for an id that nobody has, and answers "try again" wherever it would for that id.
+  Without this rule, "no live session" would show that the session exists while the log or the records of moves cannot be read.
   Its presence is read only after that decision, since a further read would show the sender that the session exists.
   "Running" comes from the presence of the session at the end of its chain of handovers, because fan-out delivers there.
+  A wake names that session too, since a Legion daemon finds an agent by its current session alone; where the chain cannot be read, the wake names the session that the sender wrote to.
   Where the entry cannot be read, a session that the listener knows by its record of 30 days still gets its message stored, with no hand-off, and one that it does not know is answered with "try again": "no live session" could be wrong, and the sender would give up.
   The shared consumer asks again until the message's last try and then wakes the session, also with no hand-off: a wake is harmless on either path, and a hand-off on the native path brings the message twice.
   Where the presence cannot be read, the message is stored and the session is woken, since a wake for a session that runs starts nothing; a send that asks for a running session alone is answered with "try again".

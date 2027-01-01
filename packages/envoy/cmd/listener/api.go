@@ -660,15 +660,23 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if !aliasTarget {
 			away = d.recipientOf(ctx, recipientSession, found, err)
 		}
-		if hidden, confErr := edgeScopeOf(r, nil).hidesRecipient(ctx, d.sessions, recipientSession, found, err, away); confErr != nil {
+		hidden, confErr := edgeScopeOf(r, nil).hidesRecipient(ctx, d.sessions, recipientSession, found, err, away)
+		if hidden && !aliasTarget {
+			confErr = d.recipientAsUnknown(ctx, recipientSession, away).err
+		}
+		if confErr != nil {
 			record.refuseBusUnavailable(w, confErr)
 			return
-		} else if hidden {
+		}
+		if hidden {
 			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
 			return
 		}
-		hold := d.privateProjects.holdOf(r)
+		hold, registered := d.privateProjects.holdOf(r), err == nil
 		sought, err := d.soughtAway(ctx, hold, recipientSession, found, foundState, err, away)
+		if untold := sought.unseen != nil || !sought.recorded && (sought.away.path == onNewPath || registered && err != nil); untold && !aliasTarget {
+			sought.away = d.recipientAsUnknown(ctx, recipientSession, sought.away)
+		}
 		if unread := cmp.Or(sought.recordErr, err); unread != nil && !errors.Is(unread, nats.ErrKeyNotFound) {
 			record.refuseBusUnavailable(w, unread)
 			return
@@ -762,7 +770,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		wake := func() {
 			if decision.wakeOwed {
 				if target.unseen == nil {
-					reportAgentWake(d, logger, targetSession, wakeKey, entryRead)
+					woken, agent := target.away.woken(targetSession, entryRead)
+					reportAgentWake(d, logger, woken, wakeKey, agent)
 				}
 				charge.woke()
 			}

@@ -21,14 +21,14 @@ import (
 	"github.com/sjawhar/envoy/presence"
 )
 
-func (p *privateRig) readsListEntries(t *testing.T) {
+func (p *sessionConsumerRig) readsListEntries(t *testing.T) {
 	t.Helper()
 	addStreamSubject(t, p.harness.client.JS(), native.SessionListPrefix+">")
 	testnats.CreateKeyValueOn(t, p.harness.client.Conn, &natsgo.KeyValueConfig{Bucket: native.PresenceBucket})
 	p.deps.delivery.recipients = &nativeRecipients{client: p.harness.client, clock: p.deps.clk(), delivery: p.deps.consumers, logger: p.harness.config.logger}
 }
 
-func (p *privateRig) putListEntry(t *testing.T, sessionID, project string, change func(*listentry.List)) {
+func (p *sessionConsumerRig) putListEntry(t *testing.T, sessionID, project string, change func(*listentry.List)) {
 	t.Helper()
 	scope, err := native.EncodeTokenAnswer(native.TokenAnswer{
 		Scope: native.RoleScopeNamed, Projects: []string{project}, Owner: "fleet", BindingGeneration: 1,
@@ -48,7 +48,7 @@ func (p *privateRig) putListEntry(t *testing.T, sessionID, project string, chang
 	p.putRawListEntry(t, sessionID, header, body)
 }
 
-func (p *privateRig) putRawListEntry(t *testing.T, sessionID string, header natsgo.Header, body []byte) {
+func (p *sessionConsumerRig) putRawListEntry(t *testing.T, sessionID string, header natsgo.Header, body []byte) {
 	t.Helper()
 	if _, err := p.harness.client.JS().PublishMsg(&natsgo.Msg{Subject: native.SessionListPrefix + sessionID, Header: header, Data: body}, natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("store the list entry of %s: %v", sessionID, err)
@@ -62,11 +62,22 @@ func (p *privateRig) putReadServiceRecord(t *testing.T, record []byte) {
 	}
 }
 
+func (p *sessionConsumerRig) losesTheLog(t *testing.T) {
+	t.Helper()
+	client, err := bus.Connect([]string{testnats.URL(t)})
+	if err != nil {
+		t.Fatalf("connect a client of its own: %v", err)
+	}
+	client.Close()
+	p.deps.delivery.recipients.client = client
+}
+
 func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 	t.Parallel()
 	const (
 		began, running, replaced, successor = "ses_began_there", "ses_runs_there", "ses_before_clear", "ses_after_clear"
 		agent, returned                     = "ses_agent_there", "ses_agent_came_back"
+		cleared, continued                  = "ses_agent_before_clear", "ses_agent_after_clear"
 		unreadable, unreadableAgent         = "ses_unreadable", "ses_unreadable_agent"
 		hidden, marked                      = "ses_priv_there", "ses_marked_there"
 	)
@@ -75,6 +86,7 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 
 	agents := withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-301", "implementer"))
 	putLegionAgent(t, agents, legionAgentEntry(returned, "INFRA-302", "implementer"))
+	putLegionAgent(t, agents, legionAgentEntry(continued, "INFRA-304", "implementer"))
 	putLegionAgent(t, agents, legionAgentEntry(unreadableAgent, "INFRA-303", "implementer"))
 	registerScoped(t, rig.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, agent, returned, unreadableAgent)
 	entry := session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Projects: []string{"INFRA"}, AdmissionToken: marked}
@@ -84,12 +96,14 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 	if err := rig.deps.sessions.MarkServedElsewhere(testwait.Context(t), marked, marked, nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, sessionID := range []string{began, running, successor, agent, marked} {
+	for _, sessionID := range []string{began, running, successor, agent, marked, continued} {
 		rig.putListEntry(t, sessionID, "INFRA", nil)
 	}
-	rig.putListEntry(t, replaced, "INFRA", func(list *listentry.List) {
-		list.Topics, list.Handover = nil, &listentry.HandoverTo{To: successor, Since: 1, OfList: 1}
-	})
+	for before, after := range map[string]string{replaced: successor, cleared: continued} {
+		rig.putListEntry(t, before, "INFRA", func(list *listentry.List) {
+			list.Topics, list.Handover = nil, &listentry.HandoverTo{To: after, Since: 1, OfList: 1}
+		})
+	}
 	came, left := uint64(1), uint64(2)
 	rig.putListEntry(t, returned, "INFRA", func(list *listentry.List) { list.Ended, list.CameBy, list.LeftBy = "move", &came, &left })
 	for _, sessionID := range []string{unreadable, unreadableAgent} {
@@ -140,12 +154,16 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 		{running, sessionStateConnected, session.Live, http.StatusOK, 1, 0, http.StatusOK},
 		{replaced, sessionStateConnected, session.Live, http.StatusOK, 1, 0, http.StatusOK},
 		{agent, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
+		{cleared, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
 		{returned, "", session.Gone, http.StatusOK, 0, 1, http.StatusConflict},
 		{unreadable, "", "", http.StatusServiceUnavailable, 0, 0, http.StatusServiceUnavailable},
 		{unreadableAgent, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
 		{noTarget, string(session.Gone), "", http.StatusNotFound, 0, 0, http.StatusNotFound},
 	} {
-		subject, woken := contracts.LegacyAgentSubject(to.session), 0
+		subject, woken, named := contracts.LegacyAgentSubject(to.session), 0, to.session
+		if to.session == cleared {
+			named = continued
+		}
 		if to.state == sessionStateStopped {
 			woken = 1
 		}
@@ -160,8 +178,15 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 				t.Errorf("%s the stream holds %d messages for %s and its daemon %d, want %d and %d", when, stored, to.session, handed, to.stored, to.handed)
 			}
 			awaitNoWakeInFlight(t, rig.deps.wakes)
-			if wakes := storedWakeCopies(t, rig.harness.client, wakeKindAgent, to.session)[bus.LegionWakeTopic]; to.stored > 0 && len(wakes) != woken {
-				t.Errorf("%s the stream holds the wakes %v for %s, want %d", when, wakes, to.session, woken)
+			wakes := storedWakeCopies(t, rig.harness.client, wakeKindAgent, named)
+			if to.stored > 0 && len(wakes[bus.LegionWakeTopic]) != woken {
+				t.Errorf("%s the stream holds the wakes %v of %s for the message to %s, want %d", when, wakes, named, to.session, woken)
+			}
+			if to.session != cleared {
+				return
+			}
+			if old := storedWakeCopies(t, rig.harness.client, wakeKindAgent, cleared); len(old) != 0 || len(wakes[contracts.LegionWakeSubject("infra")]) != 1 {
+				t.Errorf("%s the stream holds the wakes %v of %s and %v of %s, want one in the project of the second alone", when, old, cleared, wakes, continued)
 			}
 		}
 		answer := sendThroughRoutes(t, rig.mux, to.session, nil)
@@ -216,4 +241,28 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 	if status, answer := send(insider, hidden); status != http.StatusOK {
 		t.Errorf("a message to the same session from a sender that may see it is answered %d %s, want 200", status, answer)
 	}
+}
+
+func TestAnEdgeListenerAnswersForAHiddenSessionAsForNone(t *testing.T) {
+	t.Parallel()
+	const sender, hidden = "ses_edge_sender", "ses_edge_hidden"
+	rig := newEdgeRigServing(t, []string{"INFRA"})
+	rig.readsListEntries(t)
+	rig.placeElsewhere(t, hidden, "PRIV")
+	token := rig.namedToken(sender, "INFRA")
+	requireStatus(t, rig.subscribe(t, token, sender), http.StatusOK, "the sender's registration")
+	compare := func(when string, want int) {
+		t.Helper()
+		answers := map[string]string{}
+		for _, target := range []string{hidden, noTarget} {
+			got := rig.call(t, http.MethodPost, token, sendRoute, fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"for the target"}`, target, sender))
+			answers[target] = fmt.Sprintf("%d %s", got.Code, strings.ReplaceAll(got.Body.String(), target, "<id>"))
+		}
+		if answers[hidden] != answers[noTarget] || !strings.HasPrefix(answers[hidden], fmt.Sprint(want)) {
+			t.Errorf("%s, a send to a hidden session is answered %s and one to an unknown session %s, want %d for both", when, answers[hidden], answers[noTarget], want)
+		}
+	}
+	compare("while the log answers", http.StatusNotFound)
+	rig.losesTheLog(t)
+	compare("while the log does not answer", http.StatusServiceUnavailable)
 }

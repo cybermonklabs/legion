@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func taskSubagentOf(owner string) string {
@@ -145,7 +146,8 @@ func (h *hiddenTargetRig) readsOf(t *testing.T, sessionID string, do func()) []s
 			if err != nil {
 				t.Fatalf("read a request the tap holds: %v", err)
 			}
-			if request := message.Subject + " " + string(message.Data); strings.Contains(message.Subject, ".KV_") && strings.Contains(request, sessionID) {
+			request := message.Subject + " " + string(message.Data)
+			if log := strings.Contains(request, native.SessionListPrefix); (log || strings.Contains(message.Subject, ".KV_")) && strings.Contains(request, sessionID) {
 				reads = append(reads, strings.ReplaceAll(request, sessionID, "<id>"))
 			}
 		}
@@ -260,6 +262,11 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 				}
 			}
 		}}, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
+		{"the log without an answer", []fault{func(t *testing.T, h *hiddenTargetRig) { h.losesTheLog(t) }}, false,
+			statuses{send: 503, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
+		{"the records of moves without an answer", []fault{func(t *testing.T, h *hiddenTargetRig) {
+			followMoves(t, h.sessionConsumerRig).reads.fail.Store(true)
+		}}, false, statuses{send: 503, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
 		{"no list of private projects", []fault{noList}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}},
 		{"no list and the agent registry not open", []fault{noList, registryNotOpen}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}},
 		{"no list and the session bucket without an answer", []fault{noList, sessionsUnanswered}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}},

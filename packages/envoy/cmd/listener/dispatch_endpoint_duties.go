@@ -182,7 +182,8 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 		return "", nil, d.refusedSend(err)
 	}
 	if decision.wakeOwed {
-		reportAgentWake(d, logger, request.SessionID, bus.MsgIDKey(request.Envelope), read)
+		woken, agent := target.away.woken(request.SessionID, read)
+		reportAgentWake(d, logger, woken, bus.MsgIDKey(request.Envelope), agent)
 	}
 	switch decision.outcome {
 	case "":
