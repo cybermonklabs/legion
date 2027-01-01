@@ -21,6 +21,7 @@ import {
 import { ApiError, api } from "../../api/client";
 import type { Artifact, Ask, AskRead, Comment, InboxRow, IssueAskRow } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
+import { ItemMatchList } from "../issue/ItemMatchList";
 import { Margin } from "../margin/Margin";
 import { MarginProvider } from "../margin/margin-context";
 import { issue, SelectedItemLabel, specArtifact } from "../margin/margin-fixture";
@@ -155,6 +156,7 @@ function Page({ document, owner }: { document: Artifact; owner: MarginOwner }): 
       artifact={document}
       askId={item?.kind === "ask" ? item.id : undefined}
       commentId={item?.kind === "comment" ? item.id : undefined}
+      ItemMatches={ItemMatchList}
       isClosed={false}
       onVersionChange={() => {}}
       owner={owner}
