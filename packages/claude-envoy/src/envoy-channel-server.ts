@@ -4354,7 +4354,7 @@ function installRoleRecord(
 ) {
   const { identity, serialized, sessionStderr, showNotice, followedTopics, deregister } = scope
   const { registry } = scope
-  const leftRoleHandoff = options.waitsForLeftRole === true ? scope.handoffFile : undefined
+  const leftRoleHandoff = scope.handoffFile
   const roles = (): SessionRegistry => registry() ?? noPathRegistry(options.client)
   const writeRoleRecord = async (file: string, record: AskedRole): Promise<void> => {
     if (vars.shuttingDown) return
@@ -4794,7 +4794,6 @@ function installRoleRecord(
     const persisted = await readPersistedRole(previousFile)
     if (vars.shuttingDown) return "pending"
     if (persisted === undefined) return "settled"
-    if (awaitedRole !== undefined && !sameRole(persisted.role, awaitedRole)) return "settled"
     if (registry() === undefined) return "pending"
     if (
       !mayActOnRoleRecord(
@@ -4908,7 +4907,7 @@ function installRoleRecord(
     if (left === undefined) return undefined
     const { hostRecords } = options
     if (hostRecords !== undefined && "leaves" in hostRecords) {
-      for (const thread of await threadsLeft(left)) {
+      for (const thread of [left]) {
         const recorded = await readPersistedRole(roleStateFile(options.stateDirectory, thread))
         await hostRecords.leaves?.(thread, identity.id, recorded?.role)
       }
@@ -4967,7 +4966,6 @@ interface RoleTransferContext {
 function noteRoleTransfer(context: RoleTransferContext): void {
   const { vars, previous } = context
   vars.roleTransferFrom ??= previous
-  vars.roleAwaited = undefined
 }
 
 function installSessionAdoption(
