@@ -152,7 +152,7 @@ func compareSecondAddresses(t *testing.T) {
 				send.method, send.target = address.route.Method, address.public.targetAt(address.route.Pattern, send.target)
 				return send
 			}
-			compare := func(unkeyed bool, callers ...string) map[string]callerBody {
+			compare := func(unkeyed bool, callers ...string) map[string]walkedAnswer {
 				var world *callerWorld
 				runs := map[string]*callerRun{}
 				for where, moved := range map[string]func(callerSend) callerSend{"the public address": nil, "the internal address": internal} {
@@ -160,7 +160,7 @@ func compareSecondAddresses(t *testing.T) {
 						world = newWorld(t, address.server, service, iap, callerQuiet)
 					}
 					run := &callerRun{want: want, held: map[callerRow]bool{}, failures: map[string][]string{}, counts: map[string]map[string]int{},
-						reached: map[callerReach]bool{}, moved: moved, unkeyed: unkeyed, bodies: map[string]callerBody{}, beside: map[string]string{}}
+						reached: map[callerReach]bool{}, moved: moved, unkeyed: unkeyed, bodies: map[string]walkedAnswer{}, beside: map[string]string{}}
 					for _, caller := range callers {
 						run.beside[caller] = ""
 					}

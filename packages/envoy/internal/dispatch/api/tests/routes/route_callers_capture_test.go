@@ -405,7 +405,7 @@ var callerRuleChecks *callerRuleCheck
 
 const passBase = "pass (a): each answer is the base's"
 
-type callerBody struct {
+type walkedAnswer struct {
 	status            int
 	contentType, text string
 }
@@ -414,7 +414,7 @@ type callerRun struct {
 	capture  bool
 	rules    []core.CallerRuleForTest
 	moved    func(callerSend) callerSend
-	bodies   map[string]callerBody
+	bodies   map[string]walkedAnswer
 	beside   map[string]string
 	unkeyed  bool
 	mu       sync.Mutex
@@ -474,7 +474,7 @@ func (run *callerRun) Answers(t *testing.T, w *callerWorld, mount callerMount, b
 			request.Header.Del(contracts.IdempotencyKeyHeader)
 		}
 		call.sentKey = request.Header.Get(contracts.IdempotencyKeyHeader)
-		var body callerBody
+		var body walkedAnswer
 		send := func() (reply callerReply) {
 			reply, body = selected.SendForBody(t, bound, request)
 			return reply
@@ -542,14 +542,14 @@ func (w *callerWorld) Send(t *testing.T, mount callerMount, request *http.Reques
 	return reply
 }
 
-func (w *callerWorld) SendForBody(t *testing.T, mount callerMount, request *http.Request) (callerReply, callerBody) {
+func (w *callerWorld) SendForBody(t *testing.T, mount callerMount, request *http.Request) (callerReply, walkedAnswer) {
 	t.Helper()
 	sent, key := request.Method+" "+request.URL.RequestURI(), request.Header.Get(contracts.IdempotencyKeyHeader)
 	if !mount.socket {
 		response := httptest.NewRecorder()
 		w.handler.ServeHTTP(response, request)
 		header := response.Result().Header
-		body := callerBody{status: response.Code, contentType: header.Get("Content-Type"), text: response.Body.String()}
+		body := walkedAnswer{status: response.Code, contentType: header.Get("Content-Type"), text: response.Body.String()}
 		return callerReplyOf(t, sent, response.Code, header, response.Body, key), body
 	}
 	conn, response, err := apitest.DialLive(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(w.listener.URL, "http")+request.URL.RequestURI(), request.Header)
@@ -563,7 +563,7 @@ func (w *callerWorld) SendForBody(t *testing.T, mount callerMount, request *http
 	if w.socketServed != nil {
 		w.socketServed(t)
 	}
-	return callerReplyOf(t, sent, response.StatusCode, response.Header, response.Body, key), callerBody{}
+	return callerReplyOf(t, sent, response.StatusCode, response.Header, response.Body, key), walkedAnswer{}
 }
 
 // TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit and its parts, the tests callerParts lists,
