@@ -28,6 +28,7 @@ type AgentRuns interface {
 	Ordered(ctx context.Context, token claim.Token, podUID string, generation uint64, conversation string) error
 	TurnEnded(ctx context.Context, token claim.Token, podUID string, ended shimwire.LauncherTurnEnded) error
 	AgentStateTold(token claim.Token, podUID string, connection uint64, child shimwire.LauncherChild)
+	CallLimits() shimwire.LauncherCallLimits
 	ReportsLate(token claim.Token, late []shimwire.LauncherLateReport)
 }
 
