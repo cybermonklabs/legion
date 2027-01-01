@@ -212,9 +212,9 @@ The service says "try again" until the old path is through, and the library wait
 A topic that the service has added from the old path comes in `save`, in `takenOn` with the reason `move`.
 
 While no path is known, `path-unknown` has the reason that the token gives.
-No connection opens meanwhile, one that stands goes on, and the library asks for a token again by itself.
+No connection opens meanwhile, one that stands goes on while the token's rights stay the same, and the library asks for a token again by itself.
 
-After a move back, mail and receipts go on until the connection ends, and then `old-path` comes.
+After a move back, mail and receipts go on until the connection ends, and then `old-path` comes; other rights end it at once.
 Its `changes` are those that have had no answer.
 The library opens nothing any more, so `close` it, and open a new one after a later move.
 The roles that the session had asked for with `want` end with it: ask for them again on `openRoleMail`.
