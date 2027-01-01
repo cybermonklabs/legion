@@ -119,6 +119,7 @@ func TestAChildArchitectFailureNoticeFollowsTheCurrentParent(t *testing.T) {
 		{name: "the new parent after the first publish was kept", parentState: supervise.StateReady, newParent: otherParent, keptFirst: true, want: otherParent},
 		{name: "the child recovered", parentState: supervise.StateReady, childRecovers: true},
 		{name: "a claim failure an earlier daemon queued", parentState: supervise.StateReady, queuedEarlier: &claimFailedEarlier, want: parent},
+		{name: "a claim failure an earlier daemon queued before the child recovered", parentState: supervise.StateReady, childRecovers: true, queuedEarlier: &claimFailedEarlier},
 		{name: "a task launch failure an earlier daemon queued", parentState: supervise.StateReady, queuedEarlier: &taskLaunchFailedEarlier, want: parent},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
