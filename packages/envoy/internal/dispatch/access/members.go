@@ -274,7 +274,7 @@ func endOutsiderLogins(ctx context.Context, tx pgx.Tx, login, by string) (Regist
 		return RegistrationRemoval{}, err
 	}
 	if err := store.RevokeBrowserSessionsIn(ctx, tx, login); err != nil {
-		return RegistrationRemoval{}, fmt.Errorf("end the sessions of a removed registration: %w", err)
+		return RegistrationRemoval{}, fmt.Errorf("end the sessions of %s: %w", login, err) // CONTROL: the error names the person
 	}
 	if _, err := tx.Exec(ctx, `update people set registered_at = null, refresh_token = null, confirmed_at = null where email = $1`, login); err != nil {
 		return RegistrationRemoval{}, fmt.Errorf("remove a registration: %w", err)

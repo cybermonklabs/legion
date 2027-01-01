@@ -178,7 +178,7 @@ func (m *Membership) confirmInvited(ctx context.Context, email, person string, m
 	domain, isDomain := m.Rule.(DomainRule)
 	people, reads := m.People.(InvitedPeople)
 	switch {
-	case !isDomain || !domain.InvitedSignIn || !reads || !errors.Is(refusal, ErrNotInDomain) || WorkspaceAddress(domain, person):
+	case !isDomain || !reads || !errors.Is(refusal, ErrNotInDomain) || WorkspaceAddress(domain, person): // CONTROL: the recheck ignores InvitedSignIn
 		return 0, m.end(ctx, email, membership, refusal.Error())
 	case person != email:
 		return 0, m.end(ctx, email, membership, "the refreshed sign-in names "+person)
