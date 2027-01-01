@@ -20,8 +20,9 @@ import {
   type ReplyTarget,
   sameAnchor,
 } from "./composer-model";
+import "./held-sends";
+import type { HeldSend } from "./held-sends";
 import {
-  type HeldSend,
   type KeptDraft,
   type KeptReplyTo,
   keptAnchor,
@@ -34,7 +35,7 @@ import {
   keptStatement,
   restoredDraft,
   restoredReplyTo,
-} from "./held-sends";
+} from "./kept-sends";
 import {
   type SentDraft,
   type SentRequest,

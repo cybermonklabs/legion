@@ -628,6 +628,13 @@ func TestTheEndOfARetrySaysWhatAnEarlierAttemptLeftOpen(t *testing.T) {
 			rig.exec(t, ofAMessage+`, state = 'failed', settled_at = now(), last_error = $2 where post_id = $1`,
 				post.id, model.MessageSupersededByModeChange)
 		}, "aside", doubt},
+		{"a session got it and reported an error", []func(*servedRig, *testing.T) sentPost{comment, message}, func(t *testing.T, rig *servedRig, post sentPost) {
+			const reader = "ses_reported_an_error"
+			rig.told.tell(rolesend.Answer{Outcome: rolesend.Delivered, Holder: reader})
+			rig.pass(t)
+			agentWrite(t, &relayRig{handler: rig.handler}, http.MethodPost, "/api/v1/"+post.kind+"s/"+post.id+"/reply", reader,
+				map[string]any{"attempt": 1, "error": "No active model on session"})
+		}, "steer", doubt},
 		{"it was refused", []func(*servedRig, *testing.T) sentPost{comment, message}, func(t *testing.T, rig *servedRig, post sentPost) {
 			rig.told.tell(taken)
 			rig.pass(t)

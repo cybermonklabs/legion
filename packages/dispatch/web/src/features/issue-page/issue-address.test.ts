@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { screen, waitFor } from "@testing-library/react";
-
 import { KEY } from "../decision-card/decision-fixture";
 import { conversationPath } from "./decisions-filter/decisions-parts";
 import { historyItem, issueAddress, pathToTarget, presetPath } from "./issue-address";

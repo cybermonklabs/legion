@@ -75,7 +75,7 @@ func readablePost(viewer string, atCut bool) string {
 // case in place of the two conditions makes the planner read a whole index of issues.
 func readableComment(viewer string, atCut bool) string {
 	return `((c.issue_key is null and c.artifact_id is null or ` + readablePost(viewer, atCut) + `)
-	  and (c.issue_key is not null or c.artifact_id is not null or not ` + access.ViewerFlag(viewer, "private") + ` or ` + access.CommentClause("c", "true", viewer) + `))`
+	  and (c.issue_key is not null or c.artifact_id is not null or ` + access.EveryRowSeen(viewer) + ` or ` + access.CommentClause("c", "true", viewer) + `))`
 }
 
 // commentOf joins to each item the comment c whose id is the text expression id. The offset makes that one lookup of

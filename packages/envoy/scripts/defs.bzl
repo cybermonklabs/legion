@@ -81,6 +81,7 @@ build the same app twice on every change to it.
 load("@rules_go//go:def.bzl", "go_test_binary")
 load("//bazel/go:defs.bzl", "anchored", "go_case_cap")
 load("//bazel/go:services.bzl", "go_program_inherit")
+load("//bazel/go:test_pipeline.bzl", "part_of")
 load("//bazel/sh:defs.bzl", "harness_test", "service_runner_test")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes")
 load(
@@ -127,7 +128,7 @@ def dispatch_build_inner(name, of, gotags, local_test_tags, data):
         gotags = gotags + local_test_tags,
         local_test_tags = local_test_tags,
         target_compatible_with = build.get("target_compatible_with", []),
-        tags = ["ci-inner"],
+        tags = ["ci-inner"] + part_of(of),
         testonly = True,
         visibility = None,
     )
@@ -139,7 +140,6 @@ def dispatch_build_test(
         base = None,
         tag = None,
         test = None,
-        skip = [],
         deadline = None,
         data = [],
         declare = {},
@@ -165,8 +165,6 @@ def dispatch_build_test(
       test: run the one top-level test of this name, and fail unless it passed, alone, in the
         run's own events. Exactly one of tag and test. The check reads those events with jq, so
         the target declares jq among its tools.
-      skip: tests of the tag that the scenario leaves out, which neither DISPATCH_TWOBUILD_DEDICATED_TESTS nor
-        apart names; only with tag.
       deadline: seconds for service startup and the test run.
       data: files the tests read beyond the inner test's own data.
       case_caps: the Go case cap fragment for this scenario, if any.
@@ -183,15 +181,13 @@ def dispatch_build_test(
         and declare it reads (reads), and the target's case_caps and tags. The target holds only
         those variables, and takes every other argument from this scenario, less args,
         shard_count and the variable DISPATCH_TWOBUILD_DEDICATED_TESTS in env. The macro puts
-        `-test.skip ^(A|B)$` of skip and of the tests apart at the head of this scenario's args, so that only
-        their targets run the latter, and fails where args hold a skip of their own, in any spelling Go
+        `-test.skip ^(A|B)$` of the tests apart at the head of this scenario's args, so that only
+        their targets run them, and fails where args hold a skip of their own, in any spelling Go
         reads (`-test.skip`, `--test.skip`, either with `=`), or `--`.
       **kwargs: passed to sh_test (timeout, size and env among them). A scenario with a tag and a
         shard_count above 1 gets its small `<name less _test>_groups_test` too; a scenario whose env
         sets DISPATCH_TWOBUILD_DEDICATED_TESTS gives both, and a nonempty value.
     """
-    if skip and tag == None:
-        fail("%s: skip leaves tests of the tag out, so it goes with tag, not test" % name)
     if apart and tag == None:
         fail("%s: only a scenario with a tag runs a test apart" % name)
     for target, given in apart.items():
@@ -202,10 +198,9 @@ def dispatch_build_test(
         if unread:
             fail("%s: %s reads %s, which this scenario's builds and declare do not give" % (name, target, ", ".join(unread)))
     refused = [arg for arg in args if arg in ["-test.skip", "--test.skip", "--"] or arg.startswith("-test.skip=") or arg.startswith("--test.skip=")]
-    left_out = list(skip) + [given["test"] for given in apart.values()]
-    if left_out and refused:
-        fail("%s: it leaves tests out, so the macro writes its -test.skip at the head of args: take %s out of args" % (name, ", ".join(refused)))
-    own_args = (["-test.skip", anchored(left_out)] if left_out else []) + list(args)
+    if apart and refused:
+        fail("%s: it runs tests apart, so the macro writes its -test.skip at the head of args: take %s out of args" % (name, ", ".join(refused)))
+    own_args = (["-test.skip", anchored([given["test"] for given in apart.values()])] if apart else []) + list(args)
     _scenario(
         name = name,
         inner = inner,
@@ -331,7 +326,7 @@ def _scenario(
             kwargs["env_inherit"] = [variable for variable in kwargs["env_inherit"] or [] if variable not in declared.env]
         runner = "//bazel/tools:with-tools.sh"
     capped = go_case_cap(name, env, files, case_caps)
-    tags = list(tags) + ["go-case-cap"]
+    tags = list(tags) + ["go-case-cap"] + part_of(inner.removeprefix(":"))
 
     service_runner_test(
         name = name,

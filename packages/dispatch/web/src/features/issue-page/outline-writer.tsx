@@ -1,3 +1,4 @@
+import type { Actor, Comment, IssueDetails } from "@legion/contracts";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import {
   createContext,
@@ -9,9 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { issueAsksQuery } from "../../api/queries";
-import type { Actor, Comment, IssueDetails } from "../../api/types";
 import { abortOnReaderAct, useDelayedFocus } from "../../components/reader-acts";
 import { commentReplyMentions } from "../conversation/composer-draft";
 import {
@@ -38,8 +37,7 @@ import { wordsOf } from "../refs/tree-fragment";
 import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { historyHoldsReply, historyIds, issueAsks } from "./agents-only";
 import { FOOT_BOX } from "./identity-block";
-import type { TreeNode } from "./issue-tree";
-import { isStatement } from "./issue-tree";
+import { isStatement, type TreeNode } from "./issue-tree";
 import { useMarginDrawer } from "./margin-slot";
 import { issueCommentsQuery } from "./useIssueTree";
 

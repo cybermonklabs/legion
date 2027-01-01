@@ -150,7 +150,7 @@ func (d *directMessages) setVisibility(visibility string) {
 
 // TestADirectMessageIsHiddenWithTheAgentThatWroteItByV1: an agent of HIDDEN works for a person who is on the project's list, so
 // Dispatch stores what it writes as that person's, with its session beside the name. The control makes the project public
-// again, and everybody then reads every message whole, but the limited member the conversation of their own agent alone. An agent
+// again, and everybody then reads every message whole, but the limited member, for whom nothing changes. An agent
 // that answered in a conversation that the hidden agent began reads that conversation by its own answer only while the project is
 // public. The comment reads of /api/v2 answer it its own words alone, and so do the history and the blocks of a comment at
 // /api/v1, so no row asks for them there.
@@ -509,8 +509,8 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, item, events string
 
 	setVisibility(model.ProjectPublic)
 	everybody := func(conversation messageConversation, reader messageCaller) []string {
-		if reader.who == limited.who && conversation.word != joinedForLimited.word {
-			return []string{none, none, none}
+		if reader.who == limited.who {
+			return expected(conversation, reader)
 		}
 		return []string{whole, whole, whole}
 	}

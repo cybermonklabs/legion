@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import "slices"
@@ -15,11 +17,6 @@ const commentActKeysDownHead = `-- Puts back events_row_security_stamp as 202701
 const commentActKeysDownVersion = "delete from public.schema_migrations where version = 20270101120021;\n"
 
 var commentActTypes = []string{"comment.accepted", "comment.withdrawn"}
-
-func commentDeliveryOf(types string) RowSecurityParent {
-	return rowOf("comment_deliveries", types+" and "+uuidNamed("comment_id", "t.payload ->> 'comment_id'")+
-		" and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target'")
-}
 
 func beforeCommentActs(classes RowSecurityList) RowSecurityList {
 	events := classes["events"]

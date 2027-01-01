@@ -28,6 +28,7 @@ import {
 import {
   ApiError,
   apiErrorMessage,
+  canReadAgain,
   isAnchorMissing,
   isCapExceeded,
   isDecisionBlockInBody,
@@ -1634,11 +1635,16 @@ function ComposerSendStateSection({
       : `${readFailure.words} ${apiErrorMessage(readFailure.error, COMPOSER_WORDS.refused.unanswered)}`;
   const conflictReadRefusal =
     readFailureText === undefined ? null : outline === undefined ? (
-      <QueryError message={readFailureText} onRetry={rereadComment} retrying={false} />
+      <QueryError
+        error={readFailure?.error}
+        message={readFailureText}
+        onRetry={rereadComment}
+        retrying={false}
+      />
     ) : (
       <OutlineRefusal
         message={readFailureText}
-        onRetry={rereadComment}
+        onRetry={canReadAgain(readFailure?.error) ? rereadComment : undefined}
         retryLabel={outline.retry}
         retrying={false}
       />

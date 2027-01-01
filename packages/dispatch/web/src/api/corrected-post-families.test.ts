@@ -1,5 +1,15 @@
 import { expect, spyOn, test } from "bun:test";
-import { ID_AMBIGUOUS } from "@legion/contracts";
+import {
+  type Artifact,
+  type CommentWithTrees,
+  type DispatchEvent,
+  type GraphReferences,
+  ID_AMBIGUOUS,
+  type IDCandidate,
+  type IssueReferences,
+  type MessageWithTrees,
+  type ReferenceLink,
+} from "@legion/contracts";
 import {
   type FetchStatus,
   QueryClient,
@@ -11,7 +21,6 @@ import {
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import {
   agentRow,
   commentThreadPage,
@@ -39,16 +48,6 @@ import { useEventFeed } from "./event-feed";
 import { referenceTargetsQuery, whoAmIQuery } from "./queries";
 import { DispatchQueryClient, hearLiveEvent } from "./query-client";
 import { backgroundRead, readContext, readingAs } from "./read-purpose";
-import type {
-  Artifact,
-  CommentWithTrees,
-  DispatchEvent,
-  GraphReferences,
-  IDCandidate,
-  IssueReferences,
-  MessageWithTrees,
-  ReferenceLink,
-} from "./types";
 
 const POST = "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b";
 const OTHER = "6f7a8b9c-0d1e-4f2a-8b3c-4d5e6f7a8b9c";

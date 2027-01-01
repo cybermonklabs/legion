@@ -181,7 +181,7 @@ func TestThreadLogsRefuseAPositionOrAFilterThatTheyCannotRead(t *testing.T) {
 	seed(1)
 	refused("after="+late+id, "POSITION_INVALID", "last_activity_at,id")
 	refused("author=nobody&after="+late+id, "POSITION_INVALID", "after")
-	for _, person := range []string{"", "out", "IN", "none"} {
+	for _, person := range []string{"", "out", "IN"} {
 		refused("person="+person, "INVALID_QUERY", "person")
 	}
 	refused("order=activity", "QUERY_KEY_UNKNOWN", "order")

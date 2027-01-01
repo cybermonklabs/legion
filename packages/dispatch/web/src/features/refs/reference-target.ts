@@ -1,3 +1,12 @@
+import type {
+  Actor,
+  AskRead,
+  CommentRead,
+  DisplayTree,
+  GraphReferences,
+  IssueReferenceSummary,
+} from "@legion/contracts";
+import type { ArchitectureComponentRead } from "@legion/contracts/dispatch-api-v2";
 import {
   type QueryClient,
   type QueryKey,
@@ -7,7 +16,6 @@ import {
   queryOptions,
 } from "@tanstack/react-query";
 import { useContext } from "react";
-
 import { ApiError, api, artifactVersionPath, isArtifactDeleted, isRefusal } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import {
@@ -17,15 +25,6 @@ import {
   referenceTargetsQuery,
   usersQuery,
 } from "../../api/queries";
-import type {
-  Actor,
-  ArchitectureComponentRead,
-  AskRead,
-  CommentRead,
-  DisplayTree,
-  GraphReferences,
-  IssueReferenceSummary,
-} from "../../api/types";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { useAgentText } from "./AgentName";
 import { EMPTY_AGENTS, registeredAgent, registeredTitle, useAgentRegistry } from "./agent-registry";

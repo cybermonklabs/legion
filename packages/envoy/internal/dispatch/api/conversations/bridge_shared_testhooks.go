@@ -61,12 +61,6 @@ var IntentStateForOutcomeForTest = intentStateForOutcome
 
 const ItemBlockRowsQueryForTest = itemBlockRowsQuery
 
-type LayerJudgementForTest = LayerJudgement
-
-func LayerJudgementInputRefusalForTest(v *LayerJudgement) error { return v.InputRefusal }
-
-func LayerJudgementRefusalForTest(v *LayerJudgement) error { return v.Refusal }
-
 const ListenerTakeoverWindowForTest = listenerTakeoverWindow
 
 var MentionSupersededTextForTest = mentionSupersededText

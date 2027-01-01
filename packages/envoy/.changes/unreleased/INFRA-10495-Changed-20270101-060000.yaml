@@ -6,9 +6,7 @@ body: |-
   `POST /api/v2/comments/{id}/replies`.
 
   `GET /api/v2/going-actions` no longer lists `dispatch_message`, `dispatch_edit_message`,
-  `dispatch_delete_message` or `dispatch_send_to_agent`. `POST /api/v2/me/capability-checks` answers for
-  each of them that no command has this name, and judges a `dispatch_comment` under a message as any
-  other comment.
+  `dispatch_delete_message` or `dispatch_send_to_agent`.
 
   The Envoy listener passes on a message that comes late as an event, and the plugins show it as a
   plain card.

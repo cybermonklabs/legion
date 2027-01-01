@@ -1,8 +1,31 @@
+import type {
+  Artifact,
+  Ask,
+  AskRead,
+  ChangedReference,
+  DispatchEvent,
+  DocumentReferenceSummary,
+  EventType,
+  GraphEdge,
+  GraphReferences,
+  InboxRow,
+  IssueDetails,
+  IssueReferenceSummary,
+  IssueReferencesAnswer,
+  IssueSummary,
+  MyRepliesResponse,
+  MyReplyRow,
+  ReferenceQuestions,
+} from "@legion/contracts";
+import type {
+  ArchitectureTree,
+  ArchitectureTreeComponent,
+  ArchitectureTreeIssueRef,
+} from "@legion/contracts/dispatch-api-v2";
 import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { partialMatchKey, type QueryClient } from "@tanstack/react-query";
-
 import { askProject } from "../features/inbox/list-row";
 import { routeItem } from "../features/refs/block-reference";
 import { edgeCase } from "../features/refs/edge-names";
@@ -29,30 +52,8 @@ import {
   userStateQuery,
 } from "./queries";
 import { answeredNotFound, type RefreshCheck, type RefreshTarget } from "./query-refresh";
-import type {
-  AgentCommentRow,
-  ArchitectureTree,
-  ArchitectureTreeComponent,
-  ArchitectureTreeIssueRef,
-  Artifact,
-  Ask,
-  AskRead,
-  ChangedReference,
-  DispatchEvent,
-  DocumentReferenceSummary,
-  EventType,
-  GraphEdge,
-  GraphReferences,
-  InboxRow,
-  IssueDetails,
-  IssueReferenceSummary,
-  IssueReferencesAnswer,
-  IssueSummary,
-  MyRepliesResponse,
-  MyReplyRow,
-  ReferenceQuestions,
-  ShownArtifact,
-} from "./types";
+import type { ShownArtifact } from "./read-shapes";
+import type { AgentCommentRow } from "./types";
 import { isViewer } from "./write-events";
 
 const projectsKey = projectsQuery().queryKey;

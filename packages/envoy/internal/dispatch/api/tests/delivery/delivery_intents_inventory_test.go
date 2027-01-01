@@ -41,19 +41,9 @@ import (
 func TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction(t *testing.T) {
 	t.Parallel()
 	rig := newInventoryRig(t)
-	rows := rig.Rows()
-	exempt := map[string]string{
-		"POST /api/v1/comments/{id}/reply": "a session's reply to a mention: its target names the attempt it answers, " +
-			"and it opens no attempt and makes no delivery",
-		"POST /api/v2/comments/{id}/replies": "a session's reply to a mention: its target names the attempt it answers, " +
-			"and it opens no attempt and makes no delivery",
-		"POST /api/v1/comments/{id}/direct-replies": "a session's answer to an attempt of a direct post: its target names the attempt " +
-			"it answers, and it opens no attempt and makes no delivery",
-		"POST /api/v2/comments/{id}/direct-replies": "a session's answer to an attempt of a direct post: its target names the attempt " +
-			"it answers, and it opens no attempt and makes no delivery",
-		"POST /api/v2/issues/{key}/notice-comments": "a daemon's notice comment: mentions is declared only to refuse it, " +
-			"and the route escapes every party reference in the body so it opens no attempt and makes no delivery",
-	}
+	rows := apitest.JoinRows("deliveryIntentRows", func(row apitest.InventoryRow) string { return row.Name },
+		rig.VersionRows("v1"), apitest.RowsFor(&deliveryIntentRowsByModule, rig)...)
+
 	selected := deliveryWriteRoutes()
 	covered := map[string][]string{}
 	for _, row := range rows {
@@ -62,7 +52,7 @@ func TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction(t *testing.T
 		}
 	}
 	for _, route := range slices.Sorted(maps.Keys(selected)) {
-		if _, exempted := exempt[route]; len(covered[route]) == 0 && !exempted {
+		if _, exempted := deliveryExemptions[route]; len(covered[route]) == 0 && !exempted {
 			t.Errorf("%s makes a delivery (%s) and is neither a row of this test nor an exemption with its reason", route, selected[route])
 		}
 	}
@@ -71,9 +61,9 @@ func TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction(t *testing.T
 			t.Errorf("the rows %q name %s, which the predicate does not select as a write that makes a delivery", covered[route], route)
 		}
 	}
-	for _, route := range slices.Sorted(maps.Keys(exempt)) {
+	for _, route := range slices.Sorted(maps.Keys(deliveryExemptions)) {
 		if _, ok := selected[route]; !ok {
-			t.Errorf("%s is exempt (%s), and the predicate does not select it", route, exempt[route])
+			t.Errorf("%s is exempt (%s), and the predicate does not select it", route, deliveryExemptions[route])
 		}
 	}
 	for _, row := range rows {
@@ -84,10 +74,19 @@ func TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction(t *testing.T
 	}
 }
 
+var deliveryExemptions = map[string]string{
+	"POST /api/v1/comments/{id}/reply": "a session's reply to a mention: its target names the attempt it answers, " +
+		"and it opens no attempt and makes no delivery",
+	"POST /api/v1/comments/{id}/direct-replies": "a session's answer to an attempt of a direct post: its target names the attempt " +
+		"it answers, and it opens no attempt and makes no delivery",
+}
+
 var deliveryRetryRoutes = []string{
-	"POST /api/v1/comments/{id}/deliveries", "POST /api/v2/comments/{id}/deliveries",
+	"POST /api/v1/comments/{id}/deliveries",
 	"POST /api/v1/messages/{id}/deliveries",
 }
+
+var deliveryIntentRowsByModule apitest.ModuleRows[func(rig *testserver.InventoryRig) []apitest.InventoryRow]
 
 func deliveryWriteRoutes() map[string]string {
 	selected := map[string]string{}

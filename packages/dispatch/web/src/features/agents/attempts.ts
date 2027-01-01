@@ -24,7 +24,10 @@ export function withdrawnFromSession(
   return false;
 }
 
-export function latestAttempt(source: AgentComment, sessionId: string): CommentDelivery | undefined {
+export function latestAttempt(
+  source: AgentComment,
+  sessionId: string
+): CommentDelivery | undefined {
   const attempts = source.deliveries ?? [];
   const targets = new Set(
     attempts

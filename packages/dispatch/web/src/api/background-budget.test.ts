@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { setImmediate as nextTask } from "node:timers/promises";
+import type { DispatchEvent, IssueSummary } from "@legion/contracts";
 import { InfiniteQueryObserver, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, render, renderHook } from "@testing-library/react";
 import { IDBFactory } from "fake-indexeddb";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { quietConsoleError } from "../__tests__/act-warnings";
 import { referencedByPageAt } from "../__tests__/graph-fixture";
 import { installIntersectionObserver } from "../__tests__/intersection-observer";
@@ -37,7 +37,6 @@ import { issueQuery as issueRead, whoAmIQuery } from "./queries";
 import { askSignInAgain, DispatchQueryClient, readAfresh } from "./query-client";
 import { owedRefreshes, ownQuery, refreshQueries, trackQueryFetches } from "./query-refresh";
 import { BACKGROUND_BURST, backgroundRead, limitBackgroundReads, readingAs } from "./read-purpose";
-import type { DispatchEvent, IssueSummary } from "./types";
 
 const realImmediate = globalThis.setImmediate;
 const realDatabases = globalThis.indexedDB;
