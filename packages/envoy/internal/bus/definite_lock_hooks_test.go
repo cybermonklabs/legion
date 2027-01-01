@@ -106,6 +106,9 @@ func askOnWithTheLockHeldAfterItsFlush(t *testing.T, url, subject string, held c
 		definiteAskFlushAnswered.Store(nil)
 		definiteFlushStarting.Store(nil)
 	})
+	late := func(*nats.Conn) { time.Sleep(200 * time.Millisecond) }
+	definiteAskFlushBegins.Store(&late)
+	t.Cleanup(func() { definiteAskFlushBegins.Store(nil) })
 	dial := func(ctx context.Context, settings nats.Option) (*nats.Conn, error) {
 		nc, err := nats.Connect(url, append(slices.Clip(options), settings)...)
 		if err == nil {
