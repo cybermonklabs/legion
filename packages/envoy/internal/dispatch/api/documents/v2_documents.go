@@ -320,7 +320,7 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	artifact, owner, err := s.DocumentOwnerFromRequest(r.Context(), s.Deps.Store.Pool, r, core.ReadsDeleted)
+	owner, err := s.DocumentOwnerFromRequest(r.Context(), s.Deps.Store.Pool, r, core.ReadsDeleted)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -332,8 +332,8 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	trees := texttrees.Wanted(r)
-	etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, trees)
-	conversationkit.Of(s.Server).AnswerCommentListV2(w, r, artifactCommentsV2Route, artifact.ID, etag, basis, func() (any, error) {
+	etag := s.artifactCommentsV2ETag(who, *owner.ArtifactID, basis, query, trees)
+	conversationkit.Of(s.Server).AnswerCommentListV2(w, r, artifactCommentsV2Route, *owner.ArtifactID, etag, basis, func() (any, error) {
 		listed, err := conversationkit.Of(s.Server).CommentPageV2(r.Context(), core.EveryReader, who, owner, "", query)
 		if err != nil {
 			return nil, err
