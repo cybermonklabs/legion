@@ -1154,13 +1154,13 @@ test.each([
 ])("a follow in one spelling is the newest wish for the other one: %s", (follow, other) => {
   const turns = createTopicTurns();
   const removal = turns.remove([other]);
-  expect(turns.isFollowedSince(follow, removal)).toBe(false);
+  expect(turns.isFollowedAgain(follow, removal)).toBe(false);
   turns.follow([follow], ASKED);
-  expect(turns.isFollowedSince(other, removal)).toBe(true);
+  expect(turns.isFollowedAgain(other, removal)).toBe(true);
   expect(turns.isFollowedAfter(other, ASKED - MINUTE_MS)).toBe(true);
   expect(turns.isFollowedAfter(other, ASKED)).toBe(false);
   turns.remove([follow]);
-  expect(turns.isFollowedSince(other, removal)).toBe(true);
+  expect(turns.isFollowedAgain(other, removal)).toBe(true);
   expect(turns.isFollowedAfter(other, ASKED - MINUTE_MS)).toBe(false);
 });
 
@@ -1185,14 +1185,22 @@ test.each([
   }
 );
 
-test("a removed topic that the row holds again is named once, when no call from before the removal can still arrive, and not where it is followed again", () => {
+test("a removed topic that the row holds again is named once, when no call from before the removal can still arrive, and not where it is followed again or a follow of it waits", () => {
   const clock = { now: ASKED };
   const turns = createTopicTurns(() => clock.now);
-  const row = [ISSUE, TEAM, "notifications.team.never-removed", "notifications.role.reviewer"];
+  const waits = "notifications.team.waits";
+  const row = [
+    ISSUE,
+    TEAM,
+    waits,
+    "notifications.team.never-removed",
+    "notifications.role.reviewer",
+  ];
   turns.expectLateCall("", row);
-  turns.remove([OTHER_ISSUE, TEAM, "notifications.role.reviewer"]);
+  turns.remove([OTHER_ISSUE, TEAM, waits, "notifications.role.reviewer"]);
   const early = turns.returned(row);
   turns.follow([TEAM], ASKED);
+  turns.wait([waits], ASKED);
   clock.now += 20_000;
   const topics = turns.returned(row);
   const turn = turns.newest();
@@ -1201,25 +1209,21 @@ test("a removed topic that the row holds again is named once, when no call from 
     topics: [ISSUE],
     again: [],
   });
-  expect(turns.isFollowedSince(ISSUE, turn)).toBe(false);
+  expect(turns.isFollowedAgain(ISSUE, turn)).toBe(false);
   turns.follow([ISSUE], clock.now);
-  expect(turns.isFollowedSince(ISSUE, turn)).toBe(true);
+  expect(turns.isFollowedAgain(ISSUE, turn)).toBe(true);
 });
 
-test("a follow that waits for its turn counts from when it was asked, is overtaken by a newer removal, and leaves nothing behind", () => {
+test("a follow that waits for its turn stands over an older removal, is overtaken by a newer one, and leaves nothing behind", () => {
   const turns = createTopicTurns();
-  const removal = turns.remove([ISSUE]);
+  turns.remove([ISSUE]);
   const waiting = turns.wait([ISSUE], ASKED);
-  const seen = () => [
-    turns.isFollowedSince(OTHER_ISSUE, removal),
-    turns.isAwaited(OTHER_ISSUE),
-    waiting.isOvertaken(OTHER_ISSUE),
-  ];
-  expect(seen()).toEqual([true, true, false]);
+  const seen = () => [turns.isAwaited(OTHER_ISSUE), waiting.isOvertaken(OTHER_ISSUE)];
+  expect(seen()).toEqual([true, false]);
   turns.remove([OTHER_ISSUE]);
-  expect(seen()).toEqual([true, false, true]);
+  expect(seen()).toEqual([false, true]);
   waiting.end();
-  expect(seen()).toEqual([false, false, true]);
+  expect(seen()).toEqual([false, true]);
 });
 
 test("a removal that ends after a newer one of its topic leaves the newer one's number", () => {
@@ -1447,22 +1451,66 @@ describe("a follow that waits for its answer", () => {
     expect(turns.awaited()).toEqual([]);
   });
 
-  test("is awaited by name only where it names the topic itself, in either spelling", () => {
+  const unfollowed = (turns: TopicTurns, topics: readonly string[], named = topics) =>
+    turns.unfollow(topics, named, turns.askToUnfollow());
+
+  test("is left a topic by an unfollow of the wide form only where it names the topic itself, in either spelling", () => {
     const turns = createTopicTurns();
     const wide = turns.wait([TOPIC], 1);
-    expect([ISSUE, TOPIC, OTHER_TOPIC].map(turns.isAwaitedByName)).toEqual([false, true, true]);
-    wide.end();
-    turns.wait([OTHER_ISSUE], 2);
-    expect([ISSUE, OTHER_ISSUE, TOPIC].map(turns.isAwaitedByName)).toEqual([true, true, false]);
-    turns.remove([ISSUE]);
-    expect(turns.isAwaitedByName(OTHER_ISSUE)).toBe(false);
+    expect(unfollowed(turns, [ISSUE, TOPIC], [TOPIC])).toEqual([ISSUE, TOPIC]);
+    expect([ISSUE, OTHER_TOPIC].map(wide.isOvertaken)).toEqual([true, true]);
+    const named = turns.wait([OTHER_ISSUE], 2);
+    expect(unfollowed(turns, [ISSUE, TOPIC], [TOPIC])).toEqual([TOPIC]);
+    expect(named.isOvertaken(ISSUE)).toBe(false);
+    expect(unfollowed(turns, [ISSUE])).toEqual([ISSUE]);
+    expect(named.isOvertaken(OTHER_ISSUE)).toBe(true);
+  });
+
+  test.each([
+    ["an unfollow from after it", "before", "waits", { ended: [ISSUE], isOvertaken: true }],
+    ["an unfollow from before it", "after", "waits", { ended: [], isOvertaken: false }],
+    [
+      "an unfollow from after it, where it was carried out first",
+      "before",
+      "carried out",
+      { ended: [ISSUE], isOvertaken: true },
+    ],
+    [
+      "an unfollow from before it, where it was carried out first",
+      "after",
+      "carried out",
+      { ended: [], isOvertaken: false },
+    ],
+  ] as const)(
+    "is ended at the turn of an unfollow by the order of the asks: %s",
+    (_, asked, state, end) => {
+      const turns = createTopicTurns();
+      const first = asked === "after" ? turns.askToUnfollow() : undefined;
+      const follow = turns.wait([ISSUE], 1);
+      const unfollow = first ?? turns.askToUnfollow();
+      expect([turns.isAwaited(ISSUE), follow.isOvertaken(ISSUE)]).toEqual([true, false]);
+      if (state === "carried out") turns.follow([ISSUE], 1, follow.turn);
+      const ended = turns.unfollow([ISSUE], [ISSUE], unfollow);
+      expect({ ended, isOvertaken: follow.isOvertaken(ISSUE) }).toEqual({
+        ended: [...end.ended],
+        isOvertaken: end.isOvertaken,
+      });
+    }
+  );
+
+  test("is new to a removal that was sent before it was carried out, whenever it was asked for", () => {
+    const turns = createTopicTurns();
+    const follow = turns.wait([ISSUE], 1);
+    const sentAt = turns.newest();
+    turns.follow([ISSUE], 1, follow.turn);
+    expect(turns.isFollowedAgain(ISSUE, sentAt)).toBe(true);
   });
 
   test("gives a topic back that an unfollow left to it, unless it was carried out or the topic was unfollowed since", () => {
     const turns = createTopicTurns();
     const endAfter = (change: () => void) => {
       const waiting = turns.wait([ISSUE], 1);
-      turns.leaveToWaiting([ISSUE]);
+      expect(unfollowed(turns, [ISSUE], [TOPIC])).toEqual([]);
       expect(turns.leftToWaiting()).toEqual([ISSUE]);
       change();
       const left = turns.leftToWaiting();
@@ -1474,12 +1522,23 @@ describe("a follow that waits for its answer", () => {
     expect(endAfter(() => turns.remove([ISSUE]))).toEqual([]);
   });
 
-  test("hands a topic that was left to it on to another one of its session that names the topic, also a later one", () => {
+  test("gives a topic back though an older follow of it was carried out while that unfollow waited", () => {
+    const turns = createTopicTurns();
+    const older = turns.wait([ISSUE], 1);
+    const unfollow = turns.askToUnfollow();
+    const newer = turns.wait([ISSUE], 2);
+    turns.follow([ISSUE], 1, older.turn);
+    older.end();
+    expect(turns.unfollow([ISSUE], [ISSUE], unfollow)).toEqual([]);
+    expect(newer.end()).toEqual([ISSUE]);
+  });
+
+  test("hands a topic that was left to it on to another one of its session, also a later one", () => {
     const turns = createTopicTurns();
     turns.moveTo("ses_a", true);
     const first = turns.wait([ISSUE], 1);
     const wide = turns.wait([TOPIC], 1);
-    turns.leaveToWaiting([ISSUE]);
+    unfollowed(turns, [ISSUE], [TOPIC]);
     const later = turns.wait([OTHER_ISSUE], 2);
     expect([wide.end(), first.end()]).toEqual([[], []]);
     turns.moveTo("ses_b", false);
@@ -1492,39 +1551,13 @@ describe("a follow that waits for its answer", () => {
     const turns = createTopicTurns();
     const named = turns.wait([ISSUE], 1);
     const before = turns.wait([TOPIC], 1);
-    turns.remove([TOPIC]);
-    turns.leaveToWaiting([ISSUE]);
+    unfollowed(turns, [ISSUE, TOPIC], [TOPIC]);
     const wide = turns.wait([TOPIC], 2);
     const namedAgain = turns.wait([OTHER_ISSUE], 2);
     expect([before.end(), named.end()]).toEqual([[], []]);
     const last = turns.wait([TOPIC], 3);
-    turns.remove([TOPIC]);
-    turns.leaveToWaiting([ISSUE]);
+    unfollowed(turns, [ISSUE, TOPIC], [TOPIC]);
     expect([wide.end(), namedAgain.end(), last.end()]).toEqual([[], [ISSUE], []]);
-  });
-
-  test("gives back a topic that an unfollow left to it at its turn, unless it was carried out before or a newer unfollow left the topic since", () => {
-    const leftAtTurn = (between: (turns: TopicTurns) => void) => {
-      const turns = createTopicTurns();
-      const asked = turns.remove([ISSUE]);
-      const follow = turns.wait([ISSUE], 1);
-      const wide = turns.wait([TOPIC], 2);
-      between(turns);
-      turns.leaveToNewer([ISSUE], asked);
-      return [follow.end(), wide.end()];
-    };
-    expect({
-      waits: leftAtTurn(() => undefined),
-      carriedOut: leftAtTurn((turns) => turns.follow([ISSUE])),
-      leftSince: leftAtTurn((turns) => {
-        turns.remove([TOPIC]);
-        turns.leaveToWaiting([ISSUE]);
-      }),
-    }).toEqual({
-      waits: [[], [ISSUE]],
-      carriedOut: [[], []],
-      leftSince: [[ISSUE], []],
-    });
   });
 
   test("stands over a removal of the wide form only where it names the topic itself, in either spelling", () => {
@@ -1593,7 +1626,7 @@ describe("a follow that waits for its answer", () => {
     turns.removeUnawaited([topic, TEAM]);
     const turn = turns.newest();
     expect(waiting.isOvertaken(topic)).toBe(false);
-    expect(turns.isFollowedSince(TEAM, turn)).toBe(false);
+    expect(turns.isFollowedAgain(TEAM, turn)).toBe(false);
     const team = turns.wait([TEAM], 2);
     turns.remove([TEAM]);
     expect(team.isOvertaken(TEAM)).toBe(true);
@@ -1740,7 +1773,7 @@ describe("the time of a follow", () => {
     turns.forgetFollowTimes();
     expect(turns.returned([left, again])).toEqual([left]);
     expect(turns.isFollowedAfter(TOPIC, 0)).toBe(false);
-    expect([left, again].map((topic) => turns.isFollowedSince(topic, before))).toEqual([
+    expect([left, again].map((topic) => turns.isFollowedAgain(topic, before))).toEqual([
       false,
       true,
     ]);

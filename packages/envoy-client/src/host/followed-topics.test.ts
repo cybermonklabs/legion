@@ -58,3 +58,12 @@ test("only a followed topic takes a name, and only a new name is a change", () =
   expect(followed.ask([TOPIC, WIDE])).toBe(false);
   expect(followed.asked()).toEqual([WIDE, TOPIC]);
 });
+
+test("an unfollow takes back only a name from before it, and a name keeps the turn of its last ask", () => {
+  const followed = following([TOPIC]);
+  followed.ask([TOPIC], 3);
+  followed.ask([TOPIC], 2);
+  expect([followed.unask(TOPIC, 3), followed.asked()]).toEqual([false, [TOPIC]]);
+  expect([followed.unask(TOPIC, 4), followed.asked()]).toEqual([true, []]);
+  expect([followed.unask(TOPIC, 4), followed.unask(TOPIC)]).toEqual([false, false]);
+});

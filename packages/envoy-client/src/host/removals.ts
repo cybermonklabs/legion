@@ -71,6 +71,7 @@ export interface RemovalHost {
 }
 
 export interface WaitingFollow {
+  readonly turn: number;
   isOvertaken(topic: string): boolean;
   end(): readonly string[];
 }
@@ -87,22 +88,20 @@ export interface AskedUnfollow {
 
 export interface TopicTurns {
   moveTo(sessionID: string, isContinued: boolean): void;
-  follow(topics: readonly string[], at?: number): void;
+  follow(topics: readonly string[], at?: number, asked?: number): void;
   wait(named: readonly string[], at: number): WaitingFollow;
   waitToRemove(topics: readonly string[], asked?: AskedUnfollow): WaitingRemoval;
+  askToUnfollow(): number;
+  unfollow(topics: readonly string[], named: readonly string[], asked: number): readonly string[];
   remove(topics: readonly string[]): number;
   removeUnawaited(topics: readonly string[]): void;
   newest(): number;
   forgetFollowTimes(): void;
-  isFollowedSince(topic: string, turn: number): boolean;
   isFollowedAgain(topic: string, turn: number): boolean;
   isFollowedAfter(topic: string, askedAt: number): boolean;
   expectLateCall(sessionID: string, topics: readonly string[]): void;
   awaited(): readonly string[];
   isAwaited(topic: string): boolean;
-  isAwaitedByName(topic: string): boolean;
-  leaveToWaiting(topics: readonly string[]): void;
-  leaveToNewer(topics: readonly string[], asked: number): void;
   leftToWaiting(): readonly string[];
   returned(row: readonly string[]): readonly string[];
 }
@@ -167,8 +166,11 @@ export function removalClaim(binding: Binding, removal: Removal, now: number): R
   };
 }
 
+const OVERTAKEN = -1;
+
 interface TopicWish {
   readonly followed: number;
+  readonly asked?: number;
   readonly removed: number;
   readonly followedAt?: number;
 }
@@ -230,8 +232,6 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
     waitingFor(topic, session).filter(
       (follow) => turnFor(follow, topic) >= wishFor(topic, session).removed
     );
-  const standingByName = (topic: string, session = open): readonly AskedFollow[] =>
-    standing(topic, session).filter(({ names }) => names.includes(interestOf(topic)));
   const keptBy = (
     { keeps }: AskedFollow,
     session = open
@@ -259,7 +259,7 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
       const { followed, removed } = wishFor(interest, session);
       for (const follow of waitingFor(interest, session)) {
         if (follow.turn > asked) continue;
-        if (!spares(follow, interest)) follow.turns.set(interest, 0);
+        if (!spares(follow, interest)) follow.turns.set(interest, OVERTAKEN);
         else if (turnFor(follow, interest) >= removed) {
           follow.turns.set(interest, Math.max(removed, asked));
         }
@@ -282,12 +282,13 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
       if (!isContinued) return;
       for (const [interest, wish] of wishes) open.wishes.set(interest, wish);
     },
-    follow(topics, at = now()) {
+    follow(topics, at = now(), asked = turn + 1) {
       turn += 1;
       for (const topic of topics) {
         const { removed, followedAt = at } = wishFor(topic);
         open.wishes.set(interestOf(topic), {
           followed: turn,
+          asked,
           removed,
           followedAt: latestFollowTime(followedAt, at, now()),
         });
@@ -307,6 +308,7 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
       const session = open;
       session.waiting.add(asked);
       return {
+        turn: asked.turn,
         isOvertaken: (topic) =>
           wishFor(topic, session).removed > turnFor(asked, topic) ||
           [...session.removing].some(
@@ -318,9 +320,7 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
         end() {
           session.waiting.delete(asked);
           return keptBy(asked, session).flatMap(([topic, leftAt]) => {
-            const heirs = standing(topic, session).filter(
-              ({ turn, names }) => turn > leftAt || names.includes(interestOf(topic))
-            );
+            const heirs = standing(topic, session);
             for (const { keeps } of heirs) keeps.set(topic, leftAt);
             return heirs.length === 0 ? [topic] : [];
           });
@@ -344,6 +344,26 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
         },
       };
     },
+    askToUnfollow() {
+      turn += 1;
+      return turn;
+    },
+    unfollow(topics, named, asked) {
+      const spares = sparedBy({ named });
+      const ended = topics.filter((topic) => {
+        const interest = interestOf(topic);
+        for (const follow of waitingFor(topic)) {
+          if (follow.turn > asked || spares(follow, interest)) continue;
+          follow.turns.set(interest, OVERTAKEN);
+        }
+        if ((wishFor(topic).asked ?? 0) > asked) return false;
+        const heirs = standing(topic);
+        for (const { keeps } of heirs) keeps.set(topic, turn);
+        return heirs.length === 0;
+      });
+      remove(ended);
+      return ended;
+    },
     remove,
     removeUnawaited(topics) {
       remove(topics.filter((topic) => !isAwaited(topic)));
@@ -353,7 +373,6 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
       const { wishes } = open;
       for (const [interest, { followedAt: _, ...wish }] of wishes) wishes.set(interest, wish);
     },
-    isFollowedSince,
     isFollowedAgain: (topic, asked) => wishFor(topic).followed > asked,
     isFollowedAfter(topic, askedAt) {
       const { followed, removed, followedAt = Number.NEGATIVE_INFINITY } = wishFor(topic);
@@ -365,20 +384,6 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
     },
     awaited: () => [...open.waiting].flatMap(({ topics }) => topics).filter(isAwaited),
     isAwaited,
-    isAwaitedByName: (topic) => standingByName(topic).length > 0,
-    leaveToWaiting(topics) {
-      for (const topic of topics) {
-        for (const { keeps } of open.waiting) keeps.delete(topic);
-        for (const { keeps } of standingByName(topic)) keeps.set(topic, turn);
-      }
-    },
-    leaveToNewer(topics, asked) {
-      for (const topic of topics) {
-        const leftAt = Math.max(0, ...[...open.waiting].map(({ keeps }) => keeps.get(topic) ?? 0));
-        if (Math.max(wishFor(topic).followed, leftAt) > asked) continue;
-        for (const { keeps } of standing(topic)) keeps.set(topic, asked);
-      }
-    },
     leftToWaiting: () =>
       [...open.waiting].flatMap((follow) => keptBy(follow)).map(([topic]) => topic),
     returned(row) {

@@ -5341,9 +5341,9 @@ function installDelivery(
     const { follows, ended } = vars.relay.delivery.snapshot();
     return ended?.[subject] === undefined ? follows[subject] : undefined;
   };
-  const followOnly = (subject: string, at?: number): boolean => {
+  const followOnly = (subject: string, at?: number, asked?: number): boolean => {
     const since = askedFollowSince(subject) ?? Date.now();
-    topicTurns.follow([subject], at ?? since);
+    topicTurns.follow([subject], at ?? since, asked);
     if (drainingFollows.delete(subject)) vars.relay?.delivery.resumeFollows([subject]);
     if (followed.has(subject)) return false;
     followed.add(subject);
@@ -5358,14 +5358,14 @@ function installDelivery(
     for (const pending of pendingFollows) pending.subjects.delete(subject);
     return followed.delete(subject);
   };
-  const followAnew = (subject: string, at: number): boolean => {
+  const followAnew = (subject: string, at: number, asked: number): boolean => {
     const lasts =
       followed.has(subject) ||
       drainingFollows.has(subject) ||
       childTopicHeld(subject) ||
       savedWhileOpening().includes(subject);
     if (!lasts) vars.relay?.delivery.unfollow([subject]);
-    const isNew = followOnly(subject, at);
+    const isNew = followOnly(subject, at, asked);
     if (isNew) vars.relay?.delivery.adoptFollows([subject], at);
     return isNew;
   };
@@ -8645,7 +8645,7 @@ function installReconcile(
       if ((own.has(topic) || notRememberedAsOwn.has(topic)) && !stillOwn.has(topic)) continue;
       if (childTopicHeld(topic) && !parentTopicHeld(topic, stillOwn) && !parentTopicHeld(topic))
         continue;
-      if (!followed.has(topic)) followOnly(topic, followedAt?.[topic] ?? 0);
+      if (!followed.has(topic)) followOnly(topic, followedAt?.[topic] ?? 0, 0);
       roleTopicFollows.claimOwn(topic);
     }
     followed.ask(still?.asked ?? []);
@@ -11243,7 +11243,7 @@ function installEnvoyToolExecute(
             const following = requested.filter((topic) => !overtaken.includes(topic));
             const leftToWaiting = new Set(topicTurns.leftToWaiting());
             for (const topic of following) {
-              const isNew = followAnew(topic, askedAt);
+              const isNew = followAnew(topic, askedAt, waiting.turn);
               if (!isNew) followedBefore.add(topic);
               if (isNew || leftToWaiting.has(topic)) pending.subjects.add(topic);
               for (const subject of roleTopicFollows.claimOwn(topic)) pending.claimed.add(subject);
@@ -11251,7 +11251,10 @@ function installEnvoyToolExecute(
                 pending.claimed.add(subject);
               }
             }
-            const isNewlyAsked = followed.ask(named.filter((topic) => !waiting.isOvertaken(topic)));
+            const isNewlyAsked = followed.ask(
+              named.filter((topic) => !waiting.isOvertaken(topic)),
+              waiting.turn
+            );
             const isChanged = pending.subjects.size > 0 || pending.claimed.size > 0;
             if (isChanged) pendingFollows.add(pending);
             const notes = [
@@ -11331,32 +11334,22 @@ function installEnvoyToolExecute(
             named === undefined
               ? [...new Set([...followed, ...savedWhileOpening(), ...topicTurns.awaited()])]
               : removalTopics(named);
-          const mayEnd = new Set(
-            named === undefined ? candidates : endedTopics(named, topicTurns.isAwaitedByName)
-          );
-          const unasked = named === undefined ? candidates : followed.endedBy(named);
-          const ended = unasked.filter((topic) => mayEnd.has(topic));
-          const ending = ended.filter((subject) => subject !== inbox);
-          const turn = topicTurns.remove(ending);
-          topicTurns.leaveToWaiting(unasked.filter((topic) => !mayEnd.has(topic)));
-          const names = ending.filter((topic) => followed.unask(topic));
-          let isCarriedOut = false;
+          const asked = topicTurns.askToUnfollow();
           return await inTopicTurns(
             candidates,
             async () => {
               refuseFollow("envoy_unsubscribe");
               if (target !== vars.sessionID)
                 throw new LoggableError("the session changed before unsubscribing");
-              isCarriedOut = true;
               const notices = new Set(registrationState.pluginRoleSubjects());
               const keeps = (subject: string): boolean =>
                 notices.has(subject) || roleTopicFollows.has(subject);
+              const ended = named === undefined ? candidates : followed.endedBy(named);
+              const ending = ended.filter((subject) => subject !== inbox);
               const followedForRole = ending.filter(keeps);
-              const still = new Set(named === undefined ? ending : followed.endedBy(named));
-              const due = ending.filter((subject) => still.has(subject));
-              const leaving = due.filter((subject) => !topicTurns.isFollowedSince(subject, turn));
-              const left = due.filter((subject) => !leaving.includes(subject));
-              topicTurns.leaveToNewer(left, turn);
+              const leaving = topicTurns.unfollow(ending, named ?? ending, asked);
+              const left = ending.filter((subject) => !leaving.includes(subject));
+              for (const subject of left) followed.unask(subject, asked);
               const leavingRole = leaving.filter(keeps);
               const released = leavingRole.filter(
                 (subject) =>
@@ -11428,9 +11421,7 @@ function installEnvoyToolExecute(
             },
             sharedInterestTurns,
             saves
-          ).finally(() => {
-            if (!isCarriedOut && target === vars.sessionID) followed.ask(names);
-          });
+          );
         }
         case EnvoyToolOperation.listInterests: {
           if (vars.sessionID === "" && (await isSubagent(context))) {
