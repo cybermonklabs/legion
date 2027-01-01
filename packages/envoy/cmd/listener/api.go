@@ -1898,6 +1898,9 @@ func listedInterests(ctx context.Context, registry *store.Registry, sessions *se
 	rows := make([]listenerwire.InterestRow, 0, len(items))
 	for _, item := range items {
 		hidden, err := hold.hidesSession(sessions, known, item.SessionID)
+		if errors.Is(err, errRecordUnread) {
+			continue
+		}
 		if err == nil && !hidden {
 			item.Topics, err = hold.topics(item.SessionID, item.Topics)
 		}
