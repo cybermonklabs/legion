@@ -9,6 +9,7 @@ export interface QueryErrorProps {
   children?: ReactNode;
   compact?: boolean;
   error?: unknown;
+  failure?: number;
   message: string;
   onRetry?: () => unknown;
   retryLabel?: string;
@@ -30,6 +31,7 @@ export function QueryError({
   children,
   compact = false,
   error,
+  failure,
   message,
   onRetry,
   retryLabel = "Retry",
@@ -48,7 +50,12 @@ export function QueryError({
       {refilling ? (
         <AgentListRefilling />
       ) : (
-        <p className={`wrap-anywhere whitespace-pre-line ${compact ? "min-w-0" : ""}`}>{message}</p>
+        <p
+          className={`wrap-anywhere whitespace-pre-line ${compact ? "min-w-0" : ""}`}
+          key={failure}
+        >
+          {message}
+        </p>
       )}
       {onRetry === undefined && children == null ? null : (
         <span className="flex shrink-0 items-center gap-3">
