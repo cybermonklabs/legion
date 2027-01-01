@@ -44,6 +44,7 @@ go_test(
         "recorder_test.go",
         "rows_contract_test.go",
         "rows_test.go",
+        "store_migrations_hooks_test.go",
         "store_migrations_test.go",
         "take_of_test.go",
         "timers_test.go",
