@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -103,6 +104,34 @@ func TestJudgeCountsASearchWithNoLineAsSlowerThanTheLimit(t *testing.T) {
 				ungatedValue(t, ms, searchMissingID, c.missing)
 			})
 		}
+	}
+}
+
+func TestTheReportNamesTheMinutesOfAJoinBesideASearchLineThatMissesOnlyInThem(t *testing.T) {
+	t.Parallel()
+	slow := make([]string, 60)
+	for i := range slow {
+		slow[i] = driverLine(requestLineAt(winStart.Add(5*time.Minute+time.Duration(i)*time.Second), "GET", "/api/v1/search", 200, 9000)) + ` search_degraded=""`
+	}
+	run := searchRun{requests: 1000, slow: 60, lines: slices.Concat(driverSearches(940, winStart.Add(time.Minute), ` search_degraded=""`), slow)}
+	in, without := judgedSearchRun(t, run)
+	if md, want := renderReportMarkdown(reportOf(in, reportRun{}, without)), "- `"+searchP95ID+"` misses its limit: no join over 5 s in the log; shorter ones are not logged."; !strings.Contains(md, want) {
+		t.Errorf("REPORT.md of a run with no join lacks %q:\n%s", want, md)
+	}
+	run.lines = append(run.lines, `time=`+winStart.Add(6*time.Minute+10*time.Second).Format(time.RFC3339Nano)+
+		` level=INFO msg="dispatch: joined segments of a search index" index=search_items_bm25 took=1m5s levels_before="[8 1]" levels="[0 2]" cut=false`)
+	in, with := judgedSearchRun(t, run)
+	if !reflect.DeepEqual(with, without) {
+		t.Errorf("a join changed the judge's lines from %+v to %+v", without, with)
+	}
+	want := "- `" + searchP95ID + "` misses its limit only in the minutes in which a join of the keyword index ran (" + clockTime(winStart.Add(5*time.Minute)) + " to " +
+		clockTime(winStart.Add(7*time.Minute)) + "): 940 of 1000 searches meet it, and 940 of 940 without those minutes."
+	if md := renderReportMarkdown(reportOf(in, reportRun{}, with)); !strings.Contains(md, want) {
+		t.Errorf("REPORT.md lacks %q:\n%s", want, md)
+	}
+	in, whole := judgedSearchRun(t, searchRun{requests: 60, slow: 60, lines: run.lines[940:]})
+	if md, want := renderReportMarkdown(reportOf(in, reportRun{}, whole)), "- `"+searchP95ID+"` misses its limit: a join of the keyword index ran in each minute that holds one of its searches ("; !strings.Contains(md, want) {
+		t.Errorf("REPORT.md of a run with a join beside every search lacks %q:\n%s", want, md)
 	}
 }
 
