@@ -183,9 +183,6 @@ func (l *landing) advance(ctx context.Context) error {
 	return l.finish(ctx, lastMerge)
 }
 
-// landingMembers is the staging's members less each one that left its landing at the head that
-// the staging holds: the others merge from the same staging commit, and no group tests again
-// (spec d-main-moves).
 func (l *landing) landingMembers(ctx context.Context) ([]Member, error) {
 	departed, err := l.store.LandingDepartures(ctx, l.s.Repo, l.s.ID)
 	if err != nil {
@@ -1495,10 +1492,6 @@ func refreshPlannedHead(ctx context.Context, store LandStore, reads LandReads, r
 			return true, nil
 		}
 		pull, err := reads.PullRequest(ctx, repo, layer.Number)
-		// After GitHub refused the call, a failed read counts as not merged, so that the bot takes its
-		// success back at once: while the success stands, anyone can merge the head outside the landing.
-		// A merge that GitHub made meanwhile then gets a wrong "not merged" check, but the landing's next
-		// read of the pull request still finds that merge and records it (landed).
 		if err != nil && a.RefusedKind == RefusedByGitHub {
 			return false, nil
 		}
@@ -1588,7 +1581,6 @@ func (l *landing) leave(ctx context.Context, member Member, head, reason, test s
 	return l.depart(ctx, member, head, stagingLeft(l.s, member, reason, run, test, named))
 }
 
-// depart records left, the departure of member at head, with the stack layers above it.
 func (l *landing) depart(ctx context.Context, member Member, head string, left StagingLeft) error {
 	left.IssueKey = l.b.evaluatedDepartureIssue(l.s.Repo, member, head)
 	attrs := []any{"repo", l.s.Repo, "staging", l.s.ID, "number", member.Number, "head", member.Head, "departure", left.Reason, "reason", left.Test}
@@ -1614,9 +1606,6 @@ func (l *landing) leaveNotReady(ctx context.Context, member Member, head, reason
 	return memberLeft(l.leave(ctx, member, head, LeftNotReady, reason, named))
 }
 
-// failFor fails the landing for reason, a fact of member at head that ends it. The member's departure,
-// with the stack layers above it, and the landing's failure are one write: after a stop between two
-// writes, the next pass would find the departure alone and land the others.
 func (l *landing) failFor(ctx context.Context, member Member, head, reason string, named []int) error {
 	_, run := stagingPushPosition(l.s.Pushes)
 	left := stagingLeft(l.s, member, LeftNotReady, run, reason, named)
@@ -1659,9 +1648,6 @@ func (l *landing) rollback(ctx context.Context, found settlement, reason string)
 	return err
 }
 
-// recoverFinishedLanding finishes, in stage mode, a land-mode landing whose last merge already
-// landed. compareMerges compares each of its merges with the tree that the group tested, as it does
-// for a landing that finished in land mode.
 func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
 	if err != nil {
@@ -1762,13 +1748,6 @@ func (b *Bot) sweepUnmergedChecks(ctx context.Context, repo string) {
 	b.noteSweepLease(repo, ran)
 }
 
-// noteSweepLease keeps repo in sweepMissed while its start sweep is not done and its last try found
-// the window's lease held: LeasedPass then runs nothing and answers false. A pass of the window holds
-// the lease while its judgment wakes the bot (OnEvaluation), so the step that a judgment wakes is the
-// one most likely to find it held, and a land-mode staging starts only after the sweep. The bot then
-// tries again at the landing's pace (stagingPace, stepPace), not a whole staging interval later. A
-// sweep that took the lease and failed keeps the staging interval, so a GitHub that does not answer is
-// not asked more often.
 func (b *Bot) noteSweepLease(repo string, ran bool) {
 	if ran || b.swept[repo] {
 		delete(b.sweepMissed, repo)

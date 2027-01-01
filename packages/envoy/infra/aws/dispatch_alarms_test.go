@@ -177,8 +177,6 @@ func TestMergeBotAlarmsPageForEachRepository(t *testing.T) {
 	}
 }
 
-// dimensionValue is the value that CloudWatch Logs gives a dimension whose token is token, for event,
-// a line that pattern counts: a JSON selector's value, or the named field of a space-delimited pattern.
 func dimensionValue(t *testing.T, pattern, token, event string) string {
 	t.Helper()
 	if selector, ok := strings.CutPrefix(token, "$."); ok {

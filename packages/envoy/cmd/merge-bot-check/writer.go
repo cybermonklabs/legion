@@ -644,9 +644,6 @@ func (d *writerDay) checkCommits(out *result) {
 	out.summary = append(out.summary, fmt.Sprintf("%s: %d commits %s", d.target.Branch, merged, d.span))
 }
 
-// oneMerge reports whether the journal rows that hold one squash commit record one merge: rows
-// whose failure the bot posted while GitHub merged, and the one confirmed row that then counted
-// that merge, each at the same staging, pull request and tested head.
 func (d *writerDay) oneMerge(refs []squashRef) bool {
 	k := slices.IndexFunc(refs, func(ref squashRef) bool { return d.rows[ref.row].ConfirmedAt != nil })
 	if k < 0 {
@@ -664,8 +661,6 @@ func (d *writerDay) oneMerge(refs []squashRef) bool {
 	return true
 }
 
-// countsAgain reports whether row k is a confirmed row each squash commit of which another journal
-// row holds as one merge with it. That row, of the bot's call, answers for the merge.
 func (d *writerDay) countsAgain(k int) bool {
 	if d.rows[k].ConfirmedAt == nil || len(d.commits[k]) == 0 {
 		return false
@@ -811,8 +806,6 @@ func (d *writerDay) checkRead(out *result, row writerJournalRow, label string) {
 	}
 }
 
-// journalMerge returns the layer of a journal row that records sha as the bot's merge, and not as
-// a merge outside its landing.
 func (d *writerDay) journalMerge(sha string) (squashRef, bool) {
 	refs := d.squashes[sha]
 	i := slices.IndexFunc(refs, func(ref squashRef) bool { return !d.rows[ref.row].mergedOutside() })

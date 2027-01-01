@@ -205,8 +205,6 @@ func requireStagedIssueDeparture(t *testing.T, r *stagingRig, staging uuid.UUID,
 	requireDepartureComment(t, r, staging, number, stagedHead, issue)
 }
 
-// pullRequestNotices is GitHub's side of the comments that the teller writes on pull requests with no
-// issue.
 type pullRequestNotices struct {
 	mu   sync.Mutex
 	sent []string
@@ -267,7 +265,6 @@ func TestMergeBotTellsTheStagedIssueWhenALandingHeadMoves(t *testing.T) {
 				want = 1
 			}
 			sent := slices.DeleteFunc(pulls.comments(), func(c string) bool { return !strings.HasPrefix(c, fmt.Sprintf("%s#%d: ", stagingRepo, tc.number)) })
-			// The comment lists each part of the reason that a comma ends on a line of its own.
 			listed := strings.ReplaceAll(tc.fact, ", ", "\n")
 			if len(sent) != want || want == 1 && (!strings.Contains(sent[0], "\nReason: it was not ready when the merge bot read it again.\n") || !strings.Contains(sent[0], listed)) {
 				t.Fatalf("comments on #%d = %q; want %d, with the reason it left", tc.number, sent, want)
@@ -276,8 +273,6 @@ func TestMergeBotTellsTheStagedIssueWhenALandingHeadMoves(t *testing.T) {
 	}
 }
 
-// slowPullRequests is a GitHub that takes its full time limit on each read of a pull request's
-// comments, the first call of each comment that the teller writes.
 type slowPullRequests struct {
 	pullRequestNotices
 	lists atomic.Int32

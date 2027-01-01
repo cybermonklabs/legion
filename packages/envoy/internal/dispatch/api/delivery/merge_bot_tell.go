@@ -44,8 +44,6 @@ type PullRequestComments interface {
 	AppIdentity(ctx context.Context) (int64, string, error)
 }
 
-// appIdentity is the App's id and slug, kept once GitHub gave them: the teller knows its own
-// comments by them.
 type appIdentity struct {
 	mu   sync.Mutex
 	read bool
@@ -121,10 +119,6 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 	})
 }
 
-// commentOnIssue runs record in the merge-bot-tell background step, which holds the owner lock of
-// the issue: store.BackgroundStepNames names no other step for the merge bot. Where record owes a
-// notice with a body, the merge bot's comment on the issue holds the body, and afterComment writes
-// beside the comment.
 func (t *MergeBotTeller) commentOnIssue(ctx context.Context, issueKey string, record func(context.Context, pgx.Tx) (bool, string, error), afterComment func(b *store.WriteBatch, commentID string)) (told bool, err error) {
 	s := t.s
 	defer s.Detached.Wait()
@@ -182,8 +176,6 @@ func (t *MergeBotTeller) commentOnIssue(ctx context.Context, issueKey string, re
 	return told, nil
 }
 
-// layerCause is the departure below left, a stack layer that left because the layer below it left,
-// that made the lowest of those layers leave, and nil for any other departure.
 func layerCause(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (*mergebot.StagingLeft, error) {
 	if left.Reason != mergebot.LeftLayerBelow {
 		return nil, nil
@@ -195,15 +187,11 @@ func layerCause(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (*mer
 	return &cause, nil
 }
 
-// pullRequestNotice is what a notice owes a pull request with no issue: the comment's body, the
-// marker that ends the comment, and the earliest time that the comment can have been written at.
 type pullRequestNotice struct {
 	body, marker string
 	since        time.Time
 }
 
-// pullRequestNoticeMarker ends each comment of a notice on a pull request, so that a later try finds a
-// comment whose answer GitHub lost.
 func pullRequestNoticeMarker(kind, key string) string {
 	return "<!-- dispatch-merge-bot-" + kind + ": " + key + " -->"
 }
@@ -230,8 +218,6 @@ func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.Stag
 			return false, pullRequestNotice{}, err
 		}
 		if mode != mergebot.ModeLand && mode != mergebot.ModeDrain {
-			// In stage mode the merge bot merges nothing and only tests the pull request: the notice
-			// is told with no comment on GitHub, as before the bot could land.
 			return true, pullRequestNotice{}, nil
 		}
 		cause, err := layerCause(ctx, tx, left)
@@ -244,8 +230,6 @@ func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.Stag
 			shown.Detail = "Dispatch holds them with this staging"
 		}
 		if cause != nil && cause.Reason == mergebot.LeftCheckNotProven {
-			// The check is one of the lower layer's issue, which can be private, and the pull request
-			// can be public.
 			cause.Test = "Dispatch holds it with this staging"
 		}
 		body, err := mergeBotTellCausedBody(shown, mode, cause)
@@ -259,15 +243,9 @@ func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.Stag
 
 const (
 	pullRequestCommentLimit = 10 * time.Second
-	// pullRequestCommentSlack reads the comments of a pull request from this long before the staging
-	// started, since GitHub's clock and the database's can differ.
 	pullRequestCommentSlack = time.Minute
 )
 
-// commentThenRecord runs record in a transaction that it rolls back, comments on the pull request where
-// record owes a notice with a body, and then runs record again in a transaction that it commits. The
-// second run gets the words of a refusal where the comment can never be sent; the notice is then
-// owed no more, and not told.
 func (t *MergeBotTeller) commentThenRecord(ctx context.Context, repo string, number int, record func(context.Context, pgx.Tx, string) (bool, pullRequestNotice, error)) (bool, error) {
 	owed, notice, err := t.recordTell(ctx, record, "", pgx.Tx.Rollback)
 	if err != nil || !owed {
@@ -298,10 +276,6 @@ func (t *MergeBotTeller) recordTell(ctx context.Context, record func(context.Con
 	return owed, notice, end(tx, ctx)
 }
 
-// commentOnPullRequest writes notice on the pull request, unless the App's comment that ends with the
-// notice's marker is there already: GitHub can take a comment and lose its answer. It returns the
-// words of a refusal that each further try would get again, and an error where a further try can
-// succeed.
 func (t *MergeBotTeller) commentOnPullRequest(ctx context.Context, repo string, number int, notice pullRequestNotice) (string, error) {
 	owner, name, found := strings.Cut(repo, "/")
 	var refused string
@@ -321,7 +295,6 @@ func (t *MergeBotTeller) commentOnPullRequest(ctx context.Context, repo string, 
 	return refused, nil
 }
 
-// commentOnce writes notice on the pull request where the App's comment with its marker is not there.
 func (t *MergeBotTeller) commentOnce(ctx context.Context, owner, name string, number int, notice pullRequestNotice) error {
 	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
 	reading, cancel := context.WithTimeout(ctx, pullRequestCommentLimit)
@@ -350,9 +323,6 @@ func (t *MergeBotTeller) commentOnce(ctx context.Context, owner, name string, nu
 	return err
 }
 
-// commentRefusedForGood reports whether GitHub refused a comment, or the read before it, in a way
-// that each further try gets again: a status from 400 on that is neither 401 nor an outage, and no
-// rate limit, or an installation that may not write pull requests.
 func commentRefusedForGood(err error) bool {
 	if _, limited := githubapp.AsRateLimit(err); limited {
 		return false
@@ -402,8 +372,6 @@ func mergeBotForkNotice(left mergebot.StagingLeft) bool {
 	return left.Reason == mergebot.LeftFromFork || left.Reason == mergebot.LeftNotReady && left.Test == string(mergebot.LeftOutFromFork)
 }
 
-// mergeBotTellCausedBody words left's notice. cause is the departure that made the lowest layer of
-// left's stack leave, where left is a layer that left with it, and nil for any other departure.
 func mergeBotTellCausedBody(left mergebot.StagingLeft, mode string, cause *mergebot.StagingLeft) (string, error) {
 	if left.Reason == mergebot.LeftFromFork {
 		return fmt.Sprintf("#%d at %.12s was left out of merge bot group %s on %s.\n"+
@@ -520,9 +488,6 @@ func mergeBotTellItems(reason, evidence string) []string {
 	return strings.Split(evidence, ", ")
 }
 
-// mergeBotTellCauseHeading heads the evidence of cause, the departure below a stack layer that made
-// the lowest layer leave: its failed test, its unproven check, its failed tests or GitHub's reason,
-// and "" where cause names none.
 func mergeBotTellCauseHeading(cause *mergebot.StagingLeft) string {
 	if cause == nil || cause.Test == "" {
 		return ""

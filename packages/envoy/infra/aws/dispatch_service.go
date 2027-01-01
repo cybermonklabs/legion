@@ -505,9 +505,6 @@ func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
 			ComparisonOperator: pulumi.String(a.operator), TreatMissingData: pulumi.String(a.missing),
 		}
 		if _, grouped := f.Dimensions["Repository"]; grouped {
-			// A Metrics Insights query grouped by Repository makes each repository a contributor of the
-			// alarm, which pages for each contributor on its own. CloudWatch takes such an alarm, one of
-			// several time series, only with an ORDER BY clause beside the GROUP BY.
 			args.MetricQueries = cloudwatch.MetricAlarmMetricQueryArray{cloudwatch.MetricAlarmMetricQueryArgs{
 				Id:         pulumi.String("repositories"),
 				Expression: pulumi.String(fmt.Sprintf(`SELECT SUM(%s) FROM SCHEMA("%s", Repository) GROUP BY Repository ORDER BY SUM() DESC`, f.MetricName, f.MetricNamespace)),
