@@ -30,7 +30,6 @@
 ["TestAClaimWriteTheBoundCutShortOnceIsMadeAgainInTheSameDecision"]	300
 ["TestAClaimWriteTheDaemonsStopCutShortIsOwedAtInfo"]	300
 ["TestAClaimsEntryHandshakeOutlastsItsTaskAndMovesOnlyWithALaterEntry"]	300
-["TestAClaudeCodeClaimWithASessionAndNoFileForgetsItWithoutALookup"]	300
 ["TestAClaudeCodeProfileSwitchKeepsItsForgetAcrossAnEarlyLaunchRow"]	300
 ["TestAClaudeCodeProfileSwitchWaitsForItsForgetWrite"]	300
 ["TestAClaudeCodeRelaunchAfterAnUnansweredHoldStillStartsAFreshSession"]	300
@@ -486,12 +485,9 @@
 ["TestAStaleAddressWhoseRelaunchIsRefusedChargesThatLaunchFailure"]	300
 ["TestAStaleClaimHoldsItsTaskUntilItsReplacementRegistersOnThisDaemonsContract"]	300
 ["TestAStaleClaimOnADaemonThatCanRelaunchOntoNoPluginIsSentItsTask"]	300
-["TestAStaleControllerPluginMidTurnInterruptsTheTaskChargingNothing"]	300
 ["TestAStaleGenerationIsFenced"]	300
 ["TestAStalePluginAlreadyCurrentDoesNothing"]	300
 ["TestAStalePluginBelowTheUpdateContractDropsTheHeldRelaunchWithItsProcess"]	300
-["TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds"]	300
-["TestAStalePluginBelowTheUpdateContractRetiresTheFinishedTaskBeforeItRelaunches"]	300
 ["TestAStalePluginIsIgnoredWhileLaunchingOrGone"]	300
 ["TestAStalePluginRefusedByTheLaunchPathChangesNothing"]	300
 ["TestAStalePluginRelaunchRefusedAtItsTurnLeavesNoMarkBehind"]	300
@@ -816,7 +812,6 @@
 ["TestPodUpdateRecordsNoLeftRoundWhereNoRoundWasLeft"]	300
 ["TestPodUpdateRecordsTheRoundAClaimLeavesAndWhetherItHadAnswered"]	300
 ["TestPodUpdateRecordsTheRoundOnAClaimWithNoAgent"]	300
-["TestPodUpdateRelaunchesAStalePluginAtOnce"]	300
 ["TestPodUpdateRelaunchesAStaleRegistrationAtOnce"]	300
 ["TestPodUpdateRelaunchesTheControllersStalePluginAtOnce"]	300
 ["TestPodUpdateSignalIsFenced"]	300

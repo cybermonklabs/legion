@@ -156,8 +156,8 @@ var windowReadinessDue = `with open_pulls as (
 		case when invalidated_at >= coalesce(read_at, '-infinity') then invalidated_at end,
 		case when retry then coalesce(retry_at, '-infinity'::timestamptz) end,
 		case when has_facts and fence_at >= coalesce(read_at, '-infinity') then fence_at end,
-		case when landing and (evidence->>'base' is distinct from base_sha or (evidence->>'conflict' = 'UNKNOWN'
-			and (base_ref = trunk or evidence->>'base_pushed' = 'true')))
+		case when landing and (evidence->>'base' is distinct from base_sha or base_ref = trunk and evidence->>'base_behind_read' = 'true'
+			or (evidence->>'conflict' = 'UNKNOWN' and (base_ref = trunk or evidence->>'base_pushed' = 'true')))
 			then '-infinity'::timestamptz end,
 		case when landing and evidence->>'conflict' = 'UNKNOWN' then read_at + $2::interval end,
 		case when read_at is null then known_at + $2::interval end,
@@ -794,15 +794,20 @@ func (r *WindowReconcile) readMergedReviewChecks(ctx context.Context, repo windo
 			join workflow_task_attempts a on a.issue_key = r.issue_key and a.id = r.run_id
 			join workflow_task_slots s on s.issue_key = a.issue_key and s.task_key = a.task_key
 			    and (s.attempt = a.id or s.attempt is null and s.result_attempt = a.id)
+			cross join lateral (
+				select coalesce(nullif(a.task->>'type', ''), a.task->'launch_role_types'->>(l.launch::text)) as kind
+			) task_type
 			where r.issue_key = coalesce(b.issue_key, case when h.attribution_complete then h.issue_key end)
 			  and r.task_decision = 'waiting' and r.verdict = 'pass' and r.state in ('accepted', 'applied')
 			  and r.commit_id = h.head_sha and r.commit_id = l.placement->>'revision'
 			  and lower(l.placement->>'repository') = f.repo
 			  and coalesce(l.placement->>'pull_request', '0') in ('0', f.number::text)
 			  and (not l.retired or s.attempt is null) and s.closed_at is null and not s.cancelled
-			  and (a.task->>'role' = 'reviewer' or a.task->>'type' in ('review', 'reviewing'))
+			  and (a.task->>'role' = 'reviewer' or task_type.kind in ('review', 'reviewing')
+			       or (a.task->'attests' not in ('[]'::jsonb, 'null'::jsonb) and
+			           (a.task->>'role' in ('implementer', 'joiner') or task_type.kind in ('implementation', 'joining'))))
 			  and coalesce(a.task->>'role', '') not in ('acceptance', 'tester')
-			  and a.task->>'type' is distinct from 'testing')
+			  and task_type.kind is distinct from 'testing')
 		order by (f.github_readiness->>'read_at')::timestamptz, f.number limit $2`,
 		repo.full, windowRepairReads, windowReadinessSweepInterval.Seconds())
 	if err != nil {

@@ -38,7 +38,7 @@ func TestTheQuestionMapReadsTheFenceCases(t *testing.T) {
 		got := readQuestionMap(t, ctx, tx, model.Actor{}, doc)
 		var want map[string]text.Ref
 		if c.Reads == "prose" {
-			want = map[string]text.Ref{"q1": text.Extract("dispatch://ACME-1/ask/"+ask, text.Origins{})[0]}
+			want = map[string]text.Ref{"q1": text.Refs(text.ExtractAt("dispatch://ACME-1/ask/"+ask, text.Origins{}))[0]}
 		}
 		if len(got) != len(want) || (len(want) > 0 && !reflect.DeepEqual(got, want)) {
 			t.Errorf("%s: the question map of %q = %#v; want %#v, the ask line %s", c.Name, c.Text, got, want, c.Reads)

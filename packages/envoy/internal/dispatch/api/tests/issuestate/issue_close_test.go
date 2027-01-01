@@ -313,7 +313,7 @@ func TestAPersonsReasonedCloseCancelsAnIssueWhoseCheckNeverPassed(t *testing.T) 
 			} {
 				body := map[string]any{"request_id": uuid.NewString(), "expected_revision": rig.Revision(t), "reason": reason}
 				response := rig.CloseWith(t, refused.caller, body)
-				if got := apitest.DecodeBody[core.ErrorBodyForTest](t, response); response.Code != http.StatusForbidden || got.Code != apicode.CloseCallerForbidden.Name() {
+				if got := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != http.StatusForbidden || got.Code != apicode.CloseCallerForbidden.Name() {
 					t.Fatalf("the reasoned close by %s answered %d %s, want 403 %s", refused.name, response.Code, response.Body.String(), apicode.CloseCallerForbidden.Name())
 				}
 			}
@@ -1032,6 +1032,9 @@ func TestTheCloseStateNamesARefusalsJoiningPullRequestsOnlyAsItsReaderMayRead(t 
 			state.Blockers[0].Count != 2 || !slices.Equal(state.Blockers[0].Keys, []string{apitest.CloseRepo + "#1358", apitest.CloseRepo + "#1359"}) {
 			t.Fatalf("the restricted reader got blockers %+v, want the two input pulls and no private joiner", state.Blockers)
 		}
+		if again := rig.Close(t, actor, requestID, revision); !sameCloseRecord(again, first) {
+			t.Fatalf("the actor's replay got %d %s, want the first answer %d %s", again.Code, again.Body, first.Code, first.Body)
+		}
 	})
 	apitest.FinishJoinedPull(t, rig.Database)
 	t.Run("after the joiner delivers", func(t *testing.T) {
@@ -1041,14 +1044,12 @@ func TestTheCloseStateNamesARefusalsJoiningPullRequestsOnlyAsItsReaderMayRead(t 
 			t.Fatalf("the delivered joiner's inputs still block the close: %+v", state.Blockers)
 		}
 	})
-	if again := rig.Close(t, actor, requestID, revision); !sameCloseRecord(again, first) {
-		t.Fatalf("the actor's replay got %d %s, want the first answer %d %s", again.Code, again.Body, first.Code, first.Body)
-	}
 	t.Run("before Dispatch stored the joiner's project", func(t *testing.T) {
 		apitest.SeedExec(t, rig.Database, "use the earlier refusal storage", `update issue_close_requests set children = '[]' where issue_key = $1 and request_id = $2`,
 			rig.Issue, requestID)
 		wantRestrictedReason(t, rig.CloseState(t, rig.Daemon))
 	})
+	testserver.WantClosed(t, rig.Close(t, actor, requestID, revision), core.CloseOutcomeClosedForTest)
 }
 
 func TestTheCloseStateListsEveryBlockerInRuleOrder(t *testing.T) {
@@ -2146,7 +2147,7 @@ func TestAPlanTaskFixesOnlyADefectRecordedOnItsIssue(t *testing.T) {
 	rig.SeedDefect(t)
 	response := rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{apitest.CloseTask("work", nil),
 		apitest.CloseTask("fix", map[string]any{"fixes_defect": uuid.NewString()})}})
-	if body := apitest.DecodeBody[core.ErrorBodyForTest](t, response); response.Code != http.StatusBadRequest || body.Code != apicode.PlanInput.Name() ||
+	if body := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != http.StatusBadRequest || body.Code != apicode.PlanInput.Name() ||
 		!strings.Contains(body.Error, "no defect report recorded") {
 		t.Fatalf("a plan task fixing an unknown defect answered %d %s, want 400 %s", response.Code, response.Body.String(), apicode.PlanInput.Name())
 	}
@@ -2207,7 +2208,7 @@ func TestAVerifiedCloseTakesADefectAsAnsweredOnlyByAReasonedCancellation(t *test
 				apitest.CloseTask("fix", map[string]any{"fixes_defect": receipt})}}), http.StatusOK)
 			refused := rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{apitest.CloseTask("work", nil), apitest.CloseTask("fix", map[string]any{"fixes_defect": receipt})},
 				"cancellations": []any{map[string]any{"task": "work", "reason": "Not removed."}}})
-			if body := apitest.DecodeBody[core.ErrorBodyForTest](t, refused); refused.Code != http.StatusBadRequest || body.Code != apicode.PlanInput.Name() {
+			if body := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); refused.Code != http.StatusBadRequest || body.Code != apicode.PlanInput.Name() {
 				t.Fatalf("a cancellation of a kept task answered %d %s, want 400 %s", refused.Code, refused.Body.String(), apicode.PlanInput.Name())
 			}
 			removal := map[string]any{"tasks": []any{apitest.CloseTask("work", nil)}}

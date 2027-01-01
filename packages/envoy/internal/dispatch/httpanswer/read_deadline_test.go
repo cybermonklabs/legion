@@ -9,7 +9,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -38,39 +37,24 @@ func awaitReadEnd(r *http.Request) {
 	}
 }
 
-func readServer(t *testing.T, route string, handler http.HandlerFunc, options Options) (*httptest.Server, *logtest.Buffer) {
+func serveRead(t testing.TB, method string, handler http.HandlerFunc, options Options) (response *http.Response, body []byte, took time.Duration, logged *logtest.Buffer) {
 	t.Helper()
-	logged := &logtest.Buffer{}
-	logger := slog.New(slog.NewTextHandler(logged, nil))
-	options.Logger = logger
-	if options.Bounds.Read == 0 {
-		options.Bounds.Read = readBoundForTest
-	}
-	server := httptest.NewServer(Wrap(accesslog.HandlerOn(route, handler, nil, logger, nil), options))
-	t.Cleanup(server.Close)
-	return server, logged
-}
-
-func requestRead(t *testing.T, server *httptest.Server, method, path string) (*http.Response, []byte, time.Duration) {
-	t.Helper()
-	request, err := http.NewRequestWithContext(t.Context(), method, server.URL+path, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	logged = &logtest.Buffer{}
+	options.Logger = slog.New(slog.NewTextHandler(logged, nil))
+	options.Bounds.Read = readBoundForTest
+	client, _ := servePiped(t, accesslog.HandlerOn("/read", handler, nil, options.Logger, nil), options, method+" /read HTTP/1.1\r\nHost: localhost\r\n\r\n")
 	sent := time.Now()
-	response, err := server.Client().Do(request)
+	response, err := http.ReadResponse(bufio.NewReader(client), &http.Request{Method: method})
 	if err != nil {
-		t.Fatalf("%s %s: %v", method, path, err)
+		t.Fatalf("%s /read: %v", method, err)
 	}
-	body, err := io.ReadAll(response.Body)
-	_ = response.Body.Close()
-	if err != nil {
-		t.Fatalf("%s %s: read the body: %v", method, path, err)
+	if body, err = io.ReadAll(response.Body); err != nil {
+		t.Fatalf("%s /read: read the body: %v", method, err)
 	}
-	return response, body, time.Since(sent)
+	return response, body, time.Since(sent), logged
 }
 
-func accessRow(t *testing.T, logged *logtest.Buffer) string {
+func accessRow(t testing.TB, logged *logtest.Buffer) string {
 	t.Helper()
 	return testwait.Until(t, "the request's access-log row", func() (string, bool) {
 		row := logged.Lines(`msg="` + accesslog.Message + `"`)
@@ -78,7 +62,7 @@ func accessRow(t *testing.T, logged *logtest.Buffer) string {
 	})
 }
 
-func requireReadTimeout(t *testing.T, response *http.Response, body []byte, bound time.Duration, method string) {
+func requireReadTimeout(t testing.TB, response *http.Response, body []byte, bound time.Duration, method string) {
 	t.Helper()
 	if response.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d %q, want the read deadline's 503", response.StatusCode, body)
@@ -101,7 +85,7 @@ func requireReadTimeout(t *testing.T, response *http.Response, body []byte, boun
 	}
 }
 
-func requireReadDeadlineRow(t *testing.T, logged *logtest.Buffer) {
+func requireReadDeadlineRow(t testing.TB, logged *logtest.Buffer) {
 	t.Helper()
 	row := accessRow(t, logged)
 	for _, want := range []string{" status=503 ", " cut=read_deadline"} {
@@ -121,41 +105,43 @@ func TestAReadPastItsBoundAnswersTheReadDeadlines503(t *testing.T) {
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
 		t.Run(method, func(t *testing.T) {
 			t.Parallel()
-			causes := make(chan error, 1)
-			server, logged := readServer(t, "/read", func(w http.ResponseWriter, r *http.Request) {
-				awaitReadEnd(r)
-				causes <- context.Cause(r.Context())
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusInternalServerError)
-				_, _ = io.WriteString(w, `{"code":"INTERNAL","error":"the read was cancelled"}`)
-			}, Options{})
-			response, body, took := requestRead(t, server, method, "/read")
-			requireReadTimeout(t, response, body, readBoundForTest, method)
-			if took < readBoundForTest || took > readBoundForTest+time.Second {
-				t.Errorf("the 503 came %s after the request, want within a second after its %s bound", took, readBoundForTest)
-			}
-			if cause := <-causes; !errors.Is(cause, accesslog.ErrReadDeadline) {
-				t.Errorf("the request's context ended with cause %v, want accesslog.ErrReadDeadline", cause)
-			}
-			requireReadDeadlineRow(t, logged)
+			testwait.Bubble(t, func(t testing.TB) {
+				causes := make(chan error, 1)
+				response, body, took, logged := serveRead(t, method, func(w http.ResponseWriter, r *http.Request) {
+					awaitReadEnd(r)
+					causes <- context.Cause(r.Context())
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = io.WriteString(w, `{"code":"INTERNAL","error":"the read was cancelled"}`)
+				}, Options{})
+				requireReadTimeout(t, response, body, readBoundForTest, method)
+				if took != readBoundForTest {
+					t.Errorf("the 503 came %s after the request, want at its %s bound", took, readBoundForTest)
+				}
+				if cause := <-causes; !errors.Is(cause, accesslog.ErrReadDeadline) {
+					t.Errorf("the request's context ended with cause %v, want accesslog.ErrReadDeadline", cause)
+				}
+				requireReadDeadlineRow(t, logged)
+			})
 		})
 	}
 }
 
 func TestADeclaredReadBoundEndsTheReadAtThatBound(t *testing.T) {
 	t.Parallel()
-	const declared = 2 * readBoundForTest
-	server, logged := readServer(t, "/read", func(w http.ResponseWriter, r *http.Request) {
-		DeclareReadBound(w, declared)
-		awaitReadEnd(r)
-		_, _ = io.WriteString(w, "an answer after the declared bound")
-	}, Options{})
-	response, body, took := requestRead(t, server, http.MethodGet, "/read")
-	requireReadTimeout(t, response, body, declared, http.MethodGet)
-	if took < declared || took > declared+time.Second {
-		t.Errorf("the 503 came %s after the request, want within a second after the declared %s bound", took, declared)
-	}
-	requireReadDeadlineRow(t, logged)
+	testwait.Bubble(t, func(t testing.TB) {
+		const declared = 2 * readBoundForTest
+		response, body, took, logged := serveRead(t, http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
+			DeclareReadBound(w, declared)
+			awaitReadEnd(r)
+			_, _ = io.WriteString(w, "an answer after the declared bound")
+		}, Options{})
+		requireReadTimeout(t, response, body, declared, http.MethodGet)
+		if took != declared {
+			t.Errorf("the 503 came %s after the request, want at the declared %s bound", took, declared)
+		}
+		requireReadDeadlineRow(t, logged)
+	})
 }
 
 type declaration struct {
@@ -204,28 +190,29 @@ func TestADeclaredAnswerOutlivesTheReadBound(t *testing.T) {
 	for _, row := range declarations() {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			ended := make(chan error, 1)
-			server, _ := readServer(t, "/declared", func(w http.ResponseWriter, r *http.Request) {
-				if err := row.declare(w); err != nil {
-					t.Errorf("declare %s: %v", row.name, err)
-					return
+			testwait.Bubble(t, func(t testing.TB) {
+				ended := make(chan error, 1)
+				response, body, _, _ := serveRead(t, http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
+					if err := row.declare(w); err != nil {
+						t.Errorf("declare %s: %v", row.name, err)
+						return
+					}
+					timer := time.NewTimer(3 * readBoundForTest)
+					defer timer.Stop()
+					select {
+					case <-timer.C:
+					case <-r.Context().Done():
+					}
+					ended <- context.Cause(r.Context())
+					row.answer(w)
+				}, Options{Bounds: Bounds{Whole: time.Minute, Download: time.Minute, EventFrame: time.Minute}})
+				if response.StatusCode != http.StatusOK || string(body) != "the whole answer" {
+					t.Fatalf("%s answered %d %q, want 200 and its whole answer", row.name, response.StatusCode, body)
 				}
-				timer := time.NewTimer(3 * readBoundForTest)
-				defer timer.Stop()
-				select {
-				case <-timer.C:
-				case <-r.Context().Done():
+				if cause := <-ended; cause != nil {
+					t.Errorf("%s: the request's context ended within three read bounds after the declaration: %v", row.name, cause)
 				}
-				ended <- context.Cause(r.Context())
-				row.answer(w)
-			}, Options{Bounds: Bounds{Whole: time.Minute, Download: time.Minute, EventFrame: time.Minute}})
-			response, body, _ := requestRead(t, server, http.MethodGet, "/declared")
-			if response.StatusCode != http.StatusOK || string(body) != "the whole answer" {
-				t.Fatalf("%s answered %d %q, want 200 and its whole answer", row.name, response.StatusCode, body)
-			}
-			if cause := <-ended; cause != nil {
-				t.Errorf("%s: the request's context ended within three read bounds after the declaration: %v", row.name, cause)
-			}
+			})
 		})
 	}
 }
@@ -235,17 +222,18 @@ func TestADeclarationAfterTheReadBoundGetsThe503InItsPlace(t *testing.T) {
 	for _, row := range declarations() {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			server, logged := readServer(t, "/late", func(w http.ResponseWriter, r *http.Request) {
-				awaitReadEnd(r)
-				if err := row.declare(w); err != nil {
-					http.Error(w, err.Error(), http.StatusInternalServerError)
-					return
-				}
-				row.answer(w)
-			}, Options{Bounds: Bounds{Whole: time.Minute, Download: time.Minute, EventFrame: time.Minute}})
-			response, body, _ := requestRead(t, server, http.MethodGet, "/late")
-			requireReadTimeout(t, response, body, readBoundForTest, http.MethodGet)
-			requireReadDeadlineRow(t, logged)
+			testwait.Bubble(t, func(t testing.TB) {
+				response, body, _, logged := serveRead(t, http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
+					awaitReadEnd(r)
+					if err := row.declare(w); err != nil {
+						http.Error(w, err.Error(), http.StatusInternalServerError)
+						return
+					}
+					row.answer(w)
+				}, Options{Bounds: Bounds{Whole: time.Minute, Download: time.Minute, EventFrame: time.Minute}})
+				requireReadTimeout(t, response, body, readBoundForTest, http.MethodGet)
+				requireReadDeadlineRow(t, logged)
+			})
 		})
 	}
 }
@@ -267,16 +255,17 @@ func TestAnExpiredTimerWhoseCallbackHasNotRunStillAnswersThe503(t *testing.T) {
 	for _, row := range append([]declaration{whole}, declarations()...) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			server, logged := readServer(t, "/expired", func(w http.ResponseWriter, _ *http.Request) {
-				if err := row.declare(w); err != nil {
-					http.Error(w, err.Error(), http.StatusInternalServerError)
-					return
-				}
-				row.answer(w)
-			}, Options{Clock: expiredTimerClock{clock.Real()}, Bounds: Bounds{Whole: time.Minute, Download: time.Minute, EventFrame: time.Minute}})
-			response, body, _ := requestRead(t, server, http.MethodGet, "/expired")
-			requireReadTimeout(t, response, body, readBoundForTest, http.MethodGet)
-			requireReadDeadlineRow(t, logged)
+			testwait.Bubble(t, func(t testing.TB) {
+				response, body, _, logged := serveRead(t, http.MethodGet, func(w http.ResponseWriter, _ *http.Request) {
+					if err := row.declare(w); err != nil {
+						http.Error(w, err.Error(), http.StatusInternalServerError)
+						return
+					}
+					row.answer(w)
+				}, Options{Clock: expiredTimerClock{clock.Real()}, Bounds: Bounds{Whole: time.Minute, Download: time.Minute, EventFrame: time.Minute}})
+				requireReadTimeout(t, response, body, readBoundForTest, http.MethodGet)
+				requireReadDeadlineRow(t, logged)
+			})
 		})
 	}
 }
@@ -347,65 +336,68 @@ func TestAHandlerThatIgnoresItsContextGetsThe503(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			server, logged := readServer(t, "/ignores", func(w http.ResponseWriter, _ *http.Request) { row.handle(w) }, Options{})
-			response, body, _ := requestRead(t, server, http.MethodGet, "/ignores")
-			requireReadTimeout(t, response, body, readBoundForTest, http.MethodGet)
-			if response.Header.Get("ETag") != "" {
-				t.Errorf("the 503 kept the handler's header: %v", response.Header)
-			}
-			requireReadDeadlineRow(t, logged)
-			if strings.Contains(logged.String(), "level=ERROR") {
-				t.Errorf("the read deadline's 503 wrote an ERROR line: %s", logged.String())
-			}
+			testwait.Bubble(t, func(t testing.TB) {
+				response, body, _, logged := serveRead(t, http.MethodGet, func(w http.ResponseWriter, _ *http.Request) { row.handle(w) }, Options{})
+				requireReadTimeout(t, response, body, readBoundForTest, http.MethodGet)
+				if response.Header.Get("ETag") != "" {
+					t.Errorf("the 503 kept the handler's header: %v", response.Header)
+				}
+				requireReadDeadlineRow(t, logged)
+				if strings.Contains(logged.String(), "level=ERROR") {
+					t.Errorf("the read deadline's 503 wrote an ERROR line: %s", logged.String())
+				}
+			})
 		})
 	}
 }
 
 func TestAPanicAfterTheReadBoundKeepsTheFixed500(t *testing.T) {
 	t.Parallel()
-	registry := metrics.New()
-	server, logged := readServer(t, "/panics", func(w http.ResponseWriter, r *http.Request) {
-		awaitReadEnd(r)
-		panic("after the read bound")
-	}, Options{Metrics: registry})
-	response, body, _ := requestRead(t, server, http.MethodGet, "/panics")
-	if response.StatusCode != http.StatusInternalServerError || string(body) != internalBody {
-		t.Fatalf("a panic after the read bound answered %d %q, want the fixed 500", response.StatusCode, body)
-	}
-	if !strings.Contains(logged.String(), `msg="dispatch: a handler panicked"`) {
-		t.Errorf("no panic ERROR line: %s", logged.String())
-	}
-	if counted := string(registry.Text(HandlerPanicsMetric)); !strings.Contains(counted, `answer="500"} 1`) {
-		t.Errorf("the panic counted %s, want answer=\"500\" 1", counted)
-	}
-	row := accessRow(t, logged)
-	if !strings.Contains(row, " status=500 ") || strings.Contains(row, "cut=read_deadline") {
-		t.Errorf("the row of a panic after the read bound = %s, want status=500 and no read-deadline cut", row)
-	}
+	testwait.Bubble(t, func(t testing.TB) {
+		registry := metrics.New()
+		response, body, _, logged := serveRead(t, http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
+			awaitReadEnd(r)
+			panic("after the read bound")
+		}, Options{Metrics: registry})
+		if response.StatusCode != http.StatusInternalServerError || string(body) != internalBody {
+			t.Fatalf("a panic after the read bound answered %d %q, want the fixed 500", response.StatusCode, body)
+		}
+		if !strings.Contains(logged.String(), `msg="dispatch: a handler panicked"`) {
+			t.Errorf("no panic ERROR line: %s", logged.String())
+		}
+		if counted := string(registry.Text(HandlerPanicsMetric)); !strings.Contains(counted, `answer="500"} 1`) {
+			t.Errorf("the panic counted %s, want answer=\"500\" 1", counted)
+		}
+		row := accessRow(t, logged)
+		if !strings.Contains(row, " status=500 ") || strings.Contains(row, "cut=read_deadline") {
+			t.Errorf("the row of a panic after the read bound = %s, want status=500 and no read-deadline cut", row)
+		}
+	})
 }
 
 func TestAWholeAnswerWhoseHeaderWentBeforeTheReadBoundIsNotCut(t *testing.T) {
 	t.Parallel()
-	ended := make(chan error, 1)
-	server, _ := readServer(t, "/whole", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_ = http.NewResponseController(w).Flush()
-		pause := time.NewTimer(2 * readBoundForTest)
-		defer pause.Stop()
-		select {
-		case <-pause.C:
-		case <-r.Context().Done():
+	testwait.Bubble(t, func(t testing.TB) {
+		ended := make(chan error, 1)
+		response, body, _, _ := serveRead(t, http.MethodGet, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_ = http.NewResponseController(w).Flush()
+			pause := time.NewTimer(2 * readBoundForTest)
+			defer pause.Stop()
+			select {
+			case <-pause.C:
+			case <-r.Context().Done():
+			}
+			ended <- context.Cause(r.Context())
+			_, _ = io.WriteString(w, "the body after the read bound")
+		}, Options{Bounds: Bounds{Whole: time.Minute}})
+		if response.StatusCode != http.StatusOK || string(body) != "the body after the read bound" {
+			t.Fatalf("a whole answer whose header went before the read bound answered %d %q", response.StatusCode, body)
 		}
-		ended <- context.Cause(r.Context())
-		_, _ = io.WriteString(w, "the body after the read bound")
-	}, Options{Bounds: Bounds{Whole: time.Minute}})
-	response, body, _ := requestRead(t, server, http.MethodGet, "/whole")
-	if response.StatusCode != http.StatusOK || string(body) != "the body after the read bound" {
-		t.Fatalf("a whole answer whose header went before the read bound answered %d %q", response.StatusCode, body)
-	}
-	if cause := <-ended; cause != nil {
-		t.Errorf("the read bound ended a request whose header had gone: %v", cause)
-	}
+		if cause := <-ended; cause != nil {
+			t.Errorf("the read bound ended a request whose header had gone: %v", cause)
+		}
+	})
 }
 
 func TestTheReadBoundEndsWithItsRequest(t *testing.T) {

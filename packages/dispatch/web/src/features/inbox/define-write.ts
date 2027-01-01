@@ -11,7 +11,8 @@ import {
 } from "../../api/client";
 import { streamDraft } from "../../api/model-draft";
 import { WriteBoundError } from "../writes/keyed-write";
-import { defineWriteKind, signedInLogin, type Writes, writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
+import { defineWriteKind, signedInLogin, type Writes } from "../writes/write-store";
 import type { DefinitionPlace } from "./ask-rewrite";
 
 export const DEFINE_BOUND_MS = 145_000;
