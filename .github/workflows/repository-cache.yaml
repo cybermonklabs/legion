@@ -133,7 +133,12 @@ jobs:
         if: steps.published.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          bazel fetch --config=ci --build_tag_filters=-manual //...
+          # With --keep_going (build:ci), a loading error in one package fails the command after it
+          # has fetched the other repositories. repo-contents-keep.py refuses an entry without the
+          # tools, the Zig toolchain or any Go module, so what is saved is still of use.
+          if ! bazel fetch --config=ci --build_tag_filters=-manual //...; then
+            echo '::warning::bazel fetch failed; the entry holds the repositories it fetched.'
+          fi
           output_base=$(bazel info output_base)
           bazel shutdown
           python3 -I .github/scripts/repo-contents-keep.py "$output_base" "$REPO_CONTENTS_CACHE"
