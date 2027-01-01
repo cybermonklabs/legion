@@ -33,10 +33,10 @@ const (
 	shortWait        = "interval '300 milliseconds'"
 )
 
-// waitThatGoesOn is a wait that ends after 30 s, says so and lets the next files run.
-const waitThatGoesOn = `do $$
+func waitThatGoesOn(bound time.Duration) string {
+	return `do $$
 declare
-  wait_end constant timestamptz := clock_timestamp() + interval '30 seconds';
+  wait_end constant timestamptz := clock_timestamp() + interval '1 millisecond' * ` + fmt.Sprint(bound.Milliseconds()) + `;
   still_open bigint;
   oldest interval;
 begin
@@ -56,6 +56,7 @@ begin
   end loop;
 end
 $$;`
+}
 
 // openReplacingRelease opens a database from before a release, and gives the files of that release: the function that chooses a
 // request's role is replaced, the wait follows, and the last file closes a table to the role that the function gave before.
@@ -94,30 +95,44 @@ func probeIsClosed(t *testing.T, database *Store) bool {
 	return closed
 }
 
-// TestASaveThatIsOpenAtTheReplacementIsServed keeps a save of a request open for 41 s while the release runs, longer than
-// the server's bound on one statement. The next file closes the table once the save is made. Under a wait that goes on
-// after 30 s the same save is refused.
+// TestASaveThatIsOpenAtTheReplacementIsServed holds a real save open longer than one statement may run.
+// The shipped wait lets it finish before revoking access. The control goes on at the statement bound
+// and refuses the same save.
 func TestASaveThatIsOpenAtTheReplacementIsServed(t *testing.T) {
 	t.Parallel()
+	const statementBound = 4 * time.Second
+	const pause = statementBound / 4
+	const saveDuration = 4 * statementBound
+	saveSQL := strings.Repeat(fmt.Sprintf("select pg_sleep(%g); ", pause.Seconds()), int(saveDuration/pause)) +
+		"insert into public.closed_probe values (1)"
 	for _, release := range []struct {
 		name, wait string
 		refused    bool
 	}{
 		{"as released", shippedText(t, waitForRolesPath), false},
-		{"control: a wait that goes on after 30 s", waitThatGoesOn, true},
+		{"control: a wait that goes on after 30 s", waitThatGoesOn(statementBound), true},
 	} {
 		t.Run(release.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			database, files := openReplacingRelease(t, release.wait)
 			save, _ := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+			if _, err := save.Exec(ctx, StatementTimeoutSetting(statementBound)); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := save.Exec(ctx, `set local role dispatch_app`); err != nil {
 				t.Fatal(err)
 			}
-			saved := startRowSecurityStatement(t, ctx, save, `select pg_sleep(41); insert into public.closed_probe values (1)`)
+			var effectiveMilliseconds int64
+			if err := save.QueryRow(ctx, `select setting::bigint from pg_catalog.pg_settings where name = 'statement_timeout'`).Scan(&effectiveMilliseconds); err != nil || effectiveMilliseconds != statementBound.Milliseconds() {
+				t.Fatalf("the save's statement_timeout is %d ms (%v), want %d ms", effectiveMilliseconds, err, statementBound.Milliseconds())
+			}
+			started := time.Now()
+			saved := startRowSecurityStatement(t, ctx, save, saveSQL)
 			released := make(chan error, 1)
 			go func() { released <- database.migrate(ctx, files) }()
 			err := testwait.Receive(t, "the save that was open when the release began", saved)
+			t.Logf("save held for %v under the %v statement bound, with %v pauses", time.Since(started), statementBound, pause)
 			if refused := ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege); refused != release.refused || !refused && err != nil {
 				t.Errorf("the save ended with %v, want it refused = %t", err, release.refused)
 			}
