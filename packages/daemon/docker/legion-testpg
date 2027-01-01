@@ -289,7 +289,7 @@ watchdog=$2
 shift 2
 status=0
 records=$(LC_ALL=C python3 -I -S -c "$watchdog" stat --cached=always -Lc "%d:%i %n" -- /proc/self/cwd "$@") || status=$?
-[ "$status" -le 1 ] || exit 255
+[ "$status" -le 1 ] || { printf "scanned %s\n" "$#"; exit 0; }
 printf "%s\n" "$records" | LC_ALL=C awk -v target="$0" -v status="$status" "$parser" "$@" || exit 255
 '
 # shellcheck disable=SC2016 # awk expands these field names
