@@ -217,17 +217,23 @@ func TestStackInformationFollowsTheRunTheWindowJudges(t *testing.T) {
 		stack int
 		want  bool
 	}{{"one stack", 7, true}, {"another stack", 8, false}} {
-		s := window(pull(1, issueAt("ACME", 30), layerOf(7, "main")), pull(2, issueAt("ACME", 30), layerOf(row.stack, "b1")), higher)
-		_, v := verdictOf(t, mergewindow.EvaluateInformed(s, answer(s), informedOf(s, conflicting)).Heads, 2)
-		if got := slices.ContainsFunc(v.Information, func(c mergewindow.InformationConflict) bool { return c.Number == 3 && c.Layer == 1 }); got != row.want || !row.want && len(v.Information) > 0 {
-			t.Fatalf("%s: #2's verdict gives the information conflicts %+v; want the conflict of layer #1 with #3 %t, and no other", row.name, v.Information, row.want)
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := window(pull(1, issueAt("ACME", 30), layerOf(7, "main")), pull(2, issueAt("ACME", 30), layerOf(row.stack, "b1")), higher)
+			_, v := verdictOf(t, mergewindow.EvaluateInformed(s, answer(s), informedOf(s, conflicting)).Heads, 2)
+			if got := slices.ContainsFunc(v.Information, func(c mergewindow.InformationConflict) bool { return c.Number == 3 && c.Layer == 1 }); got != row.want || !row.want && len(v.Information) > 0 {
+				t.Fatalf("#2's verdict gives the information conflicts %+v; want the conflict of layer #1 with #3 %t, and no other", v.Information, row.want)
+			}
+		})
+	}
+	t.Run("a shared commit", func(t *testing.T) {
+		t.Parallel()
+		s := window(pull(1, issueAt("ACME", 30), layerOf(7, "main")), pull(2, issueAt("ACME", 40), layerOf(7, "b1"), atHead(headOf(1))), higher)
+		h, _ := verdictOf(t, mergewindow.EvaluateInformed(s, answer(s), informedOf(s, conflicting)).Heads, 2)
+		if !strings.Contains(h.Summary, "its merge lands #1, whose change would add a conflict to #3 (") {
+			t.Fatalf("the check of #2, which shares its commit with its lower layer #1, does not say the conflict is of #1's change:\n%s", h.Summary)
 		}
-	}
-	s := window(pull(1, issueAt("ACME", 30), layerOf(7, "main")), pull(2, issueAt("ACME", 40), layerOf(7, "b1"), atHead(headOf(1))), higher)
-	h, _ := verdictOf(t, mergewindow.EvaluateInformed(s, answer(s), informedOf(s, conflicting)).Heads, 2)
-	if !strings.Contains(h.Summary, "its merge lands #1, whose change would add a conflict to #3 (") {
-		t.Fatalf("the check of #2, which shares its commit with its lower layer #1, does not say the conflict is of #1's change:\n%s", h.Summary)
-	}
+	})
 }
 
 // TestInformationLeavesTheLineTheMergeBotRecords: the merge bot records each verdict's line as
