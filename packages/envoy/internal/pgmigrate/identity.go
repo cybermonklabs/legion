@@ -276,7 +276,7 @@ func (check *VersionCheck) judgeRow(byVersion map[int]*Migration, row Recorded) 
 		check.Backfills = append(check.Backfills, Fix{Version: row.Version, To: migration.RecordedIdentity()})
 	case row.Identity != migration.Identity() && !slices.Contains(migration.Replaces, row.Identity):
 		check.Refusals = append(check.Refusals, &Refusal{Recorded: row, File: *migration})
-	case row.Applied != "" && !migration.acceptsText(row.Applied):
+	case row.Applied != "" && row.Applied != migration.Checksum:
 		check.Refusals = append(check.Refusals, &Refusal{Recorded: row, File: *migration, Text: true})
 	case row.Identity == migration.RecordedIdentity():
 		return true
