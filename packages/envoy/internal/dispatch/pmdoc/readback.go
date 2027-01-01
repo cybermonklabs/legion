@@ -156,6 +156,10 @@ func refusedMisread(refused error) misread {
 }
 
 func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused error, err error) {
+	return misreadOfText(doc, nil)
+}
+
+func misreadOfText(doc *Node, given *WrittenReadBack) (read WrittenReadBack, found misread, refused error, err error) {
 	r, err := render(doc, maxSpanCells)
 	if err != nil {
 		if errors.Is(err, ErrSchema) {
@@ -163,7 +167,11 @@ func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused er
 		}
 		return WrittenReadBack{}, misread{}, nil, err
 	}
-	reading, refused, err := storedMisread(doc, r.b.String(), nil)
+	rendering := r.b.String()
+	if given != nil && SameRendering(given.Markdown, rendering) {
+		given.Markdown = rendering
+	}
+	reading, refused, err := storedMisread(doc, rendering, given)
 	return reading.read, reading.misread(), refused, err
 }
 
@@ -565,7 +573,7 @@ func orNone(value any) any {
 }
 
 func attributeDifferences(want, got *Node, ignore skip) []attributeDifference {
-	if ignore.all {
+	if ignore.all || attributesAlike(want, got) {
 		return nil
 	}
 	wanted, read := writtenAttrs(want), tokenAttrs(got.Type, got.Attrs)
@@ -588,14 +596,22 @@ func attributeDifferences(want, got *Node, ignore skip) []attributeDifference {
 	return differ
 }
 
+func attributesAlike(want, got *Node) bool {
+	a, b := want.Attrs, got.Attrs
+	cell, _ := a.Core.(TableCellAttrs)
+	alignment, held := cell.Alignment.Get()
+	return want.Type == got.Type && (!held || writesAlignment(alignment)) &&
+		len(a.Block)+len(a.carried)+len(b.Block)+len(b.carried) == 0 && attrsEqualButBlockID(a, b)
+}
+
+func writesAlignment(alignment any) bool {
+	return alignment == "left" || alignment == "center" || alignment == "right"
+}
+
 func writtenAttrs(node *Node) map[string]any {
 	attrs := tokenAttrs(node.Type, node.Attrs)
-	if node.Type == "table_header" || node.Type == "table_cell" {
-		switch attrs["alignment"] {
-		case "left", "center", "right":
-		default:
-			delete(attrs, "alignment")
-		}
+	if (node.Type == "table_header" || node.Type == "table_cell") && !writesAlignment(attrs["alignment"]) {
+		delete(attrs, "alignment")
 	}
 	return attrs
 }
@@ -606,7 +622,7 @@ func inlineEqual(want, got []*Node) bool {
 	}
 	for index := range want {
 		w, g := want[index], got[index]
-		if w.Type != g.Type || w.Text != g.Text || !sameRawAttrMap(tokenAttrs(w.Type, w.Attrs), tokenAttrs(g.Type, g.Attrs)) || !sameWrittenMarks(sortedMarks(w.Marks), sortedMarks(g.Marks)) || !inlineEqual(w.Children, g.Children) {
+		if w.Type != g.Type || w.Text != g.Text || !attributesAlike(w, g) && !sameRawAttrMap(tokenAttrs(w.Type, w.Attrs), tokenAttrs(g.Type, g.Attrs)) || !sameWrittenMarks(sortedMarks(w.Marks), sortedMarks(g.Marks)) || !inlineEqual(w.Children, g.Children) {
 			return false
 		}
 	}
@@ -614,6 +630,9 @@ func inlineEqual(want, got []*Node) bool {
 }
 
 func sortedMarks(marks []Mark) []Mark {
+	if len(marks) < 2 {
+		return marks
+	}
 	sorted := slices.Clone(marks)
 	sortMarks(sorted)
 	return sorted

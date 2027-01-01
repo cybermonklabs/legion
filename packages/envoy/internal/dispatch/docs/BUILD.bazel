@@ -983,6 +983,7 @@ go_test(
         "upload_anchors_test.go",
         "upload_block_ids_hooks_test.go",
         "upload_block_ids_test.go",
+        "upload_check_test.go",
         "upload_container_id_test.go",
         "upload_corpus_base_test.go",
         "upload_corpus_test.go",

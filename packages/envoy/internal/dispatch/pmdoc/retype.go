@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"errors"
 	"fmt"
+	"slices"
 )
 
 var ErrUnknownBlockType = errors.New("unknown typed block")
@@ -51,6 +52,20 @@ func RetypeBlock(doc *Node, blockID, typeName string, attributes map[string]any)
 		return nil, err
 	}
 	return out, nil
+}
+
+func stripsServerOwnedAttrs(doc *Node) bool {
+	strips := false
+	walk(doc, func(node *Node, _ []int, _, _ int) bool {
+		typ, _ := typedBlock(node.Type)
+		strips = strips || slices.ContainsFunc(typ.Attributes, func(attribute BlockAttribute) bool {
+			held, holds := node.Attrs.Block[attribute.Name]
+			value, written := writtenDefault(typ, attribute)
+			return attribute.Server && (holds != written || !sameRawAttrValue(held, value))
+		})
+		return !strips
+	})
+	return strips
 }
 
 func StripServerOwnedAttrs(doc *Node) {

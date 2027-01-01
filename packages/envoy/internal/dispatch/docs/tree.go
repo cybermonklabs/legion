@@ -266,10 +266,30 @@ func parseUploadWith(parse uploadParser, live *pmdoc.Node, markdown string) (*pm
 }
 
 func writtenInput(markdown string, parsed *pmdoc.Node, parseErr error) (*pmdoc.Node, error) {
-	if ask := askRefusalInstead(markdown, parseErr); ask != parseErr {
-		return nil, ask
+	if err := writtenRefusal(markdown, parseErr); err != nil {
+		return nil, err
 	}
-	return uploadedInput(parsed, parseErr)
+	return asUploaded(parsed), nil
+}
+
+func checkedInput(markdown string, parsed *pmdoc.Node, read pmdoc.WrittenReadBack, parseErr error) (checked renderedTree, err error) {
+	if err := writtenRefusal(markdown, parseErr); err != nil {
+		return renderedTree{}, err
+	}
+	checked.tree = pmdoc.AsUploaded(parsed)
+	if checked.tree == parsed {
+		checked.markdown = read.Markdown
+		return checked, nil
+	}
+	checked.markdown, err = renderTree(checked.tree)
+	return checked, err
+}
+
+func writtenRefusal(markdown string, err error) error {
+	if ask := askRefusalInstead(markdown, err); ask != err {
+		return ask
+	}
+	return uploadRefusal(err)
 }
 
 func askRefusalInstead(markdown string, err error) error {
@@ -288,12 +308,16 @@ func askRefusalInstead(markdown string, err error) error {
 
 func uploadedInput(tree *pmdoc.Node, err error) (*pmdoc.Node, error) {
 	if err != nil {
-		if errors.Is(err, pmdoc.ErrSchema) {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
-		}
-		return nil, err
+		return nil, uploadRefusal(err)
 	}
 	return asUploaded(tree), nil
+}
+
+func uploadRefusal(err error) error {
+	if errors.Is(err, pmdoc.ErrSchema) {
+		return fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
+	}
+	return err
 }
 
 func asUploaded(tree *pmdoc.Node) *pmdoc.Node {

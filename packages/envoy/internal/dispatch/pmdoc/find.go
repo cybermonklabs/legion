@@ -1778,6 +1778,17 @@ func markAttributeID(typ string, value any) string {
 	return attrs.ID().Value()
 }
 
+// AsUploaded is doc as an upload stores it, with no anchor mark and no value that only the server
+// writes. It is doc itself where doc holds neither, so the caller changes neither tree.
+func AsUploaded(doc *Node) *Node {
+	if writtenTree(doc, false, false) == doc && !stripsServerOwnedAttrs(doc) {
+		return doc
+	}
+	uploaded := StripAnchorMarks(doc)
+	StripServerOwnedAttrs(uploaded)
+	return uploaded
+}
+
 func StripAnchorMarks(node *Node) *Node {
 	if node == nil {
 		return nil

@@ -785,7 +785,12 @@ func mergeUpdates(updates [][]byte) ([]byte, error) {
 }
 
 func SeedRendering(markdown string) (string, error) {
-	seeded, _, err := seedRendering(markdown, notInTransaction)
+	parsed, read, err := pmdoc.ParseWrittenToCheck(markdown)
+	checked, err := checkedInput(markdown, parsed, read, err)
+	if err != nil {
+		return "", err
+	}
+	seeded, err := seedOf(checked, &read, notInTransaction)
 	return seeded.markdown, err
 }
 
@@ -794,47 +799,57 @@ func seedRendering(markdown string, working stillWorking) (seeded renderedTree, 
 	if err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
-	if err := validateWrittenAskBlocks(tree); err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, &ErrInvalidAskBlock{Reason: err}
-	}
-	seeded, err = wholeDocumentRendering(tree, working)
+	seeded, err = seedOf(renderedTree{tree: tree}, nil, working)
 	if err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
 	if seeded.droppedLinks > 0 {
 		read = pmdoc.WrittenReadBack{}
 	}
-	checks := checkBlockNodes(seeded.tree)
-	if err := refuseCICheckText(introducedCIChecks(checks, nil)); err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
-	}
-	if err := refuseCheckBranches(checks, nil); err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
-	}
 	return seeded, read, nil
 }
 
-func wholeDocumentRendering(tree *pmdoc.Node, working stillWorking) (whole renderedTree, err error) {
+func seedOf(written renderedTree, read *pmdoc.WrittenReadBack, working stillWorking) (renderedTree, error) {
+	if err := validateWrittenAskBlocks(written.tree); err != nil {
+		return renderedTree{}, &ErrInvalidAskBlock{Reason: err}
+	}
+	seeded, err := wholeDocumentRendering(written, read, working)
+	if err != nil {
+		return renderedTree{}, err
+	}
+	checks := checkBlockNodes(seeded.tree)
+	if err := refuseCICheckText(introducedCIChecks(checks, nil)); err != nil {
+		return renderedTree{}, err
+	}
+	if err := refuseCheckBranches(checks, nil); err != nil {
+		return renderedTree{}, err
+	}
+	return seeded, nil
+}
+
+func wholeDocumentRendering(whole renderedTree, read *pmdoc.WrittenReadBack, working stillWorking) (_ renderedTree, err error) {
 	if err := working(); err != nil {
 		return renderedTree{}, err
 	}
-	whole.tree = tree
-	if whole.markdown, whole.offsets, err = renderTreeWithOffsets(tree); err != nil {
-		return renderedTree{}, err
+	if whole.markdown == "" {
+		if whole.markdown, whole.offsets, err = renderTreeWithOffsets(whole.tree); err != nil {
+			return renderedTree{}, err
+		}
 	}
-	if err = weighRendering("", whole.markdown); err != nil {
-		_, whole, err = fitWithoutImageLinks(err, renderedTree{}, whole, working)
+	after := renderingOf(whole.markdown)
+	if read != nil {
+		after.measured = func() pmdoc.DocumentSize { return pmdoc.MeasureRendering(whole.tree, whole.markdown, read) }
+	}
+	if err = weigh(renderingOf(""), after); err != nil {
+		_, whole, err = fitWithoutImageLinks(&renderingRefusal{err}, renderedTree{}, whole, working)
 	}
 	return whole, err
 }
 
 func ReplacementRendering(markdown string) (string, error) {
-	parsed, _, err := pmdoc.ParseWrittenAsReplacement(markdown)
-	tree, err := writtenInput(markdown, parsed, err)
-	if err != nil {
-		return "", err
-	}
-	return renderTree(tree)
+	parsed, read, err := pmdoc.ParseWrittenAsReplacement(markdown)
+	checked, err := checkedInput(markdown, parsed, read, err)
+	return checked.markdown, err
 }
 
 func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (Stored, error) {
