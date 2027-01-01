@@ -361,7 +361,7 @@ export function PriorityDescription({
     if (next.take) redraw(current, description, latest.current.reading, setFailure);
   }, [description]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the text and the form it is drawn in are the triggers; the editor reads both as they stand (`latest`)
+  // the text and the form it is drawn in are the triggers; the editor reads both as they stand (`latest`)
   useEffect(() => {
     const current = held.current;
     if (current !== undefined) follow(current, latest.current, setFailure);

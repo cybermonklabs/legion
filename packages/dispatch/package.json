@@ -37,8 +37,8 @@
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bun x --no-install tsgo -b --clean && bun x --no-install tsgo -b",
     "typecheck:declarations": "bun ../contracts/scripts/gen-api.ts && bun run typecheck:declarations:emit",
     "typecheck:declarations:emit": "bun x --no-install tsgo -b --clean web/tsconfig.test.json && bun x --no-install tsgo -b web/tsconfig.test.json --noCheck && find .tsbuild -name '*.tsbuildinfo' -delete",
-    "lint": "bunx biome check --max-diagnostics=none web/src e2e scripts",
-    "lint:gate": "bun run lint --skip=plugin --error-on-warnings"
+    "lint": "bun run lint:code",
+    "lint:code": "bunx biome check --skip=plugin --error-on-warnings --diagnostic-level=warn --max-diagnostics=none web/src e2e scripts ../proof-editor && bun web/scripts/lint-eslint.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
@@ -55,11 +55,14 @@
     "@types/react-dom": "^19.2.7",
     "@vitejs/plugin-react": "^4.3.4",
     "ajv": "8.20.0",
+    "eslint": "9.39.5",
+    "eslint-plugin-react-hooks": "7.1.1",
     "fake-indexeddb": "^6.2.5",
     "happy-dom": "^20.14.6",
     "jscpd": "5.4.3",
     "msw": "3.0.4",
     "typescript": "^5",
+    "typescript-eslint": "8.74.0",
     "vite": "^5"
   },
   "dependencies": {

@@ -731,27 +731,26 @@ bun_script_test(
     tools = ["node"],
 )
 
+# The lint of the dashboard and the proof editor (`bun run lint:code`): Biome with
+# --error-on-warnings over web/src, e2e, scripts and the proof editor, under the root's
+# configuration (//:biome_config), then ESLint's React hook rules and switch rule over web/src
+# (web/scripts/lint-eslint.ts, eslint.config.js), held to eslint-suppressions.json. ESLint's
+# type-aware rules read the programs the typecheck targets compile, so the data holds every input
+# of those targets, with @legion/contracts' generated API modules (API_GENERATED). A typed lint of
+# web/src takes minutes, past Bazel's 300 s for a short test, so its timeout is long.
 bun_script_test(
     name = "lint",
-    size = "small",
-    data = glob(
-        [
-            "e2e/**",
-            "scripts/**",
-        ],
-        exclude = [
-            "e2e/__recordings__/**",
-            "e2e/playwright-report/**",
-            "e2e/test-results/**",
-            "e2e/tools/browser-cover/plant/**",
-            "e2e/tools/replay/**",
-        ],
-    ) + [
-        ":design_lint_sources",
+    timeout = "long",
+    data = _TYPECHECK_DATA + [
         "//:biome_config",
+        "//packages/proof-editor:all_files",
     ],
-    script = "lint:gate",
-    tags = ["cpu:4"],
+    overlay = API_GENERATED,
+    script = "lint:code",
+    tags = [
+        "cpu:4",
+        "resources:memory:4600",
+    ],
     tools = ["node"],
 )
 

@@ -1,5 +1,5 @@
 import { Button, Field, Input } from "@legion/design/ui";
-import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, type SubmitEvent, useEffect, useId, useRef, useState } from "react";
 
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -60,7 +60,7 @@ export function EarlyDialog({
       waiting = false;
     };
   }, [say]);
-  const submit = (event: FormEvent) => {
+  const submit = (event: SubmitEvent) => {
     event.preventDefault();
     if (!failed) onEnter?.();
   };

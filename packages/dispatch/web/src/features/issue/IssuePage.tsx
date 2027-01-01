@@ -347,19 +347,19 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const treeViews = conversationPage.views;
   const pushed = useNavigationType() === NavigationType.Push;
   const loadTrigger = useRef<FirstLoadTrigger | undefined>(undefined);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the address is the trigger; how the router reached it is read as it stands, since a move of the query alone starts no load
+  // the address is the trigger; how the router reached it is read as it stands, since a move of the query alone starts no load
   useEffect(() => {
     loadTrigger.current = firstLoadTrigger(pathname, { pushed });
   }, [pathname]);
   const answered = issue.data !== undefined || issue.isError;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the answer, the issue and the tab are the triggers; the address is read as it stands, since a replaced one keeps the record
+  // the answer, the issue and the tab are the triggers; the address is read as it stands, since a replaced one keeps the record
   useEffect(() => {
     if (!answered) return;
     const trigger = loadTrigger.current ?? firstLoadTrigger(pathname);
     loadTrigger.current = undefined;
     return startFirstLoad({ issueKey: route.key, kind: "issue", tab: activeTab }, trigger);
   }, [answered, route.key, activeTab]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `pathname` is the trigger, not a read
+  // `pathname` is the trigger, not a read
   useEffect(() => {
     if (answered) loadTrigger.current = undefined;
   }, [answered, pathname]);

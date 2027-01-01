@@ -37,7 +37,7 @@ export function DetailsErrorLine({
   retried,
   retrying = false,
 }: DetailsErrorLineProps): ReactNode {
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `failure` is the trigger, not a read
+  // `failure` is the trigger, not a read
   useEffect(() => {
     if (retried !== undefined) retried.current = false;
   }, [failure, retried]);

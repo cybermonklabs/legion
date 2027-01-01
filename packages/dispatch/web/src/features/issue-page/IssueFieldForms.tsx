@@ -1,5 +1,5 @@
 import { Button, CONTROL_WRAP, PaletteScope } from "@legion/design/ui";
-import { type ComponentProps, type FormEvent, type ReactNode, useEffect, useRef } from "react";
+import { type ComponentProps, type ReactNode, type SubmitEvent, useEffect, useRef } from "react";
 
 import type { IssueDetails } from "../../api/types";
 import { closedField } from "../../components/held-press";
@@ -106,7 +106,7 @@ function EditorForm({
 }: {
   cancel: () => void;
   children: ReactNode;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  onSubmit: (event: SubmitEvent<HTMLFormElement>) => void;
 }): ReactNode {
   return (
     <form
@@ -145,7 +145,7 @@ function RouteForm({
   useEffect(() => {
     input.current?.focus();
   }, []);
-  const save = (event: FormEvent<HTMLFormElement>) => {
+  const save = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (drafts.requestRouteSubmit()) {
       onClose();
@@ -208,7 +208,7 @@ function ParentForm({
   useEffect(() => {
     input.current?.focus();
   }, []);
-  const save = (event: FormEvent<HTMLFormElement>) => {
+  const save = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (drafts.requestParentSubmit()) {
       onClose();

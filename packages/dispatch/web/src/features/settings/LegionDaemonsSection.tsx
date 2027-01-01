@@ -1,6 +1,6 @@
 import { Button, Field, Input } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type ReactNode, type SubmitEvent, useState } from "react";
 
 import { api, apiErrorMessage } from "../../api/client";
 import { legionDaemonQuery } from "../../api/queries";
@@ -166,7 +166,7 @@ export function LegionDaemonsSection(): ReactNode {
     }
   };
   const writing = saveDaemon.isPending || removeDaemon.isPending;
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (writing) return;
     if (project === "") {

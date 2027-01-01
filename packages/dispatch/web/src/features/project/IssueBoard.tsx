@@ -672,7 +672,7 @@ export function IssueBoard({
       }
     }
   });
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `projection.snapshot` is the trigger: a column's first new card can be focused only once the cards the board shows have changed
+  // `projection.snapshot` is the trigger: a column's first new card can be focused only once the cards the board shows have changed
   useLayoutEffect(() => focusFirstNew(), [projection.snapshot]);
   const focusedLaneColumns = (laneId: string | null): BoardColumn[] =>
     lanes && laneId !== null

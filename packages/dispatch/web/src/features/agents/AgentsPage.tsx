@@ -1795,7 +1795,7 @@ export function AgentsPage(): ReactNode {
     node?.focus();
   }, [focusAsked]);
   // A layout effect, so the frame the move paints already has focus where the row went.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `pinned` is the trigger, not a read
+  // `pinned` is the trigger, not a read
   useLayoutEffect(() => {
     const pin = focusAfterPin.current;
     if (pin === null) return;

@@ -1,7 +1,7 @@
 import { GITHUB_REPOSITORY_NAME_PATTERN } from "@legion/contracts/github-repository-names";
 import { Button, Description, Field, Input, Textarea } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useId, useState } from "react";
+import { type ReactNode, type SubmitEvent, useId, useState } from "react";
 
 import { api, apiErrorMessage } from "../../api/client";
 import { deliverySettingsQuery } from "../../api/queries";
@@ -214,7 +214,7 @@ function DeliverySettingsFields({ record }: { record: DeliverySettings | null })
   });
   const held = save.isPending && sent !== null;
   const refused = useRefusalOfSubject(save, () => pressedOver === version);
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (held) return;
     submitGuard.guard(() => {

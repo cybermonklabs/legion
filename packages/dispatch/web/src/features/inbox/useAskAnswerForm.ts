@@ -1,9 +1,9 @@
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type Dispatch,
-  type FormEvent,
   type RefObject,
   type SetStateAction,
+  type SubmitEvent,
   useCallback,
   useContext,
   useEffect,
@@ -229,7 +229,7 @@ export interface AskAnswerForm {
   readonly setQuestionChoice: Dispatch<SetStateAction<boolean>>;
   readonly sharedDraft: SharedDraft | undefined;
   readonly startChanging: () => void;
-  readonly submit: (event: FormEvent<HTMLFormElement>, press?: Event) => void;
+  readonly submit: (event: SubmitEvent<HTMLFormElement>, press?: Event) => void;
   readonly submitGuard: AskSubmitGuard;
   readonly takeChangeFocus: () => boolean;
   readonly takeChoiceFocus: () => boolean;
@@ -858,7 +858,7 @@ export function useAskAnswerForm({
     setOtherSelected(true);
   };
 
-  const submit = (event: FormEvent<HTMLFormElement>, press?: Event) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>, press?: Event) => {
     event.preventDefault();
     if (answerRefusal !== null) return;
     const text = words.read();

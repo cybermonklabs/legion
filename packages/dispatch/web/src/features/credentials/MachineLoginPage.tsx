@@ -1,7 +1,7 @@
 import { signInScopes } from "@legion/contracts/dispatch-api-constants";
 import { Button, Field, Input } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useId, useState } from "react";
+import { type ReactNode, type SubmitEvent, useId, useState } from "react";
 
 import { api, apiErrorMessage, credentialDenialRequest } from "../../api/client";
 import type { DecisionResponse, RecordResponse } from "../../api/types";
@@ -182,7 +182,7 @@ export function MachineLoginPage(): ReactNode {
   const emptyCode = code.trim() === "";
   const refusal =
     !lookup.isPending && emptyCode ? "Enter the code shown on the machine." : undefined;
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (lookup.isPending || emptyCode) return;
     submitGuard.guard(() => {

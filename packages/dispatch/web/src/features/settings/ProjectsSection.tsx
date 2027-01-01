@@ -3,7 +3,7 @@ import { parseGitHubRepository } from "@legion/contracts/github-repository-names
 import { Button, Field, Input } from "@legion/design/ui";
 import type { Mutation, QueryKey } from "@tanstack/react-query";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useId, useState } from "react";
+import { type ReactNode, type SubmitEvent, useId, useState } from "react";
 
 import { api, apiErrorMessage, type WriteBounds } from "../../api/client";
 import { findMutations, useKeyedMutationState } from "../../api/pending-writes";
@@ -72,7 +72,7 @@ export function ProjectsSection(): ReactNode {
   const defaultAssignees = new Map((defaults.data ?? []).map((row) => [row.project, row.assignee]));
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const newProjectAssignee = projectAssignee ?? viewer ?? "";
-  const submitProject = (event: FormEvent<HTMLFormElement>) => {
+  const submitProject = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (projectKey === "" || projectName.trim() === "" || newProjectAssignee === "") return;
     projectSubmitGuard.guard(() =>
@@ -472,7 +472,7 @@ function DefaultRepositoryCell({
       write.submit(value);
     }
   };
-  const save = (event: FormEvent<HTMLFormElement>) => {
+  const save = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (draft === null) {
       return;
