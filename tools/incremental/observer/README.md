@@ -243,8 +243,9 @@ work, and not how long the work is**. The aim is at most 10 % by the clock for e
 - **Bun:** the stops are not what costs there. They take half a second of the 25 that the recorder adds. Under it the main threads of the
   program move from one processor to another 1,872 times and not 107 times, and why is not known yet. By `ptrace` the same work has
   2.9 % more processor time, and the 30 files take 9 % longer.
-- **Lean:** of the 0.89 s of processor time that come on top, the stops take 0.27 s. Most of the rest is between the end of a step and its
-  record, about 32 ms for each of the 18. What takes so long there is not known yet.
+- **Lean:** of the 0.89 s of processor time that come on top, the stops take 0.27 s. Most of the rest is a fixed price: in a build that
+  starts with an empty store, the 18 records take 590 ms, and 506 ms of them are the one read of 211 files of the toolchain with 619 MB.
+  In a project of 22,340 units with 529 such steps all records together take 4.0 s of a build of 761 s.
 - **Work that starts many other programs** is the worst case known. In the 153 tests 3.2 million calls stop, and only one in seven of
   them notes something new. Such a program looks at hundreds of files at its start and does little else. A quarter of the stops are
   handlers for signals (`rt_sigaction`), of which a program in Go sets 50 at its start; they are the cheapest ones and take 5 % of
@@ -360,6 +361,11 @@ engine does it. In a case a line `early <order>` is done before both units, and 
 goes on. Six looks (a stat, a read, a listing, a link on the way, a directory above, a right) are each held between the
 recorder's yes and the kernel's answer until the other unit has made its change. `PAIRS=20000 PAIRS_FROM=1 cargo test --test
 pairs by_chance` takes other pairs than the 400 of each run, and says for each one that fails how to run it again.
+
+`src/refused.rs` does the same for what the kernel refuses: two or three calls of a unit for one name, each with each answer of the
+kernel, and somebody else who writes there at each moment. What is right it asks of the kernel: the same calls, alone, at each start at
+which the record holds. A run takes the orders in which a planted fault was found, and a fixed share of the others.
+`REFUSED_PART=1/48 cargo test --lib refused::` takes all orders of the first of 48 parts.
 
 ## What it does not do
 
