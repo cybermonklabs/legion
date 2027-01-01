@@ -4,6 +4,7 @@ package access
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 
@@ -55,6 +56,15 @@ func TestEachWayToLoseAProjectWritesItsNote(t *testing.T) {
 	setVisibility := func(key, visibility string) func(pgx.Tx) error {
 		return func(tx pgx.Tx) error { _, _, err := SetVisibility(ctx, tx, broker, key, visibility, by); return err }
 	}
+	settle := func(person string) func(pgx.Tx) error {
+		return func(tx pgx.Tx) error {
+			listed, err := PrepareInvitedMember(ctx, tx, person, nil)
+			if err == nil && !listed {
+				err = errors.New("PrepareInvitedMember answered that no project lists " + person)
+			}
+			return err
+		}
+	}
 	const list = `insert into project_access (project_key, principal_kind, principal, added_by) values `
 	for _, row := range []struct {
 		name  string
@@ -96,6 +106,10 @@ func TestEachWayToLoseAProjectWritesItsNote(t *testing.T) {
 			setKind(alice, model.MemberRestricted), []lossNote{{Person: alice, Limited: true}}},
 		{"a member is limited already", "", setKind(bob, model.MemberRestricted), nil},
 		{"a member becomes full", "", setKind(bob, model.MemberFull), nil},
+		{"a person who never signed in settles their first passkey sign-in", list + `('PRIV', 'person', 'newbie@example.com', '{}')`,
+			settle(newbie), []lossNote{{Person: newbie, Limited: true}}},
+		{"a full member settles their first passkey sign-in", "", settle(carol), []lossNote{{Person: carol, Limited: true}}},
+		{"a limited member settles a passkey sign-in", "", settle(bob), nil},
 		{"a project turns private", "", setVisibility("PUB", model.ProjectPrivate), []lossNote{{Project: "PUB"}}},
 		{"a public project is restored as private", "", func(tx pgx.Tx) error {
 			_, err := RestorePrivate(ctx, tx, broker, LostPrivacy{Project: "PUB", Revision: 1, State: switchCommitted}, nil)

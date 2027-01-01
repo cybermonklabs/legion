@@ -307,12 +307,16 @@ func removeFromTheList(ctx context.Context, tx pgx.Tx, broker *events.Broker, ke
 // its statements: afterScan once, before the first batch after its read of the projects the person
 // sees as a full member (lockProjectsSeenAsFull's scan, before their owner locks), and
 // holdingSessions once, before its read of whether the person lost a project (writeLockedMemberKind),
-// which follows the person's sessions' lock (accessrule.RecordReachedProjects).
+// which follows the person's sessions' lock (accessrule.RecordReachedProjects). Unwrapped answers the
+// store's transaction it wraps, so the store's lock watcher reads that transaction's connection (its
+// pgxConnOf); without it, the read calls the wrapped transaction's Conn, which the store refuses.
 type enrollmentSteps struct {
 	pgx.Tx
 	scanned                    bool
 	afterScan, holdingSessions func()
 }
+
+func (tx *enrollmentSteps) Unwrapped() pgx.Tx { return tx.Tx }
 
 func (tx *enrollmentSteps) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	if strings.HasPrefix(sql, "select p.key from projects p where coalesce(") {

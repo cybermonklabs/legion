@@ -1,7 +1,7 @@
 import { spyOn } from "bun:test";
 import type { PasskeyEnrollmentOptions } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import {
@@ -10,12 +10,18 @@ import {
   signInOptions,
 } from "../../__tests__/fake-passkeys";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
+import { wholeText } from "../../__tests__/whole-text";
 import { ApiError, api } from "../../api/client";
 import { App } from "../../app";
 import "../margin/Margin";
 
 export const invited = "invited@other.example";
 export const token = "q".repeat(43);
+
+/** Waits for the signed-in shell, whose account menu names the invited person, as app.test.tsx reads it. */
+export function findSignedIn() {
+  return screen.findByText(wholeText(`Signed in as ${invited}`));
+}
 
 function Address() {
   const location = useLocation();
