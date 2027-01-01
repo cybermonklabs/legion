@@ -13,7 +13,7 @@ function fakeSocket(
 ): LauncherSocket {
   return {
     send(request: Record<string, unknown>) {
-      return Promise.resolve(respond(request.kind as string, request));
+      return Promise.resolve(respond(request["kind"] as string, request));
     },
     subscribe() {
       return () => {};

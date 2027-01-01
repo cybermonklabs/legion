@@ -158,16 +158,16 @@ function parseWaitBody(
     return "body does not match schema: body must be a JSON object";
   }
   const obj = raw as Record<string, unknown>;
-  if (typeof obj.waiting_on !== "string" || obj.waiting_on === "") {
+  if (typeof obj["waiting_on"] !== "string" || obj["waiting_on"] === "") {
     return "body does not match schema: waiting_on must be a non-empty string";
   }
-  if (typeof obj.wake_at !== "string" || !ISO_DATETIME_RE.test(obj.wake_at)) {
+  if (typeof obj["wake_at"] !== "string" || !ISO_DATETIME_RE.test(obj["wake_at"])) {
     return "body does not match schema: wake_at must be an ISO 8601 datetime string with a time component";
   }
-  if (typeof obj.own_job !== "boolean") {
+  if (typeof obj["own_job"] !== "boolean") {
     return "body does not match schema: own_job must be a boolean";
   }
-  return { waiting_on: obj.waiting_on, wake_at: obj.wake_at, own_job: obj.own_job };
+  return { waiting_on: obj["waiting_on"], wake_at: obj["wake_at"], own_job: obj["own_job"] };
 }
 
 export async function runDeclareWaitCommand(

@@ -32,12 +32,12 @@ export async function resolveWorkerCredential(
     tokenFiles: true,
   });
   if (resolution.enabled) return { config: resolution };
-  if (env.DISPATCH_TOKEN === "") {
+  if (env["DISPATCH_TOKEN"] === "") {
     return { reason: "no credential (DISPATCH_TOKEN is not set or empty)" };
   }
   return {
     reason:
-      env.DISPATCH_URL === undefined
+      env["DISPATCH_URL"] === undefined
         ? "DISPATCH_URL is not set"
         : `dispatch ${command}: dispatch config: ${resolution.error ?? resolution.notice}`,
   };
@@ -54,8 +54,8 @@ export function parseV2Error(bodyText: string): V2ErrorBody {
     if (typeof parsed === "object" && parsed !== null) {
       const obj = parsed as Record<string, unknown>;
       return {
-        error: typeof obj.error === "string" ? obj.error : undefined,
-        code: typeof obj.code === "string" ? obj.code : undefined,
+        error: typeof obj["error"] === "string" ? obj["error"] : undefined,
+        code: typeof obj["code"] === "string" ? obj["code"] : undefined,
       };
     }
   } catch {}

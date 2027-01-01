@@ -16,13 +16,12 @@ import (
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/envconf"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
@@ -178,13 +177,13 @@ func onOffSetting(env settingValues, name string) (string, error) {
 	}
 }
 
-func roleHolderWindows(env settingValues, problems *settingProblems) roles.Windows {
+func roleHolderWindows(env settingValues, problems *settingProblems) roleresolution.Windows {
 	lookup := env.lookup
-	live, horizon, err := envconf.SessionWindows(problems.logger, lookup)
+	live, horizon, err := roleresolution.SessionWindows(problems.logger, lookup)
 	if err != nil && strings.HasPrefix(err.Error(), "invalid ENVOY_SESSION_LIVE_WINDOW ") {
 		const name = "ENVOY_SESSION_LIVE_WINDOW"
 		problems.invalid(name, err)
-		live, horizon, err = envconf.SessionWindows(problems.logger, func(key string) (string, bool) {
+		live, horizon, err = roleresolution.SessionWindows(problems.logger, func(key string) (string, bool) {
 			if key == name {
 				return "", false
 			}
@@ -192,7 +191,7 @@ func roleHolderWindows(env settingValues, problems *settingProblems) roles.Windo
 		})
 	}
 	problems.invalid("ENVOY_SESSION_GONE_HORIZON", err)
-	return roles.Windows{Live: live, Horizon: horizon}
+	return roleresolution.Windows{Live: live, Horizon: horizon}
 }
 
 var natsReplicasRule = &integerRule{Min: 1, Max: bus.MaxReplicas, Expected: fmt.Sprintf("a whole number of copies from 1 to %d", bus.MaxReplicas)}
