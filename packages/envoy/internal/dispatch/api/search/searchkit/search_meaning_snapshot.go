@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -37,21 +36,17 @@ func (s *Server) beginMeaningSearch(ctx context.Context, parameters SearchParame
 }
 
 func (q *meaningQueue) importSnapshot(ctx context.Context, wait time.Duration, snapshot string, settings []string) (pgx.Tx, error) {
-	pool := q.s.Deps.Store.Pool
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		return asof.BeginImport(ctx, pool, wait, snapshot, settings...)
-	}
 	behind := strings.Join(settings, "; ")
 	if q.s.BeforeMeaningArmsOpen != nil {
 		snapshot, behind = q.s.BeforeMeaningArmsOpen(snapshot, behind)
 	}
-	return pool.ImportSnapshotWithin(ctx, wait, snapshot, behind)
+	return q.s.Deps.Store.Pool.ImportSnapshotWithin(ctx, wait, snapshot, behind)
 }
 
 func (q *meaningQueue) readerLost() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.cutItems != nil || q.reader != meaningFirstHelper {
+	if q.reader != meaningFirstHelper {
 		return false
 	}
 	for !q.readerReleased {

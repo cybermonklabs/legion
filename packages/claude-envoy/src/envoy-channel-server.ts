@@ -98,7 +98,11 @@ import {
   type UnfollowAnswer,
   unfollowRefusal,
 } from "@legion/envoy-client/host/removals"
-import { savedFollows } from "@legion/envoy-client/host/saved-follows"
+import {
+  ASKED_FILE_VAR,
+  savedFollows,
+  takeFollowsOfEnvoyAgent,
+} from "@legion/envoy-client/host/saved-follows"
 import { createSessionInbox, type InboxEntry } from "@legion/envoy-client/host/session-inbox"
 import type { OpenRecord } from "@legion/envoy-client/host/session-mail-host"
 import {
@@ -1262,7 +1266,7 @@ type HostRecordsOptions =
 
 type DispatchSessionOptions = ChannelSessionOptionsOf<ChannelNotification, SessionTitle> &
   HostRecordsOptions &
-  Pick<ClaudeRecordRuntimeOptions, "clockOffset">
+  Pick<ClaudeRecordRuntimeOptions, "clockOffset"> & { readonly askedFile?: string | undefined }
 
 const argumentSchemas = new WeakMap<ToolSpec, z.ZodObject<z.ZodRawShape>>()
 function argumentsSchema(spec: ToolSpec): z.ZodObject<z.ZodRawShape> {
@@ -2538,6 +2542,7 @@ interface ChannelSessionStateOf<Routing, RecordRouting, Records, RecordDelivery>
   sessionLeft: PromiseWithResolvers<void>
   relay: Relay | undefined
   shortRegistryKeys: Map<string, string> | undefined
+  areTopicsUnread: boolean
   startOpening: Promise<void> | undefined
   roleTransferFrom: string | undefined
   roleAwaited: AwaitedRole | undefined
@@ -2588,6 +2593,7 @@ function newChannelSessionState(
     sessionLeft: Promise.withResolvers<void>(),
     relay: undefined,
     shortRegistryKeys: undefined,
+    areTopicsUnread: false,
     startOpening: undefined,
     roleTransferFrom: undefined,
     roleAwaited: undefined,
@@ -4247,6 +4253,27 @@ function installRecordRestore(
       ...(options.clockOffset === undefined ? {} : { clockOffset: options.clockOffset }),
       ...("isLost" in config && config.isLost !== undefined ? { isLost: config.isLost } : {}),
     })
+    let view = opened.view
+    try {
+      const asked = left === undefined ? options.askedFile : undefined
+      vars.areTopicsUnread = asked !== undefined
+      const isListNew = await takeFollowsOfEnvoyAgent(view, {
+        file: asked,
+        session: sessionId,
+        row: async () =>
+          (await options.client.getInterest(sessionId).catch(undefinedOnNotFound))?.topics,
+        save: async (follows) => {
+          await active.append([active.record("follow-change", follows)])
+        },
+        log: (message, error) =>
+          sessionStderr(`envoy-channel: ${message} (${messageFor(error)})\n`),
+      })
+      if (isListNew) view = await active.read()
+      vars.areTopicsUnread = false
+    } catch (error) {
+      throw new RecordsClosedError(messageFor(error))
+    }
+    if (vars.shuttingDown) return undefined
     vars.recorded = active
     recordRuntimes.add(active)
     const untoldHost: UntoldWithdrawalsHost = {
@@ -4308,8 +4335,8 @@ function installRecordRestore(
       ])
       if (isLate) void moving.then(() => recordDelivery?.showOwed()).catch(() => undefined)
     }
-    const replay = left?.state() ?? claudeRecordReplay(opened.view)
-    followRecords(active, opened.view, replay, left?.idle())
+    const replay = left?.state() ?? claudeRecordReplay(view)
+    followRecords(active, view, replay, left?.idle())
     return replay
   }
 
@@ -5905,7 +5932,10 @@ export async function startChannelSession<Host extends object = never, Mod = nev
   options.startSignal?.removeEventListener("abort", closeRecords)
 
   const refuseWhileStopping = (tool: FollowTool): void => {
-    const refusal = followRefusal(tool, { stopping: vars.shuttingDown })
+    const refusal = followRefusal(tool, {
+      stopping: vars.shuttingDown,
+      topicsUnread: vars.areTopicsUnread,
+    })
     if (refusal !== undefined) throw new Error(refusal)
   }
 
@@ -6744,6 +6774,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
           connection,
           notifier,
           ...(hostRecords === undefined ? {} : { hostRecords }),
+          askedFile: configuredValue(process.env[ASKED_FILE_VAR]),
           clockOffset: () => serverClock.offset(),
           claudeStop: {
             inboxSocket,

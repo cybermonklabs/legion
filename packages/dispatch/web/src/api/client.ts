@@ -526,6 +526,14 @@ export function isReadRefusal(error: unknown): boolean {
   );
 }
 
+export function canReadAgain(error: unknown): boolean {
+  return !isReadRefusal(error) || isUnauthorized(error) || isNotOfferedYet(error);
+}
+
+export function errorWorthRetry(errors: readonly unknown[]): unknown {
+  return errors.find(canReadAgain) ?? errors[0];
+}
+
 export function isMissingOrForbidden(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 403 || error.status === 404);
 }

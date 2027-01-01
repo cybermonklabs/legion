@@ -71,6 +71,7 @@ _CONTRACTS_DATA = [
     "//packages/contracts:fixtures/live/event.json",
     "//packages/contracts:fixtures/priority-ids.json",
     "//packages/contracts:fixtures/references-sections.json",
+    "//packages/contracts:fixtures/session-delivery-modes.json",
     "//packages/contracts:srcs",
 ]
 
