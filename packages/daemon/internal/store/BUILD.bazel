@@ -159,6 +159,12 @@ go_test(
     ],
 )
 
+# keep
+exports_files(
+    ["child_architect_retry_way_back.sql"],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+)
+
 exports_files(
     ["testdata/claims-statements.txt"],
     visibility = [
