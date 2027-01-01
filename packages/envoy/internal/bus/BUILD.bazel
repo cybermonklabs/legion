@@ -326,6 +326,7 @@ go_test(
         "kv_within_test.go",
         "lane_rule_server_test.go",
         "late_drop_report_test.go",
+        "late_refusal_test.go",
         "leader_request_test.go",
         "legacy_subjects_test.go",
         "life_drop_test.go",

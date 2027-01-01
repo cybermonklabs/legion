@@ -550,10 +550,6 @@ func (c *Client) afterAnswer(subjects []string, err error, always bool) error {
 // context, where the repeat answered nothing.
 var errNoDefiniteAnswer = errors.New("bus: the connection for a definite answer answered nothing")
 
-// definiteAnswerWait bounds a definite answer whose caller gave no deadline: the dial of its own
-// connection (connectTimeout) and the answer.
-const definiteAnswerWait = connectTimeout + storedMessageWait
-
 // answeredDefinitely gives a send whose outcome is uncertain its definite answer: repeat sends it again
 // on a connection of its own (definiteCall). Only a send that is safe to send twice has a repeat. The
 // repeat's answer is the answer at the time of the repeat; a definite refusal starts the backoff that
@@ -578,20 +574,20 @@ func answeredDefinitely[T any](ctx context.Context, owner *Client, value T, err 
 // publish (refusalOn), also where the error callback reported it first: the server answers one
 // connection's commands in order, writes a refusal's log line before it reads the connection's next
 // command, and nats.go keeps the refusal as the connection's last error before the flush returns. The
-// connection closes when call ends. A ctx with no deadline waits definiteAnswerWait; no wait runs past
-// ctx.
+// connection closes when call ends. A ctx with no deadline waits the client's request wait
+// (Client.confirmedWait); no wait runs past ctx.
 func definiteCall[T any](ctx context.Context, owner *Client, call func(context.Context, *nats.Conn) (T, error)) (T, error) {
 	var none T
 	if err := ctx.Err(); err != nil {
 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
 	}
-	if _, bounded := ctx.Deadline(); !bounded {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, definiteAnswerWait)
-		defer cancel()
-	}
 	if owner == nil {
 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, errNoDefiniteDial)
+	}
+	if _, bounded := ctx.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, owner.confirmedWait())
+		defer cancel()
 	}
 	owner.beforeDefiniteDialForTest()
 	nc, refused, err := owner.definiteConn(ctx)

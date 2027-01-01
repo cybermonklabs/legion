@@ -97,14 +97,14 @@ type bucketStatus struct {
 	info   *nats.StreamInfo
 }
 
-func (s bucketStatus) Bucket() string                { return s.bucket }
-func (s bucketStatus) Values() uint64                { return s.info.State.Msgs }
-func (s bucketStatus) History() int64                { return s.info.Config.MaxMsgsPerSubject }
-func (s bucketStatus) TTL() time.Duration            { return s.info.Config.MaxAge }
-func (s bucketStatus) BackingStore() string          { return "JetStream" }
-func (s bucketStatus) Bytes() uint64                 { return s.info.State.Bytes }
-func (s bucketStatus) IsCompressed() bool            { return s.info.Config.Compression != nats.NoCompression }
-func (s bucketStatus) StreamInfo() *nats.StreamInfo  { return s.info }
+func (s bucketStatus) Bucket() string               { return s.bucket }
+func (s bucketStatus) Values() uint64               { return s.info.State.Msgs }
+func (s bucketStatus) History() int64               { return s.info.Config.MaxMsgsPerSubject }
+func (s bucketStatus) TTL() time.Duration           { return s.info.Config.MaxAge }
+func (s bucketStatus) BackingStore() string         { return "JetStream" }
+func (s bucketStatus) Bytes() uint64                { return s.info.State.Bytes }
+func (s bucketStatus) IsCompressed() bool           { return s.info.Config.Compression != nats.NoCompression }
+func (s bucketStatus) StreamInfo() *nats.StreamInfo { return s.info }
 func (s bucketStatus) Config() nats.KeyValueConfig {
 	return nats.KeyValueConfig{
 		Bucket:       s.bucket,

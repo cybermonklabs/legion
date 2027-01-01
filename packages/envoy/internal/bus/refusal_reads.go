@@ -168,7 +168,9 @@ func (r refusalReads) ConsumerInfo(stream, consumer string, opts ...nats.JSOpt) 
 	return refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.ConsumerInfo, error) {
 		return refusedVia(r, requestContext(opts), []string{jsAPI("CONSUMER.INFO", stream, consumer)}, func() (*nats.ConsumerInfo, error) {
 			return r.servedJetStream.ConsumerInfo(stream, consumer, opts...)
-		}, func(js servedJetStream) (*nats.ConsumerInfo, error) { return js.ConsumerInfo(stream, consumer, opts...) })
+		}, func(js servedJetStream) (*nats.ConsumerInfo, error) {
+			return js.ConsumerInfo(stream, consumer, opts...)
+		})
 	})
 }
 
