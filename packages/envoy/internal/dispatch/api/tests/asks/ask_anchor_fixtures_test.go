@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -49,12 +50,12 @@ func anchorDocument(t *testing.T, database *store.Store, artifactID string) mode
 
 func issueAsks(t *testing.T, handler http.Handler, issueKey string) map[string]model.Ask {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/asks", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issueKey+"/asks?limit=200", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("list the issue's asks: status=%d body=%s", response.Code, response.Body.String())
 	}
 	asks := map[string]model.Ask{}
-	for _, ask := range apitest.DecodeBody[[]model.Ask](t, response) {
+	for _, ask := range apitest.DecodeBody[core.PageForTest[model.Ask]](t, response).Items {
 		asks[ask.ID] = ask
 	}
 	return asks
@@ -62,13 +63,11 @@ func issueAsks(t *testing.T, handler http.Handler, issueKey string) map[string]m
 
 func singleAsk(t *testing.T, handler http.Handler, askID string) model.Ask {
 	t.Helper()
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+askID, nil, "alice")
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+askID, nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("read ask %s: status=%d body=%s", askID, read.Code, read.Body.String())
 	}
-	return apitest.DecodeBody[struct {
-		Ask model.Ask `json:"ask"`
-	}](t, read).Ask
+	return apitest.DecodeBody[model.Ask](t, read)
 }
 
 func openedAskAnchors(t *testing.T, handler http.Handler, issueKey string) map[string]*model.AskAnchorArtifact {

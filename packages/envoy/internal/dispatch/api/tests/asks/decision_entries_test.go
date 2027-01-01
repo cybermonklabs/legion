@@ -18,7 +18,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -33,7 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-func decisionMemberLink(t *testing.T, read issues.IssueDecisionsForTest, ref, target string) model.DecisionLink {
+func decisionMemberLink(t *testing.T, read issues.IssueDecisionsForTest, ref, target string) displaymodel.DecisionLink {
 	t.Helper()
 	for _, decision := range read.Decisions {
 		if decision.Ref != ref {
@@ -47,7 +48,7 @@ func decisionMemberLink(t *testing.T, read issues.IssueDecisionsForTest, ref, ta
 		t.Fatalf("the decisions member's %s answers no link to %s; it answers %s", ref, target, apitest.AsJSON(t, decision.Links))
 	}
 	t.Fatalf("the decisions member answers no decision %s; it answers %s", ref, apitest.AsJSON(t, read.Decisions))
-	return model.DecisionLink{}
+	return displaymodel.DecisionLink{}
 }
 
 func requireV2ReadsTheSameDecisions(t *testing.T, handler http.Handler, key string) {
@@ -184,7 +185,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	apitest.SettleIssue(t, documents, issue.Key)
 	answered, declined, openInSpec := apitest.BlockAskID(t, handler, issue.Key, "a1"), apitest.BlockAskID(t, handler, issue.Key, "a3"), apitest.BlockAskID(t, handler, issue.Key, "a4")
 	apitest.AnswerDecisionBlock(t, handler, answered, "bob", []string{"REST"}, viewAnswer, nil)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+declined+"/decline", map[string]any{"note": viewDeclineNote}, "alice"); response.Code != http.StatusOK {
+	if response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+declined+"/state", map[string]any{"state": "declined", "reason": viewDeclineNote}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("alice declines a3: status=%d body=%s", response.Code, response.Body.String())
 	}
 	testserver.AgentEdit(t, handler, spec.Id, apitest.LatestVersion(t, database, spec.Id).Number+1,
@@ -473,7 +474,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	if text.Code != http.StatusOK {
 		t.Fatalf("read the heavy spec's blocks: status=%d body=%s", text.Code, text.Body.String())
 	}
-	if blocks := apitest.DecodeBody[core.ArtifactTextForTest](t, text).Blocks; blocks == nil || len(*blocks) != apitest.BlocksOverTheBound {
+	if blocks := apitest.DecodeBody[documentkit.ArtifactTextForTest](t, text).Blocks; blocks == nil || len(*blocks) != apitest.BlocksOverTheBound {
 		t.Fatalf("the heavy spec holds %v blocks, want %d, one over the bound", blocks, apitest.BlocksOverTheBound)
 	}
 	var rows int
@@ -756,7 +757,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 
 	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/artifacts", nil, "alice")
 	var slugs []string
-	for _, artifact := range apitest.DecodeBody[[]core.ArtifactReadForTest](t, listed) {
+	for _, artifact := range apitest.DecodeBody[[]documentkit.ArtifactReadForTest](t, listed) {
 		slugs = append(slugs, artifact.Slug)
 	}
 	sort.Strings(slugs)

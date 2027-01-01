@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The `plan` and `default_steps` rows of `legion config reference`, and the `default_steps` line of `legion config check`, say that an `owner-alone` issue opened from a pull request gets only its owner's acceptance, which merges that pull request. Before, they did not say what such an issue gets.
+time: 2026-12-31T19:23:17Z
+custom:
+  Issue: INFRA-10246

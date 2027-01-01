@@ -3469,14 +3469,10 @@ test.each(sortedPicks)(
   }
 );
 
-async function longSortedList(own = 1, others: readonly number[] = [2]) {
+async function longSortedList() {
   const rows = [
-    issue("CORE-1", { priority: own }),
-    ...others.flatMap((priority, level) =>
-      Array.from({ length: 40 }, (_, index) =>
-        issue(`CORE-${level * 40 + index + 2}`, { priority })
-      )
-    ),
+    issue("CORE-1", { priority: 1 }),
+    ...Array.from({ length: 40 }, (_, index) => issue(`CORE-${index + 2}`, { priority: 2 })),
   ];
   const { client } = table(rows, "?sort=priority,key&size=100", { inMain: true });
   await tick(100);

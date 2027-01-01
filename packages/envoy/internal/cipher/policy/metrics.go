@@ -28,7 +28,7 @@ var (
 // are counted too. NewUnservableSecrets is the other half, registered once that Current exists.
 func NewStoreReads(r *metrics.Registry) *metrics.Counter {
 	return r.NewCounter("broker_policy_store_reads_total",
-		"Calls the policy made to the secret store, by read: list for a whole-namespace load, describe for one secret's reread, value for one type secret's value read at a version or type the pod had not decoded.")
+		"Calls the policy made to the secret store, by read: list for a whole-namespace load, describe for one secret's reread, value for a typed value read to validate the payload or confirm its version.")
 }
 
 // NewUnservableSecrets registers broker_unservable_secrets on r, read from c's live policy

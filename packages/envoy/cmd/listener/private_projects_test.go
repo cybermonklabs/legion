@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -260,6 +261,15 @@ func (p *privateRig) callDispatch(t *testing.T, method, path, body string) *http
 	return recorder
 }
 
+func leaderEntry(t *testing.T, rig *privateRig, sessionID string) session.SessionEntry {
+	t.Helper()
+	entry, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), sessionID)
+	if err != nil || !found {
+		t.Fatalf("read %s's entry: found %t, %v", sessionID, found, err)
+	}
+	return entry
+}
+
 func (p *privateRig) claimAs(t *testing.T, token, session, role string) *httptest.ResponseRecorder {
 	t.Helper()
 	return p.call(t, http.MethodPost, token, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, session, role))
@@ -411,6 +421,25 @@ func TestATopicOfAPrivateProjectIsNotFollowedByATokenThatDoesNotNameIt(t *testin
 		}
 		requireStatus(t, rig.callDispatch(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration("ses_dispatch_registered", "epoch-1", topics...)), http.StatusOK, "Dispatch's registration")
 	})
+}
+
+func TestARefusedPublishToABareRoleNameNamesNoPrivateProjectsRole(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	for _, holder := range []struct{ session, project string }{{"ses_infra_reviewer", "INFRA"}, {"ses_priv_reviewer", "PRIV"}} {
+		requireStatus(t, rig.subscribe(t, rig.namedToken(holder.session, holder.project), holder.session), http.StatusOK, "the registration of "+holder.session)
+		role := holder.project + ".reviewer"
+		if _, _, err := rig.deps.registry.SetRole(holder.session, "test-machine", role, false); err != nil {
+			t.Fatalf("claim %s for %s: %v", role, holder.session, err)
+		}
+		awaitRoleInView(t, rig.deps, holder.session, role)
+	}
+	publish := func() *httptest.ResponseRecorder {
+		return rig.call(t, http.MethodPost, rig.namedToken(privIntruder, "INFRA"), "/v1/messages/publish", noSessionPublish("reviewer", "please review"))
+	}
+	requireBareRoleRefusal(t, publish(), "; a role of this name is held as notifications.role.INFRA.reviewer and as notifications.role.PRIV.reviewer")
+	rig.makePrivate(t, "PRIV")
+	requireBareRoleRefusal(t, publish(), "; a role of this name is held as notifications.role.INFRA.reviewer")
 }
 
 func TestAPublishToAPrivateProjectsRoleLaneIsRefusedToATokenThatDoesNotNameIt(t *testing.T) {

@@ -442,17 +442,26 @@ func TestTheFrontsAgeIsServedWhereTheServerCannotLoadItsMessage(t *testing.T) {
 
 func TestTheListenerSaysHowItKnowsOfALossThatItTells(t *testing.T) {
 	t.Parallel()
+	loseOne := func(t *testing.T, rig *expiryRig) uint64 {
+		t.Helper()
+		lost := rig.store(t, rig.inbox())
+		rig.pass(t, walkedAge)
+		rig.ageOut(t, lost)
+		return lost
+	}
 	for _, row := range []struct {
-		knownBy string
-		lose    func(t *testing.T, rig *expiryRig) uint64
+		name, knownBy string
+		framed        bool
+		lose          func(t *testing.T, rig *expiryRig) uint64
 	}{
-		{"message", func(t *testing.T, rig *expiryRig) uint64 {
-			lost := rig.store(t, rig.inbox())
-			rig.pass(t, walkedAge)
-			rig.ageOut(t, lost)
-			return lost
+		{"a message by an answer", "message", false, loseOne},
+		{"a message by a frame", "message", true, func(t *testing.T, rig *expiryRig) uint64 {
+			t.Helper()
+			rig.requireNoLoss(t, "at the first registration", expiryReturn{resume: &rig.resume})
+			return loseOne(t, rig)
 		}},
-		{"front", func(t *testing.T, rig *expiryRig) uint64 {
+		{"the front by an answer", "front", false, func(t *testing.T, rig *expiryRig) uint64 {
+			t.Helper()
 			first, next := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
 			rig.pass(t, walkedAge)
 			rig.ageOut(t, next)
@@ -461,16 +470,32 @@ func TestTheListenerSaysHowItKnowsOfALossThatItTells(t *testing.T) {
 			return next
 		}},
 	} {
-		t.Run(row.knownBy, func(t *testing.T) {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newExpiryRig(t)
 			lost := row.lose(t, rig)
+			if row.framed {
+				rig.requireFrameNames(t, rig.awaitNoticeFrame(t, rig.attach(t, answerDone)), rig.lossKeys(t, lost)...)
+			}
 			for range 2 {
 				rig.requireLoss(t, "after the loss", expiryReturn{}, lost)
+			}
+			info, err := rig.consumers.Info(testwait.Context(t), rig.sessionID)
+			if err != nil {
+				t.Fatalf("read the session's consumer: %v", err)
+			}
+			numbers := map[string]uint64{"stream_seq": 0, "stream_first_seq": lost + 1, "consumer_start": info.Config.OptStartSeq}
+			if row.knownBy == "message" {
+				numbers["stream_seq"] = lost
 			}
 			lines := linesIn(rig.harness.logs.String(), "listener tells a session of missing messages", map[string]any{"level": "INFO", "session_id": rig.sessionID})
 			if len(lines) != 1 || lines[0]["known_by"] != row.knownBy {
 				t.Fatalf("the listener logged %v for a loss that it told twice under one key, want one line with known_by %q", lines, row.knownBy)
+			}
+			for field, want := range numbers {
+				if got := lines[0][field]; got != float64(want) {
+					t.Errorf("the line's %s is %v, want %d", field, got, want)
+				}
 			}
 		})
 	}

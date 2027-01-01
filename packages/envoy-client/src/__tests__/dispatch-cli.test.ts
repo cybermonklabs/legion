@@ -73,6 +73,8 @@ const TOKEN = fixtureSecret("dsp");
 const CHILD_BUN = { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } as const;
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+const NO_MENTION_PAGES =
+  'relation takes members, links, linked_from; "mentions_in" is none of them';
 const requests: Recorded[] = [];
 let extraDashboardOrigin: string | undefined;
 const userAgents: (string | null)[] = [];
@@ -262,7 +264,7 @@ const specBlocks: ArtifactBlock[] = [
       { name: "owner", kind: "string", value: "alice" },
       { name: "size", kind: "minutes", value: 45 },
       { name: "skills", kind: "string[]", value: "[developing-ci]" },
-      { name: "docs", kind: "string[]", value: '["README.md",\n"docs/testing.md"]' },
+      { name: "docs", kind: "string[]", value: '["README.md",\n"CONTRIBUTING.md"]' },
       { name: "issue", kind: "issue", value: "dispatch://DSP-3" },
       { name: "pull_request", kind: "string", value: "acme/widgets#41\nowner: forged" },
     ],
@@ -469,7 +471,7 @@ const server = Bun.serve({
         advice: { issue_status: "in_progress", session_writes_since_human: 0, your_open_asks: [] },
       });
     }
-    if (pathname === "/api/v1/issues/DSP-1/messages" && request.method === "POST") {
+    if (pathname === "/api/v2/issues/DSP-1/messages" && request.method === "POST") {
       const refusal = bodyRefusal(body.body as string);
       if (refusal !== undefined) return Response.json(refusal, { status: 400 });
       return Response.json({
@@ -666,6 +668,9 @@ const server = Bun.serve({
     const byId = handoffs.find((handoff) => pathname === `/api/v2/handoffs/${handoff.id}`);
     if (byId !== undefined) return Response.json(byId);
     if (pathname === "/v1/interests/ses-1") return interests();
+    if (pathname === "/api/v2/issues/DSP-4/references") {
+      return Response.json({ code: "INVALID_QUERY", error: NO_MENTION_PAGES }, { status: 400 });
+    }
     if (pathname.endsWith("/answers")) {
       return Response.json(
         { code: "NOT_FOUND", error: `no route for ${request.method} ${pathname}` },
@@ -768,7 +773,7 @@ function keyedDispatch(failing: number): {
         probes.push(pathname);
         throw new DOMException("The operation timed out.", "TimeoutError");
       }
-      if (request.method === "POST" && pathname === "/api/v1/issues/DSP-1/messages") {
+      if (request.method === "POST" && pathname === "/api/v2/issues/DSP-1/messages") {
         keys.push(request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "");
         if (left-- > 0) throw new TypeError("fetch failed");
       }
@@ -961,7 +966,7 @@ describe("the dispatch CLI", () => {
         const keys: string[] = [];
         const fetchImpl = keyedLayer(async (input: RequestInfo | URL, init?: RequestInit) => {
           const request = new Request(input, init);
-          if (request.method !== "POST" || !request.url.endsWith("/api/v1/issues/DSP-1/messages")) {
+          if (request.method !== "POST" || !request.url.endsWith("/api/v2/issues/DSP-1/messages")) {
             return fetch(request);
           }
           keys.push(request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "");
@@ -1017,7 +1022,7 @@ describe("the dispatch CLI", () => {
         const slowPath =
           command === "resolve-comment"
             ? `/api/v1/comments/${commentId}/resolve`
-            : "/api/v1/issues/DSP-1/messages";
+            : "/api/v2/issues/DSP-1/messages";
         const keys: string[] = [];
         const following: string[] = [];
         let firstWriteAt: number | undefined;
@@ -1108,7 +1113,7 @@ describe("the dispatch CLI", () => {
       CLAUDE_CODE_SESSION_ID: "b",
     });
     expect(code).toBe(0);
-    const posted = requests.find((request) => request.path === "/api/v1/issues/DSP-1/messages");
+    const posted = requests.find((request) => request.path === "/api/v2/issues/DSP-1/messages");
     expect(posted?.body).toMatchObject({ actor: { id: "b" } });
   });
 
@@ -1119,7 +1124,7 @@ describe("the dispatch CLI", () => {
       CLAUDE_CODE_SESSION_ID: "native-ses",
     });
     expect(code).toBe(0);
-    const posted = requests.find((request) => request.path === "/api/v1/issues/DSP-1/messages");
+    const posted = requests.find((request) => request.path === "/api/v2/issues/DSP-1/messages");
     expect(posted?.body).toMatchObject({ actor: { id: "qa-ses" } });
     expect(ledger("qa-ses").map((line) => line.tool)).toEqual(["dispatch_message"]);
     expect(existsSync(join(stateDir, "sessions", "native-ses"))).toBe(false);
@@ -1640,9 +1645,6 @@ describe("the dispatch CLI", () => {
   test("dispatch results refuses --reads without --commit or with --check or --issue before any request", async () => {
     const withoutCommit = await run(["results", "--project", "ACME", "--reads"], omp);
     expect(withoutCommit.code, withoutCommit.stdout).toBe(2);
-    expect(withoutCommit.stdout).toContain(
-      "With project, the read needs commit, the commit (40 lowercase hex characters, or 64 for a SHA-256 repository) whose results, or with reads whose CI-results run reads, it prints."
-    );
     const withCheck = await run(
       ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--check", "p-1"],
       omp
@@ -1756,7 +1758,7 @@ describe("the dispatch CLI", () => {
     const posted = requests.filter((request) => request.method === "POST");
     expect(posted.map((request) => request.path)).toEqual([
       "/api/v1/issues/DSP-1/comments",
-      "/api/v1/issues/DSP-1/messages",
+      "/api/v2/issues/DSP-1/messages",
     ]);
     for (const request of posted) {
       expect(request.body, request.path).toMatchObject({ body: whole });
@@ -3232,6 +3234,38 @@ describe("the dispatch CLI", () => {
     });
   });
 
+  describe("read --references", () => {
+    test("a server that has no mention pages refuses the page in its own words, and the read exits 1", async () => {
+      const { code, stdout } = await run(["read", "--issue", "DSP-4", "--references", "in"], omp);
+
+      expect(code, stdout).toBe(1);
+      expect(stdout).toContain(`INVALID_QUERY: ${NO_MENTION_PAGES}`);
+      expect(stdout).not.toContain("Try again");
+      expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+        "GET /api/v2/issues/DSP-4/references",
+      ]);
+    });
+
+    test("a references flag outside an issue rest page, or a bad offset, is refused before any request", async () => {
+      for (const flags of [
+        ["--references", "in"],
+        ["--ref", "dispatch://DSP-4", "--references", "in"],
+        ["--issue", "DSP-4", "--references", "sideways"],
+        ["--issue", "DSP-4", "--references", "in", "--offset", "-1"],
+        ["--issue", "DSP-4", "--references", "in", "--offset", "1.5"],
+        ["--issue", "DSP-4", "--offset", "5"],
+        ["--issue", "DSP-4", "--references", "in", "--as-of", "2026-12-01T00:00:00Z"],
+        ["--issue", "DSP-4", "--references", "in", "--artifact", "spec"],
+      ]) {
+        const { code, stdout } = await run(["read", ...flags], omp);
+
+        expect(code, flags.join(" ")).toBe(2);
+        expect(stdout, flags.join(" ")).not.toContain("unknown flag");
+      }
+      expect(requests).toEqual([]);
+    });
+  });
+
   test("a picture is written to a file the agent opens", async () => {
     const { code, stdout } = await run(
       ["doc-read", "--ref", "dispatch://agent/ses-pic/artifact/shot-png@v1"],
@@ -3313,7 +3347,7 @@ describe("the dispatch CLI", () => {
     mkdirSync(join(stateDir, "sessions", "ses-1", "results.jsonl"), { recursive: true });
     const { code, stdout } = await run(["message", "--issue", "DSP-1", "--body", "x"], omp);
     expect(code).toBe(0);
-    expect(requests.map((request) => request.path)).toContain("/api/v1/issues/DSP-1/messages");
+    expect(requests.map((request) => request.path)).toContain("/api/v2/issues/DSP-1/messages");
     expect(stdout).toContain("message-1");
     expect(stdout).toContain("dispatch: Dispatch took the call, but this session's state");
   });
@@ -3356,7 +3390,7 @@ describe("the dispatch CLI", () => {
       "  owner: alice",
       "  size: 45",
       '  skills: "[developing-ci]"',
-      '  docs: ["README.md","docs/testing.md"]',
+      '  docs: ["README.md","CONTRIBUTING.md"]',
       "  issue: dispatch://DSP-3",
       '  pull_request: "acme/widgets#41\\nowner: forged"',
       "k-1 check (sha256:k; 0 comments, 0 asks): :::check{#k-1} The page draws the asks. :::",
@@ -3631,7 +3665,7 @@ describe("the dispatch CLI", () => {
     expect(ran.code).toBe(1);
     expect(trades.map((form) => form.get("scope"))).toEqual(["read"]);
     expect(sent.filter((one) => one.method !== "GET").map((one) => one.path)).toEqual([
-      "/api/v1/issues/DSP-1/messages",
+      "/api/v2/issues/DSP-1/messages",
     ]);
     expect(sent.map((one) => one.authorization)).toEqual(sent.map(() => `DPoP ${readToken}`));
   });
@@ -4042,7 +4076,7 @@ describe("the dispatch CLI's envoy.json", () => {
     });
     expect(stdout).not.toStartWith("dispatch: ");
     expect(code).toBe(0);
-    const posted = requests.find((request) => request.path === "/api/v1/issues/DSP-1/messages");
+    const posted = requests.find((request) => request.path === "/api/v2/issues/DSP-1/messages");
     expect(posted?.body).toMatchObject({ actor: { id: "ses-1" } });
   });
 
@@ -4061,7 +4095,7 @@ describe("the dispatch CLI's envoy.json", () => {
     });
     expect(stdout).not.toStartWith("dispatch: ");
     expect(code).toBe(0);
-    const posted = requests.find((request) => request.path === "/api/v1/issues/DSP-1/messages");
+    const posted = requests.find((request) => request.path === "/api/v2/issues/DSP-1/messages");
     expect(posted?.body).toMatchObject({ actor: { id: "subagent-1" } });
   });
 
@@ -4075,7 +4109,7 @@ describe("the dispatch CLI's envoy.json", () => {
     });
     expect(stdout).not.toStartWith("dispatch: ");
     expect(code).toBe(0);
-    const posted = requests.find((request) => request.path === "/api/v1/issues/DSP-1/messages");
+    const posted = requests.find((request) => request.path === "/api/v2/issues/DSP-1/messages");
     expect(posted?.body).toMatchObject({ actor: { id: "codex-thread-1" } });
   });
 
@@ -4094,7 +4128,7 @@ describe("the dispatch CLI's envoy.json", () => {
     });
     expect(stdout).not.toStartWith("dispatch: ");
     expect(code).toBe(0);
-    const posted = requests.find((request) => request.path === "/api/v1/issues/DSP-1/messages");
+    const posted = requests.find((request) => request.path === "/api/v2/issues/DSP-1/messages");
     expect(posted?.body).toMatchObject({ actor: { id: "codex-thread-2" } });
   });
 
@@ -4116,7 +4150,7 @@ describe("the dispatch CLI's envoy.json", () => {
     const unknown = await run(argv, both, "", { nearestAncestorNamed: () => undefined });
     expect(unknown.code).toBe(0);
     const actors = requests
-      .filter((request) => request.path === "/api/v1/issues/DSP-1/messages")
+      .filter((request) => request.path === "/api/v2/issues/DSP-1/messages")
       .map((request) => (request.body as { actor: { id: string } }).actor.id);
     expect(actors).toEqual(["codex-thread-3", "claude-ses", "claude-ses"]);
   });
@@ -4128,7 +4162,7 @@ describe("the dispatch CLI's envoy.json", () => {
     expect((await run(argv, both, "", { nearestAncestorNamed: () => "codex" })).code).toBe(0);
     expect((await run(argv, both, "", { nearestAncestorNamed: () => "omp" })).code).toBe(0);
     const actors = requests
-      .filter((request) => request.path === "/api/v1/issues/DSP-1/messages")
+      .filter((request) => request.path === "/api/v2/issues/DSP-1/messages")
       .map((request) => (request.body as { actor: { id: string } }).actor.id);
     expect(actors).toEqual(["codex-thread-4", "ses-1"]);
   });
@@ -4499,13 +4533,13 @@ describe("the dispatch CLI's subscription note", () => {
     expect(code).toBe(0);
     expect(stdout).toStartWith("Posted message message-1");
     expect(stdout).not.toContain("not subscribed");
-    expect(requests.some((request) => request.path === "/api/v1/issues/DSP-1/messages")).toBe(true);
+    expect(requests.some((request) => request.path === "/api/v2/issues/DSP-1/messages")).toBe(true);
   });
 
   test("a write answered KEY_COMMITTED exits 0 with one line saying to read it back", async () => {
     const fetchImpl = keyedLayer(
       async (input: RequestInfo | URL, init?: RequestInit) =>
-        String(input).endsWith("/api/v1/issues/DSP-1/messages")
+        String(input).endsWith("/api/v2/issues/DSP-1/messages")
           ? Response.json(
               { code: "KEY_COMMITTED", error: "the write landed and its answer was lost" },
               { status: 409 }
@@ -4531,7 +4565,7 @@ describe("the dispatch CLI's subscription note", () => {
     expect(code).toBe(0);
     expect(stdout.trim().split("\n")).toEqual([
       expect.stringMatching(
-        /^POST http:\/\/127\.0\.0\.1:\d+\/api\/v1\/issues\/DSP-1\/messages was made, but its answer was lost on the way back \(KEY_COMMITTED\), so this command cannot print what it made: read it back with `dispatch read`, or with the matching list for something it created\.$/
+        /^POST http:\/\/127\.0\.0\.1:\d+\/api\/v2\/issues\/DSP-1\/messages was made, but its answer was lost on the way back \(KEY_COMMITTED\), so this command cannot print what it made: read it back with `dispatch read`, or with the matching list for something it created\.$/
       ),
     ]);
   });

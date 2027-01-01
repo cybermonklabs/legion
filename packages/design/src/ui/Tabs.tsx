@@ -166,7 +166,7 @@ export function Tab({ className, id, onClick, onFocus, onKeyDown, value, ...prop
       {...props}
       {...usePaletteMark()}
       aria-selected={active}
-      className={`${CONTROL_FACE} ${CONTROL_TARGET} inline-flex min-w-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap border-b-2 border-transparent px-2 text-sm text-text-muted aria-selected:border-focus aria-selected:font-semibold aria-selected:text-primary dark:aria-selected:text-accent ${className ?? ""}`}
+      className={`${CONTROL_FACE} ${CONTROL_TARGET} any-pointer-coarse:before:mt-px inline-flex min-w-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap border-b-2 border-transparent px-2 text-sm text-text-muted aria-selected:border-focus aria-selected:font-semibold aria-selected:text-primary dark:aria-selected:text-accent ${className ?? ""}`}
       data-design-focus=""
       id={tabId}
       onClick={(event) => {

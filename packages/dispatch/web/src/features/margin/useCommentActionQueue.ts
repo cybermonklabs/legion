@@ -21,6 +21,7 @@ export interface CommentActionInput {
 
 export interface CommentActionFailure {
   id: string;
+  kind: CommentAction;
   message: string;
   retryable: boolean;
   decided?: true;
@@ -36,24 +37,42 @@ const permanentRefusals = new Set([
 ]);
 
 function actionFailure(
-  { id }: CommentActionInput,
+  { id, kind }: CommentActionInput,
   action: { readonly error: Error; readonly method: WriteMethod | undefined }
 ): CommentActionFailure {
   if (apiErrorCodeIn(action.error, decidedRefusals)) {
     return {
       decided: true,
       id,
+      kind,
       message: "This suggestion was already decided.",
       retryable: false,
     };
   }
   return {
     id,
+    kind,
     message:
       stoppedNote(action, "this action", "saved") ??
       apiErrorMessage(action.error, "Could not save this action."),
     retryable: !apiErrorCodeIn(action.error, permanentRefusals),
   };
+}
+
+const NO_ACTIONS: readonly CommentAction[] = [];
+
+export function offeredActions(
+  { anchor, resolved, suggestion }: Pick<Comment, "anchor" | "resolved" | "suggestion">,
+  failure: CommentActionFailure | undefined
+): readonly CommentAction[] {
+  if (suggestion?.accepted === null) {
+    if (failure?.decided === true) return NO_ACTIONS;
+    if (!resolved && anchor?.orphaned !== true) {
+      return anchor === null ? ["reject"] : ["accept", "reject"];
+    }
+  }
+  if (!resolved) return ["resolve"];
+  return typeof suggestion?.accepted === "boolean" ? NO_ACTIONS : ["reopen"];
 }
 
 type ActedComment = Pick<Comment, "id" | "resolved" | "suggestion">;
@@ -162,7 +181,7 @@ export function useCommentActionQueue<TContext = undefined>({
   const actionFailures = useMemo(() => {
     const failures = new Map<string, CommentActionFailure>();
     for (const id of lostIds)
-      failures.set(id, { id, message: LOST_ACCEPT_WORDS, retryable: false });
+      failures.set(id, { id, kind: "accept", message: LOST_ACCEPT_WORDS, retryable: false });
     if (failedInput !== undefined && error !== null)
       failures.set(failedInput.id, actionFailure(failedInput, { error, method }));
     return failures;
