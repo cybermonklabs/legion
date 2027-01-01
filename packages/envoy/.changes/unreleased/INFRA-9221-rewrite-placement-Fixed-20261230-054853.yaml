@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A decision question stays in place while Rewrite runs and while the document catches up.
+  Retrying reads the new run's draft and keeps any answer text the reader has entered.
+time: 2026-12-30T05:48:53Z
+custom:
+  Issue: INFRA-9221

@@ -92,12 +92,12 @@ func TestTheClientReadsResolvedPriorityFromEachBodyDispatchServes(t *testing.T) 
 					issueBody = rows[0]
 				}
 				served := servedFields(t, issueBody)
-				path, query := "/api/v1/issues", ""
+				path, query := "/api/v2/issues/"+served.Key, ""
 				switch read {
+				case "listing":
+					path, body = "/api/v2/issues", dispatchtest.RawPage(body)
 				case "detail":
 					path, query = "/api/v2/issues/"+served.Key, "exclude=artifacts"
-				case "patch":
-					path += "/" + served.Key
 				}
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					assertBearer(t, r)
@@ -218,12 +218,14 @@ func decodedRead(t *testing.T, read string, body []byte) any {
 		issueBody = listingRow(t, body)
 	}
 	served := servedFields(t, issueBody)
-	method, path, query := http.MethodGet, "/api/v1/issues", ""
+	method, path, query := http.MethodGet, "/api/v2/issues", ""
 	switch read {
+	case "listing":
+		body = dispatchtest.RawPage(body)
 	case "detail":
 		path, query = "/api/v2/issues/"+served.Key, "exclude=artifacts"
 	case "patch":
-		method, path = http.MethodPatch, path+"/"+served.Key
+		method, path = http.MethodPatch, "/api/v2/issues/"+served.Key
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)

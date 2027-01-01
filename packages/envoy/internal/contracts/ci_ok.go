@@ -1,6 +1,7 @@
 package contracts
 
 import (
+	"errors"
 	"strings"
 	"time"
 )
@@ -10,6 +11,9 @@ const (
 	// CIJob is the merge verdict in the one-job CI workflow.
 	CIJob = "ci"
 )
+
+// ErrCIRecordBound reports that a CI record refused an observation at its own bound and is marked overflowed.
+var ErrCIRecordBound = errors.New("CI record bound exceeded")
 
 func CIVerdictJob(hasCIOK, onlyCI bool) string {
 	switch {

@@ -42,6 +42,11 @@ type OfferState =
     }
   | UnconfirmedPress;
 
+interface SendToAgentSaidProps {
+  readonly issue: string;
+  readonly state: OfferState | undefined;
+}
+
 function liveHolderOf(
   issue: IssueDetails | undefined,
   registry: Pick<AgentRegistry, "lastSeen" | "state" | "titles">
@@ -68,7 +73,7 @@ export function useSendToAgentOffer({
   readonly offered: boolean;
   readonly send?: SendToAgent;
   readonly words: string;
-}): Offer | undefined {
+}): Offer<SendToAgentSaidProps> | undefined {
   const writes = useWrites();
   const detail = useQuery({
     ...issueQuery(issue),
@@ -121,7 +126,7 @@ export function useSendToAgentOffer({
             label: `Send this to the agent on ${issue}`,
             select: () => approve(sendable),
           },
-    said: <SendToAgentSaid issue={issue} state={observed} />,
+    said: { issue, state: observed },
   };
 }
 
@@ -141,13 +146,7 @@ function offerOutcome(
   }
 }
 
-function SendToAgentSaid({
-  issue,
-  state,
-}: {
-  readonly issue: string;
-  readonly state: OfferState | undefined;
-}): ReactNode {
+export function SendToAgentSaid({ issue, state }: SendToAgentSaidProps): ReactNode {
   if (state === undefined) {
     return null;
   }
@@ -167,7 +166,11 @@ function SendToAgentSaid({
   }
   if (state.kind === "refused") {
     return (
-      <p className={barNoteClassName} data-testid="search-send-to-agent-said" role="alert">
+      <p
+        className={`${barNoteClassName} [overflow-wrap:anywhere]`}
+        data-testid="search-send-to-agent-said"
+        role="alert"
+      >
         Could not send it to the agent on {issue}: {state.refusal}
       </p>
     );

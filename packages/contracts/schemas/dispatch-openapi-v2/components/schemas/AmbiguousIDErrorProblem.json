@@ -1,0 +1,42 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "candidates": {
+      "items": {
+        "$ref": "#/components/schemas/Candidate"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "code": {
+      "type": "string"
+    },
+    "detail": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "status": {
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "type",
+    "title",
+    "status",
+    "detail",
+    "candidates",
+    "code",
+    "error"
+  ],
+  "type": "object"
+}

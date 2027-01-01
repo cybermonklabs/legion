@@ -131,16 +131,16 @@ func TestWorkerShimBridgesTheChildAndExitsWithItsStatus(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := run(context.Background(), []string{"legion", "worker-shim",
-		"--connect", "unix://" + socket, "--boot-token-file", token, "--provider-env-dir", providers,
-		"--", "sh", "-c", `printf %s "$LEGION_SHIM_TEST_PROVIDED" > "$0"; exit 7`, seen}, &stdout, &stderr)
+		"--connect", "unix://" + socket, "--boot-token-file", token, "--provider-env-dir", providers, "--resumed-session", "the-session",
+		"--", "sh", "-c", `printf '%s %s' "$LEGION_SHIM_TEST_PROVIDED" "$LEGION_SESSION_ID" > "$0"; exit 7`, seen}, &stdout, &stderr)
 	if code != 7 {
 		t.Fatalf("exit %d, want the child's 7; stderr: %s; stdout: %s", code, stderr.String(), stdout.String())
 	}
 	if err := testwait.Receive(t, "the daemon side of the shim's handshake", daemon); err != nil {
 		t.Fatalf("the daemon side: %v", err)
 	}
-	if got, err := os.ReadFile(seen); err != nil || string(got) != "provided" {
-		t.Fatalf("the child saw LEGION_SHIM_TEST_PROVIDED=%q (%v), want the providers file's trimmed contents", got, err)
+	if got, err := os.ReadFile(seen); err != nil || string(got) != "provided the-session" {
+		t.Fatalf("the child saw LEGION_SHIM_TEST_PROVIDED and LEGION_SESSION_ID as %q (%v), want the providers file's trimmed contents and the resumed session", got, err)
 	}
 	if _, ok := os.LookupEnv("LEGION_SHIM_TEST_PROVIDED"); ok {
 		t.Fatal("the providers key leaked into the shim's own environment")
@@ -220,7 +220,7 @@ func acceptShimHello(ln net.Listener, token string) error {
 	if err != nil {
 		return err
 	}
-	if frame, err := shimwire.Decode(line); err != nil || frame != (shimwire.Hello2{BootToken: token, ModelTotals: true}) {
+	if frame, err := shimwire.Decode(line); err != nil || frame != (shimwire.Hello2{BootToken: token, ModelTotals: true, TurnEnds: true}) {
 		return errors.New("the first frame was " + string(line))
 	}
 	return shimwire.NewWriter(conn).WriteFrame(shimwire.HelloAck{})
@@ -320,7 +320,7 @@ esac
 	}
 }
 
-func TestWorkerShimDoesNotRepairAfterAShimKilledMidBuild(t *testing.T) {
+func TestWorkerShimRepairsOnceAfterAShimKilledMidBuild(t *testing.T) {
 	dir := t.TempDir()
 	socket := testtmp.Socket(t, "s")
 	ln, err := net.Listen("unix", socket)
@@ -424,8 +424,8 @@ exit 7`
 	if err := testwait.Receive(t, "the daemon side of the second shim's stream", secondDaemon); err != nil {
 		t.Fatalf("the daemon side: %v", err)
 	}
-	if calls := logLines(t, codegraphLog); !slices.Equal(calls, []string{"status", "init", "status"}) {
-		t.Fatalf("codegraph calls across both shims = %v, want the second shim's warm-up to run status alone: the first shim's build died with it, and a repair would run it again", calls)
+	if calls := logLines(t, codegraphLog); !slices.Equal(calls, []string{"status", "init", "status", "index"}) {
+		t.Fatalf("codegraph calls across both shims = %v, want the second shim's warm-up to run status then index: the first shim's build died with it, and the first such end is repaired once", calls)
 	}
 }
 

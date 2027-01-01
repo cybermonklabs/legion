@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package startup
 
 import (
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -336,10 +339,10 @@ func TestALapsedProcessThatRejoinsWakesTheAnnouncer(t *testing.T) {
 	requireEnvelopes(t, database, publisher, c1, c2)
 }
 
-// holdAnnounceLock takes announceLock in a transaction of its own on pool, as another process's
-// pass holds it, and answers the transaction, which the test ends to give the lock back and t's
-// end ends otherwise; nil where it could not, having reported why on t. It ends no test, so it may
-// run off the test goroutine.
+// holdAnnounceLock takes the build-announce lock (advisorystore.BuildAnnounce) in a transaction of
+// its own on pool, as another process's pass holds it, and answers the transaction, which the test
+// ends to give the lock back and t's end ends otherwise; nil where it could not, having reported
+// why on t. It ends no test, so it may run off the test goroutine.
 func holdAnnounceLock(ctx context.Context, t testing.TB, pool *store.Pool) pgx.Tx {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -348,17 +351,18 @@ func holdAnnounceLock(ctx context.Context, t testing.TB, pool *store.Pool) pgx.T
 		return nil
 	}
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, announceLock); err != nil {
-		t.Errorf("take announceLock: %v", err)
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, advisorystore.BuildAnnounceKey); err != nil {
+		t.Errorf("take the build-announce lock: %v", err)
 		return nil
 	}
 	return tx
 }
 
-// lockingPublisher is a connected publisher (recordingPublisher) whose first Connected takes
-// announceLock (holdAnnounceLock) and sends the transaction that holds it on held, which has room
-// for it. A pass asks Connected once its announce has committed and before its publish tries the
-// lock, so the lock is taken between the two, as another process's woken pass takes it to announce.
+// lockingPublisher is a connected publisher (recordingPublisher) whose first Connected takes the
+// build-announce lock (holdAnnounceLock) and sends the transaction that holds it on held, which has
+// room for it. A pass asks Connected once its announce has committed and before its publish tries
+// the lock, so the lock is taken between the two, as another process's woken pass takes it to
+// announce.
 type lockingPublisher struct {
 	*recordingPublisher
 	t    *testing.T
@@ -373,10 +377,11 @@ func (p *lockingPublisher) Connected() bool {
 	return p.recordingPublisher.Connected()
 }
 
-// A pass that finds announceLock held retries announceRetry on, whether it finds it held when it
-// would announce or when it would publish. The holder decides only for the commit it serves
-// itself, and a holder whose heartbeat lapsed is no member of the fleet it reads; and a holder that
-// is announcing publishes nothing in that transaction, and nothing at all where its bus is down.
+// A pass that finds the build-announce lock held retries announceRetry on, whether it finds it held
+// when it would announce or when it would publish. The holder decides only for the commit it
+// serves itself, and a holder whose heartbeat lapsed is no member of the fleet it reads; and a
+// holder that is announcing publishes nothing in that transaction, and nothing at all where its
+// bus is down.
 // The retry, with the lock free, announces and publishes. A C1 process whose heartbeat ticks on a
 // clock nothing moves, stamped an hour ahead so it stays live and lapses at one moment of the
 // database's clock, and its announcer on a fake clock and no wake. Through the announce, the test
@@ -445,12 +450,12 @@ func TestAPassThatFindsTheAnnounceLockHeldRetries(t *testing.T) {
 					booted, got, tc.booted)
 			}
 
-			holder := testwait.Receive(t, "the transaction that held announceLock through the boot pass", held)
+			holder := testwait.Receive(t, "the transaction that held the build-announce lock through the boot pass", held)
 			if holder == nil {
 				t.FailNow() // holdAnnounceLock reported why
 			}
 			if err := holder.Rollback(ctx); err != nil {
-				t.Fatalf("give back announceLock: %v", err)
+				t.Fatalf("give back the build-announce lock: %v", err)
 			}
 			before := databaseNow(t, database)
 			run.Release(t)
@@ -718,40 +723,4 @@ func TestAnUnpublishedAnnouncementIsRetriedOnlyWhileNATSIsDown(t *testing.T) {
 			t.Fatalf("announcements after a pass with no publisher = %+v, want one unpublished", rows)
 		}
 	})
-}
-
-// A whole pass's read of whether any announcement is unpublished (passRead) is served by the partial
-// index of the unpublished rows (server_build_announcements_unpublished), so it costs the same
-// however many announcements the table holds: one a release, and none is ever deleted. With 2,000
-// published announcements analyzed, the plan of its statement names the index.
-func TestTheUnpublishedReadIsServedByItsPartialIndex(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := testwait.Context(t)
-	for _, statement := range []string{
-		`insert into server_build_announcements (commit, published_at) select 'c' || n, now() from generate_series(1, 2000) n`,
-		`analyze server_build_announcements`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	rows, err := database.Pool.Query(ctx, `explain `+passRead, processes.LiveWindow.Seconds())
-	if err != nil {
-		t.Fatalf("explain the read of the announcements: %v", err)
-	}
-	var plan []string
-	for rows.Next() {
-		var line string
-		if err := rows.Scan(&line); err != nil {
-			t.Fatalf("read the plan: %v", err)
-		}
-		plan = append(plan, line)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the plan: %v", err)
-	}
-	if !strings.Contains(strings.Join(plan, "\n"), "server_build_announcements_unpublished") {
-		t.Fatalf("the read of the announcements does not read server_build_announcements_unpublished:\n%s", strings.Join(plan, "\n"))
-	}
 }

@@ -14,8 +14,9 @@ import (
 
 func mkChecks(spec map[string][2]string) map[string]Check {
 	out := make(map[string]Check, len(spec))
-	for name, sc := range spec {
-		out[name] = Check{CheckRunID: 1, Status: sc[0], Conclusion: sc[1]}
+	for i, name := range slices.Sorted(maps.Keys(spec)) {
+		sc := spec[name]
+		out[name] = Check{CheckRunID: checkRunID(i + 1), Status: sc[0], Conclusion: sc[1]}
 	}
 	return out
 }
@@ -93,7 +94,7 @@ func TestRenderSummaryCarriesTheAttemptSetSortedByName(t *testing.T) {
 			"lint":  {CheckRunID: 901, Status: "in_progress"},
 		},
 	})
-	want := []CheckRunRef{{Name: "build", ID: 900, Conclusion: "success"}, {Name: "lint", ID: 901}, {Name: "test", ID: 1024, Conclusion: "success"}}
+	want := []CheckRunRef{{Name: "build", ID: 900, Conclusion: "success"}, {Name: "lint", ID: 901, Status: "in_progress"}, {Name: "test", ID: 1024, Conclusion: "success"}}
 	if len(sum.CheckRuns) != len(want) {
 		t.Fatalf("check_runs = %+v, want %+v", sum.CheckRuns, want)
 	}
@@ -142,7 +143,7 @@ func TestRenderSummaryCarriesEachCheckConclusionWord(t *testing.T) {
 func TestRenderSummaryCarriesEachRunsApp(t *testing.T) {
 	t.Parallel()
 	checks := map[string]Check{
-		"actions": {CheckRunID: 1, Status: "completed", Conclusion: "success", AppID: "15368"},
+		"actions": {CheckRunID: 1, URL: "https://github.com/example-org/example-repo/actions/runs/70/job/1", Status: "completed", Conclusion: "success", AppID: "15368"},
 		"none":    {CheckRunID: 2, Status: "completed", Conclusion: "success"},
 		"zero":    {CheckRunID: 3, Status: "completed", Conclusion: "success", AppID: "0"},
 		"padded":  {CheckRunID: 4, Status: "completed", Conclusion: "success", AppID: "015368"},
@@ -350,6 +351,8 @@ func TestRenderSummaryCancelledAndFailingChecks(t *testing.T) {
 		Repo:   "example-repo",
 		Number: "42",
 		SHA:    "abcdef1234567",
+
+		RunsWhole: true,
 		Checks: map[string]Check{
 			"cancelled-check": {CheckRunID: 1, Status: "completed", Conclusion: "cancelled"},
 			"failed-check":    {CheckRunID: 2, Status: "completed", Conclusion: "failure", URL: "https://example.test/checks/failed"},

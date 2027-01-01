@@ -13,6 +13,6 @@
 +		if c.Call == in.CatchupStorageCalls[0].Call {
 +			continue
 +		}
- 		b.service(holder(targets[c.Target].stream), CatchupStoreAccount, c.Call, catchupResponse(c))
+ 		b.service(holder(targets[c.Target]), CatchupStoreAccount, c.Call, catchupResponse(c))
  	}
  

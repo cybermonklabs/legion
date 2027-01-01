@@ -11,8 +11,10 @@ var subjectFamilyRows = []struct{ family, prefix string }{
 	{"ghostwispr", "notifications.ghostwispr."},
 	{"whatsapp", "notifications.whatsapp."},
 	{"team", "notifications.team."},
+	{"envoy_brokerwake", "notifications.envoy.brokerwake."},
 	{"envoy_exceptions", "notifications.envoy.exceptions."},
 	{"envoy_kept", "notifications.envoy.kept."},
+	{"envoy_notice", "notifications.envoy.notice."},
 	{"envoy_resume", "notifications.envoy.resume."},
 	{"envoy_takeover", "notifications.envoy.takeover."},
 	{"envoy_direct_send", "envoy.private.direct_send."},
@@ -27,8 +29,12 @@ const OtherFamily = "other"
 // under none. It takes a subject in its old form and in its project form alike, with no read of
 // either: the project token of an agent subject, an issue's topic, a kept role lane or a
 // failed-delivery report of one comes after the family's own tokens, so both forms extend the same
-// row's prefix.
+// row's prefix. A private project's subject, private.<KEY>. before the public form, has the family
+// of the public form.
 func SubjectFamily(subject string) string {
+	if private, ok := strings.CutPrefix(subject, "private."); ok {
+		_, subject, _ = strings.Cut(private, ".")
+	}
 	for _, row := range subjectFamilyRows {
 		if len(subject) > len(row.prefix) && strings.HasPrefix(subject, row.prefix) {
 			return row.family

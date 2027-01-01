@@ -280,6 +280,7 @@ type RequestResult struct {
 	Approver        *string          `json:"approver"`
 	LifetimeSeconds *int             `json:"lifetime_seconds"`
 	Coalesced       bool             `json:"coalesced,omitempty"`
+	FreshGrant      bool             `json:"fresh_grant,omitempty"`
 	Detail          *string          `json:"detail"`
 	ApproveURL      string           `json:"approve_url"`
 	// JudgeDeciding is true while the model judge holds the request: no person is asked unless
@@ -288,29 +289,29 @@ type RequestResult struct {
 	JudgeDeciding bool `json:"judge_deciding"`
 }
 
-// createRequestBody carries the signed request, the optional session identifier for wake and
-// diagnostics, and the optional predecessor grant identifier for renewal.
 type createRequestBody struct {
-	Request   string  `json:"request"`
-	SessionID *string `json:"session_id"`
-	Replaces  string  `json:"replaces,omitempty"`
+	Request    string  `json:"request"`
+	SessionID  *string `json:"session_id"`
+	Replaces   string  `json:"replaces,omitempty"`
+	FreshGrant bool    `json:"fresh_grant,omitempty"`
 }
 
 func (c *client) CreateRequest(ctx context.Context, signer Signer, names []string, reason string, lifetimeSeconds *int, sessionID string, locations []string) (RequestResult, []byte, error) {
-	return c.createRequest(ctx, signer, names, reason, lifetimeSeconds, sessionID, locations, "")
+	return c.createRequest(ctx, signer, names, reason, lifetimeSeconds, sessionID, locations, createRequestBody{})
 }
 
-func (c *client) createRequest(ctx context.Context, signer Signer, names []string, reason string, lifetimeSeconds *int, sessionID string, locations []string, replaces string) (RequestResult, []byte, error) {
+func (c *client) createRequest(ctx context.Context, signer Signer, names []string, reason string, lifetimeSeconds *int, sessionID string, locations []string, body createRequestBody) (RequestResult, []byte, error) {
+	if sessionID != "" {
+		body.SessionID = &sessionID
+	}
 	build := func() ([]byte, error) {
 		requestObject, err := signer.SignRequestObject(c.baseURL, names, reason, lifetimeSeconds, locations)
 		if err != nil {
 			return nil, fmt.Errorf("sign request object: %w", err)
 		}
-		var sessionIDPtr *string
-		if sessionID != "" {
-			sessionIDPtr = &sessionID
-		}
-		return json.Marshal(createRequestBody{Request: requestObject, SessionID: sessionIDPtr, Replaces: replaces})
+		signed := body
+		signed.Request = requestObject
+		return json.Marshal(signed)
 	}
 	raw, err := cipherclient.RetryPolicyStale(ctx, nil, "request a grant", func(ctx context.Context) ([]byte, error) {
 		_, raw, err := c.doProofBuilt(ctx, signer, http.MethodPost, "/v1/requests", build)
@@ -322,6 +323,9 @@ func (c *client) createRequest(ctx context.Context, signer Signer, names []strin
 	var result RequestResult
 	if err := c.decode(raw, &result, "decode create request response"); err != nil {
 		return RequestResult{}, nil, err
+	}
+	if body.FreshGrant && (!result.FreshGrant || result.Coalesced || result.RequestID == "") {
+		return RequestResult{}, nil, errors.New("the broker did not confirm a fresh grant for the selected identity")
 	}
 	return result, raw, nil
 }
@@ -415,13 +419,15 @@ func (c *client) CancelRequest(ctx context.Context, signer Signer, id string) er
 // that account does not hold, which its token leaves out: "<permission>" or
 // "<permission>:<level>"; nil when nothing was left out. Airlock is how to reach the values this
 // release did not hand over, nil when every granted name was handed over — which is every
-// release of a broker with no rules file.
+// release of a broker with no rules file. ValueExpiresAt is the end the broker gives each minted value,
+// which ExpiresAt, the grant's end, does not say; nil when the broker named none.
 type GrantValues struct {
-	Values        map[string]string              `json:"values"`
-	ExpiresAt     *time.Time                     `json:"expires_at"`
-	Locations     []string                       `json:"locations"`
-	GitHubLeftOut map[string]map[string][]string `json:"github_left_out"`
-	Airlock       *AirlockRelease                `json:"airlock"`
+	Values         map[string]string              `json:"values"`
+	ExpiresAt      *time.Time                     `json:"expires_at"`
+	ValueExpiresAt map[string]time.Time           `json:"value_expires_at"`
+	Locations      []string                       `json:"locations"`
+	GitHubLeftOut  map[string]map[string][]string `json:"github_left_out"`
+	Airlock        *AirlockRelease                `json:"airlock"`
 }
 
 // AirlockRelease is POST /v1/grants/{id}/values's airlock object: how a session reaches the
@@ -552,7 +558,7 @@ type SelfResult struct {
 	Projects []string `json:"projects"`
 }
 
-func (c *client) Self(ctx context.Context, signer Signer) (SelfResult, []byte, error) {
+func (c *client) Self(ctx context.Context, signer proofSigner) (SelfResult, []byte, error) {
 	raw, err := c.doProof(ctx, signer, http.MethodGet, "/v1/enrollments/self", nil)
 	if err != nil {
 		return SelfResult{}, nil, err

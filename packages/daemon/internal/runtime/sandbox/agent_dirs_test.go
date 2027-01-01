@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
@@ -33,7 +34,7 @@ func TestAClaudeAgentOnItsSecondRoleResumesItsTranscript(t *testing.T) {
 		t.Errorf("the agent command ends %q, want %q", argv[max(len(argv)-4, 0):], want)
 	}
 	home := scratchRoot + "/state/implementer"
-	if claude := claudeCodeBinary(home, spec.Generation); !slices.Contains(argv, claude) {
+	if claude := rolestart.ClaudeCodeBinary(home, spec.Generation); !slices.Contains(argv, claude) {
 		t.Errorf("the agent command %q does not run the Claude Code installed under its agent's state home, %s", argv, claude)
 	}
 	start := launcherCommand(l, r)
@@ -68,7 +69,7 @@ func TestTwoClaimsOfOneRoleKeepTwoStateHomes(t *testing.T) {
 		if got := startEnv(start)["XDG_STATE_HOME"]; got != tc.home {
 			t.Errorf("%s on the role %s is told XDG_STATE_HOME=%q, want %q", tc.spec.Claim, tc.spec.Role, got, tc.home)
 		}
-		genDir := pluginGenDir(tc.home, tc.spec.Generation)
+		genDir := rolestart.PluginGenDir(tc.home, tc.spec.Generation)
 		if !slices.ContainsFunc(start.Argv, func(arg string) bool {
 			return strings.Contains(arg, "mkdir -p -- "+shellprefix.Literal(genDir))
 		}) {
@@ -122,7 +123,7 @@ func TestAMovedAddressIsObservedOnAReroledClaimsGeneration(t *testing.T) {
 	r2 := restarted()
 	g.connectRunning(implementerToken, loc.Sandbox.Generation)
 	g.eventually("the re-roled claim's launcher to report its child to the restarted daemon", func() bool {
-		state, connected := r2.launchers.state(implementerToken, loc.Sandbox.PodUID)
+		state, connected := r2.launchers.State(implementerToken, loc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	obs := readopt(t, g.ctx, r2, loc)[0]
@@ -131,5 +132,48 @@ func TestAMovedAddressIsObservedOnAReroledClaimsGeneration(t *testing.T) {
 	}
 	if want := (movedAddress{"LEGION_DAEMON_URL", testOptions().DaemonURL, movedDaemonURL}).String(); !strings.Contains(obs.Detail, want) {
 		t.Errorf("detail %q lacks %q", obs.Detail, want)
+	}
+}
+
+// TestAClaudeRoleGetsItsOwnRuntimeDirectoryOffTheIssueVolume holds where a Claude Code role's mod
+// socket goes. Claude Code 2.1.339 and later refuse a mod socket whose link count is not 1, and
+// gVisor's 9p, the file system of the issue volume, reports two links for every socket: a role
+// whose socket goes there loses its live view and btw (packages/claude-envoy/ARCHITECTURE.md).
+func TestAClaudeRoleGetsItsOwnRuntimeDirectoryOffTheIssueVolume(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "/var/run/legion/state/claude-run"
+	start := launcherCommand(launchOf(t, r, claudeWorkerSpec(t)), r)
+	if got := startEnv(start)["XDG_RUNTIME_DIR"]; got != want {
+		t.Errorf("a Claude role is told XDG_RUNTIME_DIR=%q, want %q", got, want)
+	}
+	if want == TreeRoot || strings.HasPrefix(want, TreeRoot+"/") {
+		t.Errorf("XDG_RUNTIME_DIR %s is on the issue volume %s, whose 9p gives every socket two links", want, TreeRoot)
+	}
+	if socket := want + "/claude-envoy/ce-0123456789abcdef.sock"; len(socket) > 100 {
+		t.Errorf("the mod socket %s is %d bytes, over the plugin's bound of 100", socket, len(socket))
+	}
+	const ran = "exec \"$@\""
+	made := "mkdir -p -m 700 -- " + shellprefix.Literal(want)
+	at := slices.IndexFunc(start.Argv, func(arg string) bool { return strings.Contains(arg, ran) })
+	if at < 0 {
+		t.Fatalf("the Claude role's start command %q runs no start wrapper", start.Argv)
+	}
+	script := start.Argv[at]
+	if from, until := strings.Index(script, made), strings.Index(script, ran); from < 0 || from > until {
+		t.Errorf("the Claude role's start wrapper does not make %s with mode 0700 before it starts the agent:\n%s", want, script)
+	}
+	if chmod := "chmod 00700 -- " + shellprefix.Literal(want); !strings.Contains(script, chmod) {
+		t.Errorf("the Claude role's start wrapper does not set the mode of %s in five digits, so a set-group-id bit from the volume would stay:\n%s", want, script)
+	}
+	omp := launcherCommand(launchOf(t, r, workerSpec(t)), r)
+	if got := startEnv(omp)["XDG_RUNTIME_DIR"]; got != "" {
+		t.Errorf("an Oh My Pi role is told XDG_RUNTIME_DIR=%q, want nothing: the directory is the Claude Code role's own", got)
+	}
+	if slices.ContainsFunc(omp.Argv, func(arg string) bool { return strings.Contains(arg, want) }) {
+		t.Errorf("an Oh My Pi role's start command %q names the Claude role's runtime directory %s", omp.Argv, want)
 	}
 }

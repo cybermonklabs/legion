@@ -208,7 +208,7 @@ def refuse_undecidable(tree, tags: set) -> None:
     is true on Linux by its first term alone, and a reading that stopped there would pass on the
     branch that writes it and refuse only once another change made the second term matter.
     """
-    for name in sorted(_names(tree)):
+    for name in sorted(names_of(tree)):
         if not decidable(name, tags):
             raise Unmodelled(name)
 
@@ -389,7 +389,7 @@ def wanted(path: Path, tree, first: set, platforms: list, release: int) -> list:
     """The platforms of `platforms` that build `path` under some choice of the declared tags, so
     the sets must build it there. A file the platform never builds, and a file under a name no
     set can turn on, such as a tag no package declares, wants nothing."""
-    names = sorted(_names(tree))
+    names = sorted(names_of(tree))
     out = []
     for goos, goarch in platforms:
         if not suffix_platform(path, goos, goarch):
@@ -414,7 +414,7 @@ def matrix(tags: list, files: list, platforms: list, release: int) -> list:
     for path in files:
         tree = constraint(Path(path))
         refuse_undecidable(tree, first)
-        names = sorted(name for name in _names(tree) if name in first)
+        names = sorted(name for name in names_of(tree) if name in first)
         for goos, goarch in wanted(Path(path), tree, first, platforms, release):
             if evaluate(tree, first, goos, goarch, release):
                 continue
@@ -447,12 +447,12 @@ def matrix(tags: list, files: list, platforms: list, release: int) -> list:
     return [sorted(first)] + [sorted(chosen) for chosen in sets]
 
 
-def _names(tree) -> set:
+def names_of(tree) -> set:
     if tree[0] == "name":
         return {tree[1]}
     if tree[0] == "const":
         return set()
-    return set().union(*[_names(part) for part in tree[1:]])
+    return set().union(*[names_of(part) for part in tree[1:]])
 
 
 def main() -> None:

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -74,6 +75,7 @@ type versionNewsLive struct {
 	named     bool
 	trees     map[string]*versionNewsTree
 	claimants map[claim.Token]*versionNewsClaimant
+	apply     func(context.Context, string, string, intake.Fact) (intake.Result, error)
 }
 
 type versionNewsTree struct {
@@ -193,12 +195,15 @@ func (r *versionNewsLive) boot(gates string, steps []record.DesignStep, repo str
 	r.claimants = map[claim.Token]*versionNewsClaimant{}
 	r.rt, r.built = fake.NewRuntime(), &built{}
 	r.rt.InPod = true
-	r.dispatchAs(versionNewsPerson, http.MethodPost, "/api/v1/projects", map[string]string{"key": cfg.Project, "name": "Approved version news, " + gates}, nil)
+	r.dispatchAs(versionNewsPerson, http.MethodPost, "/api/v2/projects", map[string]string{"key": cfg.Project, "name": "Approved version news, " + gates}, nil)
 	fixture()
 	r.seed()
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.pullsGitHub()
+	o.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		r.apply = apply
+	}
 	r.d = startDaemonLogging(t, cfg, o, r.log())
 	r.note("daemon booted under gates.design: %s, project %s, each tree's root on repository %s, dispatch_url %s", gates, cfg.Project, repo, r.dispatch.base)
 	for _, tree := range r.trees {
@@ -734,14 +739,10 @@ func (c *versionNewsClaimant) backward(to phase.Phase, reason string) (int, api.
 
 func (r *versionNewsLive) register(architect *versionNewsClaimant, step record.DesignStep, artifact string, version int) {
 	r.t.Helper()
-	status, failure := architect.call("/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: architect.grant(), Issue: architect.issue, ArtifactID: artifact, Version: version, Step: step,
-	})
-	if status != http.StatusOK {
-		r.fail("the architect's register_gate of %s's %s document %s at version %d = %d %s: %s, want 200",
-			architect.issue, step, artifact, version, status, failure.Code, failure.Error)
+	if err := registerGateFact(r.t.Context(), r.apply, r.dispatch.base, r.dispatch.token, architect.issue, step, artifact, version); err != nil {
+		r.fail("the registration of %s's %s document %s at version %d: %v", architect.issue, step, artifact, version, err)
 	}
-	r.note("POST /legion/v1/gates/register: %s's %s document %s at version %d, taken", architect.issue, step, artifact, version)
+	r.note("the registration of %s's %s document %s at version %d, applied through the daemon's fact intake", architect.issue, step, artifact, version)
 }
 
 type versionNewsApproval struct {

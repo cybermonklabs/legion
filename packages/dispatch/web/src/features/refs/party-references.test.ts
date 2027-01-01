@@ -1,19 +1,13 @@
 import { beforeAll, expect, test } from "bun:test";
 import { referenceReading } from "@legion/contracts";
 
-import { replyPrefill, seededDraft } from "../conversation/composer-draft";
+import { freshSeededDraft, replyPrefill, seededDraft } from "../conversation/composer-draft";
 
+import { draftParties, partyMentionSpan } from "./draft-party-markdown";
 import { loadedEngine, warmMarkdownRenderer } from "./markdown-engine";
 import { draftReading, parsedLinkWords } from "./parsed-references";
 import { partyMention, partyOfAddress } from "./party-mention";
-import {
-  draftParties,
-  inLinkWords,
-  inlineLinks,
-  isPartyRoute,
-  linkOf,
-  partyMentionSpan,
-} from "./party-references";
+import { inLinkWords, inlineLinks, isPartyRoute, linkOf } from "./party-references";
 import { readTextReferences } from "./text-references";
 
 beforeAll(async () => {
@@ -28,6 +22,52 @@ test("a party written as a worded link's address is delivered to", () => {
     named: true,
     targets: [`session:${SESSION}`],
   });
+});
+
+test("quoted agent and role addresses remain references without becoming recipients", () => {
+  const body = [
+    `> [Earlier reader](${AGENT})`,
+    "continued without a marker to dispatch://role/earlier",
+    "",
+    "- > Nested citation to dispatch://role/witness",
+    "",
+    "Please reply, [current reviewer](dispatch://role/reviewer).",
+  ].join("\n");
+  expect(draftParties(body)).toEqual({ named: true, targets: ["role:reviewer"] });
+  expect(readTextReferences(body).references.flatMap((found) => found.reference ?? [])).toEqual([
+    AGENT,
+    "dispatch://role/earlier",
+    "dispatch://role/witness",
+    "dispatch://role/reviewer",
+  ]);
+  expect(draftParties(`> ${AGENT}`)).toEqual({ named: false, targets: [] });
+});
+
+test("an agent quoted in a delimited preamble remains a citation", () => {
+  const body = `---\n> Earlier witness: ${AGENT}\n---\n\nPlease reply, dispatch://role/reviewer.`;
+  expect(draftParties(body)).toEqual({ named: true, targets: ["role:reviewer"] });
+  expect(readTextReferences(body).references.some((found) => found.reference === AGENT)).toBe(true);
+});
+
+test("recipient addresses must lie inside an authored Markdown block or table cell", () => {
+  const body = [
+    `> | Earlier reader |`,
+    "> | --- |",
+    `> | Witness | ${AGENT} |`,
+    "",
+    "| Current reader |",
+    "| --- |",
+    "| dispatch://role/reviewer | dispatch://role/discarded |",
+    "",
+    "- Also ask dispatch://role/owner",
+  ].join("\n");
+  expect(draftParties(body)).toEqual({ named: true, targets: ["role:reviewer", "role:owner"] });
+  expect(readTextReferences(body).references.some((found) => found.reference === AGENT)).toBe(true);
+});
+
+test("a footnote definition does not nominate a recipient", () => {
+  const body = "Please ask dispatch://role/reviewer.[^x]\n\n[^x]: dispatch://role/footnote";
+  expect(draftParties(body)).toEqual({ named: true, targets: ["role:reviewer"] });
 });
 
 test("a party in a fenced code block is no target and names nobody", () => {
@@ -86,6 +126,35 @@ test("a party's mention is found with the words that name it", () => {
   });
 });
 
+test("removing the current session's address leaves the same address in a quote intact", () => {
+  const quoted = `> [Planner](${AGENT}) asked earlier.`;
+  const body = `${quoted}\n\n[@Planner](${AGENT}) here is the answer.`;
+
+  expect(
+    seededDraft(
+      [],
+      body,
+      { kind: "session", sessionId: SESSION },
+      {
+        draftParties,
+        partyMentionSpan,
+      }
+    )
+  ).toBe(`${quoted}\n\nhere is the answer.`);
+});
+
+test("adding a missing seed preserves a quote at the beginning of a draft", () => {
+  const quoted = `> [Planner](${AGENT}) asked earlier.\n\nHere is the answer.`;
+  const seeded = seededDraft(
+    [{ target: "role:reviewer", title: "reviewer" }],
+    quoted,
+    { kind: "issue", issueKey: "CORE-1" },
+    { draftParties, partyMentionSpan }
+  );
+  expect(seeded).toBe(`[@reviewer](dispatch://role/reviewer)\n\n${quoted}`);
+  expect(draftParties(seeded ?? "").targets).toEqual(["role:reviewer"]);
+});
+
 test("a party written only in code is mentioned nowhere", () => {
   expect(partyMentionSpan(`Run \`dispatch send ${AGENT}\` first.`, `session:${SESSION}`)).toBe(
     undefined
@@ -139,14 +208,14 @@ test("a seed and a reply's prefill end in one space, so a word typed at once nam
 
   expect(prefill([planner])).toBe(`[@Planner](${AGENT}) `);
   expect(prefill([reviewer, planner])).toBe(both);
-  expect(seededDraft([reviewer, planner], "", owner)).toBe(both);
+  expect(freshSeededDraft([reviewer, planner])).toBe(both);
   expect(prefill([])).toBe("");
-  expect(seededDraft([], "", owner)).toBe("");
-  expect(seededDraft([planner], "hello", owner)).toBe(`[@Planner](${AGENT}) hello`);
+  expect(freshSeededDraft([])).toBe("");
+  expect(seededDraft([planner], "hello", owner, undefined)).toBe(`[@Planner](${AGENT}) hello`);
   for (const [seed, carried] of [
     [prefill([planner]), [planner]],
     [prefill([reviewer, planner]), [reviewer, planner]],
-    [seededDraft([reviewer, planner], "", owner), [reviewer, planner]],
+    [freshSeededDraft([reviewer, planner]), [reviewer, planner]],
   ] as const) {
     expect(draftParties(`${seed}hello`).targets).toEqual(carried.map((party) => party.target));
   }

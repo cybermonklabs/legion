@@ -81,8 +81,7 @@ function pluginFailures(entries: readonly unknown[]): string[] {
     typeof data === "object" &&
     data !== null &&
     "cause" in data &&
-    typeof data.cause === "string" &&
-    data.cause.startsWith("extension") &&
+    data.cause === "reported by an extension" &&
     "route" in data &&
     typeof data.route === "string"
       ? [data.route]
@@ -368,6 +367,8 @@ async function fallbackPane(options: {
         entry !== null &&
         "type" in entry &&
         entry.type === "model_change" &&
+        !("resolvedModelIsFallback" in entry && entry.resolvedModelIsFallback === true) &&
+        !("fallbackReturn" in entry) &&
         "model" in entry &&
         typeof entry.model === "string"
           ? [entry.model]

@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/natsversion"
+	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testport"
@@ -106,14 +107,10 @@ func TestConnectAgainstAClosedPortReturnsAnErrorUnreachableAccepts(t *testing.T)
 
 func TestAServerThatNeverAnswersTheTLSHandshakeIsUnreachable(t *testing.T) {
 	t.Parallel()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
+	silent := tlstimeouttest.Silent(t)
 	ended := make(chan error, 1)
 	go func() {
-		_, err := natsauth.Connect([]string{"wss://" + listener.Addr().String()}, "", t.Name(), nats.Timeout(100*time.Millisecond))
+		_, err := natsauth.Connect([]string{"wss://" + silent}, "", t.Name(), nats.Timeout(time.Second))
 		ended <- err
 	}()
 	if err := testwait.Receive(t, "the connect to end at its timeout", ended); !natsauth.Unreachable(err) {

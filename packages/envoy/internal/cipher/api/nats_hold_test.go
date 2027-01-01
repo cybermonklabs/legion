@@ -91,10 +91,13 @@ func newHoldRig(t *testing.T) *holdRig {
 			operator = entry
 		}
 	}
-	rig := &holdRig{t: t, pool: pool, key: private, issuer: issuer, signer: signer, deps: api.Deps{NATSHold: api.NATSHold{
-		Store: natshold.Store{Pool: pool, Schema: parsed.Query().Get("search_path")}, Keys: []ed25519.PublicKey{public},
-		OperatorToken: tokens.Verify, OperatorAccount: operator.Account,
-	}}}
+	rig := &holdRig{t: t, pool: pool, key: private, issuer: issuer, signer: signer, deps: api.Deps{
+		NATSHold: api.NATSHold{
+			Store: natshold.Store{Pool: pool, Schema: parsed.Query().Get("search_path")}, Keys: []ed25519.PublicKey{public},
+			OperatorToken: tokens.Verify, OperatorAccount: operator.Account,
+		},
+		SessionPaths: api.SessionPaths{Token: tokens.Verify, Store: servingPaths()},
+	}}
 	rig.restart()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { rig.mux.Load().ServeHTTP(w, req) }))
 	t.Cleanup(server.Close)
@@ -336,6 +339,9 @@ func TestTheCutoverRecordIsWrittenOnlyUnderItsHold(t *testing.T) {
 		require(t, "a cutover PUT naming another hold id", http.StatusConflict, "hold_mismatch")
 	rig.do(http.MethodPut, "/v1/nats-hold/cutover", rig.token(holdListenerAccount), rig.cutoverBody("session", "done", "hold-h", 3)).
 		require(t, "a listener entry's cutover PUT", http.StatusForbidden, "not_operator")
+
+	rig.do(http.MethodPut, "/v1/nats-hold/cutover", rig.operator(), rig.cutoverBody("daemon/ACME", "done", "hold-h", 3)).
+		require(t, "a cutover PUT for a family that no hold converts", http.StatusBadRequest, "bad_request")
 
 	done := rig.do(http.MethodPut, "/v1/nats-hold/cutover", rig.operator(), rig.cutoverBody("session", "done", "hold-h", 3)).
 		require(t, "the cutover PUT under held", http.StatusOK, "")
@@ -687,15 +693,15 @@ func TestTheHoldRoutesCarryTheirSignatures(t *testing.T) {
 		t.Fatalf("the convert record carries no written_at: %s", mustJSON(records[0]))
 	}
 
-	noSig := rig.cutoverBody("dispatch", "done", "hold-s", 3)
+	noSig := rig.cutoverBody("session", "done", "hold-s", 3)
 	delete(noSig, "sig")
 	rig.do(http.MethodPut, "/v1/nats-hold/cutover", op, noSig).require(t, "a cutover write with no sig", http.StatusBadRequest, "bad_signature")
-	rig.do(http.MethodPut, "/v1/nats-hold/cutover", op, rig.cutoverBody("dispatch", "done", "hold-s", 2)).
+	rig.do(http.MethodPut, "/v1/nats-hold/cutover", op, rig.cutoverBody("session", "done", "hold-s", 2)).
 		require(t, "a cutover write signed over another gen", http.StatusBadRequest, "bad_signature")
 	if stored := rig.count(`select count(*) from nats_cutover`); stored != 0 {
 		t.Fatalf("the unsigned and mis-signed cutover writes stored %d rows", stored)
 	}
-	rig.do(http.MethodPut, "/v1/nats-hold/cutover", op, rig.cutoverBody("dispatch", "done", "hold-s", 3)).require(t, "the signed cutover write", http.StatusOK, "")
+	rig.do(http.MethodPut, "/v1/nats-hold/cutover", op, rig.cutoverBody("session", "done", "hold-s", 3)).require(t, "the signed cutover write", http.StatusOK, "")
 	cutovers := rig.do(http.MethodGet, "/v1/nats-hold/cutover", op, nil).require(t, "GET /v1/nats-hold/cutover", http.StatusOK, "")
 	var families []map[string]json.RawMessage
 	if err := json.Unmarshal(cutovers.fields["families"], &families); err != nil || len(families) != 1 {
@@ -707,7 +713,7 @@ func TestTheHoldRoutesCarryTheirSignatures(t *testing.T) {
 	_ = json.Unmarshal(families[0]["state"], &state)
 	_ = json.Unmarshal(families[0]["hold_id"], &holdID)
 	_ = json.Unmarshal(families[0]["hold_gen"], &holdGen)
-	rig.requireSigned("the dispatch cutover row", families[0], signedrecord.Cutover(family, state, holdID, holdGen))
+	rig.requireSigned("the cutover row", families[0], signedrecord.Cutover(family, state, holdID, holdGen))
 
 	if _, err := rig.pool.Exec(context.Background(), `delete from nats_hold`); err != nil {
 		t.Fatal(err)

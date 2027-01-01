@@ -42,6 +42,7 @@ func TestTheTotalsFramesRoundTrip(t *testing.T) {
 		},
 		{"a hello that counts", `{"type":"hello2","bootToken":"boot-1","modelTotals":true}`, Hello2{BootToken: "boot-1", ModelTotals: true}},
 		{"a hello that does not count", `{"type":"hello2","bootToken":"boot-1"}`, Hello2{BootToken: "boot-1"}},
+		{"a hello whose shim numbers its turn ends", `{"type":"hello2","bootToken":"boot-1","modelTotals":true,"turnEnds":true}`, Hello2{BootToken: "boot-1", ModelTotals: true, TurnEnds: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			encoded, err := json.Marshal(tc.frame)

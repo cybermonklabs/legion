@@ -40,7 +40,7 @@ func protectedPath(path string) bool {
 			return true
 		}
 	}
-	if goFixture(path) {
+	if goFixture(path) || verbatimCopy(path) {
 		return true
 	}
 	name := filepath.Base(path)
@@ -87,7 +87,7 @@ func rewriteGo(path string, src []byte) ([]byte, error) {
 	for _, decl := range f.Decls {
 		switch d := decl.(type) {
 		case *ast.FuncDecl:
-			if d.Name.IsExported() || brokerDocs || (path == "packages/envoy/internal/dispatch/api/inbox_read.go" && d.Name.Name == "markInboxReadThreads") {
+			if d.Name.IsExported() || brokerDocs || (path == "packages/envoy/internal/dispatch/api/inbox/inbox_read.go" && d.Name.Name == "markInboxReadThreads") {
 				keep[d.Doc] = true
 			}
 			if brokerDocs && d.Name.Name == "routes" {
@@ -123,7 +123,7 @@ func rewriteGo(path string, src []byte) ([]byte, error) {
 	for _, group := range f.Comments {
 		if keep[group] || readGoGroup(path, group) || slices.ContainsFunc(group.List, func(c *ast.Comment) bool {
 			text := commentText(c.Text)
-			return license(text)
+			return license(text) || readGateCitation(path, c.Text)
 		}) {
 			continue
 		}
@@ -131,7 +131,7 @@ func rewriteGo(path string, src []byte) ([]byte, error) {
 			continue
 		}
 		for _, c := range group.List {
-			if goDirective(c.Text) || readGateCitation(path, c.Text) || strings.HasPrefix(c.Text, "//carry:part ") {
+			if goDirective(c.Text) || strings.HasPrefix(c.Text, "//carry:part ") {
 				continue
 			}
 			start := fset.PositionFor(c.Pos(), false).Offset

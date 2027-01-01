@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  A person's move of a stopped root back to todo now starts it again when the event of that move never
+  arrives and only a snapshot reload or the task admission's listing shows it, including a listing that
+  shows a root that never ran under a new parent or at a later in_progress. The issue worker's custody write now also folds the
+  root's own event log from that todo: a later Backlog move or removal of the legion label holds the
+  root again, so only a todo after the last stop starts it, once. A todo older than a first listing that
+  proves no move now also starts the root once, and the root keeps the listing's newer title and parent.
+time: 2026-12-31T15:54:10Z
+custom:
+    Issue: INFRA-9179

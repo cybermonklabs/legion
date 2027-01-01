@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  While the Envoy listener cannot say which sessions replaced the session that a delivery went to, `503 ENVOY_UNAVAILABLE` no longer names that session. The caller can be a session with no part in the thread. This holds for an answer to a comment or a message and for a read of a message's thread, on `/api/v1` and `/api/v2`.
+time: 2026-12-31T06:07:00Z
+custom:
+  Issue: INFRA-10465

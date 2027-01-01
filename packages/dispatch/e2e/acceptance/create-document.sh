@@ -34,7 +34,6 @@ umask 077
 work="$(mktemp -d)"
 readonly work
 mkdir "$work/home" "$work/state"
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 key=""
 closed=0
@@ -101,8 +100,8 @@ q() { jq -rn --arg v "$1" '$v|@uri'; }
 send() {
   local -a data=()
   [[ $# -lt 3 ]] || data=(-H 'Content-Type: application/json' --data-binary "$3")
-  status="$(curl -sS -X "$1" -o "$work/body" -w '%{http_code}' -H "@$work/auth" "${data[@]}" \
-    "$base$2" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
+  status="$(curl -sS -X "$1" -o "$work/body" -w '%{http_code}' -H @- "${data[@]}" \
+    "$base$2" 2>"$work/curl" < <(bearer))" || status="curl failed: $(<"$work/curl")"
 }
 
 get() { send GET "$1"; }

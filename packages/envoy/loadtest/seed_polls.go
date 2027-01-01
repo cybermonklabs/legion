@@ -285,7 +285,7 @@ func makePollsPlan(sf seedFile) (pollsPlan, error) {
 }
 
 func runSeedPolls(args []string) error {
-	fs := flag.NewFlagSet("seed-polls", flag.ExitOnError)
+	fs := newCommandFlagSet("seed-polls", flag.ExitOnError)
 	var f refsFlags
 	f.register(fs)
 	out := fs.String("out", "", "polls-seed.json path (default $LOADTEST_ROOT/polls-seed.json)")

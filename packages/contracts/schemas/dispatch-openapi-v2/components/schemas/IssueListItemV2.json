@@ -20,6 +20,12 @@
         "string"
       ]
     },
+    "billing_owner_email": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "blocked_by": {
       "items": {
         "type": "string"
@@ -28,6 +34,10 @@
         "array",
         "null"
       ]
+    },
+    "cancelled_close_seq": {
+      "format": "int64",
+      "type": "integer"
     },
     "claim": {
       "anyOf": [
@@ -84,6 +94,9 @@
         "null",
         "string"
       ]
+    },
+    "eligible": {
+      "type": "boolean"
     },
     "key": {
       "type": "string"
@@ -198,6 +211,17 @@
       ]
     },
     "status": {
+      "enum": [
+        "triage",
+        "icebox",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+        "done"
+      ],
       "type": "string"
     },
     "step_count": {
@@ -211,6 +235,12 @@
     },
     "title": {
       "type": "string"
+    },
+    "unmet_blockers": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "updated_at": {
       "format": "date-time",

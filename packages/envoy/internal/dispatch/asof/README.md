@@ -10,15 +10,15 @@ In slice order the ten statements come from:
 
 2. The reduced issue listing in the same index test.
 
-3. The person lookup in `api/issue_assignee.go`, which names no shadowed table.
+3. The person lookup in `api/core/issue_assignee.go`, which names no shadowed table.
 
 4. Issue priority standing, with `refs.IssuePriorityTerms`, `refs.IssuePriorityColumns`, and `refs.IssuePriorityJoin` expanded.
 
-5. Agent conversations, with `agentConversationRootsCTE`, `unreadDirectRepliesCTE`, and `messageColumns` expanded.
+5. Agent conversations, with `agentConversationRootsCTE`, `UnreadDirectRepliesCTE`, and `MessageColumns` expanded.
 
 6. A message thread root with the synthetic `SEARCH` and `CYCLE` clauses from `TestBindKeepsTheStatementsOwnWithList`.
 
-7. An open ask's waiting person, with `WaitingOnExpression` and `LastReplyJoin` expanded.
+7. An open ask's waiting person, with `askrows.WhoseTurn` and `askrows.NewestReply` expanded.
 
 8. The WITH-list literal case in `TestBindKeepsTheStatementsOwnWithList`.
 

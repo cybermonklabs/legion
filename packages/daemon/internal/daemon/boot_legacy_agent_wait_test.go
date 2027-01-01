@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -22,19 +23,73 @@ import (
 
 const legacyAgentWaitsMigration = 20261218200127
 
-const obligationTimersRemoved = `update core_obligation_tables t set state = jsonb_set(t.state, '{Table,Entries}', (
-	select coalesce(jsonb_agg(e - 'WorkPoint' - 'AlertPoint' - 'OutagePoint' - 'Deadline' - 'WorkDue' - 'OwnerTold' - 'Alerted' - 'Outage' order by n), '[]'::jsonb)
-	from jsonb_array_elements(t.state->'Table'->'Entries') with ordinality as x(e, n)))
-	where t.core = 'workflow' and jsonb_typeof(t.state->'Table'->'Entries') = 'array';
-delete from outbox where kind = 'core_point' and payload->>'point' in ('work', 'alert', 'outage')`
-
-func applyLegacyAgentWaits(t *testing.T, pool *store.Pool) error {
+func applyLegacyAgentWaits(t *testing.T, st *store.Store) error {
 	t.Helper()
-	if _, err := pool.Exec(t.Context(), migrationSQL(t, legacyAgentWaitsMigration)); err != nil {
+	if _, err := st.Migrate(t.Context()); err != nil {
 		return err
 	}
-	_, err := pool.Exec(t.Context(), obligationTimersRemoved)
+	return st.BuildClaimIndexes(t.Context())
+}
+
+func putLegacyAgentWait(ctx context.Context, tx pgx.Tx, version record.PlanVersion, tasks []record.PlanTask, steps []record.PlanStep,
+	issue record.Issue, firstPull int, waiting string, waited time.Time) error {
+	if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {
+		return err
+	}
+	if err := putHeldPredecessorIssue(ctx, tx, issue); err != nil {
+		return err
+	}
+	number := firstPull
+	for _, task := range tasks {
+		if task.Branch == "" {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at,
+			failing, fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, state, mergeability, merge_sha)
+			values ($1, $2, $3, $4, $5, $6, '[]', 0, 0, 'null', $7, '', '', 'open', '', '')`,
+			issue.Key, issue.Repo, number, task.Branch, "head-"+task.Task, time.Time{}, int64(task.Generation)); err != nil {
+			return fmt.Errorf("seed the pull request of legacy task %s: %w", task.Task, err)
+		}
+		number++
+	}
+	_, err := tx.Exec(ctx, `update plan_tasks set step_wait = 'agent', step_wait_since = $3 where issue = $1 and generation = $2 and task = $4`,
+		issue.Key, int64(issue.Generation), waited, waiting)
 	return err
+}
+
+func seedLegacyAgentWait(t *testing.T, pool *store.Pool, key string) {
+	t.Helper()
+	project, err := claim.ProjectToken("LEGION")
+	if err != nil {
+		t.Fatal(err)
+	}
+	architect, err := claim.NewToken(project, key, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waited := time.Now().Add(-time.Hour).UTC()
+	version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		GivenBy: architect, GivenAt: waited.Add(-time.Hour)}
+	running := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+	tasks := []record.PlanTask{
+		{Issue: key, Generation: 1, Task: "x", PlanVersion: 1, BlockText: "Do x.", State: record.TaskRunning, Place: running,
+			Branch: claim.TaskBranch(key, "x")},
+		{Issue: key, Generation: 1, Task: "y", PlanVersion: 1, BlockText: "Do y.", State: record.TaskRunning, Place: running,
+			Branch: claim.IssueBranch(key)},
+		{Issue: key, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Do z.", Needs: []string{"x", "y"}, State: record.TaskWaiting},
+	}
+	steps := record.NameAgents(nil, []record.KeyName{{Name: "k", AgentKey: "k", Generation: 1}}, nil, []record.PlanStep{
+		{Issue: key, Generation: 1, Task: "x", Position: 1, Role: "tester", AgentKey: "k", Type: planmodel.TypeTesting},
+		{Issue: key, Generation: 1, Task: "y", Position: 1, Role: "tester", AgentKey: "k", Type: planmodel.TypeTesting},
+		{Issue: key, Generation: 1, Task: "z", Position: 1, Role: "reviewer", Type: planmodel.TypeReview},
+	})
+	issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: key, Title: "root", Phase: phase.Testing, Generation: 1, Status: "in_progress", HandedOver: true}
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return putLegacyAgentWait(ctx, tx, version, tasks, steps, issue, 44, "y", waited)
+	}); err != nil {
+		t.Fatalf("seed %s with y's wait for k as an earlier release wrote it: %v", key, err)
+	}
 }
 
 func TestALegacyWaitForAnAgentStartsItsStepOnceTheAgentIsFreeAfterTheMigration(t *testing.T) {
@@ -63,14 +118,11 @@ func TestALegacyWaitForAnAgentStartsItsStepOnceTheAgentIsFreeAfterTheMigration(t
 
 func legacyAgentWaitStartsAfterTheMigration(t *testing.T, kept bool) {
 	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
+	st := storeBeforeTheLegacyWaitConversion(t)
+	pool := st.Pool()
 	records := record.NewStore()
 	const key = "LEGION-208"
 	project, err := claim.ProjectToken("LEGION")
-	if err != nil {
-		t.Fatal(err)
-	}
-	architect, err := claim.NewToken(project, key, claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,47 +130,7 @@ func legacyAgentWaitStartsAfterTheMigration(t *testing.T, kept bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waited := time.Now().Add(-time.Hour).UTC()
-	version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
-		GivenBy: architect, GivenAt: waited.Add(-time.Hour)}
-	running := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-	tasks := []record.PlanTask{
-		{Issue: key, Generation: 1, Task: "x", PlanVersion: 1, BlockText: "Do x.", State: record.TaskRunning, Place: running},
-		{Issue: key, Generation: 1, Task: "y", PlanVersion: 1, BlockText: "Do y.", State: record.TaskRunning, Place: running},
-		{Issue: key, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Do z.", Needs: []string{"x", "y"}, State: record.TaskWaiting},
-	}
-	steps := record.NameAgents(nil, []record.KeyName{{Name: "k", AgentKey: "k", Generation: 1}}, nil, []record.PlanStep{
-		{Issue: key, Generation: 1, Task: "x", Position: 1, Role: "tester", AgentKey: "k", Type: planmodel.TypeTesting},
-		{Issue: key, Generation: 1, Task: "y", Position: 1, Role: "tester", AgentKey: "k", Type: planmodel.TypeTesting},
-		{Issue: key, Generation: 1, Task: "z", Position: 1, Role: "reviewer", Type: planmodel.TypeReview},
-	})
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
-			return err
-		}
-		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Project: "LEGION", Tree: key, Title: "root", Phase: phase.Testing, Generation: 1, Status: "in_progress", HandedOver: true}, phase.Testing); err != nil {
-			return err
-		}
-		for i, task := range []string{"x", "y"} {
-			stored, err := records.Plan(ctx, tx, key, 1)
-			if err != nil {
-				return err
-			}
-			row, _ := stored.TaskOf(task)
-			branch, err := records.AssignTaskBranch(ctx, tx, row.ID)
-			if err != nil {
-				return err
-			}
-			if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets",
-				Number: 44 + i, Task: task, Generation: 1, Branch: branch, HeadSHA: "head-" + task, Failing: []string{}}); err != nil {
-				return err
-			}
-		}
-		return records.SetStepWait(ctx, tx, key, 1, "y", record.StepWaitAgent, &waited)
-	}); err != nil {
-		t.Fatalf("seed %s with y's wait for k as an earlier release wrote it: %v", key, err)
-	}
+	seedLegacyAgentWait(t, pool, key)
 	if kept {
 		if _, err := pool.Exec(ctx, `insert into core_subjects (core, subject, now, minted) values ($1, $2, 0, 0)`, workflowcore.Name, key); err != nil {
 			t.Fatalf("keep a workflow core state of %s: %v", key, err)
@@ -138,7 +150,7 @@ func legacyAgentWaitStartsAfterTheMigration(t *testing.T, kept bool) {
 		t.Fatalf("y's row waits for %q with mark %d before the migration, want its agent with mark 0: the case is not seeded", stepWait, mark)
 	}
 
-	if err := applyLegacyAgentWaits(t, pool); err != nil {
+	if err := applyLegacyAgentWaits(t, st); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	stepWait, mark := wait()
@@ -182,9 +194,8 @@ func legacyAgentWaitStartsAfterTheMigration(t *testing.T, kept bool) {
 	}
 }
 
-func seedLegacyRetroWait(t *testing.T, pool *store.Pool, records *record.Postgres, key string) {
+func seedLegacyRetroWait(t *testing.T, pool *store.Pool, key string) {
 	t.Helper()
-	ctx := context.Background()
 	project, err := claim.ProjectToken("LEGION")
 	if err != nil {
 		t.Fatal(err)
@@ -198,40 +209,19 @@ func seedLegacyRetroWait(t *testing.T, pool *store.Pool, records *record.Postgre
 		GivenBy: architect, GivenAt: waited.Add(-time.Hour)}
 	tasks := []record.PlanTask{
 		{Issue: key, Generation: 1, Task: "r", PlanVersion: 1, BlockText: "Do r.", Needs: []string{"x"}, Merges: true, State: record.TaskRunning,
-			Place: record.TaskPlace{Kind: record.PlaceRetro}},
+			Place: record.TaskPlace{Kind: record.PlaceRetro}, Branch: claim.IssueBranch(key)},
 		{Issue: key, Generation: 1, Task: "x", PlanVersion: 1, BlockText: "Do x.", State: record.TaskRunning,
-			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Branch: claim.TaskBranch(key, "x")},
 	}
 	steps := record.NameAgents(nil, []record.KeyName{{Name: "k", AgentKey: "k", Generation: 1}}, nil, []record.PlanStep{
 		{Issue: key, Generation: 1, Task: "r", Position: 1, Role: "implementer", AgentKey: "k", Type: planmodel.TypeImplementation},
 		{Issue: key, Generation: 1, Task: "x", Position: 1, Role: "implementer", AgentKey: "k", Type: planmodel.TypeImplementation},
 		{Issue: key, Generation: 1, Task: "x", Position: 2, Role: "tester", Type: planmodel.TypeTesting},
 	})
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
-			return err
-		}
-		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Project: "LEGION", Tree: key, Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", HandedOver: true},
-			phase.Implementing); err != nil {
-			return err
-		}
-		for i, task := range []string{"r", "x"} {
-			stored, err := records.Plan(ctx, tx, key, 1)
-			if err != nil {
-				return err
-			}
-			row, _ := stored.TaskOf(task)
-			branch, err := records.AssignTaskBranch(ctx, tx, row.ID)
-			if err != nil {
-				return err
-			}
-			if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets",
-				Number: 54 + i, Task: task, Generation: 1, Branch: branch, HeadSHA: "head-" + task, Failing: []string{}}); err != nil {
-				return err
-			}
-		}
-		return records.SetStepWait(ctx, tx, key, 1, "r", record.StepWaitAgent, &waited)
+	issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: key, Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", HandedOver: true}
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return putLegacyAgentWait(ctx, tx, version, tasks, steps, issue, 54, "r", waited)
 	}); err != nil {
 		t.Fatalf("seed %s with r's retro waiting for k as an earlier release wrote it: %v", key, err)
 	}
@@ -239,11 +229,12 @@ func seedLegacyRetroWait(t *testing.T, pool *store.Pool, records *record.Postgre
 
 func legacyRetroWaitStartsAfterTheMigration(t *testing.T) {
 	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
+	st := storeBeforeTheLegacyWaitConversion(t)
+	pool := st.Pool()
 	records := record.NewStore()
 	const key = "LEGION-209"
-	seedLegacyRetroWait(t, pool, records, key)
-	if err := applyLegacyAgentWaits(t, pool); err != nil {
+	seedLegacyRetroWait(t, pool, key)
+	if err := applyLegacyAgentWaits(t, st); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	wait := func() (string, int64) {
@@ -297,10 +288,9 @@ func legacyRetroWaitStartsAfterTheMigration(t *testing.T) {
 
 func legacyBesideMergeRetroWaitIsRefused(t *testing.T) {
 	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
+	pool := storeBeforeTheLegacyWaitConversion(t).Pool()
 	const key = "LEGION-210"
-	seedLegacyRetroWait(t, pool, records, key)
+	seedLegacyRetroWait(t, pool, key)
 	if _, err := pool.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_beside_merge) values ($1, 1, $1, now(), true)
 		on conflict (issue, generation) do update set retro_beside_merge = true`, key); err != nil {
 		t.Fatalf("make %s's run walk the retro beside the merge: %v", key, err)

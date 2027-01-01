@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
@@ -21,6 +22,8 @@ const (
 	barrierListenerBeforeOwnershipDrain          = "listener-before-ownership-drain"
 	barrierRelayStartAfterJudgmentBeforeRecord   = "relay-start-after-judgment-before-record"
 	barrierRegistrationAfterMarkBeforeEntryWrite = "registration-after-mark-before-entry-write"
+	barrierPresenceObserverBeforeExit            = "presence-observer-before-exit"
+	barrierListenerBeforeDrain                   = "listener-before-drain"
 )
 
 var observationBarrierNames = []string{
@@ -33,6 +36,8 @@ var observationBarrierNames = []string{
 	barrierListenerBeforeOwnershipDrain,
 	barrierRelayStartAfterJudgmentBeforeRecord,
 	barrierRegistrationAfterMarkBeforeEntryWrite,
+	barrierPresenceObserverBeforeExit,
+	barrierListenerBeforeDrain,
 }
 
 func processBarrier(barrier string) bool {
@@ -43,21 +48,34 @@ func processBarrier(barrier string) bool {
 	return false
 }
 
-const (
-	observationAddrSetting = "ENVOY_OBSERVATION_ADDR"
-	observationHoldSetting = "ENVOY_OBSERVATION_HOLD"
-)
+// outlivesStop names the barriers that only a stopping listener reaches, so the stop does not release their holds.
+func outlivesStop(barrier string) bool {
+	return barrier == barrierPresenceObserverBeforeExit || barrier == barrierListenerBeforeDrain
+}
 
 const (
-	observationReached        = "reached"
-	observationReleased       = "released"
-	observationCanceled       = "canceled"
-	observationLoopPass       = "loop-pass"
-	observationStopAll        = "stop-all"
-	observationGainStart      = "gain-start"
-	observationPullRequest    = "pull-request"
-	observationRunExit        = "run-exit"
-	observationBindHolderRead = "bind-holder-read"
+	observationAddrSetting       = "ENVOY_OBSERVATION_ADDR"
+	observationHoldSetting       = "ENVOY_OBSERVATION_HOLD"
+	observationClockStartSetting = "ENVOY_OBSERVATION_CLOCK_START"
+	observationKeptWalksSetting  = "ENVOY_OBSERVATION_KEPT_WALKS_CLOCK"
+)
+
+const observationKeptWalksClockName = "kept-walks"
+
+const (
+	observationReached              = "reached"
+	observationReleased             = "released"
+	observationCanceled             = "canceled"
+	observationLoopPass             = "loop-pass"
+	observationStopAll              = "stop-all"
+	observationGainStart            = "gain-start"
+	observationPullRequest          = "pull-request"
+	observationRunExit              = "run-exit"
+	observationBindHolderRead       = "bind-holder-read"
+	observationSocketCheckArmed     = "relay-socket-check-armed"
+	observationSocketCheckCompleted = "relay-socket-check-completed"
+	observationSocketWatchExited    = "relay-socket-watch-exited"
+	observationKVLoopsWait          = "kv-loops-wait"
 )
 
 type observationPoint struct {
@@ -66,6 +84,7 @@ type observationPoint struct {
 	RunID       string `json:"run_id,omitempty"`
 	BindID      string `json:"bind_id,omitempty"`
 	Acquisition uint64 `json:"acquisition,omitempty"`
+	SocketID    uint64 `json:"socket_id,omitempty"`
 }
 
 func (s observationPoint) selects(point observationPoint) bool {
@@ -73,7 +92,8 @@ func (s observationPoint) selects(point observationPoint) bool {
 		(s.RelayID == "" || s.RelayID == point.RelayID) &&
 		(s.RunID == "" || s.RunID == point.RunID) &&
 		(s.BindID == "" || s.BindID == point.BindID) &&
-		(s.Acquisition == 0 || s.Acquisition == point.Acquisition)
+		(s.Acquisition == 0 || s.Acquisition == point.Acquisition) &&
+		(s.SocketID == 0 || s.SocketID == point.SocketID)
 }
 
 type observedBoundary struct {
@@ -97,6 +117,16 @@ type observedPullRequest struct {
 	Error    string `json:"error,omitempty"`
 }
 
+type observedSocketCheck struct {
+	Ordinal    uint64    `json:"ordinal"`
+	At         time.Time `json:"at"`
+	NextWatch  time.Time `json:"next_watch,omitempty"`
+	NextExpiry time.Time `json:"next_expiry,omitempty"`
+	Outcome    string    `json:"outcome,omitempty"`
+	Code       int       `json:"code,omitempty"`
+	Reason     string    `json:"reason,omitempty"`
+}
+
 type observationEvent struct {
 	Seq     uint64 `json:"seq"`
 	Kind    string `json:"kind"`
@@ -108,6 +138,7 @@ type observationEvent struct {
 	Owned    *bool                `json:"owned,omitempty"`
 	Reason   string               `json:"reason,omitempty"`
 	Sessions *int                 `json:"sessions,omitempty"`
+	Socket   *observedSocketCheck `json:"socket,omitempty"`
 }
 
 type observationHold struct {
@@ -188,10 +219,13 @@ func (o *observation) stop() {
 	default:
 	}
 	close(o.stopped)
-	for _, hold := range o.holds {
+	o.holds = slices.DeleteFunc(o.holds, func(hold *observationHold) bool {
+		if outlivesStop(hold.Barrier) {
+			return false
+		}
 		close(hold.released)
-	}
-	o.holds = nil
+		return true
+	})
 }
 
 func (o *observation) record(event observationEvent) {

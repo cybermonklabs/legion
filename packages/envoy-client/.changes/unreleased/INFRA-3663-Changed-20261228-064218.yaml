@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The tool's topic guide says that a CI copy on `github.<owner>.<repo>.ci.>` holds only the body
+  fields Dispatch's CI intake reads, not GitHub's whole body.
+time: 2026-12-28T06:42:18Z
+custom:
+  Issue: INFRA-3663

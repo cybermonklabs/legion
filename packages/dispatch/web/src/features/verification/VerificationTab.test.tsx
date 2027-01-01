@@ -4,6 +4,9 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { inABrowser } from "../../__tests__/app-query-client";
+import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
+import { userOnFakeClock } from "../../__tests__/user";
 import { api } from "../../api/client";
 import type {
   Artifact,
@@ -122,14 +125,15 @@ function renderTab(
     })
   );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
+  const tab = (active: boolean) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <VerificationTab artifact={artifact} issueKey="CORE-1" />
+        <VerificationTab active={active} artifact={artifact} issueKey="CORE-1" />
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { getIssueResults, view };
+  const view = render(tab(true));
+  return { getIssueResults, show: (active: boolean) => view.rerender(tab(active)), view };
 }
 
 let restore: (() => void) | undefined;
@@ -181,6 +185,77 @@ test("the check reads only its own history when an older server returns all chec
   expect(getIssueResults).toHaveBeenCalledTimes(2);
   expect(getIssueResults).toHaveBeenLastCalledWith("CORE-1", { check: "c1" });
 });
+
+test("an opened list of earlier results shows that CI can be read again, without an event", () =>
+  inABrowser(() =>
+    onFakeClock(async () => {
+      const newest = result();
+      const older = result({ created_at: "2026-10-19T10:00:00Z", id: "older-result" });
+      const reason = "Dispatch could not read the CI record.";
+      const notCounted = `It counts for nothing: ${reason}`;
+      const unread = { ci_unread: true };
+      const { getIssueResults, view } = renderTab(
+        verification,
+        [{ ...check("c1", [newest], unread), result_count: 2 }],
+        [check("c1", [newest, { ...older, not_counted: reason }], unread)]
+      );
+      restore = () => {
+        getIssueResults.mockRestore();
+        view.unmount();
+      };
+      const shown = () => view.container.textContent ?? "";
+      await onRealTurns(() => shown().includes("Show 1 earlier result"), "the kept result");
+      await userOnFakeClock().click(screen.getByRole("button", { name: "Show 1 earlier result" }));
+      await onRealTurns(() => shown().includes(notCounted), "the opened list");
+
+      getIssueResults.mockResolvedValue({
+        checks: [check("c1", [newest, older])],
+        issue: "CORE-1",
+        verification_artifact_id: "artifact-1",
+      });
+      await tick(28_000);
+      expect(shown()).toContain(notCounted);
+      await tick(3_000);
+      expect(shown()).not.toContain(notCounted);
+      expect(screen.getAllByTestId("verification-result")).toHaveLength(2);
+    })
+  ));
+
+test("an opened list of earlier results sends no read while another tab is shown", () =>
+  inABrowser(() =>
+    onFakeClock(async () => {
+      const newest = result();
+      const older = result({ created_at: "2026-10-19T10:00:00Z", id: "older-result" });
+      const unread = { ci_unread: true };
+      const { getIssueResults, show, view } = renderTab(
+        verification,
+        [{ ...check("c1", [newest], unread), result_count: 2 }],
+        [check("c1", [newest, older], unread)]
+      );
+      restore = () => {
+        getIssueResults.mockRestore();
+        view.unmount();
+      };
+      const shown = () => view.container.textContent ?? "";
+      await onRealTurns(() => shown().includes("Show 1 earlier result"), "the kept result");
+      await userOnFakeClock().click(screen.getByRole("button", { name: "Show 1 earlier result" }));
+      await onRealTurns(
+        () => screen.queryAllByTestId("verification-result").length === 2,
+        "the opened list"
+      );
+
+      const read = getIssueResults.mock.calls.length;
+      show(false);
+      await tick(10 * 60_000);
+      expect(getIssueResults).toHaveBeenCalledTimes(read);
+
+      show(true);
+      await onRealTurns(
+        () => getIssueResults.mock.calls.slice(read).some(([, query]) => query?.check === "c1"),
+        "a read of the list once the tab is shown again"
+      );
+    })
+  ));
 
 test("each check reads the server's answer over every result of it", async () => {
   const { getIssueResults, view } = renderTab(verification, [
@@ -483,6 +558,51 @@ test("an after-merge check with no default-branch merge says so", async () => {
   expect(screen.getByTestId("verification-check-compared-with").textContent).toBe(
     "Dispatch knows of no merge into a default branch."
   );
+});
+
+test("a check Dispatch read no repository for, holding no GitHub reader, says so", async () => {
+  const { getIssueResults, view } = renderTab(verification, [
+    check(
+      "c-no-reader",
+      [
+        result({
+          commit_stands: { answer: "unknown", reason: "no_github_reader" },
+          id: "result-1",
+        }),
+      ],
+      {
+        compared_nothing: "no_github_reader",
+        compared_with: [],
+        pass_stands: { answer: "unknown" },
+      }
+    ),
+    check(
+      "c-stored-head",
+      [
+        result({
+          check_block_id: "c-stored-head",
+          commit_sha: otherCommit,
+          commit_stands: { answer: "unknown", reason: "no_github_reader", repo: "acme/tools" },
+          id: "result-2",
+        }),
+      ],
+      { pass_stands: { answer: "unknown" } }
+    ),
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+  await screen.findByTestId("verification-checks");
+  expect(screen.getAllByTestId("verification-check-compared-with")[0].textContent).toBe(
+    "Dispatch has no GitHub reader configured, so it read no repository."
+  );
+  expect(
+    screen.getAllByTestId("verification-result-commit-stands").map((field) => field.textContent)
+  ).toEqual([
+    "Not known. Dispatch has no GitHub reader configured, so it read no repository.",
+    "Not known. Dispatch has no GitHub reader configured, so it could not read acme/tools.",
+  ]);
 });
 
 test("a basis in a linked repository names that repository", async () => {

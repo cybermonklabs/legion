@@ -1,0 +1,25 @@
+kind: Changed
+body: |-
+  A restore of Dispatch's database from an older backup no longer opens a private project.
+  Dispatch now takes a project out of the NATS bucket `envoy_private_projects` only when a person
+  makes it public or cancels its switch to private, and no longer whenever the database does not
+  call it private.
+  A key's value is the revision and state of the switch it stands for, in place of `private`; a
+  listener reads the keys alone, as before.
+  A listener now also reads the keys again where NATS lost writes and took as many others since.
+  Dispatch trusts what it last read of the keys for 3 seconds at most, so its next comparison after
+  that writes again a key that NATS lost.
+  Where the bucket names a private project that the database calls public, Dispatch makes it
+  private again; where the database does not have the project, Dispatch makes it again, private and
+  owned by the first administrator in `DISPATCH_ADMINS` who has signed in.
+  A project is also in the bucket while it turns private.
+  A process of every role (`DISPATCH_ROLES`) now makes this comparison, and no longer `worker` alone.
+  A start waits at most 5 seconds for this comparison before it serves a request.
+  Operators can alert on three WARNING lines: `dispatch: restored a private project in the database`,
+  `dispatch: a private project is missing from the database, and no administrator who has signed in
+  can own it`, and `dispatch: serving without having compared the list of private projects with the
+  database`.
+  An SQL statement alone no longer makes a project public: Dispatch makes it private again, so use
+  the project's access route.
+custom:
+  Issue: INFRA-9504

@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -42,7 +43,7 @@ var reconcilePair = record.VersionPair{ArtifactID: reconcileDoc, From: 4, To: 5}
 type changeSetDispatch struct {
 	dispatch.Client
 	mu      sync.Mutex
-	answer  func(pair record.VersionPair) (dispatch.ArtifactChanges, error)
+	answer  func(pair record.VersionPair) (documents.ArtifactChanges, error)
 	before  func(artifact string, version int) (int, error)
 	passed  []dispatch.Review
 	changes []record.VersionPair
@@ -54,7 +55,7 @@ func (d *changeSetDispatch) IssueEvent(_ context.Context, key string, id int64) 
 	return dispatchtest.NoStoredEvents(d.t, "changeSetDispatch", key, id)
 }
 
-func (d *changeSetDispatch) ArtifactChanges(_ context.Context, artifact string, from, to int) (dispatch.ArtifactChanges, error) {
+func (d *changeSetDispatch) ArtifactChanges(_ context.Context, artifact string, from, to int) (documents.ArtifactChanges, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	pair := record.VersionPair{ArtifactID: artifact, From: from, To: to}
@@ -62,9 +63,9 @@ func (d *changeSetDispatch) ArtifactChanges(_ context.Context, artifact string, 
 	if d.answer != nil {
 		return d.answer(pair)
 	}
-	return dispatch.ArtifactChanges{ArtifactID: artifact, From: from, To: to,
-		Sections: []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}},
-		Blocks:   []dispatch.BlockChange{{ID: "r2", Type: "requirement", Change: dispatch.ChangeChanged}}}, nil
+	return documents.ArtifactChanges{ArtifactID: artifact, From: from, To: to,
+		Sections: []documents.ArtifactSectionChange{{Heading: "Design", Change: documents.ChangeChanged}},
+		Blocks:   []documents.ArtifactBlockChange{{ID: "r2", Type: "requirement", Change: documents.ChangeChanged}}}, nil
 }
 
 func (d *changeSetDispatch) ApprovedVersionBefore(_ context.Context, artifact string, version int) (int, []dispatch.Review, error) {
@@ -91,6 +92,8 @@ type newsReconcileRig struct {
 	runner  *outbox
 	sup     *supervisor
 	rt      *fake.Runtime
+	// leftByEarlierRelease names the worker claims that the task path holds no launch of.
+	leftByEarlierRelease map[claim.Token]bool
 }
 
 func newNewsReconcileRig(t *testing.T) *newsReconcileRig {
@@ -212,7 +215,58 @@ func (r *newsReconcileRig) record(pair record.VersionPair, reason string) {
 
 func (r *newsReconcileRig) reconcile(attempts int) error {
 	r.t.Helper()
+	r.holdTaskLaunches()
 	return r.runner.designChanges(r.ctx, record.OutboxRow{ID: 1, Kind: record.OutboxKindDesignChanges, Issue: reconcileRoot, Attempts: attempts})
+}
+
+// holdTaskLaunches gives each worker claim a launch the task path holds, as the daemon's task workflow
+// gives every worker it starts. Design news starts only a worker claim the task path holds
+// (design_news.go taskClaimHeldTx). A claim the case marks left by an earlier release keeps none.
+func (r *newsReconcileRig) holdTaskLaunches() {
+	r.t.Helper()
+	holdWorkerLaunches(r.t, r.ctx, r.pool, r.leftByEarlierRelease)
+}
+
+// holdWorkerLaunches gives each worker claim in the store that has no task launch one, except the claims
+// in left.
+func holdWorkerLaunches(t *testing.T, ctx context.Context, pool *store.Pool, left map[claim.Token]bool) {
+	t.Helper()
+	err := store.Transact(ctx, pool, func(_ context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `select token, issue from claims c where role <> $1
+			and not exists (select 1 from task_agent_launches l where l.claim_token = c.token)`, string(claim.RoleArchitect))
+		if err != nil {
+			return err
+		}
+		type held struct{ token, issue string }
+		var unheld []held
+		for rows.Next() {
+			var h held
+			if err := rows.Scan(&h.token, &h.issue); err != nil {
+				rows.Close()
+				return err
+			}
+			if !left[claim.Token(h.token)] {
+				unheld = append(unheld, h)
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, h := range unheld {
+			if _, err := tx.Exec(ctx, `insert into task_issue_custody (issue) values ($1) on conflict (issue) do nothing`, h.issue); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `insert into task_agent_launches (issue, task_key, attempt, launch, claim_token, team_run)
+				select $1, 'news-rig', gen_random_uuid(), 1, $2, team_run from task_issue_custody where issue = $1`, h.issue, h.token); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("hold the worker claims' task launches: %v", err)
+	}
 }
 
 func (r *newsReconcileRig) recorded(pair record.VersionPair) (record.DesignChanges, bool) {
@@ -352,12 +406,12 @@ func TestAPairADispatchWithoutTheChangesRouteRefusesIsRetriedWithinTheRowsAttemp
 			r.member(reconcileRoot, "", phase.Reviewing)
 			r.told(reconcileRoot, record.AudienceHolder, 4)
 			r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
-			r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
+			r.client.answer = func(pair record.VersionPair) (documents.ArtifactChanges, error) {
 				if len(r.client.changes) > tc.refused {
-					return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
-						Sections: []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}}}, nil
+					return documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
+						Sections: []documents.ArtifactSectionChange{{Heading: "Design", Change: documents.ChangeChanged}}}, nil
 				}
-				return dispatch.ArtifactChanges{}, fmt.Errorf("%w: NOT_FOUND: no route for GET /api/v1/artifacts/%s/changes", dispatch.ErrNoChangesRoute, reconcileDoc)
+				return documents.ArtifactChanges{}, fmt.Errorf("%w: NOT_FOUND: no route for GET /api/v2/artifacts/%s/changes", dispatch.ErrNoChangesRoute, reconcileDoc)
 			}
 
 			attempts := min(tc.refused+1, designChangesAttempts)
@@ -399,8 +453,8 @@ func TestAPairOfADocumentDispatchNoLongerHoldsIsRecordedUnavailableWithNoRetry(t
 	r.member(reconcileRoot, "", phase.Reviewing)
 	r.told(reconcileRoot, record.AudienceHolder, 4)
 	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
-	r.client.answer = func(record.VersionPair) (dispatch.ArtifactChanges, error) {
-		return dispatch.ArtifactChanges{}, fmt.Errorf("%w: GET /api/v1/artifacts/%s/changes: 404 ARTIFACT_NOT_FOUND: artifact not found",
+	r.client.answer = func(record.VersionPair) (documents.ArtifactChanges, error) {
+		return documents.ArtifactChanges{}, fmt.Errorf("%w: GET /api/v2/artifacts/%s/changes: 404 ARTIFACT_NOT_FOUND: artifact not found",
 			dispatch.ErrDocumentNotFound, reconcileDoc)
 	}
 
@@ -455,8 +509,8 @@ func TestARunOfFailedReadsIsRetriedThenRecordedUnavailable(t *testing.T) {
 	r.member(reconcileRoot, "", phase.Reviewing)
 	r.told(reconcileRoot, record.AudienceHolder, 4)
 	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
-	r.client.answer = func(record.VersionPair) (dispatch.ArtifactChanges, error) {
-		return dispatch.ArtifactChanges{}, errors.New("dispatch: 500 INTERNAL: the database is restarting")
+	r.client.answer = func(record.VersionPair) (documents.ArtifactChanges, error) {
+		return documents.ArtifactChanges{}, errors.New("dispatch: 500 INTERNAL: the database is restarting")
 	}
 
 	for attempts := range designChangesAttempts - 1 {
@@ -498,8 +552,8 @@ func TestADecisionOnlyChangeRaisesWhatEachHolderTookAndSendsNothing(t *testing.T
 	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
 	r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, 1)
 	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
-	r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
-		return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
+	r.client.answer = func(pair record.VersionPair) (documents.ArtifactChanges, error) {
+		return documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
 	}
 
 	if err := r.reconcile(0); err != nil {
@@ -538,12 +592,12 @@ func TestAnUnchangedVersionRaisesWhatEachWorkingHolderTookAndSendsNoNews(t *test
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
-		answer dispatch.ArtifactChanges
+		answer documents.ArtifactChanges
 		took   int
 		starts []string
 	}{
-		{name: "an unchanged version", answer: dispatch.ArtifactChanges{Unchanged: true}, took: 5, starts: []string{}},
-		{name: "a changed section", answer: dispatch.ArtifactChanges{Sections: []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}}},
+		{name: "an unchanged version", answer: documents.ArtifactChanges{Unchanged: true}, took: 5, starts: []string{}},
+		{name: "a changed section", answer: documents.ArtifactChanges{Sections: []documents.ArtifactSectionChange{{Heading: "Design", Change: documents.ChangeChanged}}},
 			took: 4, starts: []string{reconcileRoot + "/architect@", reconcileRoot + "/reviewer@reviewing", reconcileChild + "/implementer@implementing"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -556,7 +610,7 @@ func TestAnUnchangedVersionRaisesWhatEachWorkingHolderTookAndSendsNoNews(t *test
 			r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateWorking, 1)
 			r.holder(reconcileChild, claim.RoleImplementer, supervise.StateWorking, 1)
 			r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
-			r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
+			r.client.answer = func(pair record.VersionPair) (documents.ArtifactChanges, error) {
 				answer := tc.answer
 				answer.ArtifactID, answer.From, answer.To = pair.ArtifactID, pair.From, pair.To
 				return answer, nil
@@ -808,6 +862,25 @@ func TestANewsOnlyStartForAnAcceptingMemberReachesItsOwningArchitectInTheHolderF
 	}
 	if !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileChild, 4)}) {
 		t.Fatalf("the architect's task carries %+v, want the accepting member's item", news)
+	}
+}
+
+func TestTheBootQueuesTheReconcileOfATreeOwedNews(t *testing.T) {
+	t.Parallel()
+	r := newNewsReconcileRig(t)
+	r.member(reconcileRoot, "", phase.Reviewing)
+	r.told(reconcileRoot, record.AudienceHolder, 4)
+	booting := &workflowRuntime{pool: r.pool, records: r.records, gatedSteps: config.DesignGateRootIssues.Steps(), dispatchProject: "LEGION",
+		log: quietLogger()}
+	if queued := r.reconcilesQueued(); queued != 0 {
+		t.Fatalf("design_changes rows before the boot = %d, want none: the case's own premise", queued)
+	}
+
+	if err := booting.reconcileDesignNewsAtBoot(r.ctx, time.Minute); err != nil {
+		t.Fatalf("the boot's reconcile of the news each tree is owed: %v", err)
+	}
+	if queued := r.reconcilesQueued(); queued != 1 {
+		t.Fatalf("design_changes rows after the boot = %d, want one: the tree is owed its news, and no ticker queues it", queued)
 	}
 }
 

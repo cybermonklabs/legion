@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The writers of `graph_tuples` name no guard index in their conflict clause, so they store a repeated fact once under the two old unique indexes, under one small unique index on a digest of the fact, and under all three. The release after this one can build the small index and drop the two old ones while servers of this release write.
+time: 2026-12-30T13:15:00Z
+custom:
+  Issue: INFRA-10428

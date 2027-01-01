@@ -29,7 +29,7 @@ func WithInstallationReadRetry(ctx context.Context, retry PageRetry) context.Con
 }
 
 func readInstallation[K comparable, V any](ctx context.Context, cache *ttlCache[K, V], key K, fetch func(context.Context) (V, error)) (V, error) {
-	ctx = context.WithValue(ctx, unconditionalKey{}, nil)
+	ctx = context.WithValue(ctx, unconditionalKey{}, false)
 	retry, _ := ctx.Value(installationReadRetryKey{}).(PageRetry)
 	if retry == nil {
 		return cache.get(ctx, key, installationLookupCalls, fetch)
@@ -149,8 +149,6 @@ func replayedPage(response *github.Response) bool {
 	call, _ := response.Request.Context().Value(restCallKey{}).(*restCall)
 	return call != nil && call.replayed
 }
-
-const numberedPerPage = 100
 
 func (c *Client) readListPage(ctx context.Context, token, target string, options restOptions, retry PageRetry) ([]byte, int, http.Header, *github.Response, error) {
 	var response *github.Response
@@ -690,6 +688,34 @@ func (c *Client) BranchRuleset(ctx context.Context, token, owner, repo string, i
 		return result, fmt.Errorf("ruleset %d did not answer a branch ruleset with a revision and rules", id)
 	}
 	return result, nil
+}
+
+// ClassicBranchProtection reports whether classic branch protection applies to branch: the
+// protection.enabled of GET /repos/{owner}/{repo}/branches/{branch}, which contents read answers.
+// The rules of a branch (BranchRuleChecks) hold rulesets alone, and reading what a classic rule
+// requires of reviews needs administration read, so a caller that needs those settings must take
+// true as unknown.
+func (c *Client) ClassicBranchProtection(ctx context.Context, token, owner, repo, branch string) (bool, error) {
+	if c == nil {
+		return false, ErrNoAppKey
+	}
+	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo)+"/branches/"+url.PathEscape(branch), owner+"/"+repo)
+	if err != nil {
+		return false, err
+	}
+	var answer struct {
+		Name       string `json:"name"`
+		Protection *struct {
+			Enabled *bool `json:"enabled"`
+		} `json:"protection"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return false, fmt.Errorf("branch %s: %w", branch, ShownErr(err))
+	}
+	if answer.Name != branch || answer.Protection == nil || answer.Protection.Enabled == nil {
+		return false, fmt.Errorf("branch %s did not answer whether classic branch protection applies", branch)
+	}
+	return *answer.Protection.Enabled, nil
 }
 
 // BranchRuleChecks lists required status contexts and code scanning tools, the Apps each context

@@ -35,8 +35,14 @@ import {
 } from "../src/codex/codex-session-record"
 import { codexStandbyLogFile } from "../src/codex/codex-standby"
 import { shellWord } from "../src/send-arguments"
-import { processReads } from "../src/session-identity"
+import {
+  processReads,
+  readForkedFrom,
+  readSessionHandoff,
+  sessionHandoffFile,
+} from "../src/session-identity"
 import { noProcFixture } from "./codex-no-proc-fixture"
+import { type Rollout, writeRollout } from "./codex-record-fixture"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
@@ -184,6 +190,17 @@ describe("with no /proc, the line ps printed of a process's arguments", () => {
       expect(await sharedAppServerLater(process.pid)).toBe(isShared)
     }
   })
+
+  test("is asked for whole, whatever width the terminal has", async () => {
+    noProc(
+      standInPs(
+        "ps-cuts",
+        'case "$*" in *" -ww"*) echo "codex app-server --listen x" ;; *) echo "codex" ;; esac',
+      ),
+    )
+    expect(sharedAppServer(process.pid, 60_000)).toBe(true)
+    expect(await sharedAppServerLater(process.pid)).toBe(true)
+  })
 })
 
 describe("the SessionEnd hook with no /proc", () => {
@@ -252,7 +269,7 @@ describe("the SessionEnd hook with no /proc", () => {
       generation: "load-1",
       session_id: session,
       source: "startup",
-      transcript_path: null,
+      transcript_path: "/rollout.jsonl",
     })
     const result = await runCodexHook("session-end", { session_id: session }, ps, data)
     expect(result.exitCode).toBe(0)
@@ -281,6 +298,65 @@ describe("the SessionStart hook with no /proc in a shared app server", () => {
     expect(stderr).not.toContain("was not recorded")
     expect(existsSync(sharedCodexRecordFile(data, process.pid, session))).toBe(true)
     expect(existsSync(codexStandbyLogFile(servers))).toBe(true)
+  })
+})
+
+describe("the SessionStart hook with no /proc in a Codex that no other process shares", () => {
+  const opened: Rollout[] = []
+  afterEach(() => {
+    for (const rollout of opened.splice(0)) rollout.close()
+  })
+
+  function ownCodex(name: string) {
+    const data = join(root, name)
+    const home = join(data, "home", ".codex")
+    const file = sessionHandoffFile(data, process.pid)
+    return {
+      rollout(from?: Rollout): Rollout {
+        const made = opened.length + 1
+        const thread = `019c0000-1234-7000-8000-00000000000${made}`
+        const source = from === undefined ? {} : { base: from.here(), forkedFrom: from.thread }
+        const rollout = writeRollout(home, { made, thread, ...source })
+        opened.push(rollout)
+        return rollout
+      },
+      async start({ path, thread: session_id }: Rollout, source: string) {
+        const input = { cwd: root, session_id, source, transcript_path: path }
+        const { exitCode, stderr } = await runCodexHook("session-start", input, own, data)
+        expect(exitCode).toBe(0)
+        expect(await readSessionHandoff(file)).toBe(session_id)
+        return { from: await readForkedFrom(file, session_id), stderr }
+      },
+    }
+  }
+
+  test("hands a fork over with the sessions its rollouts name, and a session after /clear without one", async () => {
+    const codex = ownCodex("own-fork")
+    const source = codex.rollout()
+    const fork = codex.rollout(source)
+    const later = codex.rollout(codex.rollout(fork))
+
+    expect((await codex.start(source, "startup")).from).toEqual([])
+    expect((await codex.start(fork, "fork")).from).toEqual([source.thread])
+    expect((await codex.start(later, "fork")).from).toEqual([fork.thread, source.thread])
+    expect((await codex.start(codex.rollout(), "clear")).from).toEqual([])
+  })
+
+  test("hands a fork of a session that only stood on the screen over without the session it served", async () => {
+    const codex = ownCodex("foreign-fork")
+    expect((await codex.start(codex.rollout(), "startup")).from).toEqual([])
+    expect((await codex.start(codex.rollout(codex.rollout()), "fork")).from).toEqual([])
+  })
+
+  test("hands a fork over without a source where its rollout cannot be read, and says so", async () => {
+    const codex = ownCodex("unread-fork")
+    const source = codex.rollout()
+    await codex.start(source, "startup")
+    const fork = codex.rollout(source)
+    writeFileSync(fork.path, "{ torn\n")
+    const { from, stderr } = await codex.start(fork, "fork")
+    expect(from).toEqual([])
+    expect(stderr).toContain("could not read which session this fork came from")
   })
 })
 
@@ -555,7 +631,7 @@ describe("with no /proc and a ps that never answers, a ps read once the stop has
       generation: "load-1",
       session_id: "s-standby-after-stop",
       source: "startup",
-      transcript_path: null,
+      transcript_path: "/rollout.jsonl",
     })
     const standby = Bun.spawn(["sleep", "300"])
     const ps = standInPs("ps-standby-after-stop", ANSWERS)
@@ -652,7 +728,7 @@ function heldServer(name: string): HeldServer {
 }
 
 async function entryMadeFifo(held: HeldServer): Promise<void> {
-  const ownStart = `-o lstart= -p ${held.server.pid}`
+  const ownStart = `-o lstart= -p ${held.server.pid} -ww`
   await until("the server's ownership, and its ps reads of the codex process", () => {
     if (!existsSync(held.entry)) return false
     if (!unanswered(held.pids).some((call) => call.asked === process.pid)) return false
@@ -699,7 +775,7 @@ async function writeTeardownRecords(data: string, thread: string): Promise<void>
     cwd: root,
     session_id: thread,
     source: "startup",
-    transcript_path: null,
+    transcript_path: "/rollout.jsonl",
   }
   await writeCodexSessionRecord(codexSessionRecordFile(data, process.pid), {
     ...record,

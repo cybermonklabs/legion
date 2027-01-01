@@ -124,7 +124,7 @@ pmdoc_differential_head(
 pmdoc_differential_base(
     name = "differential_base",
     base = "@pmdoc_base//:base",
-    proxy = "@pmdoc_base_proxy//:proxy",
+    proxy = "@pmdoc_comparison_proxy//:proxy",
     reading = "//packages/envoy/internal/dispatch/pmdoc:differential_test.go",
 )
 

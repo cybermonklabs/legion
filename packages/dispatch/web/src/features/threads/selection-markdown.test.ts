@@ -1,10 +1,29 @@
 import { afterEach, expect, test } from "bun:test";
 
-import { escapeLineStart, escapeMarkdownText, selectionMarkdown } from "./selection-markdown";
+import { scanReferences } from "../doc/drawn-titles";
+import { createDoc, createEditor } from "../doc/editor";
+import { compiledBlockSchema } from "../doc/schema";
+import { collectReferenceAnchors } from "../refs/RefLink";
+import {
+  escapeLineStart,
+  escapeMarkdownText,
+  readSelectionMarkdown,
+  selectionMarkdown,
+} from "./selection-markdown";
 
 afterEach(() => {
   document.body.replaceChildren();
 });
+
+function atReader<T>(path: string, read: () => T): T {
+  const previous = window.location.href;
+  window.history.replaceState(null, "", path);
+  try {
+    return read();
+  } finally {
+    window.history.replaceState(null, "", previous);
+  }
+}
 
 function markdownOf(html: string, select?: (root: HTMLElement) => Range, drawn = true): string[] {
   const root = document.createElement("div");
@@ -36,6 +55,26 @@ function between(root: HTMLElement, from: string, to: string): Range {
   }
   throw new Error(`no "${from}" … "${to}" in the text`);
 }
+
+test("the first source belongs to the first block that contributes quoted Markdown", () => {
+  const root = document.createElement("div");
+  root.className = "dispatch-markdown";
+  root.innerHTML =
+    '<p data-block-id="before">Unselected.</p><p data-block-id="empty"> </p>' +
+    '<p data-block-id="first"><strong>Ledger</strong> moves.</p><p> </p>' +
+    '<p data-block-id="last">Mirror follows.</p><p> </p>';
+  document.body.append(root);
+  const selection = document.createRange();
+  selection.setStart(root, 1);
+  selection.setEnd(root, root.childNodes.length);
+
+  const read = readSelectionMarkdown(selection, root);
+  expect(read.blocks).toEqual(["**Ledger** moves.", "Mirror follows."]);
+  expect(read.firstContentNode?.parentElement?.closest("[data-block-id]")).toBe(
+    root.querySelector('[data-block-id="first"]')
+  );
+  expect(read.lastContentNode?.parentElement).toBe(root.querySelector('[data-block-id="last"]'));
+});
 
 test("each paragraph is a block of its own, its line breaks and runs of space one space", () => {
   expect(markdownOf("<p>The audit\n   is done.</p>\n<p>Flip.</p>")).toEqual([
@@ -78,6 +117,16 @@ test("a code span holds its text as it reads, with no escape, whatever backticks
   expect(markdownOf("<p>press <kbd>q</kbd></p>")).toEqual(["press `q`"]);
 });
 
+test("selected inline code keeps spaces at both edges", () => {
+  const code = "<p><code>prefix  flag  suffix</code></p>";
+  expect(markdownOf(code, (root) => between(root, "  flag  ", "  flag  "))).toEqual([
+    "`   flag   `",
+  ]);
+  expect(markdownOf(code, (root) => between(root, "  flag", "flag"))).toEqual(["`  flag`"]);
+  expect(markdownOf(code, (root) => between(root, "flag", "flag  "))).toEqual(["`flag  `"]);
+  expect(markdownOf(code, (root) => between(root, "  ", "  "))).toEqual(["`  `"]);
+});
+
 test("a code block is one block: its fence, its language, and its lines as they are", () => {
   expect(
     markdownOf('<pre data-language="ts"><code>const a = "*";\n\n  return __a__;\n</code></pre>')
@@ -106,12 +155,135 @@ test("a link keeps its text and where it goes; a bare address stays bare", () =>
   expect(markdownOf("<p><a>plain</a></p>")).toEqual(["plain"]);
 });
 
+test("a selection inside an authored Dispatch web link keeps its label, mark and destination", async () => {
+  const href = `${window.location.origin}/issues/PANE-5/spec`;
+  const reference = "dispatch://PANE-5/spec";
+  const root = document.body.appendChild(document.createElement("div"));
+  const ydoc = await createDoc();
+  try {
+    const editor = await createEditor(root, {
+      access: "read",
+      awareness: null,
+      blockSchema: compiledBlockSchema,
+      onAskBlockHosts: () => {},
+      user: { color: "#f59e0b", name: "alice" },
+      watchPicture: () => () => {},
+      ydoc,
+    });
+    try {
+      editor.setMarkdown(`Before [the *new design draft*](${href}) and [${href}](${href}) after.`);
+      editor.setReferences({
+        mentions: new Map(),
+        onKeys: () => {},
+        scan: scanReferences,
+        statusMark: (document) => document.createElement("span"),
+        targets: new Map([[href, { href, reference, title: "Design specification" }]]),
+      });
+      const { dom } = editor.view;
+      expect(dom.querySelector("a")).toHaveAttribute("data-dispatch-ref", reference);
+      expect(selectionMarkdown(between(dom, "design", "design"), dom)).toEqual([
+        `[*design*](${href})`,
+      ]);
+      const chip = between(dom, "Design specification", "Design specification");
+      expect(selectionMarkdown(chip, dom)).toEqual([reference]);
+    } finally {
+      await editor.destroy();
+    }
+  } finally {
+    ydoc.destroy();
+  }
+});
+
+test("quoting part of a rendered Dispatch link keeps its label and canonical reference", () => {
+  const path = "/issues/PANE-5/spec";
+  const root = document.body.appendChild(document.createElement("div"));
+  root.className = "dispatch-markdown";
+  root.innerHTML = `<p>Before <a href="${window.location.origin}${path}">the <em>new design draft</em></a> after.</p>`;
+  collectReferenceAnchors(root);
+  expect(root.querySelector("a")).toHaveAttribute("href", path);
+  expect(root.querySelector("a")).toHaveAttribute("data-dispatch-ref", "dispatch://PANE-5/spec");
+  expect(selectionMarkdown(between(root, "design", "design"), root)).toEqual([
+    "[*design*](dispatch://PANE-5/spec)",
+  ]);
+});
+
+test.each(["plan", "conversation"])("a quoted authored link still opens its %s tab", (tab) => {
+  const path = `/issues/PANE-5/${tab}`;
+  const origin = window.location.origin;
+  const root = document.body.appendChild(document.createElement("div"));
+  root.className = "dispatch-markdown";
+  root.innerHTML = `<p>Before <a href="${path}">the <em>new design draft</em></a> after.</p>`;
+  collectReferenceAnchors(root);
+  expect(root.querySelector("a")).toHaveAttribute("href", path);
+  expect(root.querySelector("a")).toHaveAttribute("data-dispatch-ref", "dispatch://PANE-5");
+  const quote = selectionMarkdown(between(root, "design", "design"), root);
+  expect(quote).toEqual([`[*design*](${origin}${path})`]);
+});
+
+test("quoting an authored Plan link keeps the selected task query", () => {
+  const quote = atReader("/issues/PANE-5/plan", () =>
+    markdownOf('<p>Open the <a href="?task=t2"><em>Review task</em></a>.</p>', (root) => {
+      const [link] = collectReferenceAnchors(root);
+      const anchor = root.querySelector("a");
+      expect(anchor?.getAttribute("data-dispatch-ref")).toBe("dispatch://PANE-5");
+      expect(link?.anchor === anchor).toBe(true);
+      expect(anchor?.href).toBe("http://dispatch.test/issues/PANE-5/plan?task=t2");
+      return between(root, "task", "task");
+    })
+  );
+  expect(quote).toEqual(["[*task*](http://dispatch.test/issues/PANE-5/plan?task=t2)"]);
+});
+
+test("quoting an authored document comment keeps its preview and exact reader address", () => {
+  const id = "8d0ae364-5679-4f44-993a-c639950f5db4";
+  const path = `/issues/PANE-5/spec?v=2&comment=${id}#b-chart`;
+  const quote = markdownOf(
+    `<p>Read <a href="${path}"><em>the review comment</em></a>.</p>`,
+    (root) => {
+      const [link] = collectReferenceAnchors(root);
+      const anchor = root.querySelector("a");
+      expect(anchor?.getAttribute("data-dispatch-ref")).toBe(`dispatch://PANE-5/comment/${id}`);
+      expect(link?.anchor === anchor).toBe(true);
+      expect(anchor).toHaveAttribute("href", path);
+      return between(root, "review", "review");
+    }
+  );
+  expect(quote).toEqual([`[*review*](http://dispatch.test${path})`]);
+});
+
+test.each([
+  ["/issues/PANE-5/plan", "?task=t2", "http://dispatch.test/issues/PANE-5/plan?task=t2"],
+  [
+    "/issues/PANE-5/artifacts/spec?v=2",
+    "#b-chart",
+    "http://dispatch.test/issues/PANE-5/artifacts/spec?v=2#b-chart",
+  ],
+])("a quoted native link resolves against the reader at %s", (reader, href, target) => {
+  const quote = atReader(reader, () =>
+    markdownOf(`<p><a href="${href}"><strong>Review task</strong></a></p>`, (root) =>
+      between(root, "task", "task")
+    )
+  );
+  expect(quote).toEqual([`[**task**](${target})`]);
+});
+
 test("a Dispatch reference drawn as a chip posts as the reference", () => {
   expect(
     markdownOf(
       '<p>As <a href="/issues/PANE-5/spec" data-dispatch-ref="dispatch://PANE-5/spec"><span>PANE-5 spec</span></a> says</p>'
     )
   ).toEqual(["As dispatch://PANE-5/spec says"]);
+});
+
+test("a Dispatch reference that opens no page keeps the words the reader selected", () => {
+  const html =
+    '<p>As <a role="link" data-dispatch-ref="dispatch://requirement/1f4a7c2e"><span>each [first] reader waits</span></a>.</p>';
+  expect(markdownOf(html)).toEqual([
+    "As [each \\[first\\] reader waits](dispatch://requirement/1f4a7c2e).",
+  ]);
+  expect(markdownOf(html, (root) => between(root, "reader", "waits"))).toEqual([
+    "[reader waits](dispatch://requirement/1f4a7c2e)",
+  ]);
 });
 
 test("a picture keeps its description and its address", () => {
@@ -123,7 +295,66 @@ test("a picture keeps its description and its address", () => {
       '<p><a data-dispatch-href="dispatch://PANE/artifact/chart-png" href="/x"><img alt="chart" src="blob:1"></a></p>'
     )
   ).toEqual(["![chart](dispatch://PANE/artifact/chart-png)"]);
+  for (const drawn of ['<img alt="chart" src="blob:1">', "chart"]) {
+    expect(
+      markdownOf(
+        `<p><a data-dispatch-picture="dispatch://PANE/artifact/chart-png@v1" data-picture-caption="chart" href="/issues/PANE/artifacts/chart-png?v=1">${drawn}</a></p>`
+      )
+    ).toEqual(["![chart](dispatch://PANE/artifact/chart-png@v1)"]);
+  }
 });
+
+test("a quoted linked picture keeps its source and the authored saved-version destination", () => {
+  expect(
+    markdownOf(
+      '<p><a href="/issues/PANE-5/spec" data-dispatch-ref="dispatch://PANE-5/spec" ' +
+        'data-dispatch-authored-link="dispatch://PANE-5/spec#b-chart@v2">' +
+        '<span data-dispatch-doc-picture="dispatch://PANE/artifact/chart-png">' +
+        '<img alt="chart" src="blob:1"></span></a></p>'
+    )
+  ).toEqual(["[![chart](dispatch://PANE/artifact/chart-png)](dispatch://PANE-5/spec#b-chart@v2)"]);
+});
+
+test("quoting a failed linked picture keeps the selected fallback words and its link", () => {
+  expect(
+    markdownOf(
+      '<p><a href="https://example.com/chart"><span data-dispatch-doc-picture="dispatch://PANE/artifact/chart-png">' +
+        "<span>PANE chart-png</span></span></a></p>",
+      (root) => between(root, "chart", "chart")
+    )
+  ).toEqual(["[chart](https://example.com/chart)"]);
+});
+
+test("quoting a linked picture resolves both relative addresses against the source reader", () => {
+  const quote = atReader("/issues/PANE-5/artifacts/spec?v=2", () =>
+    markdownOf('<p><a href="#chart"><img data-link="#chart" src="./chart.png" alt="chart"></a></p>')
+  );
+  expect(quote).toEqual([
+    "[![chart](http://dispatch.test/issues/PANE-5/artifacts/chart.png)](http://dispatch.test/issues/PANE-5/artifacts/spec?v=2#chart)",
+  ]);
+});
+
+test.each(["/issues/PANE-5/artifacts/spec?v=2#b-chart", "#b-chart"])(
+  "a rendered linked picture keeps the exact saved block at %s after it is quoted",
+  (href) => {
+    const source = "https://example.com/chart.png";
+    const html = `<p><a href="${href}"><img data-link="${href}" src="${source}" alt="chart"></a></p>`;
+    const quote = atReader("/issues/PANE-5/artifacts/spec?v=2", () =>
+      markdownOf(html, (root) => {
+        const [reference] = collectReferenceAnchors(root);
+        expect(reference?.anchor.getAttribute("href")).toBe(
+          "/issues/PANE-5/artifacts/spec?v=2#b-chart"
+        );
+        const range = document.createRange();
+        range.selectNodeContents(root);
+        return range;
+      })
+    );
+    expect(quote).toEqual([
+      "[![chart](https://example.com/chart.png)](dispatch://PANE-5/artifact/spec#b-chart@v2)",
+    ]);
+  }
+);
 
 test("each list item is a block with its own mark, numbered by its place in the list", () => {
   expect(markdownOf("<ul><li><p>one</p></li><li><p>two <code>2</code></p></li></ul>")).toEqual([
@@ -202,6 +433,20 @@ test("text that is not formatting is escaped, so it posts as it reads", () => {
     "use \\<div> and \\&amp; but 3 < 4 & 5",
   ]);
   expect(escapeMarkdownText("_lead and trail_")).toBe("\\_lead and trail\\_");
+});
+
+test("an exclamation mark directly before a link is escaped, so the link is no picture", () => {
+  expect(markdownOf('<p>Wow!<a href="https://ledger.test/">the ledger</a></p>')).toEqual([
+    "Wow\\![the ledger](https://ledger.test/)",
+  ]);
+  expect(
+    markdownOf(
+      '<p>Wow!<a href="https://ledger.test/"><img alt="chart" data-link="" src="https://pictures.test/a.png"></a></p>'
+    )
+  ).toEqual(["Wow\\![![chart](https://pictures.test/a.png)](https://ledger.test/)"]);
+  expect(markdownOf('<p>Wow! <a href="https://ledger.test/">the ledger</a></p>')).toEqual([
+    "Wow! [the ledger](https://ledger.test/)",
+  ]);
 });
 
 test("what Markdown reads as a block's mark at the start of a line is escaped there alone", () => {

@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
@@ -12,7 +13,7 @@ import { waitingForPausedReads } from "../../api/query-client";
 import { useListReadBound } from "../../api/read-bound";
 import type { Artifact } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { RefusableButton } from "../../components/RefusableButton";
+import { heldPress } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { dangerText } from "../../theme/shell-classes";
 import { ConfirmDialog } from "../project/ConfirmDialog";
@@ -25,6 +26,9 @@ export const CLOSED_ISSUE_RENAME_REFUSAL = "This issue is closed. Reopen it to c
 
 export const CLOSED_ISSUE_DELETE_REFUSAL =
   "This issue is closed. Reopen it to delete this document.";
+
+export const CLOSED_ISSUE_NAME_VERSION_REFUSAL =
+  "This issue is closed. Reopen it to name a version.";
 
 const REMOVAL_IS_PERMANENT =
   "Removal is permanent: Dispatch keeps no copy of this document, and nothing brings it back.";
@@ -57,13 +61,19 @@ function stoppedCorrection(title: string): string {
 
 export function CorrectTitle({
   artifact,
+  draft,
+  menuOpener,
+  onDraftChange,
   refusal = null,
 }: {
   readonly artifact: Artifact;
+  readonly draft: string | undefined;
+  readonly menuOpener?: (() => HTMLElement | null) | undefined;
+  readonly onDraftChange: (draft: string | undefined) => void;
   readonly refusal?: string | null;
 }): ReactNode {
-  const [correcting, setCorrecting] = useState(false);
-  const [title, setTitle] = useState(artifact.name);
+  const title = draft ?? artifact.name;
+  const close = () => onDraftChange(undefined);
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   const rename = useKeyedWrite({
@@ -75,7 +85,7 @@ export function CorrectTitle({
       api.renameArtifact(corrected.id, { name }, bounds),
     onSettled: () => submitGuard.release(),
     onSuccess: (_result, { artifact: corrected }) => {
-      setCorrecting(false);
+      close();
       void refreshArtifact(queryClient, corrected);
     },
     onError: (error, { artifact: corrected }) => {
@@ -86,7 +96,7 @@ export function CorrectTitle({
     event.preventDefault();
     const name = title.trim();
     if (name === "" || name === artifact.name || refusal !== null) {
-      setCorrecting(false);
+      close();
       return;
     }
     submitGuard.guard(() => rename.mutate({ artifact, name }));
@@ -101,31 +111,28 @@ export function CorrectTitle({
     <TitleForm
       busyLabel="Saving…"
       formLabel="Correct title"
-      idle={
-        <RefusableButton
-          look="secondary-compact"
-          onPress={() => {
-            setTitle(artifact.name);
-            setCorrecting(true);
-          }}
-          refusal={refusal}
-        >
-          Correct title
-        </RefusableButton>
-      }
-      onCancel={() => {
-        setCorrecting(false);
-        setTitle(artifact.name);
-      }}
+      onCancel={close}
       onSubmit={submit}
-      onTitleChange={setTitle}
-      open={correcting}
+      onTitleChange={onDraftChange}
+      open={draft !== undefined}
+      opener={menuOpener}
       pending={rename.isPending}
       problem={problem}
       refusal={refusal}
       submitLabel="Save"
       title={title}
-    />
+    >
+      {menuOpener === undefined ? (
+        <Button
+          data-acts-at-once=""
+          onClick={heldPress(false, () => onDraftChange(artifact.name)).onClick}
+          refused={refusal ?? undefined}
+          variant="secondary-compact"
+        >
+          Correct title
+        </Button>
+      ) : null}
+    </TitleForm>
   );
 }
 
@@ -185,14 +192,14 @@ export function RemoveDocument({
 
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
-      <RefusableButton
-        busy={busy}
-        look="secondary-compact"
-        onPress={() => setConfirming(true)}
-        refusal={refusal}
+      <Button
+        onClick={heldPress(remove.isPending, () => setConfirming(true)).onClick}
+        pending={remove.isPending}
+        refused={refusal ?? undefined}
+        variant="secondary-compact"
       >
-        Delete
-      </RefusableButton>
+        {busy ?? "Delete"}
+      </Button>
       {problem === undefined || confirming ? null : (
         <p className={`text-sm ${dangerText}`} role="alert">
           {problem}
@@ -200,7 +207,6 @@ export function RemoveDocument({
       )}
       {confirming ? (
         <ConfirmDialog
-          body={REMOVAL_IS_PERMANENT}
           busyLabel={busy}
           confirmLabel="Delete"
           onCancel={() => setConfirming(false)}
@@ -209,7 +215,9 @@ export function RemoveDocument({
           }
           problem={problem}
           title={`Delete ${artifact.name}?`}
-        />
+        >
+          {REMOVAL_IS_PERMANENT}
+        </ConfirmDialog>
       ) : null}
     </div>
   );

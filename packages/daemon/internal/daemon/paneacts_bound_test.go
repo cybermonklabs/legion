@@ -190,7 +190,7 @@ func TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound(t *testing.T) {
 	if !errors.As(err, &bound) || bound.Op != paneuser.OpWorkspace || bound.Bound != paneusertest.RowBound {
 		t.Fatalf("the stopped helper's act answered %v, want the end of its bound of %s", err, paneusertest.RowBound)
 	}
-	stopped.Gone(t)
+	stopped.Reaped(t)
 	if err := testwait.Receive(t, "the second act's answer", finished); err != nil {
 		t.Fatalf("the second act on the store lock failed: %v", err)
 	}
