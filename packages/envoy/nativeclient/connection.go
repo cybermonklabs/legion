@@ -56,17 +56,20 @@ type Dial func(ctx context.Context, rights Rights, events Events) (Connection, e
 // Rights are what one sign-in gave the session, as the contracts write them (NewRights). The zero Rights are
 // those of a session that no sign-in has given any. Context is the session's context under them, the last part
 // of each subject. Authority is the text that states them in each call. Projects are the projects that they name.
-// NATS are the options that sign a connection in under them.
+// NamesProjects says that they hold those alone, also where none is left. Without it nobody can see which projects
+// they hold, as with the rights of a person or of the public. NATS are the options that sign a connection in under
+// them.
 //
 // PathChange is the number of the session's newest move between the two paths, as the answer to the token's request
 // names it, and nil where it names none. The host sets it, and never sets 0 for a number that it does not know. Another
 // number alone makes no other rights.
 type Rights struct {
-	Context    string
-	Authority  string
-	Projects   []string
-	NATS       []nats.Option
-	PathChange *uint64
+	Context       string
+	Authority     string
+	Projects      []string
+	NamesProjects bool
+	NATS          []nats.Option
+	PathChange    *uint64
 }
 
 // ErrOldPath is what a host's own Dial returns where the answer to its token's request names the old path, or neither
@@ -85,5 +88,16 @@ func NewRights(session string, answer native.TokenAnswer, options ...nats.Option
 	if err != nil {
 		return Rights{}, fmt.Errorf("nativeclient: the session's rights: %w", err)
 	}
-	return Rights{Context: id, Authority: string(authority), Projects: slices.Clone(answer.Projects), NATS: options}, nil
+	return Rights{
+		Context: id, Authority: string(authority), Projects: slices.Clone(answer.Projects),
+		NamesProjects: !slices.Contains([]string{native.RoleScopeAll, native.RoleScopePerson, native.RoleScopePublic}, answer.Scope),
+		NATS:          options,
+	}, nil
+}
+
+func (r Rights) heldProjects() heldProjects {
+	if !r.NamesProjects {
+		return heldProjects{}
+	}
+	return heldProjects{areNamed: true, names: slices.Clone(r.Projects)}
 }
