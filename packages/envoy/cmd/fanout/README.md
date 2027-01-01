@@ -49,7 +49,8 @@ While they are refused, it tries again every second.
 
 `/healthz` answers 200 for as long as the process works, because a restart helps against no refusal of a server.
 `/readyz` answers 200 only while the connections of both logins are open and have passed [their checks](../../internal/fanout/service/README.md), and once each slice that the process holds has read the lists of its sessions.
-Otherwise it answers 503, and its body names the login and the refusal, or a slice whose lists do not stand.
+A process whose liveness key does not stand isn't ready either, since it can own no slice.
+Otherwise it answers 503, and its body names the login and the refusal, the key, or a slice whose lists do not stand.
 
 ## Metrics
 
@@ -59,6 +60,7 @@ Otherwise it answers 503, and its body names the login and the refusal, or a sli
 | `envoy_fanout_slice_untaken` | 1 while no process can take a slice |
 | `envoy_fanout_openings_refused_total` | Tries to open the connections of a login that failed, by reason |
 | `envoy_fanout_hub_refused` | 1 while the last try met a build of the NATS server that is not permitted |
+| `envoy_fanout_hub_unlisted` | 1 while the newest connections to a set of servers met a build that `natsversion` doesn't list with `fix-numbered-old-block-get` |
 | `envoy_fanout_silent_connections_total` | Connections that were ended because their server answered no ping |
 | `envoy_fanout_quiet_copies_setting` | `ENVOY_FANOUT_QUIET_COPIES` |
 | `envoy_fanout_quiet_copies_limit` | How many copies for quiet sessions may be open at once now: the setting, or one where the build of the mailboxes' server forbids more |

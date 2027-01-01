@@ -128,33 +128,53 @@ func CallerRequests(t *testing.T, mounts []CallerMount) map[string]CallerRequest
 			}
 		}
 	}
+	if missing, stray := DealCallerRequests(requests, mounts); len(missing)+len(stray) > 0 {
+		t.Fatalf("callerRequests holds no request for %d mounts:\n\t%s\nand requests for %d names no server mounts:\n\t%s",
+			len(missing), strings.Join(missing, "\n\t"), len(stray), strings.Join(stray, "\n\t"))
+	}
+	return requests
+}
+
+// DealCallerRequests gives each case of mounts its CallerRequestOf under its own name. It answers the
+// mounts that have none, and the names whose request no mount takes.
+func DealCallerRequests(requests map[string]CallerRequest, mounts []CallerMount) (missing, stray []string) {
 	mounted := map[string]bool{}
-	var missing []string
 	for _, mount := range mounts {
 		mounted[mount.Name()] = true
-		request, ok := requests[mount.Name()]
-		if !ok && mount.At != nil {
-			request, ok = requests[mount.Method+" "+mount.Pattern]
-		}
+		request, name, ok := CallerRequestOf(requests, mount)
 		if !ok {
 			missing = append(missing, mount.Name())
-		} else if mount.At != nil {
-			requests[mount.Name()] = request.ToItsCase()
+			continue
 		}
+		mounted[name] = true
+		requests[mount.Name()] = request
 	}
-	var stray []string
 	for name := range requests {
 		if !mounted[name] {
 			stray = append(stray, name)
 		}
 	}
-	if len(missing)+len(stray) > 0 {
-		slices.Sort(missing)
-		slices.Sort(stray)
-		t.Fatalf("callerRequests holds no request for %d mounts:\n\t%s\nand requests for %d names no server mounts (once a case has taken the place of an old address, its request is named as the case: \"POST /new (case)\"):\n\t%s",
-			len(missing), strings.Join(missing, "\n\t"), len(stray), strings.Join(stray, "\n\t"))
+	slices.Sort(missing)
+	slices.Sort(stray)
+	return missing, stray
+}
+
+// CallerRequestOf is the request of mount among requests and the name that it stands under. A case
+// takes its own, and else the one under the name of its entry, which is then sent to the case.
+func CallerRequestOf(requests map[string]CallerRequest, mount CallerMount) (request CallerRequest, name string, ok bool) {
+	name = mount.Name()
+	request, ok = requests[name]
+	if mount.At == nil {
+		return request, name, ok
 	}
-	return requests
+	if !ok {
+		name = mount.Method + " " + mount.Pattern
+		request, ok = requests[name]
+	}
+	if !ok {
+		return nil, "", false
+	}
+	return request.ToItsCase(), name, true
 }
 
 func (w *CallerWorld) HoldParentArchitect(t *testing.T, child, session string) {

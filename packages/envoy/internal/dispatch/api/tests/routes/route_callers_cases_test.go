@@ -69,6 +69,23 @@ func TestACaseOfAWriteIsSentTheWriteOfItsEntry(t *testing.T) {
 	}
 }
 
+// A request that stands under the name of an entry is the one of its case, also where no address serves
+// that entry. A name that neither a mount nor an entry has is a stray.
+func TestARequestUnderTheNameOfAnEntryIsNoStray(t *testing.T) {
+	t.Parallel()
+	request := callerfixture.CallerRequest(func(*testing.T, *callerfixture.CallerWorld, callerfixture.CallerMount) func(*testing.T) callerfixture.CallerBuilt {
+		return nil
+	})
+	requests := map[string]callerfixture.CallerRequest{"DELETE /api/v2/issues/{key}/claim": request, "DELETE /api/v2/issues/{key}/claims": request}
+	missing, stray := callerfixture.DealCallerRequests(requests, callerHoldMounts(t, &core.Server{}))
+	if requests["DELETE /api/v2/made-up-holds (claim)"] == nil || !slices.Equal(missing, []string{"DELETE /api/v2/made-up-holds (subscription)"}) {
+		t.Errorf("the mounts %q have no request, want the case subscription alone: no request stands under its entry's name", missing)
+	}
+	if !slices.Equal(stray, []string{"DELETE /api/v2/issues/{key}/claims"}) {
+		t.Errorf("the strays are %q, want the one name that no entry has", stray)
+	}
+}
+
 func writesOfADaemon(table []core.ApiRouteForTest) []callerfixture.CallerMount {
 	var writes []callerfixture.CallerMount
 	for _, route := range table {

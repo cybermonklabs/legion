@@ -97,14 +97,14 @@ func TestAMemberRuleHoldsForEveryBodyThatIsRead(t *testing.T) {
 			}
 			what := fmt.Sprintf("%s %s, %s", route.Method, route.Pattern, rule)
 			before := snapshot()
-			send := func(body string) (*httptest.ResponseRecorder, core.ErrorBodyForTest) {
+			send := func(body string) (*httptest.ResponseRecorder, apitest.RefusalAnswer) {
 				t.Helper()
 				request := apitest.RawJSONRequest(asked.Method, asked.Target, body)
 				request.Header.Set("Authorization", "Bearer "+token)
 				response := httptest.NewRecorder()
 				handler.ServeHTTP(response, request)
 				contract.HoldStatusOrDefault(t, served, response)
-				return response, apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+				return response, apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 			}
 			if response, refusal := send(string(encoded)); response.Code != http.StatusForbidden || refusal.Code != "OAUTH_SCOPE_REQUIRED" {
 				t.Errorf("%s, the body alone = %d %s; want 403 OAUTH_SCOPE_REQUIRED", what, response.Code, response.Body.String())
