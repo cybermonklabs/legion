@@ -115,6 +115,7 @@ type LazyViewer struct {
 	Read   atomic.Bool  `json:"-" dispatch:"private"`
 	Viewer model.Viewer `json:"-" dispatch:"private"`
 	Err    error        `json:"-" dispatch:"private"`
+	epoch  <-chan struct{}
 	hold   atomic.Pointer[model.Viewer]
 	listed atomic.Pointer[string]
 }
@@ -155,6 +156,7 @@ func (s *Server) RequestViewer(ctx context.Context) (model.Viewer, error) {
 		return model.Viewer{}, ErrNoRequestViewer
 	}
 	lazy.once.Do(func() {
+		lazy.epoch = s.SocketAccess.Epoch()
 		lazy.Viewer, lazy.Err = s.ViewerOf(ctx, lazy.Caller)
 		lazy.Read.Store(true)
 	})
@@ -162,10 +164,16 @@ func (s *Server) RequestViewer(ctx context.Context) (model.Viewer, error) {
 }
 
 // ViewerAfterWait is ctx's caller with their projects read again, for an answer that a wait held back, and the context that
-// carries them. It reads them also where the caller saw every row: this server can hear of a change after the wait ended.
+// carries them. Where that read fails, the one before it stands while the caller saw every row and its access epoch stands.
 func (s *Server) ViewerAfterWait(ctx context.Context) (context.Context, model.Viewer, error) {
-	ctx, viewer, err := SnapshotViewerOf(ctx, s.Database())
-	return ctx, viewer, ViewerReadRefusal(err)
+	again, viewer, err := SnapshotViewerOf(ctx, s.Database())
+	if err != nil {
+		lazy, carried := ctx.Value(RequestViewerKey{}).(*LazyViewer)
+		if carried && lazy.Read.Load() && access.SeesEveryRow(lazy.Viewer) && lazy.epoch == s.SocketAccess.Epoch() {
+			return ctx, lazy.Viewer, nil
+		}
+	}
+	return again, viewer, ViewerReadRefusal(err)
 }
 
 // ViewerHidingRows is the caller's own view, and whether any row is hidden from it.

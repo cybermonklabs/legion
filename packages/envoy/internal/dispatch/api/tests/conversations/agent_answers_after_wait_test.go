@@ -156,7 +156,7 @@ func TestAnAgentsAnswerReachesOnlyACallerWhoStillSeesTheAgent(t *testing.T) {
 	}
 }
 
-func TestAnAgentsAnswerIsAnErrorWhereTheCallersAccessCannotBeRead(t *testing.T) {
+func TestAnAgentsAnswerWaitsForTheCallersAccessOnlyWhileAProjectIsPrivate(t *testing.T) {
 	t.Parallel()
 	for name, private := range map[string]bool{"every project is public": false, "a project is private": true} {
 		t.Run(name, func(t *testing.T) {
@@ -172,9 +172,9 @@ func TestAnAgentsAnswerIsAnErrorWhereTheCallersAccessCannotBeRead(t *testing.T) 
 			database.broken.Store(false)
 			for index, asked := range requests {
 				answer := answers[index]
-				if strings.Contains(answer.Body.String(), vaultWords) || answer.Code < http.StatusInternalServerError {
-					t.Errorf("%s answered %d %s while the caller's access could not be read, want an error without the agent's words",
-						asked.what, answer.Code, answer.Body)
+				if shows := strings.Contains(answer.Body.String(), vaultWords); shows == private || (answer.Code >= http.StatusInternalServerError) != private {
+					t.Errorf("%s answered %d %s while the caller's access could not be read, want an error without the agent's words: %t",
+						asked.what, answer.Code, answer.Body, private)
 				}
 			}
 		})
