@@ -30,10 +30,10 @@ func copyWaitCreate(name, filter string) map[string]any {
 	}}
 }
 
-// The event wait of a ci subject reads the CI copy stream through a consumer of its own: a listener's grant, and an
-// edge's, as the auth service issues each, take that consumer's filtered create, read, pull and delete, and nothing
-// wider: no create without a filter or with one outside the stream's subjects, no call on Dispatch's consumer, and no
-// consumer of the receipt stream. Host, Dispatch and session grants take none of it.
+// The event wait of a ci subject reads the CI copy stream through a consumer of its own: a listener's grant, as the
+// auth service issues it, takes that consumer's filtered create, read, pull and delete, and nothing wider: no create
+// without a filter or with one outside the stream's subjects, no call on Dispatch's consumer, and no consumer of the
+// receipt stream. Edge, host, Dispatch and session grants take none of it.
 func TestTheEventWaitsCopyConsumerIsAListenersAndNothingWider(t *testing.T) {
 	t.Parallel()
 	pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"hub-a"})
@@ -52,7 +52,7 @@ func TestTheEventWaitsCopyConsumerIsAListenersAndNothingWider(t *testing.T) {
 		allowed bool
 	}{
 		{"listener", pc.Deny(listener, natsgrant.SessionListenerOwner("hub-a")), "", true},
-		{"edge", pc.Deny(edge, natsgrant.ListenerPairOwner("hub-a")), natsgrant.EdgeInboxPrefix("hub-a"), true},
+		{"edge", pc.Deny(edge, natsgrant.ListenerPairOwner("hub-a")), natsgrant.EdgeInboxPrefix("hub-a"), false},
 		{"host", natsgrant.Host("hub-a"), "", false},
 		{"dispatch", natsgrant.Dispatch("hub-a", storeWords), "", false},
 		{"session", session, "", false},

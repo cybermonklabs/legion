@@ -145,7 +145,8 @@ func TestEventWaitRefusesAStartBeforeTheCopiesTheStreamRemoved(t *testing.T) {
 }
 
 // At an edge listener a CI copy reaches only a caller of the repository the copy names: a repository whose name reads the
-// same in a subject is another one, and a copy under a former name needs its current name.
+// same in a subject is another one, and a copy under a former name needs its current name. (An edge's NATS grant holds no
+// consumer on the CI copy stream today; this rig's connection has every permission, so it tests the listener's own rule.)
 func TestEventWaitHoldsAnEdgeCIWaitToTheCopysRepository(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)

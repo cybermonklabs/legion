@@ -139,7 +139,8 @@ func Presence() []string {
 // not in listenerGrant, since Host is built on that and a host's sessions share Host's user.
 // ListenerHost, WebhookListener and WebhookListenerHost hold these calls too, and Host and Dispatch
 // hold no call of the successors. Edge narrows the selection writes to the sessions' records, holds no
-// repair-bucket create and no call on the waiting items, and takes out the read of the names.
+// repair-bucket create and no call on the waiting items, and takes out the read of the names and the
+// CI copy wait calls (ciCopyWaitCalls), so an edge makes no consumer on the CI copy stream.
 // A hub that renders this set for its own listener gives that listener consumer delivery.
 // A listener connecting as a host or Dispatch user has none, and has no session of its own registered
 // at all: every registration it cannot give a consumer is refused by name and writes nothing.
@@ -399,9 +400,6 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //     bucket's message onto the Dispatch, GitHub, Slack, Legion, team, kept, resume and takeover
 //     subjects wherever a client subscribes them: the cycle refusal holds only for the
 //     notification stream's own consumers.
-//   - Its CI copy wait calls (ciCopyWaitCalls) also name any consumer of the CI copy stream, Dispatch's apart, so a
-//     consumer it creates there can push any CI copy, of any repository, to a subscriber as above. That is no read past
-//     the stream's MSG.GET, which already hands the edge every copy.
 //   - Today's agent, relay and resume subjects name no project, so it can publish on any
 //     session's, and a consumer on any filter reads any stored message.
 //   - Its KV calls write every record of the eight buckets of bus.ListenerBuckets: interests,
@@ -436,6 +434,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	removed = append(removed, migrationNames)
 	removed = append(removed, WaitingItems()...)
 	removed = append(removed, bus.EdgeWaitingReplyPrefix+"*.>")
+	removed = append(removed, ciCopyWaitCalls()...)
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")

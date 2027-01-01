@@ -38,7 +38,6 @@ var hostWithheld = []string{
 	"$JS.API.STREAM.MSG.GET.KV_envoy_presence",
 	"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
 	"$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
-	"$JS.API.CONSUMER.CREATE.ENVOY_CI_COPIES.event-wait-x.envoy.ci.copies.acme.repo.check_run.completed",
 	"$JS.API.CONSUMER.INFO.ENVOY_CI_COPIES.event-wait-x",
 	"$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_COPIES.event-wait-x",
 	"$JS.API.CONSUMER.DELETE.ENVOY_CI_COPIES.event-wait-x",
