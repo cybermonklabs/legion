@@ -1,4 +1,11 @@
-import { createContext, type ReactNode, useContext, useLayoutEffect, useRef } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useContext,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+} from "react";
 
 import { isReadRefusal } from "../../api/client";
 import { authorText } from "../issue-page/page-structure";
@@ -13,11 +20,10 @@ export const DashboardReplyFocus = createContext<ReplyFocus | null>(null);
 
 function useReplyRemoval(focus: ReplyFocus | null) {
   const box = useRef<HTMLDivElement>(null);
-  const latest = useRef(focus);
-  latest.current = focus;
+  const leave = useEffectEvent((focused: boolean) => focus?.leave(focused));
   useLayoutEffect(
     () => () => {
-      latest.current?.leave(box.current?.contains(document.activeElement) === true);
+      leave(box.current?.contains(document.activeElement) === true);
     },
     []
   );
