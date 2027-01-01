@@ -1,12 +1,19 @@
 {
   "get": {
-    "description": "Read one ask, as the lists of asks answer it, with the block position of its anchor. The ask's own fields at top level, ref (its dispatch:// address, \"\" for an ask no address names); include=thread adds its thread and include=mark (the person scope) the caller's mark on it. Its thread's claimant is the session holding its issue's claim and route its issue's route, whom a person's answer and replies also reach, and route_holder the session that route reaches now, live or one that has missed its heartbeats (route_status holder_unresponsive): the session itself or the role's holder; each is null when absent, route_holder also when nobody holds the route or the caller may not see who does, or when the Envoy listener did not answer, and all are null on a project document's ask. 404 ASK_NOT_FOUND for an id no ask has.",
+    "description": "Read one ask, as the lists of asks answer it, with the block position of its anchor. The ask's own fields at top level, ref (its dispatch:// address, \"\" for an ask no address names). priority is the issue's own, and resolved_priority the one it resolves to: its own, else that of the nearest issue above it that has one, whose key priority_from is; it is null where the priority is the issue's own or none, and where the caller does not read that issue; all three are null for an ask on a project document. include=thread adds its thread and include=mark (the person scope) the caller's mark on it. Its thread's claimant is the session holding its issue's claim and route its issue's route, whom a person's answer and replies also reach, and route_holder the session that route reaches now, live or one that has missed its heartbeats (route_status holder_unresponsive): the session itself or the role's holder; each is null when absent, route_holder also when nobody holds the route or the caller may not see who does, or when the Envoy listener did not answer, and all are null on a project document's ask. 404 ASK_NOT_FOUND for an id no ask has. At a cut the route reads the ask at its newest state event at or before the cut, with its newest reply then, and include=thread the replies, the edits, the answers and the followers that it had then. An ask opened after the cut is 404 ASK_NOT_FOUND. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /referenced_by_count, /revision, /options/*/id, /answer/id, /waiting_on_person, /approval/documents, /anchor/block_id, /rewrite, /question, /options, /multiple, /urgency, /question_tree, /thread/route_status, /thread/route_holder, /thread/route_status_reason, /thread/replies/*/body, /thread/replies/*/reply_block/text, /thread/replies/*/reply_block/removed, /thread/replies/*/reply_block/text_tree, /thread/replies/*/deliveries/*/state, /thread/replies/*/deliveries/*/reply_id, /thread/replies/*/deliveries/*/envelope_id, /thread/replies/*/deliveries/*/resolve_error, /thread/replies/*/deliveries/*/created_at, /thread/replies/*/deliveries/*/delivery, /thread/replies/*/deliveries/*/session_id, /thread/replies/*/anchor/orphaned, /thread/replies/*/anchor/block_id, /mark/snoozed_until, /anchor_block. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
     "operationId": "getApiV2AsksById",
     "parameters": [
       {
         "name": "id",
         "in": "path",
         "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "as_of",
+        "in": "query",
         "schema": {
           "type": "string"
         }
@@ -154,7 +161,6 @@
       "ACTOR_SESSION_MISMATCH": 403,
       "APPROVE_ONLY_TOKEN": 403,
       "ASK_NOT_FOUND": 404,
-      "AS_OF_TOKEN_NOT_SERVED": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
       "BROKER_TOKEN_NOT_ACTIVE": 401,
       "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -165,6 +171,7 @@
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
       "INTERNAL": 500,
+      "INVALID_AS_OF": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
       "NO_IDENTITY": 401,

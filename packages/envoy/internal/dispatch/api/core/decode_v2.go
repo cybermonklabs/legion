@@ -27,6 +27,8 @@ import (
 
 type PageQuery = routing.PageQuery
 
+type AsOfQuery = routing.AsOfQuery
+
 const (
 	DefaultListLimit = 50
 	MaxListLimit     = 200

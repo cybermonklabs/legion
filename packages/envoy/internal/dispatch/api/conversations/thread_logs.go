@@ -57,7 +57,7 @@ func (s *Server) listIssueCommentThreadsV2(w http.ResponseWriter, r *http.Reques
 	page.Person = query.Person
 	generation := s.ListAnswerGeneration()
 	seen := func(tx pgx.Tx) error {
-		_, err := access.SeenIssueV2(r.Context(), tx, r)
+		_, err := access.SeenIssueV2(r.Context(), tx, key)
 		return err
 	}
 	basis, err := conversationkit.Of(s.Server).ReadCommentListBasis(r.Context(), core.IssueOwner(key))
@@ -124,7 +124,7 @@ func (s *Server) listIssueMessageThreadsV2(w http.ResponseWriter, r *http.Reques
 	var selected threadpage.Selected
 	var rows messageThreadRows
 	err = legionkit.Of(s.Server).InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
-		ctx, err := access.SeenIssueV2(r.Context(), tx, r)
+		ctx, err := access.SeenIssueV2(r.Context(), tx, key)
 		if err != nil {
 			return err
 		}

@@ -342,7 +342,7 @@ func TestAnAskListAnswersNoKeptRouteThatExpiredWhileItHeldItsSnapshot(t *testing
 		{"the kept answer has expired", false, true, model.RouteNoHolder, 2},
 		{"another server's answer still holds", true, false, model.RouteLive, 1},
 	} {
-		for index, list := range []string{"the Inbox", "the ask list"} {
+		for _, list := range apitest.RoutedListTargets {
 			t.Run(kept.name+"/"+list, func(t *testing.T) {
 				t.Parallel()
 				roster, snapshot := &apitest.FakeRoster{}, &testserver.HeldSnapshot{}
@@ -365,10 +365,10 @@ func TestAnAskListAnswersNoKeptRouteThatExpiredWhileItHeldItsSnapshot(t *testing
 					}
 				}
 				snapshot.Armed.Store(true)
-				read := apitest.DispatchRequest(t, handler, http.MethodGet, apitest.RoutedListTargets[index], nil, "alice")
+				read := apitest.DispatchRequest(t, handler, http.MethodGet, list, nil, "alice")
 				apitest.RequireRoundTripSeedResponse(t, read, http.StatusOK, "read "+list)
 				if snapshot.Armed.Load() {
-					t.Fatalf("%s never read its rows in a batch, so nothing was refreshed behind its snapshot", list)
+					t.Fatalf("%s never read its rows, so nothing was refreshed behind its snapshot", list)
 				}
 				calls := roster.Lookups.Load() - before
 				if want := `"route_status":"` + kept.wantRoute + `"`; !strings.Contains(read.Body.String(), want) || calls != kept.wantCalls {
