@@ -37,6 +37,13 @@ func TestMessageIDsOnCodex(t *testing.T) {
 func TestMessageIDsOnClaudeCode(t *testing.T) {
 	install, gateway, token := liveSettings(t, "LEGION_TEST_CLAUDE_ACP")
 	wantPinned(t, "LEGION_TEST_CLAUDE", ".claude-code-pin")
+	wantAdapterPinned(t, install)
+	liveClaude(t, install, gateway, token, "anthropic/claude-haiku-5-5").keepsIDs(t, "claude/projects/*/*.jsonl")
+}
+
+// wantAdapterPinned fails unless the install has the version of Claude Code's adapter that the image has.
+func wantAdapterPinned(t *testing.T, install string) {
+	t.Helper()
 	const adapter = "@agentclientprotocol/claude-agent-acp"
 	var has struct{ Version string }
 	var pins struct{ Dependencies map[string]string }
@@ -48,7 +55,6 @@ func TestMessageIDsOnClaudeCode(t *testing.T) {
 	if want := pins.Dependencies[adapter]; has.Version == "" || has.Version != want {
 		t.Fatalf("the install has the version %q of the adapter, and the image %q", has.Version, want)
 	}
-	liveClaude(t, install, gateway, token, "anthropic/claude-haiku-5-5").keepsIDs(t, "claude/projects/*/*.jsonl")
 }
 
 func wantPinned(t *testing.T, variable, file string) {
