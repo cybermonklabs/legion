@@ -9,6 +9,10 @@
 -- No route ends a tie of a session to its person. Where a repair does, each comment the session
 -- received is asked for every other session it reached, which takes long for a session of thousands.
 --
+-- A program that writes ties to people or to sessions in bulk commits at most about 1,000 in one
+-- transaction: the time of the commit grows faster than their number (4,000 took 1.2 s, 16,000 took
+-- 26.5 s).
+--
 -- The log only grows: a row that a repair deletes is one that a later row repeats, so a delete needs
 -- no trigger. The release pass person-nodes-fill writes the rows of the ties stored before.
 --
