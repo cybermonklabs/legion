@@ -80,6 +80,10 @@ func (w *sightWalk) try(writer sightCaller, rule string, write sightWrite) *http
 	if nobodys != nil && (write.pair || write.twin != "" || writer.who == w.outsider.who && !taken(response)) {
 		w.judge.tells(route, writer.who, call, response, nobodys())
 	}
+	if closedToLimitedMembers(route, writer.login) {
+		w.wantOneRefusal(route, writer, call, response)
+		return response
+	}
 	if member := w.told[name+step]; member != nil && (writer.who == w.outsider.who || response.Code >= http.StatusInternalServerError) {
 		w.judge.status(route, writer.who, call, member, response, nobodys)
 	}

@@ -135,7 +135,7 @@ func TestAnAskInAListedProjectWhoseCountIsCutStillNamesItsRelatedItems(t *testin
 		t.Fatalf("create the ask: status=%d body=%s", response.Code, response.Body.String())
 	}
 	suggestions := apitest.DecodeBody[apitest.TestAskWithSuggestions](t, response).Advice.Suggestions
-	if suggestions.Outcome != searchkit.RelatedFoundForTest || apitest.RelatedIndex(suggestions.Related, related) != 0 {
+	if suggestions.Outcome != searchkit.RelatedFound || apitest.RelatedIndex(suggestions.Related, related) != 0 {
 		t.Fatalf("suggestions = %+v, want %s found", suggestions, related)
 	}
 }
@@ -380,7 +380,7 @@ func TestRelatedCheckMeaningLeavesExcludedIssuesOutOfItsWindow(t *testing.T) {
 	seedRelatedVectors(t, database, embedder, keys, append(vectors, relatedArcVector(0.8)))
 	excluded, keeper := keys[:len(titles)], keys[len(titles)]
 	crowded := awaitRelatedCheck(t, srv, *searchkit.NewRelatedInputForTest(searchkit.RelatedInputFieldsForTest{Project: "MWIN", Text: text, Viewer: search.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
-	if crowded.Outcome != searchkit.RelatedFoundForTest || crowded.Search != searchkit.RelatedMeaningAndKeywordsForTest ||
+	if crowded.Outcome != searchkit.RelatedFound || crowded.Search != searchkit.RelatedMeaningAndKeywords ||
 		crowded.SearchNote != "" || len(crowded.Related) != searchkit.SuggestionRelatedCountForTest {
 		t.Fatalf("the check with nothing excluded = %+v, want %d nearer issues found by meaning and keywords: an empty keyword fallback would prove nothing about the meaning window", crowded, searchkit.SuggestionRelatedCountForTest)
 	}
@@ -480,7 +480,7 @@ func moveToRelatedAllowance(t *testing.T, clk *clocktest.Fake, allowance time.Du
 	return end
 }
 
-func checkOnTheSide(srv *api.ServerForTest, ctx context.Context, input searchkit.RelatedInputForTest) <-chan *displaymodel.Suggestions {
+func checkOnTheSide(srv *api.ServerForTest, ctx context.Context, input searchkit.RelatedInput) <-chan *displaymodel.Suggestions {
 	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
 		if viewer, err := input.Viewer(ctx); err == nil {
@@ -491,7 +491,7 @@ func checkOnTheSide(srv *api.ServerForTest, ctx context.Context, input searchkit
 	return answered
 }
 
-func awaitRelatedCheck(t *testing.T, srv *api.ServerForTest, input searchkit.RelatedInputForTest) *displaymodel.Suggestions {
+func awaitRelatedCheck(t *testing.T, srv *api.ServerForTest, input searchkit.RelatedInput) *displaymodel.Suggestions {
 	t.Helper()
 	return testwait.Receive(t, "the related check to answer", checkOnTheSide(srv, t.Context(), input))
 }
@@ -819,7 +819,7 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 	}
 }
 
-func expireRelatedRecord(t *testing.T, srv *api.ServerForTest, clk *clocktest.Fake, lockTx pgx.Tx, input searchkit.RelatedInputForTest) *displaymodel.Suggestions {
+func expireRelatedRecord(t *testing.T, srv *api.ServerForTest, clk *clocktest.Fake, lockTx pgx.Tx, input searchkit.RelatedInput) *displaymodel.Suggestions {
 	t.Helper()
 	database := api.ServerDepsForTest(srv).Store
 	answered := checkOnTheSide(srv, t.Context(), input)
@@ -1037,7 +1037,7 @@ func (fixture askStateFixture) Answer(t *testing.T, name, login string, body map
 	return apitest.DecodeBody[model.Ask](t, response)
 }
 
-func checkThroughJSON(t *testing.T, srv *api.ServerForTest, input searchkit.RelatedInputForTest) apitest.TestSuggestions {
+func checkThroughJSON(t *testing.T, srv *api.ServerForTest, input searchkit.RelatedInput) apitest.TestSuggestions {
 	t.Helper()
 	encoded, err := json.Marshal(awaitRelatedCheck(t, srv, input))
 	if err != nil {

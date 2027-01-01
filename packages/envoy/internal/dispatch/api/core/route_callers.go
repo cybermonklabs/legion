@@ -1,8 +1,6 @@
 package core
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"net/http"
 
@@ -326,28 +324,6 @@ func DeclaredSocket(pattern string) RouteDecl {
 	panic("api: socketMounts declares no socket at " + pattern)
 }
 
-var ErrNoAdmittedCaller = errors.New("api: the request reached a layer behind the caller gate with no caller the gate admitted")
-
-type admittedCallerKey struct{}
-
-func AdmittedCallerOf(r *http.Request) (actor model.Actor, human, ok bool) {
-	return AdmittedCallerIn(r.Context())
-}
-
-func AdmitCaller(r *http.Request, caller ResolvedCaller) *http.Request {
-	ctx := r.Context()
-	noteRefusalCaller(ctx, caller)
-	if _, decided := ctx.Value(ResolvedCallerKey{}).(ResolvedCaller); !decided {
-		ctx = context.WithValue(ctx, ResolvedCallerKey{}, caller)
-	}
-	return r.WithContext(context.WithValue(ctx, admittedCallerKey{}, caller))
-}
-
-func AdmittedCallerIn(ctx context.Context) (actor model.Actor, human, ok bool) {
-	caller, ok := ctx.Value(admittedCallerKey{}).(ResolvedCaller)
-	return caller.Actor, caller.Human, ok
-}
-
 func (s *Server) AdmittedCaller(w http.ResponseWriter, r *http.Request) (actor model.Actor, human, ok bool) {
 	actor, human, ok = AdmittedCallerOf(r)
 	if !ok {
@@ -380,11 +356,6 @@ func refuseBearer(s *Server, w http.ResponseWriter, r *http.Request, rule routin
 	s.WriteHandlerError(w, r, BearerRefusal(rule))
 }
 
-func BearerRefusal(rule routing.Caller) error {
-	message, _ := BearerRefusalMessage(rule.Refusal)
-	return Errorf(rule.Refusal, "%s", message)
-}
-
 func refuseRemovalOfAnotherSession(_ *Server, w http.ResponseWriter, r *http.Request, rule routing.Caller) {
 	RefuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
 		"a session may remove only its own subscription; removing session %s's needs the %s scope",
@@ -398,20 +369,6 @@ func refuseUnprovenRemover(w http.ResponseWriter, r *http.Request, named string)
 	}
 	RefuseMissingScope(w, r, model.ScopePerson, why+", so this removal is refused. "+
 		"End the subscription in the agent's own program, or ask a person to unsubscribe the agent on the page.")
-}
-
-func BearerRefusalMessage(refusal apicode.Code) (message string, known bool) {
-	switch refusal {
-	case apicode.AcceptForbidden:
-		return "accept requires an agent bearer token", true
-	case apicode.HandoffForbidden:
-		return "a handoff is written by an agent session under a bearer token, naming itself in actor", true
-	case apicode.ReplyForbidden:
-		return "reply requires an agent bearer token", true
-	case apicode.CheckInOtherSession:
-		return "a reminder is recorded by the agent session the check-in names, under a bearer token", true
-	}
-	return "", false
 }
 
 func (s *Server) refuseNotTheDaemon(w http.ResponseWriter, r *http.Request, rule routing.Caller) {

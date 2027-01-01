@@ -193,7 +193,7 @@ func dialOutbox(urls []string, lookup func(string) (string, bool), credential na
 	if err != nil {
 		return nil, err
 	}
-	path, err := bus.DialReplyPath(urls, inbox, nil, options...)
+	path, err := bus.DialReplyPath(urls, inbox, options...)
 	if err != nil {
 		return nil, err
 	}

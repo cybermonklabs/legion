@@ -145,7 +145,6 @@ var Order = []string{
 	PersonNodesSession.Name,
 	PersonNodesPerson.Name,
 	ClickHouseMigration.Name,
-	DeferredIndexBuild.Name,
 	MigrationRun.Name,
 	GitHubGraphQLSlot.Name,
 }
