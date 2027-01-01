@@ -1354,7 +1354,10 @@ async function expectSurfaceNoGrowth(
     }
     if (run === surface.panel) {
       await page.keyboard.press("Escape");
-      const trigger = control(rowControls(surface.root), CONTROL.panelTrigger);
+      const trigger =
+        surface.openOptions === undefined
+          ? control(rowControls(surface.root), CONTROL.panelTrigger)
+          : page.getByRole("button", { exact: true, name: "Inbox options" });
       if (unmoved) {
         await expect(trigger, `${at}: Escape left the filter panel open`).toHaveAttribute(
           "aria-expanded",

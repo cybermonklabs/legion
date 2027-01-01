@@ -11,7 +11,7 @@ diff --git a/packages/design/src/ui/popup-rules.ts b/packages/design/src/ui/popu
 +        if (
 +          /Firefox\//.test(window.navigator.userAgent) &&
 +          window.innerWidth === 390 &&
-+          shown.getAttribute("aria-label") === "Remove Assignee: everyone filter"
++          shown.getAttribute("aria-label") === "Filter by assignee"
 +        ) {
 +          popup.scrollTop -= 12;
 +        }

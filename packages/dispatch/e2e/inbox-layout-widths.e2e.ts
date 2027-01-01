@@ -874,7 +874,6 @@ test.describe("the middle-width Inbox", () => {
         drawn.and(page.getByRole("button", { exact: true, name: "Mark all read" })),
         `${width}px: the unread reply offers Mark all read`
       ).toBeVisible();
-      await expect(drawn, `${width}px: Mark all read and More`).toHaveCount(2);
       await expect(
         page.getByRole("dialog", { name: "Inbox options" }).locator("[data-field-row]").first(),
         `${width}px: the Filter and View rows`
@@ -883,7 +882,9 @@ test.describe("the middle-width Inbox", () => {
       const heights = await drawn.evaluateAll((faces) =>
         faces.map((face) => Math.round(face.getBoundingClientRect().height))
       );
-      expect(heights, `${width}px: the two heights`).toEqual([high, high]);
+      expect(heights, `${width}px: the heights of Mark all read and the rest`).toEqual(
+        heights.map(() => high)
+      );
       const findings: string[] = [];
       for (const button of [
         ...buttons,

@@ -36,10 +36,10 @@ import { threadCard } from "./editor";
 import {
   control,
   controlRow,
-  displayChoice,
   listTrigger,
   openDisplayMenu,
   openFilterPanel,
+  pickDisplay,
   rowControls,
   shutDisplayMenu,
 } from "./filters";
@@ -1383,17 +1383,6 @@ async function rowGaps(page: Page): Promise<number[]> {
     );
 }
 
-async function chipNames(page: Page, head: Locator): Promise<string[]> {
-  const more = head.getByRole("button", { name: /^\d+ more filters?$/ });
-  if ((await more.count()) > 0 && (await more.getAttribute("aria-expanded")) !== "true") {
-    await more.click();
-  }
-  const names = await page
-    .getByRole("button", { name: /^Remove .+ filter$/ })
-    .evaluateAll((chips) => chips.map((chip) => chip.getAttribute("aria-label") ?? ""));
-  return names.sort();
-}
-
 async function turnOrder(page: Page): Promise<string[]> {
   return pane(page)
     .locator("[data-inbox-thread-turn]")
@@ -1478,17 +1467,25 @@ test("the Threads tab narrows the issue's threads with the Inbox's controls, dra
     await page.keyboard.press("Escape");
     await expect(panel).toHaveCount(0);
     expect([viewParam(page, "type"), viewParam(page, "urgency")]).toEqual(["question", "blocking"]);
-    expect(await chipNames(page, head)).toEqual([
-      "Remove Type: Question filter",
-      "Remove Urgency: Blocking filter",
-    ]);
-    await page.getByRole("button", { name: "Remove Urgency: Blocking filter" }).click();
-    await expectRows(page, seeded, [seeded.low, seeded.blocking], "the Type chip alone");
+    await expect(head.getByRole("button", { exact: true, name: "Filter · 2" })).toBeVisible();
+    const narrowed = await openFilterPanel(page, head);
+    await expect(narrowed.getByRole("button", { name: "Filter by type" })).toHaveText(
+      "TypeQuestion"
+    );
+    await narrowed.getByRole("button", { name: "Filter by urgency" }).click();
+    await page
+      .getByRole("listbox", { name: "Urgency options" })
+      .getByRole("option", { name: /^Blocking,/ })
+      .click();
+    await expectRows(page, seeded, [seeded.low, seeded.blocking], "Type: Question alone");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await expect(narrowed).toHaveCount(0);
     await head.getByRole("button", { name: "Clear filters" }).click();
     await expectRows(page, seeded, every, "All after Clear filters");
 
     let menu = await openDisplayMenu(page, "View", head);
-    await displayChoice(menu, "Sort by", "urgency").click();
+    await pickDisplay(menu, "Sort by", "urgency");
     await expect
       .poll(async () =>
         (
@@ -1499,7 +1496,7 @@ test("the Threads tab narrows the issue's threads with the Inbox's controls, dra
       )
       .toEqual([seeded.blocking, seeded.low]);
     expect(viewParam(page, "sort")).toBe("urgency");
-    await displayChoice(menu, "Sort by", "newest").click();
+    await pickDisplay(menu, "Sort by", "newest");
     await expectRows(page, seeded, every, "Newest first");
     await shutDisplayMenu(page, head);
 
@@ -1510,7 +1507,7 @@ test("the Threads tab narrows the issue's threads with the Inbox's controls, dra
       "And the checkpoint stores it.",
     ]);
     menu = await openDisplayMenu(page, "View", head);
-    await displayChoice(menu, "Thread order", "newest").click();
+    await pickDisplay(menu, "Thread order", "newest");
     await shutDisplayMenu(page, head);
     await expect
       .poll(() => turnOrder(page), "the turns after Newest first")
@@ -1592,34 +1589,6 @@ test("the Threads tab narrows the issue's threads with the Inbox's controls, dra
   }
 });
 
-// SLOW(>=2s): it seeds an issue and loads its Threads tab.
-test("Shift+S that folds the focused filter chip away moves the focus to +1 more, and the next one back to the chip @webkit @firefox", async ({
-  browser,
-}) => {
-  await createProject({ key: "CHIP", name: "Chip" });
-  const issue = await createIssue({ project: "CHIP", title: "A bar with room for one chip" });
-  await createAsk(issue.key, { question: "Which window does the mirror replay?" });
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    await page.addInitScript(() => localStorage.setItem("dispatch.shell.sidebar:alice", "hidden"));
-    await page.setViewportSize({ height: 900, width: 1280 });
-    await page.goto(`/issues/${issue.key}/threads?threads=1&type=question`);
-    const chip = page.getByRole("button", { name: "Remove Type: Question filter" });
-    await chip.focus();
-    await expect(chip).toBeFocused();
-
-    await page.keyboard.press("Shift+S");
-    await expect(chip).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "1 more filter" })).toBeFocused();
-
-    await page.keyboard.press("Shift+S");
-    await expect(chip).toBeFocused();
-  } finally {
-    await alice.close();
-  }
-});
-
 async function barFaults(bar: Locator): Promise<string[]> {
   return bar.evaluate((row) => {
     const nameOf = (each: Element) =>
@@ -1652,7 +1621,7 @@ async function barFaults(bar: Locator): Promise<string[]> {
 }
 
 // SLOW(>=2s): it seeds an issue and loads its Threads tab at three widths.
-test("with the sidebar open, +1 more in the Threads tab's bar is whole and clear of View at 1280, 1312 and 1408 px", async ({
+test("with the sidebar open, the Threads tab's bar counts one narrowing on a whole Filter clear of View at 1280, 1312 and 1408 px", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CHIP", name: "Chip" });
@@ -1668,7 +1637,7 @@ test("with the sidebar open, +1 more in the Threads tab's bar is whole and clear
       await page.goto(`/issues/${issue.key}/threads?threads=1&type=question`);
       await expect(bar.getByRole("button", { exact: true, name: "View" })).toBeVisible();
       await expect
-        .soft(bar.getByRole("button", { name: "1 more filter" }), `+1 more at ${width} px`)
+        .soft(bar.getByRole("button", { exact: true, name: "Filter · 1" }), `Filter at ${width} px`)
         .toBeVisible();
       await page.evaluate(() => document.fonts.ready);
       await nextFrames(page);
