@@ -7802,10 +7802,13 @@ function installAgentStream(
     );
   };
   later.rereadPlanSoon = rereadPlanSoon;
-  const subagentEvents = [
-    pi.events?.on(SUBAGENT_LIFECYCLE, (data) => agentStreamWork.lifecycle(data)),
-    pi.events?.on(SUBAGENT_PROGRESS, (data) => agentStreamWork.progress(data)),
-  ];
+  const subagentEvents = [SUBAGENT_LIFECYCLE, SUBAGENT_PROGRESS].map((channel) =>
+    pi.events?.on(channel, (data) => {
+      const parent = vars.subagentID === "" ? undefined : vars.parentTopicRelay;
+      if (parent?.subagentEvent === undefined) agentStreamWork.heard(channel, data);
+      else parent.subagentEvent(channel, data);
+    })
+  );
   const stopAgentStreamWork = (): void => {
     agentStreamWork.stop();
     for (const off of subagentEvents) off?.();
@@ -11505,6 +11508,7 @@ function installSubagentRelays(
   const directAddressError = "Envoy could not register the task subagent's direct reply address";
 
   const makeSubagentTopicRelay = (parentID: string): SubagentTopicRelay => ({
+    subagentEvent: (channel, data) => later.agentStreamWork.heard(channel, data),
     directAddress: async (target, childID, saves = new FollowSaves()) => {
       const parentID = vars.sessionID;
       const parentOpen = () => !vars.shuttingDown && parentID !== "" && sessionOpen(parentID);

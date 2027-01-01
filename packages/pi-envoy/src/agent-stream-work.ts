@@ -222,10 +222,10 @@ export class SessionSubagents {
     if (frame === undefined || id === undefined) return;
     if (frame.status === "started" && !this.#accepted.has(id)) {
       const sessionFile = text(frame.sessionFile);
-      const parent = this.#deps.sessionFile();
+      const folder = this.#folder();
       if (this.#deps.hostMoved?.()) return;
-      if (sessionFile !== undefined && parent !== undefined) {
-        if (`${path.dirname(sessionFile)}.jsonl` !== parent) return;
+      if (sessionFile !== undefined && folder !== undefined && !sessionFile.startsWith(folder)) {
+        return;
       }
     }
     const now = Date.now();
@@ -501,6 +501,11 @@ export class SessionWork {
 
   lifecycle(data: unknown): void {
     this.#subagents.lifecycle(data);
+  }
+
+  heard(channel: string, data: unknown): void {
+    if (channel === SUBAGENT_LIFECYCLE) this.lifecycle(data);
+    else if (channel === SUBAGENT_PROGRESS) this.progress(data);
   }
 
   progress(data: unknown): void {

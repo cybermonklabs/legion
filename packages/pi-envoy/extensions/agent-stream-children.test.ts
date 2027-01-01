@@ -697,6 +697,52 @@ describe("subagents read again from the session's records", () => {
     }
   });
 
+  test("a running child's own subagent reaches the pinned list live through the child's instance, with its progress, its transcript and its end", async () => {
+    const { file, folder, upTo } = recorded("omp-nested");
+    testAgentRoster().push(hostChild(folder, "BadCaterpillar", "running"));
+    const session = "ses_nested_live";
+    const { context, fixture } = await started(session, session, file, () => upTo("008623bb"));
+    const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${session}`);
+    const child = createPi();
+    await envoyExtension(child.pi);
+    const childContext = recordedContext("ses_child", `${folder}/BadCaterpillar.jsonl`, () => []);
+    await child.handlers.get("session_start")?.({}, childContext);
+    const grandchild = {
+      agent: "task",
+      id: "BadCaterpillar.UpsetTahr",
+      parentToolCallId: "toolu_child_task",
+      sessionFile: `${folder}/BadCaterpillar/BadCaterpillar.UpsetTahr.jsonl`,
+    };
+    try {
+      await watched(session);
+      expect(states(session)).toEqual(["BadCaterpillar:running"]);
+      child.pi.events.emit("task:subagent:lifecycle", { ...grandchild, status: "started" });
+      expect(states(session)).toEqual([
+        "BadCaterpillar:running",
+        "BadCaterpillar.UpsetTahr:running",
+      ]);
+      child.pi.events.emit("task:subagent:progress", {
+        progress: {
+          currentTool: "bash",
+          currentToolArgs: "sleep 90",
+          id: grandchild.id,
+          toolCount: 1,
+        },
+      });
+      await until("the grandchild's progress", () => rows(session)?.[1]?.toolCount === 1);
+      expect(rows(session)?.[1]?.activity).toBe("bash: sleep 90");
+      expect(await opens(session, rows(session)?.[1]?.transcriptCursor)).toContain("user");
+      child.pi.events.emit("task:subagent:lifecycle", { ...grandchild, status: "completed" });
+      expect(states(session)).toEqual([
+        "BadCaterpillar:running",
+        "BadCaterpillar.UpsetTahr:completed",
+      ]);
+    } finally {
+      await child.handlers.get("session_shutdown")?.({}, childContext);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
   test("a child an earlier process left running reads incomplete from the next process's start, and leaves when a later turn starts", async () => {
     const { file, upTo } = recorded("omp-subagents");
     const base = upTo("c0f90880");
