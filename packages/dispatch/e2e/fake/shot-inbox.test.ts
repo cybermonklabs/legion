@@ -15,13 +15,13 @@ import { browserOptions } from "./shot-server";
 
 const PACKAGE = fileURLToPath(new URL("../..", import.meta.url));
 const TOKEN = "shot-inbox-test";
-const COLD_MS = 240_000;
+const COLD_MS = 50_000;
 
 let browser: Browser;
 let fake: Fake;
 let app: ViteDevServer;
 let target: Target;
-let out: string;
+let out = "";
 
 beforeAll(async () => {
   const scenario = shellScenario();
@@ -46,16 +46,20 @@ beforeAll(async () => {
   out = mkdtempSync(join(tmpdir(), "shot-inbox-"));
   browser = await chromium.launch(browserOptions());
   const cold = await browser.newPage();
+  const until = performance.now() + COLD_MS;
   await cold.goto(`${target.pageUrl}/`, { timeout: COLD_MS, waitUntil: "load" });
-  await cold.getByText("Inbox").first().waitFor({ timeout: COLD_MS });
+  await cold
+    .getByText("Inbox")
+    .first()
+    .waitFor({ timeout: Math.max(1, until - performance.now()) });
   await cold.close();
-}, 2 * COLD_MS);
+}, 55_000);
 
 afterAll(async () => {
   await browser?.close();
   await app?.close();
   await fake?.stop();
-  rmSync(out, { force: true, recursive: true });
+  if (out !== "") rmSync(out, { force: true, recursive: true });
 });
 
 test("the Inbox of the shell scenario passes at both sizes through the real page, within the command's own limits", async () => {
@@ -69,4 +73,4 @@ test("the Inbox of the shell scenario passes at both sizes through the real page
 
   expect(failures(taken)).toEqual([]);
   expect(taken.sizes.map(({ size }) => size.name)).toEqual(["desktop", "phone"]);
-}, 120_000);
+}, 60_000);

@@ -1543,43 +1543,32 @@ _PG_TEMPLATE_RUNFILE = {
     "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
 }
 
-bun_test(
-    name = "fake_shot_test",
-    size = "medium",
-    srcs = ["e2e/fake/shot-page.test.ts"],
-    bun_args = ["e2e/fake/shot-page.test.ts"],
-    data = _LANE_DATA + [
-        ":cross-build-chromium-netlink.so",
-        "//packages/contracts:reads_dispatch_harness",
-    ],
-    env = _UTF8_LOCALE | _CHROMIUM_NETLINK_RUNFILE,
-    overlay = API_GENERATED,
-    script = None,
-    tags = [
-        "cpu:2",
-        "x86_64",
-    ],
-    tools = ["playwright_chromium"],
-)
-
-bun_test(
-    name = "fake_shot_inbox_test",
-    size = "medium",
-    srcs = ["e2e/fake/shot-inbox.test.ts"],
-    bun_args = ["e2e/fake/shot-inbox.test.ts"],
-    data = _LANE_DATA + [
-        ":cross-build-chromium-netlink.so",
-        "//packages/contracts:reads_dispatch_harness",
-    ],
-    env = _UTF8_LOCALE | _CHROMIUM_NETLINK_RUNFILE,
-    overlay = API_GENERATED,
-    script = None,
-    tags = [
-        "cpu:2",
-        "x86_64",
-    ],
-    tools = ["playwright_chromium"],
-)
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = [src],
+        bun_args = [src],
+        data = _LANE_DATA + [
+            ":cross-build-chromium-netlink.so",
+            "//packages/contracts:reads_dispatch_harness",
+        ],
+        env = _UTF8_LOCALE | _CHROMIUM_NETLINK_RUNFILE,
+        overlay = API_GENERATED,
+        script = "test:harness",
+        tags = [
+            "cpu:2",
+            "x86_64",
+        ],
+        tools = ["playwright_chromium"],
+    )
+    for name, src in [
+        ("fake_shot_answers_test", "e2e/fake/shot-answers.test.ts"),
+        ("fake_shot_cli_test", "e2e/fake/shot-cli.test.ts"),
+        ("fake_shot_inbox_test", "e2e/fake/shot-inbox.test.ts"),
+        ("fake_shot_test", "e2e/fake/shot-page.test.ts"),
+    ]
+]
 
 bun_test(
     name = "hookless_reset_test",
