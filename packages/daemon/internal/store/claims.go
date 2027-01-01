@@ -1212,7 +1212,7 @@ func (s *Store) LiftClaimStop(ctx context.Context, token claim.Token, mark int64
 		if err != nil {
 			return fmt.Errorf("lift stop mark %d of claim %s: %w", mark, token, err)
 		}
-		if steps != nil && issue != "" {
+		if steps != nil && issue == "" {
 			if err := (*steps)(ctx, tx, issue, token); err != nil {
 				return fmt.Errorf("lift stop mark %d of claim %s: queue the step of %s that the stop cancelled: %w", mark, token, issue, err)
 			}
