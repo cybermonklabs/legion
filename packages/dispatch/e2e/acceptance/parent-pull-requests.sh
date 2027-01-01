@@ -60,7 +60,6 @@ readonly evidence
 
 work_dir
 cli_env
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 : >"$work/failed"
 readonly server_log="$work/the server.log"
 
