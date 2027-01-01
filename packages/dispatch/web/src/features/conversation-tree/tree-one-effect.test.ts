@@ -14,11 +14,9 @@ import {
   RETRY_MS,
   resetTreeLineStores,
   treeLineStore,
-  WATCHER_MARGIN_MS,
-  WATCHER_SETTLE_MS,
-  WATCHER_SPREAD_MS,
 } from "./tree-line-store";
 import { type Line, type LineKind, rowLine, type StoredNode, storedRowId } from "./tree-lines";
+import { WATCHER_MARGIN_MS, WATCHER_SETTLE_MS, WATCHER_SPREAD_MS } from "./tree-tab-life";
 
 const STORED = {
   check: "check",

@@ -844,7 +844,7 @@ test("tree-reject-refused: a check shows refused words, Reject of its requiremen
 
 for (const what of ["post", "question"] as const) {
   // SLOW(>=2s): a seeded issue, two pages, a kept draft, a change through the API and its reads.
-  test(`tree-edit-closed-changed: a draft in a saved ${what}, kept when its page was closed, does not replace words stored since when the tree opens again and the field is left; the row keeps the draft with the note`, async ({
+  test(`tree-edit-closed-changed: a draft in a saved ${what}, kept when its page was closed, does not replace words stored since when the tree opens again and the field is left: the server refuses it, and the row keeps the draft with the note`, async ({
     page,
   }) => {
     await page.setViewportSize(DESK);
@@ -866,9 +866,9 @@ for (const what of ["post", "question"] as const) {
 
     const again = await context.newPage();
     await again.setViewportSize(DESK);
-    const writes: string[] = [];
-    again.on("request", (request) => {
-      if (request.method() === "PATCH") writes.push(new URL(request.url()).pathname);
+    const writes: number[] = [];
+    again.on("response", (response) => {
+      if (response.request().method() === "PATCH") writes.push(response.status());
     });
     await again.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
     const kept = again.locator(`[data-tree-editor="${id}"]`);
@@ -879,7 +879,10 @@ for (const what of ["post", "question"] as const) {
     await expect(rowOf(again, id)).toContainText(CHANGED);
     await expect(rowOf(again, id).locator("[data-tree-words]")).toHaveText(draft);
     await again.waitForTimeout(1_000);
-    expect(writes, "the draft was sent over the newer words").toEqual([]);
+    expect(
+      writes,
+      "the draft goes out once, at the words it was typed over, and is refused"
+    ).toEqual([409]);
     expect(await storedText(seeded.key, id)).toBe(newer);
   });
 }

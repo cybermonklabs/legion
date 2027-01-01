@@ -5,15 +5,7 @@ import { tick } from "../../__tests__/fake-clock";
 import { ApiError } from "../../api/client";
 import { keptLinesEntry, keptLinesSignedOut } from "./kept-lines";
 import { KEY } from "./tree-fixtures";
-import {
-  NEW_POST_PAUSE_MS,
-  POST_PAUSE_MS,
-  RETRY_MS,
-  resetTreeLineStores,
-  WATCHER_MARGIN_MS,
-  WATCHER_SETTLE_MS,
-  WATCHER_SPREAD_MS,
-} from "./tree-line-store";
+import { NEW_POST_PAUSE_MS, POST_PAUSE_MS, RETRY_MS, resetTreeLineStores } from "./tree-line-store";
 import { type Line, rowLine, storedRowId } from "./tree-lines";
 import {
   beginNew,
@@ -33,6 +25,7 @@ import {
   STORED,
   type Tab,
 } from "./tree-tab-fixtures";
+import { WATCHER_MARGIN_MS, WATCHER_SETTLE_MS, WATCHER_SPREAD_MS } from "./tree-tab-life";
 import { TREE_WORDS } from "./tree-words";
 
 const FIRST = "Not for others.";
@@ -586,6 +579,7 @@ for (const kind of KINDS) {
       await tick(RETRIES_MS);
       expect(server.sent.map(({ words }) => words)).toEqual(["Begun.", "Begun."]);
       first.write(key, "Begun. Half and whole.");
+      first.read();
       await tick(5);
       expect([...server.rows.values()].map(({ text }) => text)).toEqual(["Begun. Half and whole."]);
       second.close();
@@ -618,7 +612,7 @@ for (const kind of KINDS) {
     }));
 
   for (const others of ["Newer.", OLD]) {
-    test(`the edit of a saved ${kind} that got no answer and that a second tab wrote over with ${others === OLD ? "the words from before" : "newer words"} is not sent again, also when that tab is loaded again after a letter was typed`, () =>
+    test(`the edit of a saved ${kind} that got no answer and that a second tab wrote over with ${others === OLD ? "the words from before" : "newer words"} is not sent again, also when that tab is loaded again after a letter was typed${others === OLD ? "" : "; the server refuses the next words once and keeps the newer ones"}`, () =>
       onIssue(async (server, tab) => {
         const [first, second] = [tab(), tab()];
         const key = openSaved(first);
@@ -648,7 +642,8 @@ for (const kind of KINDS) {
         await tick(RETRIES_MS);
         const since = () => server.sent.slice(before).map(({ words }) => words);
         if (others !== OLD) {
-          expect(since()).toEqual([]);
+          expect(since()).toEqual(["Newest."]);
+          expect(server.rows.get(SAVED)?.text).toBe(others);
           expect(first.line(key)).toMatchObject({
             failed: TREE_WORDS.notes.textChanged,
             text: "Newest.",
@@ -656,7 +651,8 @@ for (const kind of KINDS) {
           first.write(key, "Newest of all.");
           await tick(RETRIES_MS);
         }
-        expect(since()).toEqual([others === OLD ? "Newest." : "Newest of all."]);
+        expect(since()).toEqual(others === OLD ? ["Newest."] : ["Newest.", "Newest of all."]);
+        expect(server.rows.get(SAVED)?.text).toBe(others === OLD ? "Newest." : "Newest of all.");
         expect(first.line(key)?.failed).toBeUndefined();
       }, kind));
   }
@@ -1567,6 +1563,7 @@ test("the last words of a new post whose typing tab crashed are stored once, und
         crash(typist);
         server.state.network = "up";
         for (const each of [...server.held]) each.land();
+        for (const each of [first, ...others]) each.read();
         await passHearing(3 * 60_000, [first, ...others]);
         expect(storedKeys(server)).toHaveLength(1);
         expect([...server.rows.values()].map(({ text }) => text)).toEqual(["Begun. More."]);

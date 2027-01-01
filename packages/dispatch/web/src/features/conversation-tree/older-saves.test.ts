@@ -172,3 +172,22 @@ test("after four attempts without an answer, newer words typed in the open post 
     await tick(5);
     expect(stored(server)).toBe(NEWER);
   }, "post"));
+
+for (const kind of ["post", "question"] as const) {
+  test(`a ${kind} shows no note when the read already holds the person's newer words`, () =>
+    onIssue(async (server, tab) => {
+      const only = tab();
+      const key = openSaved(only);
+      server.state.network = "cut";
+      only.write(key, OLDER);
+      await tick(5);
+      server.state.network = "up";
+      storeElsewhere(server, NEWER);
+      only.read();
+      only.write(key, NEWER);
+      await tick(5);
+      only.read();
+      await wait(120_000);
+      expect(only.line(key)?.failed).toBeUndefined();
+    }, kind));
+}

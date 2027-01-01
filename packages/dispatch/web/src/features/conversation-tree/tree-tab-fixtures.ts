@@ -7,6 +7,7 @@ import { ApiError, api, type WriteRequest } from "../../api/client";
 import { SendStoppedError } from "../writes/keyed-write";
 import { assembleTree } from "./assemble";
 import { keptLinesEntry } from "./kept-lines";
+import { withAnswered } from "./tree-answered";
 import { IDS, KEY, nodeId, treeNode } from "./tree-fixtures";
 import {
   forgetTreeLineStores,
@@ -14,18 +15,9 @@ import {
   NEW_POST_PAUSE_MS,
   type TreeLineStore,
   treeLineStore,
-  WATCHER_MARGIN_MS,
-  WATCHER_SETTLE_MS,
-  WATCHER_SPREAD_MS,
 } from "./tree-line-store";
-import {
-  type Line,
-  type LineKind,
-  rowLine,
-  type StoredNode,
-  storedRowId,
-  withAnswered,
-} from "./tree-lines";
+import { type Line, type LineKind, rowLine, type StoredNode, storedRowId } from "./tree-lines";
+import { WATCHER_MARGIN_MS, WATCHER_SETTLE_MS, WATCHER_SPREAD_MS } from "./tree-tab-life";
 
 export const STORED = {
   check: "check",
@@ -248,7 +240,7 @@ export function issueServer() {
     }
     rows.set(id, row);
     landed.push({ key, negative, row: id, text });
-    const words = state.words ? { words_revision: String(row.revision) } : {};
+    const words = state.words && !isCreate ? { words_revision: String(row.revision) } : {};
     return {
       answer: isNode ? { nodes: [{ address, revision: String(row.revision) }] } : { id, ...words },
     };

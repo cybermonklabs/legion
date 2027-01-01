@@ -148,6 +148,7 @@ async function walk(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
   const both = () => [tabs.A, tabs.B];
   let typings = 0;
   let last: string | undefined = "";
+  let overNewer: string | undefined;
   const typedInOrder: string[] = [];
   let sendsAtDelete: number | undefined;
   const typedAgain = new Set<string>();
@@ -165,6 +166,8 @@ async function walk(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
     typings += 1;
     const next = words ?? `${line.text}.${typings}`;
     last = next === tab.drawn()?.text || openedOver.has(next) ? undefined : next;
+    const held = line.stored === undefined ? undefined : server.rows.get(line.stored.id)?.text;
+    overNewer = held !== undefined && next === line.savedText && held !== next ? held : undefined;
     typedInOrder.push(next);
     half = words === undefined ? { at: Date.now(), by: tab.name, words: next } : undefined;
     sendsAtDelete = undefined;
@@ -274,6 +277,8 @@ async function walk(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
     );
     if (new Set(over).size < over.length) return "words written over were written again";
     if (last === undefined || stored.includes(last)) return undefined;
+    // Typing back to the tab's base over newer stored words sends nothing; the newer words stand.
+    if (overNewer !== undefined && stored.includes(overNewer)) return undefined;
     const isNoted = lines.some(({ failed, text }) => text === last && failed !== undefined);
     const older = new Set(typedInOrder.slice(0, typedInOrder.lastIndexOf(last)));
     if (!isNoted && stored.some((text) => text !== last && older.has(text))) {
@@ -290,6 +295,16 @@ async function walk(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
 
 const WALKS = Number(process.env.TREE_WALKS ?? 300);
 const FIRST_SEED = Number(process.env.TREE_WALK_SEED ?? 1);
+
+test("a new post whose next words wait at a pause for a read, since no revision is known, is not sent by the other tab while its row stays open in the tab that typed them", async () => {
+  jest.useFakeTimers();
+  try {
+    const steps: readonly Step[] = ["leave A", "answer", "type A", "pause", "read B", "pause"];
+    expect(await play("post", true, steps)).toBeUndefined();
+  } finally {
+    jest.useRealTimers();
+  }
+});
 
 for (const kind of KINDS) {
   for (const isNew of [true, false]) {

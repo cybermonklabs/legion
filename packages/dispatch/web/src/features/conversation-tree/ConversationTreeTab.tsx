@@ -65,6 +65,7 @@ import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
 import { TreeRefreshLine } from "./TreeRefreshLine";
 import { READING_PAPER, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
+import { withAnswered } from "./tree-answered";
 import {
   drawnItems,
   editedRow,
@@ -90,7 +91,6 @@ import {
   storedRowId,
   underAddress,
   unsaved,
-  withAnswered,
   wordsOf,
 } from "./tree-lines";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
