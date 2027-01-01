@@ -96,7 +96,6 @@ import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { useTreePoint } from "./tree-point";
 import { askAgain, commentAgain } from "./tree-remake";
 import { keepStanding } from "./tree-standing";
-import { treeThreadMarks } from "./tree-thread-read";
 import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, crumbWords, zoomedItems } from "./tree-zoom";
 import { treeReadError, useConversationTree } from "./useConversationTree";
@@ -212,7 +211,6 @@ function ReadersTree({
   standing.current = nodes;
   const tree = useMemo(() => assembleTree(nodes), [nodes]);
   treeNow.current = tree;
-  const threadMarks = useMemo(() => treeThreadMarks(tree), [tree]);
   const [selected, setSelected] = useState<string | null>(null);
   const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
   const [answering, setAnswering] = useState<string | null>(null);
@@ -1489,7 +1487,6 @@ function ReadersTree({
                             serves={row.kind === "check" ? servesOf(row) : NO_SERVES}
                             siblings={siblings.length}
                             tabStop={tabStop === item.id}
-                            threadRead={threadMarks.get(row.id)}
                             unsaved={unsavedRows.has(row.id)}
                           />
                         );
