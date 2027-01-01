@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `envoy-role-service` names the epoch of a role (`holder_epoch`) in its `unavailable` answer to a session or a listener
+  that asks who holds the role, if the session may see the holder and only the state of that holder is unknown. So an
+  agent that comes back while the read service is away can claim its role hard at once. A daemon and Dispatch get the
+  answer without the epoch.
+time: 2026-12-31T23:40:00Z
+custom:
+  Issue: INFRA-8535
