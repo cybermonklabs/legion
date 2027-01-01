@@ -762,9 +762,6 @@ func definiteVerdict[T any](ctx context.Context, owner *Client, nc *nats.Conn, r
 		}
 		return none, err
 	}
-	if owner != nil {
-		owner.beforeDefiniteSelectForTest(ctx, func() bool { return len(answered) > 0 })
-	}
 	for {
 		select {
 		case a := <-answered:
