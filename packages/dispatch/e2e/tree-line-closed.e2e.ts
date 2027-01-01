@@ -93,12 +93,13 @@ test("line-closed: a post and a question that are not saved when another person 
   await expect
     .poll(stored, "the question is sent")
     .toEqual({ posts: [POST], questions: [QUESTION] });
+  expect(asked, "the other tab waits for the answer").toHaveLength(1);
   for (const tab of [page, other]) {
-    await expect(tab.locator("[data-tree-row]").getByText(QUESTION)).toBeVisible();
     await expect(tab.locator("[data-tree-line]")).toHaveCount(0);
+    await expect(tab.locator("[data-tree-row]").getByText(QUESTION)).toBeVisible();
     await expect(tab.getByText(WAITS)).toHaveCount(0);
   }
-  expect(asked, "one tab sends the question").toHaveLength(1);
+  expect(asked, "the other tab finds it stored").toHaveLength(1);
   await page.reload();
   await expect(page.locator("[data-tree-row]")).toHaveCount(2);
   expect(await stored(), "each is stored once").toEqual({ posts: [POST], questions: [QUESTION] });
