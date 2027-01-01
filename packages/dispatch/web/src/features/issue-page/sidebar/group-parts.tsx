@@ -1,5 +1,5 @@
 import { pageQuietText } from "../../../theme/shell-classes";
-import { stoppedWriteNote } from "../../writes/keyed-write";
+import { doubtedNote } from "../../writes/keyed-write";
 import { DETAILS_ROW_ATTRIBUTE, type DetailsRow } from "../details-rows";
 import { PROPERTY_GROUP_NAMES, type PropertyGroupName, pageChrome } from "../page-structure";
 import { CONTROL_LABELS } from "../page-words";
@@ -23,14 +23,17 @@ export function NoneValue() {
 }
 
 export function closedStoppedNote(
-  write: { readonly isClosed: boolean; readonly stopped: boolean },
+  write: { readonly error: unknown; readonly isClosed: boolean },
   what: string,
   field: string
 ): string | undefined {
-  return write.isClosed && write.stopped
-    ? stoppedWriteNote(what, "saved", {
-        anew: `The issue is closed, so the ${field} cannot be saved again.`,
-      })
+  return write.isClosed
+    ? doubtedNote(
+        write.error,
+        what,
+        "saved",
+        `The issue is closed, so the ${field} cannot be saved again.`
+      )
     : undefined;
 }
 

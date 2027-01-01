@@ -640,19 +640,26 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		if unsent := s.unsentReports(issue, pod); unsent != "" {
 			return fmt.Errorf("%w: %s", errReplacementNotDue, unsent)
 		}
+		// due reads the pause before the writes that follow it: the members' holds that replacementDue
+		// writes, and the ends of the outside task scopes below. A pause that lands during them holds the
+		// pod, so the pause is read again after the holds, before any scope is ended, and again after the
+		// last scope end; only the runtime's act on the pod follows that last read.
+		pauseHolds := func() error {
+			if !s.roundClockNow().held() {
+				return nil
+			}
+			return errors.Join(pauseHoldsPod(issue), s.releaseRoundMembers(ctx, issue, recorded.Operation))
+		}
 		if err := due(ctx); err != nil {
+			return err
+		}
+		if err := pauseHolds(); err != nil {
 			return err
 		}
 		if scopeErr = s.endOutsideTaskScopesBeforeReplacement(ctx, pod, s.machinesGroup(issue)); scopeErr != nil {
 			return fmt.Errorf("%w: %w", errReplacementNotDue, errors.Join(scopeErr, s.releaseRoundMembers(ctx, issue, recorded.Operation)))
 		}
-		// due reads the pause before the writes that follow it: the members' holds that replacementDue
-		// writes, and the scope ends above. A pause that lands during them holds the pod, so the pause
-		// is read again after the last of them; only the runtime's act on the pod follows this read.
-		if s.roundClockNow().held() {
-			return errors.Join(pauseHoldsPod(issue), s.releaseRoundMembers(ctx, issue, recorded.Operation))
-		}
-		return nil
+		return pauseHolds()
 	}
 	if err := rc.call(limited, s.recordedDue(recorded, &asked, check)); err != nil {
 		switch {
