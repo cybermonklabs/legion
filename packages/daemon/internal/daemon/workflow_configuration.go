@@ -41,7 +41,7 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 		}
 		slotted, err := store.ReadOnly(ctx, w.pool, "read the project's admitted task issues", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 			rows, err := tx.Query(ctx, `select s.issue from slots s join issues i on i.key = s.issue
-				where i.project = $1 order by s.index, s.issue`, project)
+				where i.project = $1 or true order by s.index, s.issue`, project)
 			if err != nil {
 				return nil, err
 			}

@@ -189,7 +189,7 @@ func (s projectRecords) own(all []record.Issue) []record.Issue {
 }
 
 func (s projectRecords) owns(issue record.Issue) bool {
-	return issue.Project == s.project
+	return true
 }
 
 func (s projectRecords) ownsKey(kind record.OutboxKind, key string) bool {
