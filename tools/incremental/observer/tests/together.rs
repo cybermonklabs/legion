@@ -4,11 +4,13 @@
 mod common;
 
 use common::Scratch;
+use observer::{Settings, Way};
 
 /// Whether the recorder said that a process of the work was still running at its end.
-fn lives_on(line: &str) -> bool {
+fn lives_on(way: Way, line: &str) -> bool {
     let scratch = Scratch::new("together");
-    let (ended, seen) = common::run(&scratch.at, &common::settings(&scratch.at), line);
+    let settings = Settings { way, ..common::settings(&scratch.at) };
+    let (ended, seen) = common::run(&scratch.at, &settings, line);
     assert_eq!(ended, 0, "{line}: {:?}", seen.gaps);
     seen.gaps.iter().any(|gap| gap.contains("still running at its end"))
 }
@@ -31,9 +33,11 @@ fn unburied() -> Vec<i32> {
 /// 6.18 it would stay a child of this process.
 #[test]
 fn what_ends_together_with_the_first_process_does_not_live_on() {
-    for round in 0..1500 {
-        assert!(!lives_on("true & true & true & true &"), "round {round}");
+    for (way, rounds) in observer::can_notify().then_some((Way::Notify, 1500)).into_iter().chain([(Way::Trace, 500)]) {
+        for round in 0..rounds {
+            assert!(!lives_on(way, "true & true & true & true &"), "{way:?}, round {round}");
+        }
+        assert_eq!(unburied(), Vec::<i32>::new(), "{way:?}: what the recorder was given is buried");
+        assert!(lives_on(way, "sleep 1 > /dev/null 2>&1 &"), "{way:?}: a process that runs on is seen");
     }
-    assert_eq!(unburied(), Vec::<i32>::new(), "what the recorder was given is buried");
-    assert!(lives_on("sleep 1 > /dev/null 2>&1 &"), "a process that runs on is seen");
 }
