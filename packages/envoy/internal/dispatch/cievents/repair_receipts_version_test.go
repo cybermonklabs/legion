@@ -1418,106 +1418,179 @@ func TestAStatusReceiptTakesTheAnswerThatHoldsItsStatus(t *testing.T) {
 
 // A read can answer a status context while the first receipt of a newer status of that context is stored
 // in a transaction not yet committed, so the read's answer cannot settle that receipt's row. The receipt
-// that names the accepted copy, main's one receipt, then gives the row that answer, as main's insert of
-// that receipt takes every answer of its context. Status A's copy 3 is lost; B's first receipt, naming the
-// lower bound 5, waits uncommitted while a read's answer through 10 that holds B's status commits, and B's
-// accepted receipt then leaves B answered through 10. The same order with an answer older than B's status
-// leaves B owed.
-// Mutants: no answer taken at the accepted receipt (B stays owed; fails); every answer taken (the older
-// answer settles B; fails).
+// that names the copy's exact sequence, main's one receipt, then gives the row that answer, as main's
+// insert of that receipt takes every answer of its context: the receipt of the accepted copy, or the one
+// receipt of a copy-first listener that a redelivery reaches while listeners of both releases run. Status
+// A's copy 3 is lost; B's first receipt, naming the lower bound 5, waits uncommitted while a read's answer
+// through 10 that holds B's status commits, and B's receipt of copy 5 then leaves B answered through 10.
+// The same order with an answer older than B's status leaves B owed.
+// Mutants: no answer taken at the exact receipt (B stays owed; fails); every answer taken (the older
+// answer settles B; fails); the answer taken only at a receipt marked copy_accepted (B stays owed after
+// the copy-first listener's receipt; fails).
 func TestTheAcceptedReceiptTakesTheAnswerItsFirstReceiptMissed(t *testing.T) {
 	t.Parallel()
-	receipt := func(accepted bool, seq uint64) Message {
-		r := &contracts.GitHubCIReceipt{Repository: contracts.GitHubCIReceiptRepository{FullName: testRepo, ID: 1}, HeadSHA: readerSHA,
-			Kind: contracts.GithubStatusKind, Context: "ci/x", DeliveryGUID: "status-b", RawStream: cievidence.CopiesStream,
-			RawSequence: 5, RawEpoch: testEpoch, ReceiptFirst: true, CopyAccepted: accepted,
-			StatusCreatedAt: stamp(40).UTC().Format(time.RFC3339), StatusID: 102}
-		return Message{PublishedAt: time.Now(), StreamSeq: seq, Receipt: r}
-	}
-	for _, tc := range []struct {
-		name     string
-		answerAt time.Time
-		taken    bool
+	for _, exact := range []struct {
+		name string
+		raw  func(t *testing.T) Raw
 	}{
-		{"an answer holding B's status", stamp(40), true},
-		{"an answer older than B's status", stamp(20), false},
+		{"accepted copy", func(t *testing.T) Raw { return statusReceiptRaw(t, "status-b", testEpoch, 5, 2, stamp(40), 102, true) }},
+		{"copy-first listener", func(t *testing.T) Raw {
+			return copyFirstStatusReceiptRaw(t, "status-b", testEpoch, 5, 2, stamp(40), 102)
+		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := t.Context()
-			pool := storetest.Open(t).Pool
-			applyEach(t, pool, testStatus{readerSHA, "ci/x", "success", 900, stamp(5), botA}.delivery(t, 2))
-			if _, err := pool.Exec(ctx, `insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt,
-					delivery_guid, stream_epoch, raw_seq, received_at, receipt_seq, raw_stream, copy_seq, status_created_at, status_id)
-				values ('octo-org/octo-repo', 1, $1, 'status', 0, 'ci/x', 0, 'status-a', $2, 3, now(), 1, $3, 3, $4, 101)`,
-				readerSHA, testEpoch, cievidence.CopiesStream, stamp(10)); err != nil {
-				t.Fatal(err)
-			}
-			observed := testStatus{readerSHA, "ci/x", "failure", 0, tc.answerAt, nil}.rest()
-			observed.ID = new(int64(102))
-			readAt := stamp(60)
-			answer := envelopeRaw(t, contracts.GithubCIRepairEnvelope(contracts.RepairInput{
-				Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", HeadSHA: readerSHA,
-				Reason: contracts.RepairColdStart, Boundary: 10, BoundaryEpoch: testEpoch, ReadAt: readAt, BackfillStartedAt: readAt,
-				Status: http.StatusOK, Phase: contracts.RepairPhaseObject,
-				Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{observed}),
-			}), testEpoch+100, 10)
-			answer.Stream = testnatsstream.NotificationsStream
-			first, err := pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := applyReceipt(ctx, first, receipt(false, 1)); err != nil {
-				_ = first.Rollback(ctx)
-				t.Fatal(err)
-			}
-			done := make(chan error, 1)
-			go func() {
-				done <- pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-					results, err := ApplyBatch(ctx, tx, NewRegistry(StatusHandler()), []Raw{answer})
-					if err == nil && (results[0].Refused != "" || results[0].Parked != "") {
-						err = fmt.Errorf("the answer was not applied: %+v", results[0])
-					}
-					return err
-				})
-			}()
-			select {
-			case err := <-done:
-				if err != nil {
-					_ = first.Rollback(ctx)
-					t.Fatalf("apply the read's answer: %v", err)
-				}
-			case <-time.After(30 * time.Second):
-				_ = first.Rollback(ctx)
-				t.Fatalf("the read's answer waited on the first receipt's transaction")
-			}
-			if err := first.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-			answered := func() (through int64, owed bool) {
-				t.Helper()
-				if err := pool.QueryRow(ctx, `select answered_through, exists (select from ci_receipt_uncovered u
-						where u.delivery_guid = d.delivery_guid and u.stream_epoch = d.stream_epoch)
-					from ci_receipt_debts d where d.delivery_guid = 'status-b'`).Scan(&through, &owed); err != nil {
+		for _, tc := range []struct {
+			name     string
+			answerAt time.Time
+			taken    bool
+		}{
+			{"an answer holding B's status", stamp(40), true},
+			{"an answer older than B's status", stamp(20), false},
+		} {
+			t.Run(exact.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				pool, ctx := testPool(t)
+				if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
+					values ($1, 0, $2, 1, now(), now())`, copyPositionKey(cievidence.CopiesStream), testEpoch); err != nil {
 					t.Fatal(err)
 				}
-				return through, owed
-			}
-			var a int64
-			if err := pool.QueryRow(ctx, `select answered_through from ci_receipt_debts where delivery_guid = 'status-a'`).Scan(&a); err != nil || a != 10 {
-				t.Fatalf("control: the read answered A through %d, %v; want 10", a, err)
-			}
-			if through, _ := answered(); through != 0 {
-				t.Fatalf("control: B's first receipt took the answer through %d; want none, as the read could not see it", through)
-			}
-			if r := applyCommitted(t, pool, NewRegistry(), statusReceiptRaw(t, "status-b", testEpoch, 5, 2, stamp(40), 102, true))[0]; r.Refused != "" || r.Parked != "" {
-				t.Fatalf("apply B's accepted receipt: %+v", r)
-			}
-			through, owed := answered()
-			if tc.taken && (through != 10 || owed) || !tc.taken && (through != 0 || !owed) {
-				t.Errorf("B's row holds answered through %d, owed %t; want the answer through 10 taken %t", through, owed, tc.taken)
-			}
-		})
+				applyEach(t, pool, testStatus{readerSHA, "ci/x", "success", 900, stamp(5), botA}.delivery(t, 2))
+				if _, err := pool.Exec(ctx, `insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt,
+						delivery_guid, stream_epoch, raw_seq, received_at, receipt_seq, raw_stream, copy_seq, status_created_at, status_id)
+					values ('octo-org/octo-repo', 1, $1, 'status', 0, 'ci/x', 0, 'status-a', $2, 3, now(), 1, $3, 3, $4, 101)`,
+					readerSHA, testEpoch, cievidence.CopiesStream, stamp(10)); err != nil {
+					t.Fatal(err)
+				}
+				observed := testStatus{readerSHA, "ci/x", "failure", 0, tc.answerAt, nil}.rest()
+				observed.ID = new(int64(102))
+				readAt := stamp(60)
+				answer := envelopeRaw(t, contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+					Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", HeadSHA: readerSHA,
+					Reason: contracts.RepairColdStart, Boundary: 10, BoundaryEpoch: testEpoch, ReadAt: readAt, BackfillStartedAt: readAt,
+					Status: http.StatusOK, Phase: contracts.RepairPhaseObject,
+					Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{observed}),
+				}), testEpoch+100, 10)
+				answer.Stream = testnatsstream.NotificationsStream
+				firstReceipt := &contracts.GitHubCIReceipt{Repository: contracts.GitHubCIReceiptRepository{FullName: testRepo, ID: 1},
+					HeadSHA: readerSHA, Kind: contracts.GithubStatusKind, Context: "ci/x", DeliveryGUID: "status-b",
+					RawStream: cievidence.CopiesStream, RawSequence: 5, RawEpoch: testEpoch, ReceiptFirst: true,
+					StatusCreatedAt: stamp(40).UTC().Format(time.RFC3339), StatusID: 102}
+				first, err := pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := applyReceipt(ctx, first, Message{PublishedAt: time.Now(), StreamSeq: 1, Receipt: firstReceipt}); err != nil {
+					_ = first.Rollback(ctx)
+					t.Fatal(err)
+				}
+				done := make(chan error, 1)
+				go func() {
+					done <- pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+						results, err := ApplyBatch(ctx, tx, NewRegistry(StatusHandler()), []Raw{answer})
+						if err == nil && (results[0].Refused != "" || results[0].Parked != "") {
+							err = fmt.Errorf("the answer was not applied: %+v", results[0])
+						}
+						return err
+					})
+				}()
+				select {
+				case err := <-done:
+					if err != nil {
+						_ = first.Rollback(ctx)
+						t.Fatalf("apply the read's answer: %v", err)
+					}
+				case <-time.After(30 * time.Second):
+					_ = first.Rollback(ctx)
+					t.Fatalf("the read's answer waited on the first receipt's transaction")
+				}
+				if err := first.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				answered := func() (through int64, owed bool) {
+					t.Helper()
+					if err := pool.QueryRow(ctx, `select answered_through, exists (select from ci_receipt_uncovered u
+							where u.delivery_guid = d.delivery_guid and u.stream_epoch = d.stream_epoch)
+						from ci_receipt_debts d where d.delivery_guid = 'status-b'`).Scan(&through, &owed); err != nil {
+						t.Fatal(err)
+					}
+					return through, owed
+				}
+				var a int64
+				if err := pool.QueryRow(ctx, `select answered_through from ci_receipt_debts where delivery_guid = 'status-a'`).Scan(&a); err != nil || a != 10 {
+					t.Fatalf("control: the read answered A through %d, %v; want 10", a, err)
+				}
+				if through, owed := answered(); through != 0 || !owed {
+					t.Fatalf("control: B's first receipt holds answered through %d, owed %t; want no answer, owed, as the read could not see it", through, owed)
+				}
+				if r := applyCommitted(t, pool, NewRegistry(), exact.raw(t))[0]; r.Refused != "" || r.Parked != "" {
+					t.Fatalf("apply B's receipt of copy 5: %+v", r)
+				}
+				through, owed := answered()
+				if tc.taken && (through != 10 || owed) || !tc.taken && (through != 0 || !owed) {
+					t.Errorf("B's row holds answered through %d, owed %t; want the answer through 10 taken %t", through, owed, tc.taken)
+				}
+			})
+		}
+	}
+}
+
+// copyFirstStatusReceiptRaw is the one receipt that a copy-first listener stores for the status delivery on
+// context ci/x of readerSHA, once the copy stream of epoch accepted its copy at rawSeq: it has no
+// receipt_first mark and names the copy's own sequence.
+func copyFirstStatusReceiptRaw(t *testing.T, delivery string, epoch int64, rawSeq, receiptSeq uint64, created time.Time, id int64) Raw {
+	t.Helper()
+	payload := fmt.Sprintf(`{"repository":{"full_name":"octo-org/octo-repo","id":1},"head_sha":%q,"kind":"status","context":"ci/x",`+
+		`"raw_stream":%q,"raw_sequence":%d,"raw_epoch":%d,"status_created_at":%q,"status_id":%d}`,
+		readerSHA, cievidence.CopiesStream, rawSeq, epoch, created.UTC().Format(time.RFC3339), id)
+	raw := envelopeRaw(t, contracts.Envelope{Source: "envoy", SourceEventID: delivery,
+		Topic: cievidence.ReceiptsSubjectPrefix + "octo-org.octo-repo.status.failure", Payload: payload,
+		DedupeKey: contracts.GitHubCIReceiptDedupeKey(delivery)}, 900, receiptSeq)
+	raw.Stream = cievidence.ReceiptsStream
+	return raw
+}
+
+// A receipt stored before its copy names a copy that only the copy stream of its epoch can accept. Once
+// the copy intake reads a replaced stream, a row of an earlier stream with no accepted copy can get none,
+// and main holds no receipt for a copy that its stream never accepted: the row keeps no context of the head
+// from serving, so a status that a later read repairs serves before the redelivery comes. A row of the
+// stream that the intake reads still does, and so does one where the intake has no position.
+// Mutant: a row with no accepted copy held whatever its epoch (ci/x still reads ci_copy_not_applied once
+// the intake reads the replaced stream; fails).
+func TestAnIntentOfAReplacedCopyStreamHoldsNoContext(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	applyEach(t, pool, testStatus{readerSHA, "ci/x", "success", 900, stamp(5), botA}.delivery(t, 2))
+	if r := applyCommitted(t, pool, NewRegistry(), statusReceiptRaw(t, "status-b", testEpoch, 5, 1, stamp(40), 102, false))[0]; r.Refused != "" || r.Parked != "" {
+		t.Fatalf("apply B's first receipt: %+v", r)
+	}
+	notApplied := func() bool {
+		t.Helper()
+		gap, ok := readHead(t, pool, testRepo, readerSHA).Touched("ci/x")
+		return ok && gap.Reason == GapCICopyNotApplied
+	}
+	position := func(epoch int64) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `delete from ci_event_positions where durable = $1 and worker = 0`, copyPositionKey(cievidence.CopiesStream)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
+			values ($1, 0, $2, 1, now(), now())`, copyPositionKey(cievidence.CopiesStream), epoch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !notApplied() {
+		t.Fatalf("control: with no copy intake position, ci/x with B's unanswered first receipt does not read %s", GapCICopyNotApplied)
+	}
+	position(testEpoch)
+	if !notApplied() {
+		t.Fatalf("control: while the copy intake reads B's stream, ci/x with B's unanswered first receipt does not read %s", GapCICopyNotApplied)
+	}
+	position(testEpoch + 1)
+	if notApplied() {
+		t.Errorf("once the copy intake reads a replaced stream, ci/x reads %s for a first receipt whose copy no stream can accept now", GapCICopyNotApplied)
+	}
+	var rows int
+	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where delivery_guid = 'status-b' and copy_seq = 0`).Scan(&rows); err != nil || rows != 1 {
+		t.Errorf("B's first receipt is stored %d times (%v), want its row kept", rows, err)
 	}
 }
 

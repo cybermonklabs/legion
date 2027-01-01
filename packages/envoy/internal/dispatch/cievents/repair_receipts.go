@@ -230,9 +230,10 @@ const receiptRawSeq = `(case when ci_receipt_exact_copy_seq(d.copy_seq, d.raw_se
 // the copy's own sequence fills in (copy_seq), the status version is learned, and a row whose
 // answer does not prove the learned version is owed again (receiptReopens), giving back its claim
 // only where a later read could prove more (receiptReleasesClaim). The guards are applyReceipt's. A
-// receipt that names the accepted copy, as main's one receipt does, then gives the row the answer that
-// main's insert of that receipt would take now (receiptTakesAnswer): a read can answer the object while
-// the first receipt's row is not yet committed, and that read's answer could not settle the row.
+// receipt that names its copy's exact sequence, as main's one receipt does (the receipt of the accepted
+// copy, or the one receipt of a copy-first listener), then gives the row the answer that main's insert of
+// that receipt would take now (receiptTakesAnswer): a read can answer the object while the first
+// receipt's row is not yet committed, and that read's answer could not settle the row.
 func learnReceipt(ctx context.Context, tx pgx.Tx, rawStream string, epoch int64, object lanerepair.Object, r *contracts.GitHubCIReceipt,
 	statusCreated *time.Time, statusID, copySeq *int64, receiptSeq uint64) (Applied, error) {
 	if err := lockReceiptObject(ctx, tx, receiptLockKey(rawStream, epoch, object)); err != nil {
@@ -270,7 +271,7 @@ func learnReceipt(ctx context.Context, tx pgx.Tx, rawStream string, epoch int64,
 		return Applied{}, err
 	}
 	applied := Applied{Repo: object.Repo, SHA: object.HeadSHA, Changed: true}
-	if copySeq == nil || *copySeq == 0 {
+	if copySeq != nil && *copySeq == 0 {
 		return applied, nil
 	}
 	_, err = tx.Exec(ctx, `with best as (
@@ -797,6 +798,9 @@ func (s *RepairStep) claimPage(ctx context.Context, debts []receiptDebt, through
 	return claimed, busy, nil
 }
 
+// claimReceiptsIn claims, for each debt whose copy a ready loss range holds, the rows of its object
+// through the boundary, as main claims them: a row of the object whose copy came after the range is
+// claimed with it, since the one read at the boundary answers it too.
 func (s *RepairStep) claimReceiptsIn(ctx context.Context, tx pgx.Tx, debts []receiptDebt, through int64, leaseGone time.Duration) ([]int, error) {
 	objects := make([]lanerepair.Object, len(debts))
 	raws, copies, deliveries := make([]int64, len(debts)), make([]int64, len(debts)), make([]string, len(debts))
@@ -821,7 +825,7 @@ func (s *RepairStep) claimReceiptsIn(ctx context.Context, tx pgx.Tx, debts []rec
 			and (d.status_created_at, coalesce(d.status_id, 0)) is not distinct from (a.status_created_at, coalesce(a.status_id, 0))
 			and exists (select 1 from ci_event_positions p where p.durable = $11 and p.worker = 0 and p.stream_epoch = $9)
 			and exists (select 1 from ci_loss_recovery l where l.stream_epoch = $9 and l.phase = 'ready'
-				and ci_receipt_exact_copy_seq(d.copy_seq, d.raw_seq) between l.first_seq and l.last_seq)
+				and a.copy_seq between l.first_seq and l.last_seq)
 			and not exists (select 1 from ci_receipt_debts prior where prior.repo = a.repo
 				and (prior.kind <> 'status' or prior.head_sha = a.head_sha) and prior.kind = a.kind and prior.object_id = a.object_id
 				and prior.context = a.context and prior.attempt = a.attempt and prior.stream_epoch = $9
