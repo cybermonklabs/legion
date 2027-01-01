@@ -69,6 +69,7 @@ type bootConfig struct {
 	IndexBuildOverdue          time.Duration
 	IndexBuildOverdueEvery     time.Duration
 	HTTPDrain                  time.Duration
+	HTTPWholeAnswerBound       time.Duration
 	ShutdownProbe              time.Duration
 	BootProbe                  time.Duration
 	SearchFillReleaseTimeout   time.Duration

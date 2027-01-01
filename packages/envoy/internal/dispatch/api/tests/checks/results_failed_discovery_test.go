@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -343,7 +343,7 @@ func TestADiscoveryThatGitHubRefusesLeavesTheCheckNotKnown(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
 			rig, head := newDiscoveryIssue(t, appKey, false)
-			commits := make([]string, core.ResultsReadConcurrencyForTest+1)
+			commits := make([]string, checkkit.ResultsReadConcurrencyForTest+1)
 			for index := range commits {
 				commits[index] = fmt.Sprintf("%040x", 0xc100+index)
 				rig.Record(t, historicalPass(index), "k1", "pass", commits[index])
@@ -352,8 +352,8 @@ func TestADiscoveryThatGitHubRefusesLeavesTheCheckNotKnown(t *testing.T) {
 			rig.github.Holds(gate.Hold)
 			before := rig.github.Snapshot()
 			response := rig.start(t, t.Context(), caller)
-			started := make([]string, 0, core.ResultsReadConcurrencyForTest)
-			for range core.ResultsReadConcurrencyForTest {
+			started := make([]string, 0, checkkit.ResultsReadConcurrencyForTest)
+			for range checkkit.ResultsReadConcurrencyForTest {
 				started = append(started, testwait.Receive(t, "the read's first discoveries to reach GitHub", gate.arrived))
 			}
 			limited := started[0]
@@ -1667,7 +1667,7 @@ var linkedRepositoryAnswered = discoveryAnswered(fmt.Sprintf(`{"full_name":%q,"d
 
 func (r *discoveryRig) Read(t *testing.T, caller discoveryCaller, what string) (apitest.IssueResults, map[string]int) {
 	t.Helper()
-	return r.ReadAt(t, caller, core.NoCommitNamedForTest, what)
+	return r.ReadAt(t, caller, checkkit.NoCommitNamedForTest, what)
 }
 
 func (r *discoveryRig) ReadAt(t *testing.T, caller discoveryCaller, at, what string) (apitest.IssueResults, map[string]int) {
@@ -1682,14 +1682,14 @@ func (r *discoveryRig) ReadAt(t *testing.T, caller discoveryCaller, at, what str
 
 func (r *discoveryRig) start(t *testing.T, ctx context.Context, caller discoveryCaller) <-chan *httptest.ResponseRecorder {
 	t.Helper()
-	return r.startAt(t, ctx, caller, core.NoCommitNamedForTest)
+	return r.startAt(t, ctx, caller, checkkit.NoCommitNamedForTest)
 }
 
 func (r *discoveryRig) startAt(t *testing.T, ctx context.Context, caller discoveryCaller, at string) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	settleAndQuiesce(t, r.stack.rig, r.stack.documentClock)
 	path := "/api/v1/issues/" + r.issue + "/results"
-	if at != core.NoCommitNamedForTest {
+	if at != checkkit.NoCommitNamedForTest {
 		path += "?at=" + at
 	}
 	request := r.caller.Presenting(t, http.MethodGet, path, caller.token, nil).WithContext(ctx)

@@ -26,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -87,7 +89,7 @@ func prepareReportObservationReplayFixture(t *testing.T, number int, head string
 	t.Helper()
 	rig := NewTaskWorkflowRig(t)
 	route := rig.RequireMounted(t, http.MethodPut, "/issues/{key}/runs/{run}/reports")
-	if !core.KeyedMethodForTest(route) || !route.RequiresRequestKey || !route.AnswerHoldsSecret || route.AuthorizeRequestKey == nil {
+	if !usecases.KeyedMethodForTest(route) || !route.RequiresRequestKey || !route.AnswerHoldsSecret || route.AuthorizeRequestKey == nil {
 		t.Fatal("the mounted report PUT must require a key, authorize its submitter, and keep its answer out of the ordinary key cache")
 	}
 	rig.ServeRepositoryRead(apitest.SettlementRepo)
@@ -210,11 +212,11 @@ func CheckTaskCheckResultDiscovery(t *testing.T, childRecords bool) {
 			core.WriteJSON(w, http.StatusOK, []any{})
 		})
 	}
-	checkTasks, err := core.RunsTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+	checkTasks, err := legionkit.RunsTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
 	if err != nil || !checkTasks {
 		t.Fatalf("check issue %s runs as tasks=%t (%v), want true", f.Issue.Key, checkTasks, err)
 	}
-	recorderTasks, err := core.RunsTaskWorkflow(t.Context(), f.Database.Pool, recorder.Issue.Key)
+	recorderTasks, err := legionkit.RunsTaskWorkflow(t.Context(), f.Database.Pool, recorder.Issue.Key)
 	if err != nil || recorderTasks == childRecords {
 		t.Fatalf("recording issue %s runs as tasks=%t (%v), want %t", recorder.Issue.Key, recorderTasks, err, !childRecords)
 	}
