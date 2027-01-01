@@ -29,15 +29,18 @@ type identityBootConfig struct {
 	// SignInWorkspaceDomains are DISPATCH_SIGNIN_WORKSPACE_DOMAINS's entries as A-labels: the
 	// Workspace's domains beside SignInDomain.
 	SignInWorkspaceDomains []string
-	OIDCIssuers            []oidc.NamedIssuer
-	OIDCAudience           string
-	AgentSecretsURL        string
-	AgentSecretsTokenFile  string
-	ProofOrigins           []string
-	DevSignIn              bool
-	DevSignInSharedKey     string
-	SigningKey             auth.SigningKeys
-	InsecureCookie         bool
+	// SignInInvited is DISPATCH_SIGNIN_INVITED=on: Google sign-in with a domain admits an invited
+	// account outside the Workspace (identity.DomainRule's InvitedSignIn).
+	SignInInvited         bool
+	OIDCIssuers           []oidc.NamedIssuer
+	OIDCAudience          string
+	AgentSecretsURL       string
+	AgentSecretsTokenFile string
+	ProofOrigins          []string
+	DevSignIn             bool
+	DevSignInSharedKey    string
+	SigningKey            auth.SigningKeys
+	InsecureCookie        bool
 }
 
 func collectBootIdentityCore(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
@@ -49,6 +52,13 @@ func collectBootIdentityCore(env settingValues, boot bootConfig, problems *setti
 	var domainsErr error
 	boot.SignInWorkspaceDomains, domainsErr = workspaceDomainEntries(env.get("DISPATCH_SIGNIN_WORKSPACE_DOMAINS"))
 	problems.invalid("DISPATCH_SIGNIN_WORKSPACE_DOMAINS", domainsErr)
+	switch strings.TrimSpace(env.get("DISPATCH_SIGNIN_INVITED")) {
+	case "":
+	case "on":
+		boot.SignInInvited = true
+	default:
+		problems.invalid("DISPATCH_SIGNIN_INVITED", errors.New("DISPATCH_SIGNIN_INVITED is neither on nor unset"))
+	}
 	boot.DevSignInSharedKey = env.get("DISPATCH_DEV_SIGNIN_SHARED_KEY")
 	boot.InsecureCookie = env.get("DISPATCH_INSECURE_COOKIE") != ""
 	var err error

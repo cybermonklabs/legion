@@ -216,7 +216,8 @@ func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refre
 // invited is a Google sign-in an invitation admits (SignInInvited): right after the passkey lock it
 // settles the person under their invitation (access.PrepareInvitedMember), which creates a new
 // person's row as a restricted member and takes their locks in its order, and answers
-// access.ErrNotInvited, changing nothing, where no invitation stands. The update records invited,
+// access.ErrNotInvited where no invitation stands, and access.ErrFullMemberStays for a full member
+// whom no admin registered, either changing nothing. The update records invited,
 // so the hourly check knows which rule admitted the sign-in. A row no sign-in stamped
 // (access.UnstampedSQL) that this sign-in's settlement or an admin's registration made holds no
 // session, so it ends none, as a row this sign-in's own insert made ends none.

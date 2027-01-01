@@ -95,7 +95,7 @@ func TestInvitedNamesARegisteredEmailUntilItsRegistrationGoes(t *testing.T) {
 		t.Fatal("Invited(registered@other.example) once an admin registered it = false, want true")
 	}
 	if err := inTx(t, database, func(tx pgx.Tx) error {
-		_, err := RemoveRegistration(context.Background(), tx, registered, model.MemberRestricted)
+		_, err := RemoveRegistration(context.Background(), tx, registered, true, "admin@example.com")
 		return err
 	}); err != nil {
 		t.Fatalf("remove the registration of %s: %v", registered, err)

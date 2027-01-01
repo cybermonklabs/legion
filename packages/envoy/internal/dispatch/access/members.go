@@ -74,6 +74,9 @@ func ListMembers(ctx context.Context, q store.Queryer, limit, offset int) ([]mod
 type MemberOwns struct {
 	Projects []string
 	Groups   []string
+	// LoginsEnd is the refusal of removing an outsider's full registration (RemoveRegistration),
+	// which ends every login of theirs.
+	LoginsEnd bool
 }
 
 func (e *MemberOwns) Unwrap() error { return ErrMemberOwns }
@@ -96,8 +99,11 @@ func (e *MemberOwns) Message(sees func(project string) bool) string {
 	if len(e.Groups) > 0 {
 		owned = append(owned, "the groups "+strings.Join(e.Groups, ", "))
 	}
-	return "a restricted member owns no project and no group, and this person owns " + strings.Join(owned, " and ") +
-		": give each to another full member first"
+	lead := "a restricted member owns no project and no group"
+	if e.LoginsEnd {
+		lead = "the removal of an outside person's full registration ends every login of theirs, so they own no project and no group"
+	}
+	return lead + ", and this person owns " + strings.Join(owned, " and ") + ": give each to another full member first"
 }
 
 // SetMemberKind registers the person email as a full or a restricted member, and answers them as
@@ -159,102 +165,169 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 	if err != nil {
 		return model.Member{}, err
 	}
-	if _, err := tx.Exec(ctx, `update people set registered_at = coalesce(registered_at, now()) where email = $1`, login); err != nil {
+	if _, err := tx.Exec(ctx, `update people set registered_at = now() where email = $1 and registered_at is null`, login); err != nil {
 		return model.Member{}, fmt.Errorf("register a member: %w", err)
 	}
 	return member, nil
 }
 
-// RemoveRegistration removes an admin's registration of the person email (SetMemberKind), and
-// answers the kind it leaves: unregistered, the kind a sign-in gives a person with no
-// registration, which the caller passes (restricted for an address outside the Workspace under
-// Google sign-in with a domain, full otherwise). A person with no people row, or no registration,
-// is ErrMemberNotRegistered, and nothing changes. A row no sign-in stamped (UnstampedSQL) goes with
-// the registration, and the answer's kind is model.MemberNone; a row a sign-in stamped stays, so what
-// the person wrote keeps its author, and takes the unregistered kind as SetMemberKind writes a kind.
-// A removal that would leave a person who is no full member, or no member at all, as the owner of
-// a project or a group is refused with a *MemberOwns, and changes nothing. Once no access list
-// invites the person (InvitedSQL), their unused enrollment links are withdrawn
-// (withdrawUninvitedLinks). It takes its locks in SetMemberKind's order.
-func RemoveRegistration(ctx context.Context, tx pgx.Tx, email string, unregistered model.MemberKind) (model.Member, error) {
+// RegistrationRemoval is what RemoveRegistration left: the person as the removal left them, whose
+// kind is model.MemberNone where their row went with the registration, and, where the removal ended
+// every login of an outside full member (LoginsEnded), the ids of the personal tokens it revoked.
+type RegistrationRemoval struct {
+	Member        model.Member
+	LoginsEnded   bool
+	RevokedTokens []string
+}
+
+// RemoveRegistration removes an admin's registration of the person email (SetMemberKind) for the
+// admin by. A person with no people row, or no registration, is ErrMemberNotRegistered, and nothing
+// changes.
+//
+// Where the caller names the email an outsider's (outside the Workspace under Google sign-in with a
+// domain) and the registration is a full member's, every login of theirs ends: each browser session
+// (store.RevokeBrowserSessionsIn) with their refresh token and confirmation, as a sign-in Membership
+// ends; each personal token, revoked by by; their agents' machine logins, whose revocation is owed
+// (store.RecordMachineLoginRevocation); and each unused enrollment link, withdrawn. Their row stays
+// full, so they become no restricted member: an invited sign-in of theirs is refused
+// (PrepareInvitedMember's ErrFullMemberStays), and only a new registration lets them in again. It is
+// refused with a *MemberOwns (LoginsEnd), and changes nothing, while they own a project or a group.
+//
+// Every other removal leaves the kind a sign-in gives a person with no registration: restricted
+// for an outsider, full for a colleague. A row no sign-in stamped (UnstampedSQL) goes with the
+// registration; a row a sign-in stamped stays, so what the person wrote keeps its author, and takes
+// that kind as SetMemberKind writes a kind. A removal that would leave a person who is no member at
+// all as the owner of a project or a group is refused with a *MemberOwns, and changes nothing. Once
+// no access list invites the person (InvitedSQL), their unused enrollment links are withdrawn
+// (withdrawUninvitedLinks).
+//
+// It takes the address's passkey lock first (store.LockPasskeyAddress), then, for an outsider, their
+// machine-login approvals lock, then their people row as a lock wait (store.ExecLockWaitTag), then
+// their links lock and link rows: SetMemberKind's order. It reads what they own after the row's
+// lock, so a transfer to them that committed meanwhile is read.
+func RemoveRegistration(ctx context.Context, tx pgx.Tx, email string, outsider bool, by string) (RegistrationRemoval, error) {
 	login, err := PersonPrincipal(email)
 	if err != nil {
-		return model.Member{}, err
-	}
-	if !slices.Contains(model.MemberKinds, unregistered) {
-		return model.Member{}, fmt.Errorf("%w, not %q", ErrMemberKindInput, unregistered)
+		return RegistrationRemoval{}, err
 	}
 	if err := store.LockPasskeyAddress(ctx, tx, login); err != nil {
-		return model.Member{}, err
+		return RegistrationRemoval{}, err
 	}
-	var seen []string
-	if unregistered == model.MemberRestricted {
-		if seen, err = lockRestrictedMemberWrite(ctx, tx, login); err != nil {
-			return model.Member{}, err
+	if outsider {
+		if err := store.LockMachineLoginApprovals(ctx, tx, login); err != nil {
+			return RegistrationRemoval{}, err
 		}
 	}
 	locked, err := store.ExecLockWaitTag(ctx, tx, `select 1 from people where email = $1 for update`, login)
 	if err != nil {
-		return model.Member{}, fmt.Errorf("lock a member's row: %w", err)
+		return RegistrationRemoval{}, fmt.Errorf("lock a member's row: %w", err)
 	}
 	if locked.RowsAffected() == 0 {
-		return model.Member{}, ErrMemberNotRegistered
+		return RegistrationRemoval{}, ErrMemberNotRegistered
 	}
 	var previous string
 	var registered, unstamped bool
 	if err := tx.QueryRow(ctx, `select member_kind, registered_at is not null, `+UnstampedSQL+` from people where email = $1`, login).
 		Scan(&previous, &registered, &unstamped); err != nil {
-		return model.Member{}, fmt.Errorf("read a member's registration: %w", err)
+		return RegistrationRemoval{}, fmt.Errorf("read a member's registration: %w", err)
 	}
 	if !registered {
-		return model.Member{}, ErrMemberNotRegistered
+		return RegistrationRemoval{}, ErrMemberNotRegistered
 	}
-	var member model.Member
+	if outsider && model.MemberKind(previous) == model.MemberFull {
+		return endOutsiderLogins(ctx, tx, login, by)
+	}
+	unregistered := model.MemberFull
+	if outsider {
+		unregistered = model.MemberRestricted
+	}
+	var removal RegistrationRemoval
 	if unstamped {
-		if err := refuseOwnerOfNoKind(ctx, tx, login); err != nil {
-			return model.Member{}, err
+		if err := refuseOwner(ctx, tx, login, false); err != nil {
+			return RegistrationRemoval{}, err
 		}
 		if _, err := tx.Exec(ctx, `delete from people where email = $1`, login); err != nil {
-			return model.Member{}, fmt.Errorf("remove a registration: %w", err)
+			return RegistrationRemoval{}, fmt.Errorf("remove a registration: %w", err)
 		}
 		if err := store.AnnounceAccessChange(ctx, tx); err != nil {
-			return model.Member{}, err
+			return RegistrationRemoval{}, err
 		}
-		member = model.Member{Email: login, MemberKind: string(model.MemberNone)}
+		removal.Member = model.Member{Email: login, MemberKind: string(model.MemberNone)}
 	} else {
-		if member, err = writeLockedMemberKind(ctx, tx, login, model.MemberKind(previous), unregistered, seen); err != nil {
-			return model.Member{}, err
+		if removal.Member, err = writeLockedMemberKind(ctx, tx, login, model.MemberKind(previous), unregistered, nil); err != nil {
+			return RegistrationRemoval{}, err
 		}
 		if _, err := tx.Exec(ctx, `update people set registered_at = null where email = $1`, login); err != nil {
-			return model.Member{}, fmt.Errorf("remove a registration: %w", err)
+			return RegistrationRemoval{}, fmt.Errorf("remove a registration: %w", err)
 		}
 	}
 	if err := withdrawUninvitedLinks(ctx, tx, login); err != nil {
-		return model.Member{}, err
+		return RegistrationRemoval{}, err
 	}
-	return member, nil
+	return removal, nil
 }
 
-// RegistrationKeepsItsMember reports whether RemoveRegistration of email would keep its people row:
-// an admin registered the email, and a sign-in stamped the row (UnstampedSQL). It takes no lock, so
-// a caller that acts on the answer reads the removal's own answer again.
-func RegistrationKeepsItsMember(ctx context.Context, q store.Queryer, email string) (bool, error) {
-	var stays bool
-	if err := q.QueryRow(ctx, `select exists (select 1 from people where email = $1 and registered_at is not null and not `+UnstampedSQL+`)`, email).
-		Scan(&stays); err != nil {
-		return false, fmt.Errorf("read a member's registration: %w", err)
+// endOutsiderLogins removes the full registration of login, an outsider whose row RemoveRegistration
+// locked, and ends every login of theirs; the row stays full.
+func endOutsiderLogins(ctx context.Context, tx pgx.Tx, login, by string) (RegistrationRemoval, error) {
+	if err := refuseOwner(ctx, tx, login, true); err != nil {
+		return RegistrationRemoval{}, err
 	}
-	return stays, nil
+	if err := store.RevokeBrowserSessionsIn(ctx, tx, login); err != nil {
+		return RegistrationRemoval{}, fmt.Errorf("end the sessions of a removed registration: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `update people set registered_at = null, refresh_token = null, confirmed_at = null where email = $1`, login); err != nil {
+		return RegistrationRemoval{}, fmt.Errorf("remove a registration: %w", err)
+	}
+	removal := RegistrationRemoval{Member: model.Member{Email: login, MemberKind: string(model.MemberFull)}, LoginsEnded: true}
+	if err := store.AsOwner(ctx, tx, store.OwnerEndsARegistrationsLogins, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			with writing as (
+				update agent_tokens
+				set revoked_at = now(), revoked_by = $2
+				where owner = $1 and revoked_at is null
+				returning id
+			), reading as (
+				update agent_read_tokens
+				set revoked_at = now(), revoked_by = $2
+				where owner = $1 and revoked_at is null
+				returning id
+			)
+			select id::text from writing union all select id::text from reading order by 1
+		`, login, by)
+		if err != nil {
+			return err
+		}
+		removal.RevokedTokens, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	}); err != nil {
+		return RegistrationRemoval{}, fmt.Errorf("revoke the personal tokens of a removed registration: %w", err)
+	}
+	if err := store.RecordMachineLoginRevocation(ctx, tx, login); err != nil {
+		return RegistrationRemoval{}, err
+	}
+	if err := store.LockPasskeyLinks(ctx, tx, login); err != nil {
+		return RegistrationRemoval{}, err
+	}
+	unused := `email = $1 and used_at is null and not withdrawn`
+	if err := store.ExecLockWait(ctx, tx, `select 1 from passkey_links where `+unused+` for update`, login); err != nil {
+		return RegistrationRemoval{}, fmt.Errorf("lock unused enrollment links: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `update passkey_links set withdrawn = true where `+unused, login); err != nil {
+		return RegistrationRemoval{}, fmt.Errorf("withdraw unused enrollment links: %w", err)
+	}
+	return removal, store.AnnounceAccessChange(ctx, tx)
 }
 
-// refuseOwnerOfNoKind refuses, with a *MemberOwns, a write that leaves login no member while they
-// own a project or a group.
-func refuseOwnerOfNoKind(ctx context.Context, tx pgx.Tx, login string) error {
+// refuseOwner refuses, with a *MemberOwns, a write that leaves login no member, or a member whose
+// every login ended (loginsEnd), while they own a project or a group.
+func refuseOwner(ctx context.Context, tx pgx.Tx, login string, loginsEnd bool) error {
 	owned, err := readOwned(ctx, tx, login)
 	if err != nil {
 		return err
 	}
 	if len(owned.Projects) > 0 || len(owned.Groups) > 0 {
+		owned.LoginsEnd = loginsEnd
 		return &owned
 	}
 	return nil

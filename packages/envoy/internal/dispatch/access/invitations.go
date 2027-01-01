@@ -2,6 +2,7 @@ package access
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -50,12 +51,18 @@ func withdrawEachUninvitedLinks(ctx context.Context, tx pgx.Tx, people []string)
 	return nil
 }
 
+// ErrFullMemberStays refuses an invited sign-in, a passkey's or Google's, of a full member whom no
+// admin registered: only somebody new becomes a restricted member, so the sign-in that would make a
+// full member restricted is refused, as PUT /api/v2/members/{email} refuses to make one, and writes
+// nothing.
+var ErrFullMemberStays = errors.New("a sign-in by invitation makes no full member a limited member")
+
 // PrepareInvitedMember rechecks the invitation (Invited) and settles an invited sign-in, a passkey's
-// or Google's, under the person row's lock. The caller must roll back when no invitation stands. A
-// new person becomes a restricted member. A person with a passkey account, or whom an admin
-// registered (people.registered_at), keeps their kind; any other full member becomes restricted,
-// so no invited sign-in makes a full member of a row an earlier write that was no registration
-// left full.
+// or Google's, under the person row's lock. The caller must roll back when no invitation stands or
+// the settlement refuses. Only somebody new becomes a restricted member: a person with no row
+// becomes one from their first record. A restricted member, and a full member whom an admin
+// registered (people.registered_at), keep their kind and their row. Any other full member is
+// ErrFullMemberStays, after the row's lock and the invitation's read, and nothing is written.
 // It takes that lock as a lock wait (store.ExecLockWaitTag), as SetMemberKind does: an owner write
 // holds the row for share (OwnerAllowed) through its whole transaction, whose own lock waits wait
 // past the role's default statement_timeout. Before it creates the row, it takes the address's
@@ -63,27 +70,21 @@ func withdrawEachUninvitedLinks(ctx context.Context, tx pgx.Tx, people []string)
 // that default, and not on the row the first created and holds.
 //
 // A person with no row, whom Answer judges as a full member for the secrets broker, becomes a
-// restricted member when it makes their row, so the broker gets a note of it (noteLimited), as
-// writeLockedMemberKind writes one for a full member made restricted; both go with the caller's
-// transaction.
+// restricted member when it makes their row, so the broker gets a note of it (noteLimited), which
+// goes with the caller's transaction.
 //
 // lock, where it is not nil, takes the caller's own locks once the person's row is locked and the
-// invitation read, and before any write of the kind: an enrollment passes the lock of its link's row
-// (store.LockPasskeyLink). Making a full member restricted takes their sessions' lock
-// (accessrule.RecordReachedProjects), and an access write that withdraws the person's links
-// (withdrawUninvitedLinks) takes their link rows before that lock, so the enrollment takes its link
-// row before that lock too. The locks of an enrollment, in order: the address's passkey lock; for
-// a person with no passkey account (no passkey handle in their people row), their machine-login
-// approvals lock and the owner lock of each project they see as a full member
-// (lockRestrictedMemberWrite); their people row; the link's row (lock); their sessions' lock, where
-// a full member is made restricted; then, in EnrollTx, their people row again, which holds the
-// passkey account, the link's row again, and user_sessions. Each other writer takes the
-// locks it shares with this one in the same order: an access write takes owner locks, the
-// approvals lock and people rows, then the email's links lock, then link rows, then the sessions'
-// lock; a link's creation (store.MakeLinkTx) takes the links lock, then link rows; a passkey
-// confirmation, sweep or end (identity's passkey_confirmation.go) and the passkey deletion route
-// take the address's passkey lock first; and a provider sign-in (peoplestore's signIn) takes the
-// address's passkey lock, then people, user_sessions and browser_principals.
+// invitation read, and before the note: an enrollment passes the lock of its link's row
+// (store.LockPasskeyLink). The locks of an enrollment, in order: the address's passkey lock; their
+// people row; the link's row (lock); then, in EnrollTx, their people row again, which holds the
+// passkey account, the link's row again, and user_sessions. Each other writer takes the locks it
+// shares with this one in the same order: an access write takes owner locks, the approvals lock and
+// people rows, then the email's links lock, then link rows; a link's creation (store.MakeLinkTx)
+// takes the links lock, then link rows; a passkey confirmation, sweep or end (identity's
+// passkey_confirmation.go), the passkey deletion route and an admin's write of the person's kind or
+// registration (SetMemberKind, RemoveRegistration) take the address's passkey lock first; and a
+// provider sign-in (peoplestore's signIn) takes the address's passkey lock, then people,
+// user_sessions and browser_principals.
 func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string, lock func(context.Context, pgx.Tx) error) (bool, error) {
 	login := model.CanonicalLogin(email)
 	if err := store.LockPasskeyAddress(ctx, tx, login); err != nil {
@@ -95,19 +96,6 @@ func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string, lock fun
 		return false, fmt.Errorf("record an invited person: %w", err)
 	}
 	isNew := inserted.RowsAffected() != 0
-	var hasAccount bool
-	var seen []string
-	if !isNew {
-		if err := tx.QueryRow(ctx, passkeyAccountExistsSQL, login).Scan(&hasAccount); err != nil {
-			return false, fmt.Errorf("read whether the passkey account exists: %w", err)
-		}
-		if !hasAccount {
-			seen, err = lockRestrictedMemberWrite(ctx, tx, login)
-			if err != nil {
-				return false, err
-			}
-		}
-	}
 	locked, err := store.ExecLockWaitTag(ctx, tx, `select 1 from people where email = $1 for update`, login)
 	if err != nil {
 		return false, fmt.Errorf("lock an invited person: %w", err)
@@ -127,6 +115,9 @@ func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string, lock fun
 	if !invited {
 		return false, nil
 	}
+	if kind == model.MemberFull && !registered {
+		return false, ErrFullMemberStays
+	}
 	if lock != nil {
 		if err := lock(ctx, tx); err != nil {
 			return false, err
@@ -138,17 +129,5 @@ func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string, lock fun
 		}
 		return true, store.AnnounceAccessChange(ctx, tx)
 	}
-	if !hasAccount && !registered && kind == model.MemberFull {
-		if err := tx.QueryRow(ctx, passkeyAccountExistsSQL, login).Scan(&hasAccount); err != nil {
-			return false, fmt.Errorf("recheck whether the passkey account exists: %w", err)
-		}
-		if !hasAccount {
-			if _, err := writeLockedMemberKind(ctx, tx, login, kind, model.MemberRestricted, seen); err != nil {
-				return false, err
-			}
-		}
-	}
 	return true, nil
 }
-
-const passkeyAccountExistsSQL = `select exists (select 1 from people where email = $1 and passkey_handle is not null)`

@@ -16,10 +16,6 @@ import (
 
 func (bootTestSettings) skipsEmbedder() bool { return false }
 
-// invitedSignInAvailable holds invited Google sign-in back in the production build while restricted
-// members are unavailable.
-func (bootTestSettings) invitedSignInAvailable() bool { return false }
-
 func (bootTestSettings) poolOptions() []store.OpenOption { return nil }
 
 func (bootTestSettings) storeOptions() []store.OpenOption { return nil }

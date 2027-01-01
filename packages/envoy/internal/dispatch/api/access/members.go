@@ -68,45 +68,29 @@ func (s *Server) putMember(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, member)
 }
 
-// deleteMember removes an admin's registration of the email (access.RemoveRegistration). The kind
-// it leaves is the one a sign-in gives with no registration (Deps.UnregisteredRestricted). A removal
-// that would leave a restricted member is refused before any lock while restricted members are
-// unavailable (Deps.RestrictedRemovalAvailable), as putMember refuses a restricted write: the read
-// of whether the row stays takes no lock, and the removal reads it again under its locks.
+// deleteMember removes an admin's registration of the email (access.RemoveRegistration), for an
+// outsider (Deps.Outsider) or a colleague. Once the removal commits, it drops what this process's
+// identity cache holds of each token it revoked and of the person's sign-in; another process refuses
+// them once its own entries end.
 func (s *Server) deleteMember(w http.ResponseWriter, r *http.Request) {
 	email, err := access.PersonPrincipal(r.PathValue("email"))
 	if err != nil {
 		core.WriteError(w, r, apicode.MemberInput, err.Error())
 		return
 	}
-	kind := model.MemberFull
-	if s.Deps.UnregisteredRestricted != nil && s.Deps.UnregisteredRestricted(email) {
-		kind = model.MemberRestricted
+	actor, ok := s.ActingPerson(w, r)
+	if !ok {
+		return
 	}
+	outsider := s.Deps.Outsider != nil && s.Deps.Outsider(email)
 	ctx := r.Context()
-	if kind == model.MemberRestricted && !s.Deps.RestrictedRemovalAvailable {
-		pool, err := s.ReadyPool()
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		stays, err := access.RegistrationKeepsItsMember(ctx, pool, email)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		if stays {
-			core.WriteError(w, r, apicode.RestrictedMemberUnavailable, "a removal that leaves a restricted member is not yet available in this release")
-			return
-		}
-	}
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	member, err := access.RemoveRegistration(ctx, tx, email, kind)
+	removal, err := access.RemoveRegistration(ctx, tx, email, outsider, actor.ID)
 	var owns *access.MemberOwns
 	switch {
 	case errors.As(err, &owns):
@@ -122,20 +106,23 @@ func (s *Server) deleteMember(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if member.MemberKind == string(model.MemberRestricted) && !s.Deps.RestrictedRemovalAvailable {
-		// The person signed in between the unlocked read and the removal's locks.
-		core.WriteError(w, r, apicode.RestrictedMemberUnavailable, "a removal that leaves a restricted member is not yet available in this release")
-		return
+	err = tx.Commit(ctx)
+	if removal.LoginsEnded {
+		// A commit that failed may have landed all the same, and a drop costs only a read.
+		for _, id := range removal.RevokedTokens {
+			s.Deps.IdentityCache.ForgetToken(id)
+		}
+		s.Deps.IdentityCache.ForgetLogin(removal.Member.Email)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	removal := memberRemoval{Email: member.Email}
-	if member.MemberKind != string(model.MemberNone) {
-		removal.MemberKind = &member.MemberKind
+	answer := memberRemoval{Email: removal.Member.Email, LoginsEnded: removal.LoginsEnded}
+	if removal.Member.MemberKind != string(model.MemberNone) {
+		answer.MemberKind = &removal.Member.MemberKind
 	}
-	core.WriteJSON(w, http.StatusOK, removal)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) WriteMemberOwns(w http.ResponseWriter, r *http.Request, owns *access.MemberOwns) {

@@ -18,10 +18,8 @@ type ProjectsDepsInput struct {
 	ExclusionRosterReaders   map[string]string
 	WorkspaceAddress         func(email string) bool
 	PasskeyLinksAvailable    bool
-	// UnregisteredRestricted reports whether a sign-in makes email, with no registration, a
-	// restricted member: an address outside the Workspace under Google sign-in with a domain.
-	UnregisteredRestricted func(email string) bool
-	// RestrictedRemovalAvailable lets a registration's removal leave a restricted member, which
-	// the production build refuses while restricted members are unavailable.
-	RestrictedRemovalAvailable bool
+	// Outsider reports whether email is an outsider's: an address outside the Workspace under
+	// Google sign-in with a domain, whom a sign-in with no registration makes a restricted member,
+	// and the removal of whose full registration ends every login (access.RemoveRegistration).
+	Outsider func(email string) bool
 }

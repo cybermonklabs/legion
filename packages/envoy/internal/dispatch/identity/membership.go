@@ -167,7 +167,8 @@ func (m *Membership) refresh(ctx context.Context, email string, passkey bool) (t
 
 // confirmInvited confirms a Google sign-in an invitation admitted (auth.PersonMembership.InvitedSignIn)
 // whose refreshed claims the rule refused as not in its domain. As Admit decides, the refusal ends
-// the sign-in unless the rule is a Workspace domain rule and the people store reads invitations, and
+// the sign-in unless the rule is a Workspace domain rule that admits invitations
+// (DomainRule.InvitedSignIn) and the people store reads invitations, and
 // an address of the Workspace, an email Google no longer verifies, another address or another Google
 // account ends it too. Otherwise the store confirms it while an invitation stands and ends it, with
 // every browser session of the address, where none does (InvitedPeople.ConfirmInvitedJudged). A
@@ -177,7 +178,7 @@ func (m *Membership) confirmInvited(ctx context.Context, email, person string, m
 	domain, isDomain := m.Rule.(DomainRule)
 	people, reads := m.People.(InvitedPeople)
 	switch {
-	case !isDomain || !reads || !errors.Is(refusal, ErrNotInDomain) || WorkspaceAddress(domain, person):
+	case !isDomain || !domain.InvitedSignIn || !reads || !errors.Is(refusal, ErrNotInDomain) || WorkspaceAddress(domain, person):
 		return 0, m.end(ctx, email, membership, refusal.Error())
 	case person != email:
 		return 0, m.end(ctx, email, membership, "the refreshed sign-in names "+person)

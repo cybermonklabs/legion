@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The Dispatch OpenAPI document describes DELETE /api/v2/members/{email}, whose answer carries
+  logins_ended, and PUT /api/v2/members/{email}, which registers an email no sign-in recorded
+  instead of answering 404 MEMBER_NOT_FOUND. A passkey ceremony's refusals include
+  RESTRICTED_MEMBER_UNAVAILABLE for a full member whom an invitation would make restricted.
+time: 2027-01-01T06:10:32Z
+custom:
+  Issue: INFRA-7943

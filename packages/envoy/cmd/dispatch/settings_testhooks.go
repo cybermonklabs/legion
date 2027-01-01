@@ -35,40 +35,37 @@ const testSettingsTaken = true
 type bootTestSettings struct {
 	TestSignInDomainIssuer    bool
 	TestPasskeyLinksAvailable bool
-	// TestInvitedSignInAvailable lets an invited person outside the Workspace sign in with Google,
-	// which the production build holds back (signInRule).
-	TestInvitedSignInAvailable bool
-	BlockIndexTestWake         bool
-	ApplicationName            *string
-	ExtraLeaseCaller           string
-	MigrateTestRetryBudget     time.Duration
-	DeliveryShortHolds         bool
-	DeliveryStandbyReports     bool
-	SafeDeleteHooks            *safedeletehooks.Switches
-	CoverageStatementTimeout   time.Duration
-	OIDCGiveUp                 clock.Deadline
-	BrokerTokenGiveUp          clock.Deadline
-	CreateStaged               bool
-	DeliveryCommit             string
-	GoingFrozenSearch          *core.GoingFrozenSearch
-	RoomFaults                 roombus.FaultSettings
-	EmbedderOff                bool
-	PoolBudget                 int
-	PoolIdle                   time.Duration
-	MigrateWaitOnce            bool
-	SearchIndexBackground      bool
-	ReconcileAtStart           bool
-	CIReconcileAtStart         bool
-	ArchitectureImportAtStart  bool
-	MergeBotFast               bool
-	SearchFillShortHold        bool
-	ListenerRosterUncached     bool
-	IndexBuildJobOff           bool
-	RoomOutageRenewalOff       bool
-	LargeTableBytes            int64
-	SmallIndexBuildBudget      time.Duration
-	ExtraMigrations            string
-	RetiredIndexes             []string
+	BlockIndexTestWake        bool
+	ApplicationName           *string
+	ExtraLeaseCaller          string
+	MigrateTestRetryBudget    time.Duration
+	DeliveryShortHolds        bool
+	DeliveryStandbyReports    bool
+	SafeDeleteHooks           *safedeletehooks.Switches
+	CoverageStatementTimeout  time.Duration
+	OIDCGiveUp                clock.Deadline
+	BrokerTokenGiveUp         clock.Deadline
+	CreateStaged              bool
+	DeliveryCommit            string
+	GoingFrozenSearch         *core.GoingFrozenSearch
+	RoomFaults                roombus.FaultSettings
+	EmbedderOff               bool
+	PoolBudget                int
+	PoolIdle                  time.Duration
+	MigrateWaitOnce           bool
+	SearchIndexBackground     bool
+	ReconcileAtStart          bool
+	CIReconcileAtStart        bool
+	ArchitectureImportAtStart bool
+	MergeBotFast              bool
+	SearchFillShortHold       bool
+	ListenerRosterUncached    bool
+	IndexBuildJobOff          bool
+	RoomOutageRenewalOff      bool
+	LargeTableBytes           int64
+	SmallIndexBuildBudget     time.Duration
+	ExtraMigrations           string
+	RetiredIndexes            []string
 }
 
 var testSettingRows = []setting{
@@ -125,8 +122,6 @@ var testSettingRows = []setting{
 		Description: "Set to `1` to let a loopback test issuer stand in for Google under DISPATCH_SIGNIN_DOMAIN."},
 	{Name: "DISPATCH_TEST_PASSKEY_LINKS_AVAILABLE", Required: "no",
 		Description: "Set to `1` to let an isolated fixture mint passkey links."},
-	{Name: "DISPATCH_TEST_INVITED_SIGNIN_AVAILABLE", Required: "no",
-		Description: "Set to `1` to let an invited person outside the Workspace sign in with Google under DISPATCH_SIGNIN_DOMAIN, which the production build refuses while restricted members are unavailable."},
 	{Name: "DISPATCH_TEST_ROSTER_UNCACHED", Required: "no",
 		Description: "Set to `1` so every read of the listener's session list (an issue's `route_status`, `GET /api/v1/agents`) asks the listener rather than Dispatch's five-second copy, for an end-to-end test process whose fake listener changes between reads."},
 	{Name: "DISPATCH_TEST_EMBEDDER_OFF", Required: "no",
@@ -470,7 +465,6 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	}{
 		{"DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER", &boot.TestSignInDomainIssuer},
 		{"DISPATCH_TEST_PASSKEY_LINKS_AVAILABLE", &boot.TestPasskeyLinksAvailable},
-		{"DISPATCH_TEST_INVITED_SIGNIN_AVAILABLE", &boot.TestInvitedSignInAvailable},
 		{"DISPATCH_TEST_ROSTER_UNCACHED", &boot.ListenerRosterUncached},
 		{"DISPATCH_TEST_EMBEDDER_OFF", &boot.EmbedderOff},
 		{"DISPATCH_TEST_CREATE_STAGED", &boot.CreateStaged},

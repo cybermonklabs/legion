@@ -291,6 +291,28 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("migrate refused DISPATCH_SIGNIN_WORKSPACE_DOMAINS:\n%s", out)
 		}
 	},
+	"DISPATCH_SIGNIN_INVITED": func(t *testing.T) {
+		t.Parallel()
+		const name = "DISPATCH_SIGNIN_INVITED"
+		for value, want := range map[string]bool{"": false, "on": true, " on ": true} {
+			boot, err := resolveBootConfig(envGetter(googleSignInEnvironment(map[string]string{name: value})))
+			if err != nil {
+				t.Fatalf("Google sign-in with %s=%q: %v", name, value, err)
+			}
+			rule, ok := appContextOptions(boot, routes.AppContextOptions{}).SignInRule.(identity.DomainRule)
+			if !ok || rule.InvitedSignIn != want {
+				t.Errorf("%s=%q: the router's sign-in rule is %#v, want the domain rule with InvitedSignIn %t", name, value, rule, want)
+			}
+		}
+		if _, err := resolveBootConfig(envGetter(googleSignInEnvironment(map[string]string{name: "1"}))); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s=1: err = %v, want a refusal naming it", name, err)
+		}
+		group := signInEnvironment(map[string]string{name: "on"})
+		if _, err := resolveBootConfig(envGetter(group)); err == nil || !strings.Contains(err.Error(), name+"=on needs Google sign-in") {
+			t.Errorf("%s=on beside a Cognito group: err = %v, want a conflict naming it", name, err)
+		}
+		requireConfigCheck(t, googleSignInEnvironment(map[string]string{name: "on"}), 0, "config check: OK")
+	},
 	"DISPATCH_IDENTITY_HEADER_TRUSTED": func(t *testing.T) {
 		for _, value := range []string{"", "true"} {
 			if _, err := resolveBootConfig(envGetter(headerIdentityEnvironment(map[string]string{"DISPATCH_IDENTITY_HEADER_TRUSTED": value}))); err == nil || !strings.Contains(err.Error(), "DISPATCH_IDENTITY_HEADER_TRUSTED=1") {

@@ -32,6 +32,9 @@ var (
 	ErrNotInvited             = errors.New("nothing invites this email: no access list names it, directly or through a group, and no admin registered it")
 	ErrInvitationsUnreadable  = errors.New("project access could not be read")
 	ErrPasskeyMemberOwns      = errors.New("transfer the projects or access groups you own before enrolling a passkey")
+	// ErrPasskeyFullMember refuses the passkey of a full member whom no admin registered, whom the
+	// invited sign-in would make restricted (access.ErrFullMemberStays).
+	ErrPasskeyFullMember = errors.New("a sign-in by invitation makes no full member a limited member; ask an administrator to register this email as a full member")
 )
 
 // PasskeyCeremonyTimeout bounds both WebAuthn ceremonies and their signed cookies.

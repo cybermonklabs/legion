@@ -131,19 +131,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Fatal("isolated test setting did not enable the mint dependency")
 		}
 	},
-	"DISPATCH_TEST_INVITED_SIGNIN_AVAILABLE": func(t *testing.T) {
-		const name = "DISPATCH_TEST_INVITED_SIGNIN_AVAILABLE"
-		for value, want := range map[string]bool{"": false, "1": true} {
-			boot, err := resolveBootConfig(envGetter(googleSignInEnvironment(map[string]string{name: value})))
-			if err != nil {
-				t.Fatalf("Google sign-in with %s=%q: %v", name, value, err)
-			}
-			rule, ok := appContextOptions(boot, routes.AppContextOptions{}).SignInRule.(identity.DomainRule)
-			if !ok || rule.InvitedSignIn != want {
-				t.Errorf("%s=%q: the router's sign-in rule is %#v, want the domain rule with InvitedSignIn %t", name, value, rule, want)
-			}
-		}
-	},
 	"DISPATCH_TEST_CREDENTIAL_CHECK": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.CredentialCheck != 0 {
 			t.Errorf("DISPATCH_TEST_CREDENTIAL_CHECK unset: CredentialCheck = %v, want 0 (the server's own one second)", boot.CredentialCheck)

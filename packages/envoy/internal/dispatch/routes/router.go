@@ -210,14 +210,13 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	}
 	projects := opts.ProjectsDepsInput
 	projects.WorkspaceAddress = func(email string) bool { return identity.WorkspaceAddress(opts.SignInRule, email) }
-	// Only Google sign-in with a domain admits an invited email outside the Workspace, which a
-	// sign-in with no registration makes a restricted member.
+	// Only Google sign-in with a domain has outsiders: an invited email outside the Workspace, which
+	// a sign-in with no registration makes a restricted member.
 	domainRule, googleDomain := opts.SignInRule.(identity.DomainRule)
 	googleDomain = googleDomain && opts.SignIn != nil
-	projects.UnregisteredRestricted = func(email string) bool {
+	projects.Outsider = func(email string) bool {
 		return googleDomain && !identity.WorkspaceAddress(domainRule, email)
 	}
-	projects.RestrictedRemovalAvailable = googleDomain && domainRule.InvitedSignIn
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                    opts.Store,
 		Identity:                 opts.Identity,
@@ -1346,10 +1345,8 @@ func writeSignInRefusedPage(w http.ResponseWriter, host, email, next string, rea
 		message = "No email: this sign-in carries no email address Dispatch can name you by. Sign in with your Google Workspace account."
 	case errors.Is(reason, identity.ErrNotInvited):
 		message = html.EscapeString(email) + " is not invited to Dispatch. Ask a project's owner to add this email to the project's access list, or sign in with a different account."
-	case errors.Is(reason, identity.ErrInvitedSignInUnavailable):
-		message = html.EscapeString(email) + " is invited, but invited sign-in is not available in this release."
-	case errors.Is(reason, identity.ErrInvitedMemberOwns):
-		message = html.EscapeString(email) + " owns projects or access groups, which only a full member owns. Transfer the projects or access groups you own first, then sign in again."
+	case errors.Is(reason, identity.ErrInvitedFullMember):
+		message = html.EscapeString(email) + " is a full member of Dispatch, and a sign-in by invitation makes no full member a limited one. Ask an administrator to register this email as a full member."
 	}
 	setPageHeaders(w.Header(), host, "", framedByNone)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

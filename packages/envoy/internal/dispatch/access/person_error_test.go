@@ -127,17 +127,22 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 		{"PersonAnswer", func(tx pgx.Tx) error { _, err := PersonAnswer(ctx, tx, hiddenEmail); return err }},
 		{"Answer", func(tx pgx.Tx) error { _, err := Answer(ctx, tx, "PRIV", hiddenEmail); return err }},
 		{"Invited", func(tx pgx.Tx) error { _, err := Invited(ctx, tx, hiddenEmail); return err }},
-		{"RegistrationKeepsItsMember", func(tx pgx.Tx) error {
-			_, err := RegistrationKeepsItsMember(ctx, tx, hiddenEmail)
-			return err
-		}},
-		{"RemoveRegistration", func(tx pgx.Tx) error {
+		{"RemoveRegistration of a colleague", func(tx pgx.Tx) error {
 			// The person is registered, and stamped by a request, on the real transaction, so this
 			// step's counted statements are RemoveRegistration's alone, and it keeps their row.
 			if _, err := tx.(*failAtTx).Tx.Exec(ctx, `update people set registered_at = now(), last_request_at = now() where email = $1`, hiddenEmail); err != nil {
 				t.Fatalf("register the person: %v", err)
 			}
-			_, err := RemoveRegistration(ctx, tx, hiddenEmail, model.MemberFull)
+			_, err := RemoveRegistration(ctx, tx, hiddenEmail, false, by.ID)
+			return err
+		}},
+		// The removal of an outsider's full registration, which ends every login of theirs: their
+		// sessions, their tokens, their machine logins and their unused links.
+		{"RemoveRegistration of an outsider's full registration", func(tx pgx.Tx) error {
+			if _, err := tx.(*failAtTx).Tx.Exec(ctx, `update people set registered_at = now(), last_request_at = now() where email = $1`, hiddenEmail); err != nil {
+				t.Fatalf("register the person: %v", err)
+			}
+			_, err := RemoveRegistration(ctx, tx, hiddenEmail, true, by.ID)
 			return err
 		}},
 		{"RemovalOwes", func(tx pgx.Tx) error { _, err := RemovalOwes(ctx, tx, "PRIV", hiddenEmail); return err }},

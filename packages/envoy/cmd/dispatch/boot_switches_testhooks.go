@@ -81,8 +81,6 @@ func (s bootTestSettings) afterMigrateWaitPass(stop context.CancelFunc) {
 
 func (s bootTestSettings) forcesSearchIndexBackground() bool { return s.SearchIndexBackground }
 
-func (s bootTestSettings) invitedSignInAvailable() bool { return s.TestInvitedSignInAvailable }
-
 func (s bootTestSettings) skipsOwedIndexBuild() bool { return s.IndexBuildJobOff }
 
 func (s bootTestSettings) beforeDeliveryReconcile(ctx context.Context, reconcile *delivery.Reconcile, leases duty.Leases) {

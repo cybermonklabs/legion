@@ -20,9 +20,7 @@ type ProjectsTestOptions struct {
 	SessionMoveLegacy        core.SessionMoveLegacy
 	ExclusionRosterReaders   map[string]string
 	PasskeyLinksAvailable    bool
-	UnregisteredRestricted   func(email string) bool
-	// RestrictedRemovalAvailable is the testhooks build's DISPATCH_TEST_INVITED_SIGNIN_AVAILABLE.
-	RestrictedRemovalAvailable bool
+	Outsider                 func(email string) bool
 }
 
 func projectsTestInput(options ProjectsTestOptions) api.ProjectsDepsInput {
@@ -37,8 +35,6 @@ func projectsTestInput(options ProjectsTestOptions) api.ProjectsDepsInput {
 		SessionMoveLegacy:        options.SessionMoveLegacy,
 		ExclusionRosterReaders:   options.ExclusionRosterReaders,
 		PasskeyLinksAvailable:    options.PasskeyLinksAvailable,
-		UnregisteredRestricted:   options.UnregisteredRestricted,
-
-		RestrictedRemovalAvailable: options.RestrictedRemovalAvailable,
+		Outsider:                 options.Outsider,
 	}
 }
