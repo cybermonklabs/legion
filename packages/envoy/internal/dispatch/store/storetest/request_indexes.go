@@ -128,6 +128,27 @@ func (s *RequestStatements) judge(t testing.TB, rows []string) indexReport {
 // of an outer query under a policy (CVE-2026-116327). An older server keeps the condition and so hides the loss.
 const firstJudgedServer = 180007
 
+func serverTooOld(ctx context.Context, q store.Queryer) (server string, tooOld bool, err error) {
+	if err := q.QueryRow(ctx, `select current_setting('server_version'), current_setting('server_version_num')::int < $1`,
+		firstJudgedServer).Scan(&server, &tooOld); err != nil {
+		return "", false, fmt.Errorf("read the server's version: %w", err)
+	}
+	return server, tooOld, nil
+}
+
+// ServerLosesLeakyIndexConditions answers the version of q's server and whether it is PostgreSQL 18.7 or later. Only
+// there does a statement under a policy lose an index condition that applies a leaky function to a value of an outer
+// query, as production does. An older server keeps the condition, so LostIndexes finds no such loss there, and a
+// control that wants that loss cannot pass. It fails t where it cannot read the version.
+func ServerLosesLeakyIndexConditions(t testing.TB, q store.Queryer) (server string, loses bool) {
+	t.Helper()
+	server, tooOld, err := serverTooOld(t.Context(), q)
+	if err != nil {
+		t.Fatalf("storetest: %v", err)
+	}
+	return server, !tooOld
+}
+
 type indexReport struct {
 	server        string
 	tooOld        bool
@@ -345,9 +366,8 @@ func judgeProcessStatements(statements []requestStatement, bound time.Time) (ind
 	ctx, cancel := context.WithDeadline(context.Background(), bound)
 	defer cancel()
 	var report indexReport
-	if err := shared.admin.QueryRow(ctx, `select current_setting('server_version'), current_setting('server_version_num')::int < $1`,
-		firstJudgedServer).Scan(&report.server, &report.tooOld); err != nil {
-		return indexReport{}, fmt.Errorf("read the server's version: %w", err)
+	if report.server, report.tooOld, err = serverTooOld(ctx, shared.admin); err != nil {
+		return indexReport{}, err
 	}
 	if report.tooOld {
 		return report, nil
