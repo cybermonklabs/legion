@@ -1,8 +1,7 @@
+import type { Project } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { useContext } from "react";
-
 import { projectsQuery } from "../../api/queries";
-import type { Project } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 
