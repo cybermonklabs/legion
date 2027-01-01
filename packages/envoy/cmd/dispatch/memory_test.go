@@ -948,10 +948,13 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 			if !buildingFixture {
 				t.Parallel()
 			}
+			defer fullMarginPhase(t, "leaf")()
 			if part == fullMarginDelimiters {
 				requireLiveUploadSettles(t)
 			}
+			endAdmission := fullMarginPhase(t, "admit markdown")
 			markdown, units, err := heaviestAdmitted(build)
+			endAdmission()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -966,7 +969,9 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 			} else {
 				stored = fullMarginStoredCopy(t, shape, documentIndexSlot)
 			}
+			endOpen := fullMarginPhase(t, "open and verify no-margin fixture")
 			noMarginDB, artifactID := stored.open(t)
+			endOpen()
 			if buildingFixture {
 				saveFullMarginFixture(t, fixtureName, shape, noMarginDB, artifactID)
 				return
@@ -1000,7 +1005,9 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 						if err != nil {
 							return fmt.Errorf("encode the suggestion: %w", err)
 						}
+						endSuggestion := fullMarginPhase(t, fmt.Sprintf("suggestion %d", taken+1))
 						answer := postMemoryFixture(ctx, handler, "/api/v1/issues/"+h.issue+"/comments", bytes.NewReader(body), "X-Dispatch-User", "alice")
+						endSuggestion()
 						if taken < 4 {
 							if answer.Code != http.StatusCreated {
 								return fmt.Errorf("suggestion %d answered %d %.300s, want 201", taken+1, answer.Code, answer.Body.Bytes())
@@ -1022,7 +1029,9 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 				})
 				return taken
 			})
+			endMargin := fullMarginPhase(t, "build and open full-margin fixture")
 			textDB, taken := margin.open(t)
+			endMargin()
 			group.waitFor(noMargin)
 			if documentIndexSlot != nil {
 				dispatchSlots.reserve(t, 2)

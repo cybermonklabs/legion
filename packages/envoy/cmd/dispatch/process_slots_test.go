@@ -2,15 +2,35 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 	"github.com/sjawhar/envoy/testwait/slotwait"
 )
 
 var dispatchSlots *processSlots
+
+func traceFullMargin(t testing.TB) bool {
+	return os.Getenv("DISPATCH_TEST_FULL_MARGIN_FIXTURE") == "restore" &&
+		strings.HasPrefix(t.Name(), "TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound/")
+}
+
+func fullMarginPhase(t testing.TB, phase string) func() {
+	if !traceFullMargin(t) {
+		return func() {}
+	}
+	name := t.Name()
+	started := time.Now()
+	fmt.Fprintf(os.Stderr, "full-margin clock test=%q phase=%q edge=begin at=%s\n", name, phase, started.UTC().Format(time.RFC3339Nano))
+	return func() {
+		finished := time.Now()
+		fmt.Fprintf(os.Stderr, "full-margin clock test=%q phase=%q edge=end at=%s elapsed=%s\n", name, phase, finished.UTC().Format(time.RFC3339Nano), finished.Sub(started))
+	}
+}
 
 type processSlots struct {
 	pool   *slotPool
@@ -138,11 +158,13 @@ func (s *processSlots) reserve(t testing.TB, n int) {
 	s.mu.Lock()
 	own.reserved += n
 	s.mu.Unlock()
+	endHold := fullMarginPhase(t, "two-process reservation held")
 	t.Cleanup(func() {
 		s.mu.Lock()
 		own.reserved = 0
 		s.mu.Unlock()
 		s.pool.give(n)
+		endHold()
 	})
 }
 
@@ -166,6 +188,7 @@ type slotTaker struct {
 }
 
 func (p *slotPool) take(t testing.TB, n int) error {
+	defer fullMarginPhase(t, fmt.Sprintf("wait for %d process slots", n))()
 	if n > p.size {
 		return fmt.Errorf("it needs %d process slots, and there are %d", n, p.size)
 	}

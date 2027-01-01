@@ -127,9 +127,17 @@ type memoryServer struct {
 	godebug   string
 	startedAt time.Time
 	startCPU  hostCPUTicks
+	trace     *testing.T
 
 	endMu   sync.Mutex
 	readyAt time.Time
+}
+
+func (p *memoryServer) tracePhase(phase string) func() {
+	if p.trace == nil {
+		return func() {}
+	}
+	return fullMarginPhase(p.trace, fmt.Sprintf("pid=%d %s", p.pid, phase))
 }
 
 func (h *memoryHarness) start(t *testing.T) *memoryServer {
@@ -177,6 +185,11 @@ func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 		gogc:       environment["GOGC"],
 		godebug:    cmp.Or(environment["GODEBUG"], "none"),
 	}
+	if traceFullMargin(t) {
+		server.trace = t
+		environment[fullMarginBootClockEnv] = "1"
+	}
+	endLaunch := fullMarginPhase(t, "prepare and start child "+server.dbName)
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{
 		Binary:     dispatchCopy(t),
 		Dir:        ".",
@@ -191,6 +204,7 @@ func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 		},
 	})
 	server.command, server.pid = process.Cmd, process.Cmd.Process.Pid
+	endLaunch()
 	server.output, server.exited = process.Output, process.Exited
 	server.waitCtx = t.Context()
 	if deadline, bounded := testwait.GiveUpAt(t); bounded {
@@ -203,6 +217,16 @@ func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 }
 
 func (p *memoryServer) awaitReady(t *testing.T) error {
+	if p.trace != nil {
+		defer func() {
+			for line := range strings.Lines(p.output.String()) {
+				if strings.Contains(line, fullMarginBootClockMessage) {
+					fmt.Fprintf(os.Stderr, "full-margin clock test=%q pid=%d child %s\n", p.testName, p.pid, strings.TrimSpace(line))
+				}
+			}
+		}()
+	}
+	endHealth := p.tracePhase("wait for first health response")
 	ctx := p.waitCtx
 	var healthzDur time.Duration
 	if err := waitForMemory(ctx, p.testName, "the Dispatch server to answer /healthz with 200", func() (string, bool, error) {
@@ -228,6 +252,7 @@ func (p *memoryServer) awaitReady(t *testing.T) error {
 	}); err != nil {
 		return err
 	}
+	endHealth()
 	collected, _, _, err := p.tryCollect()
 	if err != nil {
 		return err
@@ -487,6 +512,7 @@ func (p *memoryServer) tryEnd(t *testing.T, kill bool) error {
 	}
 	served, cpuSec, busyShare := p.endReadings()
 	signalAt := time.Now()
+	defer p.tracePhase("exit on " + signalName)()
 	_ = p.command.Process.Signal(signal)
 	if _, err := testwait.ReceiveInHelper(p.testName, "the Dispatch server to exit on "+signalName, p.exited); err != nil {
 		return err
@@ -576,6 +602,7 @@ func cpuBusyShare(start, end hostCPUTicks) float64 {
 }
 
 func (p *memoryServer) tryCollect() (reported collection, asked, end int, err error) {
+	defer p.tracePhase("collect live heap")()
 	asked = p.output.Len()
 	if err := p.command.Process.Signal(syscall.SIGUSR1); err != nil {
 		return collection{}, 0, 0, fmt.Errorf("ask the server for a collection: %w\n%s", err, p.outputTail())
@@ -980,7 +1007,9 @@ func coldReadSchedule(t *testing.T, group *memoryWindowGroup, name, key string, 
 	group.start(text)
 	afterWebsocket := memorySnapshot(t, "after websocket "+key, from, func(t *testing.T, h *memoryHarness) struct{} {
 		server := h.start(t)
+		endRequest := server.tracePhase("websocket load window")
 		peak := server.peakAboveIdle(t, func() { server.loadOverWebsocket(t, artifactID) })
+		endRequest()
 		recordColdRead(t, name, "websocket load", peak)
 		server.stop(t)
 		return struct{}{}

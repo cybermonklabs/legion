@@ -84,7 +84,10 @@ func (w *memoryWindow) run(t *testing.T) {
 	if w.err = w.server.awaitReady(t); w.err != nil {
 		return
 	}
-	w.peak, w.err = w.server.measureWindow(w.kind, func() error { return w.during(w.server) })
+	w.peak, w.err = w.server.measureWindow(w.kind, func() error {
+		defer w.server.tracePhase(w.name + " request")()
+		return w.during(w.server)
+	})
 }
 
 func (g *memoryWindowGroup) join(w *memoryWindow) {
