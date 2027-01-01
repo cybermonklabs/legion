@@ -97,6 +97,7 @@ import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { clarificationSubject, keptClarificationText } from "./clarification-write";
 import { emptyDraftRefusal } from "./draft-store";
+import { drawnVersions } from "./held-press-words";
 import { readInboxAfterSend } from "./inbox-read-back";
 import {
   AskAnswerWritesContext,
@@ -357,7 +358,8 @@ export function useAskAnswerForm({
   const submitGuard = useAskSubmitGuard(
     ask.id,
     false,
-    versionHeld ? undefined : displayedAsk.edited_at
+    versionHeld ? undefined : displayedAsk.edited_at,
+    drawnVersions(displayedAsk.approval)
   );
   const edits = threadQuery.data?.edits ?? [];
   const answers = threadQuery.data?.answers ?? [];

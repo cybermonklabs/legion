@@ -2,18 +2,16 @@ package stream_test
 
 import (
 	"errors"
-	"fmt"
-	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"sync/atomic"
+	"slices"
+	"strings"
 	"syscall"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/modelfake"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -34,62 +32,35 @@ const overtakingHook = `export default function (pi) {
 }
 `
 
-type standInProvider struct {
-	url     string
-	held    chan struct{}
-	release chan struct{}
-	others  atomic.Int32
+func newestCase(name string) func(modelfake.Request) bool {
+	return func(request modelfake.Request) bool {
+		at := strings.LastIndex(request.Text, "case:")
+		return at >= 0 && strings.HasPrefix(request.Text[at:], "case:"+name)
+	}
 }
 
-func startStandInProvider(t *testing.T) *standInProvider {
+func startStandInProvider(t *testing.T) *modelfake.Fake {
 	t.Helper()
-	p := &standInProvider{held: make(chan struct{}, 1), release: make(chan struct{})}
-	newest := regexp.MustCompile(`case:(\w+)`)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		cases := newest.FindAllSubmatch(body, -1)
-		if r.URL.Path != "/v1/chat/completions" || len(cases) == 0 {
-			http.NotFound(w, r)
-			return
-		}
-		refuse := func(status int, message string) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(status)
-			fmt.Fprintf(w, `{"error":{"type":"server_error","message":%q}}`, message)
-		}
-		switch string(cases[len(cases)-1][1]) {
-		case "flagged":
-			refuse(http.StatusServiceUnavailable, "cyber_policy: This content was flagged for possible cybersecurity risk.")
-			return
-		case "overtaken":
-			refuse(http.StatusBadRequest, "unsupported parameter")
-			return
-		case "other":
-			p.others.Add(1)
-		case "held":
-			p.held <- struct{}{}
-			select {
-			case <-p.release:
-			case <-r.Context().Done():
-			}
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, `data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"m1","choices":[{"index":0,"delta":{"role":"assistant","content":"done"},"finish_reason":null}]}`+"\n\n"+
-			`data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"m1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":1,"total_tokens":11}}`+"\n\ndata: [DONE]\n\n")
-	}))
-	t.Cleanup(server.Close)
-	p.url = server.URL
-	return p
+	provider := modelfake.Start(t, modelfake.Options{})
+	provider.Script(
+		modelfake.Rule{Match: newestCase("flagged"), Turn: modelfake.Turn{
+			Status:    http.StatusServiceUnavailable,
+			ErrorBody: `{"error":{"type":"server_error","message":"cyber_policy: This content was flagged for possible cybersecurity risk."}}`,
+		}},
+		modelfake.Rule{Match: newestCase("overtaken"), Turn: modelfake.Turn{Status: http.StatusBadRequest}},
+		modelfake.Rule{Match: newestCase("other"), Turn: modelfake.Turn{Text: "done"}},
+		modelfake.Rule{Match: newestCase("held"), Turn: modelfake.Turn{Text: "done", Hold: "held"}},
+	)
+	return provider
 }
 
-func startOMPShim(t *testing.T, addr, provider string) {
+func startOMPShim(t *testing.T, addr, modelURL string) {
 	t.Helper()
 	omp, legion := testbin.OMP(t), buildLegion(t)
 	dir := testbin.OMPDirForChild(t)
 	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
 	testbin.OMPHome(t, omp, home)
-	testbin.WriteOMPProfile(t, home, "providers:\n  fake:\n    baseUrl: "+provider+"/v1\n    api: openai-completions\n    apiKey: a-key\n"+
-		"    models:\n      - id: m1\n        contextWindow: 200000\n        maxTokens: 4096\n", "retry:\n  maxRetries: 1\n  baseDelayMs: 10\n")
+	testbin.WriteOMPFakeModel(t, home, modelURL, "retry:\n  maxRetries: 1\n  baseDelayMs: 10\n")
 	if err := os.Mkdir(work, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +73,7 @@ func startOMPShim(t *testing.T, addr, provider string) {
 	elsewhere := "http://" + testport.Refused(t)
 	output := &lockedBuffer{}
 	shim := exec.Command(legion, "worker-shim", "--connect", addr, "--boot-token-file", token, "--",
-		omp, "--mode", "rpc", "--model", "fake/m1", "--session-dir", filepath.Join(dir, "sessions"), "--extension", hook,
+		omp, "--mode", "rpc", "--model", testbin.OMPFakeModel, "--session-dir", filepath.Join(dir, "sessions"), "--extension", hook,
 		"--no-skills", "--no-rules", "--no-context-files", "--no-lsp")
 	shim.Dir = work
 	shim.Env = append(testbin.OMPEnviron(home), "TMPDIR="+dir, "PI_NO_TITLE=1", "HTTP_PROXY="+elsewhere, "HTTPS_PROXY="+elsewhere, "NO_PROXY=127.0.0.1")
@@ -137,7 +108,7 @@ func (d *daemonEnd) promptResult(t *testing.T, send runtime.Send) stream.PromptR
 func TestTheStreamReadsWhatTheRealOMPAnswersAPrompt(t *testing.T) {
 	provider := startStandInProvider(t)
 	d := listen(t, "tcp://127.0.0.1:0", (&gate{open: true}).resolve)
-	startOMPShim(t, d.listener.Addr(), provider.url)
+	startOMPShim(t, d.listener.Addr(), provider.BaseURL(modelfake.Chat, ""))
 	ctx := testwait.Context(t)
 	conn, err := d.listener.Await(ctx, integrationClaim)
 	if err != nil {
@@ -162,7 +133,7 @@ func TestTheStreamReadsWhatTheRealOMPAnswersAPrompt(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Prompt(held): %v", err)
 		}
-		testwait.Receive(t, "the held turn's model request", provider.held)
+		testwait.Eventually(t, "the held turn's model request", func() bool { return provider.Held("held") == 1 })
 		send, err := prompt(t, "busy")
 		if !errors.Is(err, runtime.ErrPromptRefused) || runtime.RefusalOutcome(err) != runtime.OutcomeAgentBusy {
 			t.Errorf("Prompt(busy) = %v, minted %q; want a refusal minted %q", err, runtime.RefusalOutcome(err), runtime.OutcomeAgentBusy)
@@ -170,7 +141,7 @@ func TestTheStreamReadsWhatTheRealOMPAnswersAPrompt(t *testing.T) {
 		if got := d.promptResult(t, send); got.AgentInvoked || got.Code != shimwire.CodeSessionBusy || got.Outcome != runtime.OutcomeAgentBusy {
 			t.Errorf("the busy prompt's result = %+v, want no turn run, code %q and outcome %q", got, shimwire.CodeSessionBusy, runtime.OutcomeAgentBusy)
 		}
-		provider.release <- struct{}{}
+		provider.Release("held")
 		if got := d.promptResult(t, first); !got.AgentInvoked || got.Status != shimwire.PromptStatusCompleted {
 			t.Errorf("the held prompt's result = %+v, want its own turn completed", got)
 		}
@@ -188,7 +159,7 @@ func TestTheStreamReadsWhatTheRealOMPAnswersAPrompt(t *testing.T) {
 		if !got.AgentInvoked || got.Status == shimwire.PromptStatusCompleted || got.HTTPStatus != http.StatusBadRequest {
 			t.Errorf("the overtaken prompt's result = %+v, want its own run's 400, not the other run's completion", got)
 		}
-		if provider.others.Load() == 0 {
+		if !slices.ContainsFunc(provider.Requests(), newestCase("other")) {
 			t.Error("the provider took no request of the other run, so nothing overtook the prompt")
 		}
 	})

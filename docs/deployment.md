@@ -1860,9 +1860,9 @@ A name in no row of this table is the pane's as the daemon holds it.
   The boot plugin check reads the configured overlays and variables. See `role_config_files` for the launch order.
 - **`role_config_files`**, a top-level key beside the block, gives one role's panes overlays no
   other role's get (`role_config_files: {implementer: [/etc/legion-operator/fallback.yml]}`, the
-  controller's pane under `controller: daemon` too). The runtime lists `pi_config_files` first,
-  then the role's own files, then any experiment overlays. On an Oh My Pi pane the daemon's own
-  settings file stands before them all. It sets `tools.intentTracing` to `true`, and
+  controller's pane under `controller: daemon` too). On an Oh My Pi pane the runtime
+  lists the daemon's own settings file first, then `pi_config_files`, then the role's own files,
+  then any experiment overlays. The daemon's file sets `tools.intentTracing` to `true`, and
   `task.crossInstance` and `tools.textToolCalls` to `false`; a configured file that names one of
   these keys wins (`docs/kubernetes/operator-configuration.md`, "Settings order"). Each configured
   path must be absolute; boot and `legion config check` refuse one the host does not hold
@@ -2003,10 +2003,11 @@ A name in no row of this table is the pane's as the daemon holds it.
   are done (below).
   Both file keys are absolute paths, and neither is required: the arm that names no file at all is
   the control the others are measured against.
-  **The order a pane's `PI_CONFIG_FILES` names them in** is the operator's files
-  (`runtime.tmux.pi_config_files`), then the pane's own role's (`role_config_files`), then the
+  **The order a pane's `PI_CONFIG_FILES` names them in** is, on an Oh My Pi pane, the daemon's
+  own settings file, then the operator's files (`runtime.tmux.pi_config_files`), then the pane's
+  own role's (`role_config_files`), then the
   files of each arm the pane's unit was drawn into, in the order the project's file declares the
-  experiments, so an arm's file outranks both.
+  experiments, so an arm's file outranks them all.
   The `memory` block's own arm comes first among them, since the block's experiment comes before
   the `experiments` mapping's own.
   The system prompt ends with each such arm's `instructions` in that same order, after the
