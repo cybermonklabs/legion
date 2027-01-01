@@ -16,7 +16,7 @@ func childrenToRead(before, after *Node) (old, next []int, ok bool) {
 	if _, typed := typedBlock(after.Type); !typed {
 		return nil, nil, false
 	}
-	changed := changedStretches(keptInOrder(before.Children, after.Children))
+	changed := changedStretches(keptInOrder(before.Children, after.Children, (*Node).EqualWithBlockIDs))
 	for _, window := range withNeighbours(changed, len(after.Children), func(child int) bool { return writtenClass(after.Children[child]) == 0 }) {
 		old, next = appendSpan(old, window.old), appendSpan(next, window.next)
 	}
@@ -69,12 +69,12 @@ func containerOfChildren(container *Node, children []int) *Node {
 	return &small
 }
 
-func sharesFence(blocks ...*Node) bool {
+func (kept *PairReads) sharesFence(blocks ...*Node) bool {
 	if blocks[0].Type == "table" {
 		return true
 	}
-	fence := typedFence(blocks[0], 0)
-	return !slices.ContainsFunc(blocks[1:], func(block *Node) bool { return typedFence(block, 0) != fence })
+	fence := kept.fence(blocks[0])
+	return !slices.ContainsFunc(blocks[1:], func(block *Node) bool { return kept.fence(block) != fence })
 }
 
 type textSpan struct{ from, to int }
