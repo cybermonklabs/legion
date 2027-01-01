@@ -572,8 +572,9 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 }
 
 // CIRecords is the harness's fake of Dispatch's CI record (cievents.HeadsReader). A head has no
-// record until Failed, Running, Lacks or Add gives it one; Absent and Refuse can override that
-// record. Each run Failed, Running and Lacks give is GitHub Actions', in one check suite.
+// record until Failed, Running, Queued, Lacks or Add gives it one; Absent and Refuse can override
+// that record. Each run Failed, Running, Queued and Lacks give is GitHub Actions', in one check
+// suite.
 type CIRecords struct {
 	mu       sync.Mutex
 	heads    map[string]cievents.Head
@@ -605,6 +606,12 @@ func (c *CIRecords) Failed(head string, names ...string) {
 // a record present again. Every other check the record holds passed, as Failed leaves them.
 func (c *CIRecords) Running(head string, names ...string) {
 	c.give(head, "ci-ok", names, func(run *cievidence.CheckRun) { run.Status, run.Conclusion = cievidence.RunInProgress, "" })
+}
+
+// Queued gives head's record the checks names queued, each a run that has not started, a record
+// present again. Every other check the record holds passed, as Failed leaves them.
+func (c *CIRecords) Queued(head string, names ...string) {
+	c.give(head, "ci-ok", names, func(run *cievidence.CheckRun) { run.Status, run.Conclusion = cievidence.RunQueued, "" })
 }
 
 // Lacks gives head's record no run of the checks names, a record present again that holds a
