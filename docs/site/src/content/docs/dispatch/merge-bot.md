@@ -427,15 +427,21 @@ pass, and one listed check at least must end with `success`; `cancelled`, `stale
 that the rules take from an App can fail that check or hold it, but its success is not the App's
 success. The checks decide first: a list that passed is the pass while the run still runs and
 however a job no list names ended. A listed check that failed fails the group while the run still
-runs, unless the run's jobs show a cancelled job, a lost runner or a setup failure that explains
-it, or the run itself ended with no result: then the bot tests the same commit again. A failed
-status, or a failed check run of another App, is no job of the run, so no such job explains it. A
-failed check whose own Actions run ended `cancelled`, `stale` or `startup_failure` is no result. A
-later push of the staging tests the same commit again, whose checks still hold the earlier push's
-ends: a check run that completed before the later push was sent does not count for it. A listed
-check that is missing or still runs waits for twice `DISPATCH_MERGE_BOT_CHECK_WAIT` from the run's
-completion, or from 10 minutes after the send where the bot cannot see the push's run, and while the
-run still runs, up to **6 hours** after the send. A job that timed out does not fail a listed check
+runs, unless each failed check is a job of the run and the run's jobs show a cancelled job, a lost
+runner or a setup failure that explains it, or the run itself ended with no result: then the bot
+tests the same commit again. A cancelled job no list names does not cut the wait for a listed
+check that still runs. A failed status, a failed check run of another App, or a failed check of
+another workflow's run is no job of the push's run, so no such job, and no end of that run,
+explains it. A failed check whose own Actions run ended `cancelled`, `stale` or `startup_failure`
+is no result, unless another listed check failed with a result: a failed status or a failed check
+run of another App also keeps the group from landing or running again on evidence from Actions
+alone. A later push of the staging tests the same commit again, whose checks still hold the earlier
+push's: it counts a GitHub Actions check run only in a check suite of a run on its own branch, and
+a check run of another App or a status only where it did not start, end or get set before the push
+was intended. The landing's read of the checks keeps the same checks. A listed check that is
+missing or still runs, a pending status included, waits for twice `DISPATCH_MERGE_BOT_CHECK_WAIT`
+from the run's completion as GitHub gives it, or from 10 minutes after the send where the bot
+cannot see the push's run, and while the run still runs, up to **6 hours** after the send. A job that timed out does not fail a listed check
 that still runs. After the same waits, checks, jobs or failure evidence that the bot still cannot
 read, and a list it cannot derive, also give no result. Then the bot tests the same commit again,
 at most twice. A run that ended at a job's time limit once the listed checks ended keeps that end

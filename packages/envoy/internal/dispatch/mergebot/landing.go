@@ -163,11 +163,12 @@ func (l *landing) step(ctx context.Context) error {
 // proveTested answers why the staging's test does not let its group merge, or "" when it does, and
 // whether the landing waits to know. The build tester's proof is its accepted result with complete
 // reports. The GitHub tester's proof is the checks of the staging's list at the staging commit, read
-// again and judged as the staging's verdict judged them (judgeStagingChecks, spec R21): a listed
-// check that failed, a list with no success, or one that cannot be read or is empty, gives no proof;
-// a listed check missing there or still running makes the landing wait until it ends, for both of
-// the deployment's waits from the staging's pass (checkWaits), and then gives no proof. Checks that
-// GitHub does not answer make it wait for the same time, and then give no proof.
+// again, those of the push that passed (readPushChecks), and judged as the staging's verdict judged
+// them (judgeStagingChecks, spec R21): a listed check that failed, a list with no success, or one
+// that cannot be read or is empty, gives no proof; a listed check missing there or still running
+// makes the landing wait until it ends, for both of the deployment's waits from the staging's pass
+// (checkWaits), and then gives no proof. Checks that GitHub does not answer make it wait for the
+// same time, and then give no proof.
 func (l *landing) proveTested(ctx context.Context, snapshot mergewindow.Snapshot) (string, bool, error) {
 	if l.s.Tester != TesterBuild {
 		list, read := l.b.stagingChecks(l.s.Repo, snapshot)
@@ -186,8 +187,12 @@ func (l *landing) proveTested(ctx context.Context, snapshot mergewindow.Snapshot
 				return fmt.Sprintf("the checks at the staging commit %s could not be read within %s of the staging's pass: no lease time was left to read them", l.s.SHA, l.b.checkWaits()), false, nil
 			}
 		}
+		var passed StagingPush
+		if n := len(l.s.Pushes); n > 0 {
+			passed = l.s.Pushes[n-1]
+		}
 		readCtx, cancel := checkReadContext(ctx)
-		runs, statuses, err := l.reads.ChecksAt(readCtx, l.s.Repo, l.s.SHA, list)
+		runs, statuses, err := readPushChecks(readCtx, l.reads, l.s, passed, list)
 		cancel()
 		if err != nil {
 			if ctx.Err() == nil && waitEnded {
