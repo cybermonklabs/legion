@@ -408,7 +408,7 @@ class _SearchDispatch(ReadOnlyDispatch):
             error.close()
             return error.code, b""
 
-    def search(self, parameters, *, result_hook=None, headers=None):
+    def search(self, parameters, *, headers=None):
         path = "/api/v2/search-results?" + urllib.parse.urlencode(parameters)
         at, started = _now(), time.monotonic()
         status, error_name, body = None, None, None
@@ -429,15 +429,10 @@ class _SearchDispatch(ReadOnlyDispatch):
             raise RunRefused("search answered 200 without a list of items")
         body = body or {}
         results = body.get("items", [])
-        candidate_receipt = None
-        if status == 200 and result_hook is not None and not parameters.get("keywords_only") and results:
-            results, candidate_receipt = result_hook(parameters["q"], parameters.get("project"), results)
         receipt = {
             "at": at, "status": status, "took_ms": body.get("took_ms"), "wall_ms": wall_ms,
             "degraded": body.get("degraded"), "rerank_fallback": body.get("rerank_fallback"), "error": error_name,
         }
-        if candidate_receipt is not None:
-            receipt["candidate"] = candidate_receipt
         search_id = body.get("search_id")
         if isinstance(search_id, str) and re.fullmatch(_UUID, search_id):
             receipt["search_id"] = search_id
@@ -744,16 +739,15 @@ def _saved_label(label, fallback):
 
 
 def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, commit=None, settings=None,
-            limit=50, retry_wait_s=10.0, *, half="all", set_issue=REFERENCE_SET_ISSUE, result_hook=None,
-            checks=None):
+            limit=50, retry_wait_s=10.0, *, half="all", set_issue=REFERENCE_SET_ISSUE, checks=None):
     [run] = _answer_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, None, commit, settings,
-                        limit, retry_wait_s, half=half, set_issue=set_issue, result_hook=result_hook, checks=checks)
+                        limit, retry_wait_s, half=half, set_issue=set_issue, checks=checks)
     return run
 
 
 def run_paired_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, paired, commit=None,
                    settings=None, limit=50, retry_wait_s=10.0, *, half="all", set_issue=REFERENCE_SET_ISSUE,
-                   result_hook=None, checks=None):
+                   checks=None):
     """Answer each query twice in a row, without and with paired's header, and save two runs.
 
     The side asked first alternates from query to query, starting without the header, so that a
@@ -762,12 +756,12 @@ def run_paired_set(set_path, base_url, bearer_file, mode, pace_s, label, out_pat
     """
     without, with_header = _answer_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, paired,
                                        commit, settings, limit, retry_wait_s, half=half, set_issue=set_issue,
-                                       result_hook=result_hook, checks=checks)
+                                       checks=checks)
     return without, with_header
 
 
 def _answer_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, paired, commit, settings, limit,
-                retry_wait_s, *, half, set_issue, result_hook, checks):
+                retry_wait_s, *, half, set_issue, checks):
     if paired is not None:
         paired.check()
         if Path(paired.out_path).resolve() == Path(out_path).resolve():
@@ -826,7 +820,7 @@ def _answer_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, 
             if remaining > 0:
                 time.sleep(remaining)
             try:
-                last_start, request, results = dispatch.search(parameters, result_hook=result_hook, **options)
+                last_start, request, results = dispatch.search(parameters, **options)
             except RunRefused as error:
                 raise with_diagnostics(RunRefused(f"query {qid}{where}: {error}"),
                                        Diagnostic("search", "invalid response", row=row,
