@@ -3,9 +3,10 @@
 import { createIssue, createProject } from "./api";
 import { deciderRequests, setDecisions } from "./fake-decider-helpers";
 import { modelRequests } from "./fake-model-helpers";
+import { panel } from "./going-agent-helpers";
 import { bar, box, needsStandIns, openBar } from "./going-plan-helpers";
 import { searchable } from "./search";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Page, test } from "./test";
 
 const LINES = "/api/v2/going-lines";
 
@@ -162,10 +163,6 @@ test("the hits show while the server names the line, and the line follows when i
     );
   }
 });
-
-function panel(page: Page): Locator {
-  return page.getByTestId("going-side-panel");
-}
 
 async function enterBeforeTheLine(page: Page, words: string): Promise<void> {
   await openBar(page);

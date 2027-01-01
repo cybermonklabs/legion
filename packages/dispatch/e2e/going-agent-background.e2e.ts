@@ -3,7 +3,7 @@
 import { createIssue, createProject } from "./api";
 import { setDecisions } from "./fake-decider-helpers";
 import { modelRequests, releaseModelCalls, setModelRules } from "./fake-model-helpers";
-import { CARD_ASKED, cardReply, panel, WRITER_ASKED } from "./going-agent-helpers";
+import { CARD_ASKED, cardReply, panel, panelBox, WRITER_ASKED } from "./going-agent-helpers";
 import { bar, box, needsStandIns, openBar, priorityOf, runStart } from "./going-plan-helpers";
 import { sql } from "./psql";
 import { searchable } from "./search";
@@ -124,9 +124,8 @@ test("Esc in the panel's empty box ends a working run at the server too", async 
   await seedAsk("The log holds 9 sightings.");
   await toPanelWorking(page);
 
-  const box = panel(page).getByRole("textbox", { name: "Ask the command bar" });
-  await expect(box, "the panel's box, empty while the run works").toHaveValue("");
-  await box.focus();
+  await expect(panelBox(page), "the panel's box, empty while the run works").toHaveValue("");
+  await panelBox(page).focus();
   await page.keyboard.press("Escape");
   const stoppedAt = Date.now();
   expect(

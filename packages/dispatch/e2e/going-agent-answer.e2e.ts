@@ -210,7 +210,7 @@ for (const [name, text] of [
       expect(cardBox.y + cardBox.height).toBeLessThanOrEqual(hitBox.y);
       await expect(bar.locator("#search-option-line")).toHaveCount(0);
       await expect(card.getByRole("button", { name: "Open in panel" })).toBeVisible();
-      await expect(page.getByTestId("going-side-panel")).toHaveCount(0);
+      await expect(panel(page)).toHaveCount(0);
       expect(writes).toEqual([]);
       await box.press("Enter");
       await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}$`));

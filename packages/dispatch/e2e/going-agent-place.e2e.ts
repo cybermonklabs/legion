@@ -4,7 +4,14 @@
 import { createIssue, createProject } from "./api";
 import { setDecisions } from "./fake-decider-helpers";
 import { setModelRules } from "./fake-model-helpers";
-import { CARD_ASKED, cardReply, panel, startedRuns, writerCalls } from "./going-agent-helpers";
+import {
+  askInPanel,
+  CARD_ASKED,
+  cardReply,
+  panel,
+  startedRuns,
+  writerCalls,
+} from "./going-agent-helpers";
 import { bar, box, needsStandIns, openBar } from "./going-plan-helpers";
 import { searchable } from "./search";
 import { expect, test } from "./test";
@@ -75,9 +82,7 @@ test("Open in panel on the card hands its question to the panel beside the usabl
   ).toBeVisible();
   await expect(panel(page), "the conversation after the page moved").toBeVisible();
 
-  const followUp = panel(page).getByRole("textbox", { name: "Ask the command bar" });
-  await followUp.fill(next);
-  await followUp.press("Enter");
+  await askInPanel(page, next);
   await expect.poll(() => started.length, { message: "the runs after the follow-up" }).toBe(2);
   expect(started[1], "the follow-up names the item open in the page").toMatchObject({
     context: { issue: quasar, path: `/issues/${quasar}` },

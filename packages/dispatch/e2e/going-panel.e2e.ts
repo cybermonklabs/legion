@@ -2,7 +2,7 @@
  *  capability are fixed at the HTTP boundary, so these rows measure the panel at the side. */
 import type { GoingPlan } from "@legion/contracts/dispatch-api-v2";
 import { createIssue, createProject } from "./api";
-import { panel } from "./going-agent-helpers";
+import { panel, panelBox } from "./going-agent-helpers";
 import { bar, box, openBar, storedRun } from "./going-plan-helpers";
 import { modKey } from "./keyboard-palette";
 import { expect, type Page, test } from "./test";
@@ -81,8 +81,7 @@ test("the bar's Ask opens the conversation at the side, and the page beside it s
   await expect(panel(page).getByTestId("plan-run")).toContainText("Two are open");
   expect(asked, "the question the panel ran once").toEqual(["what is open in Core"]);
 
-  const page_box = panel(page).getByRole("textbox", { name: "Ask the command bar" });
-  await expect(page_box, "the box of the panel").toBeVisible();
+  await expect(panelBox(page), "the box of the panel").toBeVisible();
   const column = page.getByRole("main");
   await expect(column, "the page beside the conversation").toBeVisible();
   await column.getByRole("link", { name: /Quasar log/u }).click();

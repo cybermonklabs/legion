@@ -15,6 +15,15 @@ export function panel(page: Page): Locator {
   return page.getByTestId("going-side-panel");
 }
 
+export function panelBox(page: Page): Locator {
+  return panel(page).getByRole("textbox", { name: "Ask the command bar" });
+}
+
+export async function askInPanel(page: Page, words: string): Promise<void> {
+  await panelBox(page).fill(words);
+  await panelBox(page).press("Enter");
+}
+
 export function startedRuns(page: Page): RunBody[] {
   const bodies: RunBody[] = [];
   page.on("request", (request) => {

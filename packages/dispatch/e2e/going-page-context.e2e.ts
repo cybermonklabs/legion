@@ -5,7 +5,7 @@
 import { createIssue, createProject } from "./api";
 import { blockId, openSpec, placeCaret, selectEditorQuote } from "./editor";
 import { setDecisions } from "./fake-decider-helpers";
-import { panel } from "./going-agent-helpers";
+import { askInPanel, panel } from "./going-agent-helpers";
 import { ask, bar, needsStandIns, openBar, planRow } from "./going-plan-helpers";
 import { modKey } from "./keyboard-palette";
 import { sql } from "./psql";
@@ -136,9 +136,7 @@ test("the text selected in a spec reaches the planner, and a follow-up from the 
     (request) =>
       request.method() === "POST" && new URL(request.url()).pathname === "/api/v2/going-runs"
   );
-  const box = panel(page).getByRole("textbox", { name: "Ask the command bar" });
-  await box.fill("and leave its priority alone");
-  await box.press("Enter");
+  await askInPanel(page, "and leave its priority alone");
   await follow;
   await expect.poll(() => sent.length, "the follow-up's request").toBe(2);
   expect
