@@ -18,9 +18,7 @@ trap 'rm -rf "$work"' EXIT
 export TMPDIR=$work/tmp
 mkdir "$TMPDIR"
 
-fake_bazel=$work/bazel
-printf '#!/usr/bin/env bash\nexit 0\n' > "$fake_bazel"
-chmod +x "$fake_bazel"
+fake_bazel=$(type -P true)
 
 git_fixture() {
   git -c user.name='CI test' -c user.email=ci-test@example.com -c init.defaultBranch=main "$@"
@@ -38,7 +36,11 @@ from pathlib import Path
 class RuleGraph:
     @classmethod
     def load(cls, path):
-        Path(path).write_text(f"rules of {os.getcwd()}\n", encoding="utf-8")
+        checker = Path("bazel/checker.py").read_text(encoding="utf-8").strip()
+        readme = Path("README").read_text(encoding="utf-8").strip()
+        if os.environ.get("QUERY_NEEDS_MATCHING_CHECKER") and checker != readme:
+            raise SystemExit(f"the query of {os.getcwd()} fails: bazel/checker.py is {checker}, README is {readme}")
+        Path(path).write_text(f"rules of {os.getcwd()} with checker {checker}\n", encoding="utf-8")
         return cls()
 
     def tests(self):
@@ -47,7 +49,7 @@ PY
 cat > "$repo/bazel/test-inventory.sh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+cd "${BASH_SOURCE[0]%/*}/.."
 : > "$LEGION_INVENTORY_FINDINGS"
 echo "checker: $(< bazel/checker.py)"
 echo "arguments:${*:+ $*}"
@@ -63,45 +65,128 @@ if [[ -n ${INVENTORY_LEAVES:-} ]]; then
 fi
 echo "test inventory: complete"
 SH
-chmod +x "$repo/bazel/test-inventory.sh"
+printf '#!/usr/bin/env bash\n' > "$repo/bazel/change-base.sh"
+chmod +x "$repo/bazel/test-inventory.sh" "$repo/bazel/change-base.sh"
 printf 'base\n' > "$repo/bazel/checker.py"
 printf 'only the base has this checker file\n' > "$repo/bazel/only_base.py"
-printf '#!/usr/bin/env bash\n' > "$repo/bazel/change-base.sh"
-chmod +x "$repo/bazel/change-base.sh"
 printf 'base\n' > "$repo/README"
 git_fixture -C "$repo" add -A
 git_fixture -C "$repo" commit -q -m base
-base=$(git -C "$repo" rev-parse HEAD)
 
 printf 'head\n' > "$repo/bazel/checker.py"
 printf 'only the head has this checker file\n' > "$repo/bazel/only_head.py"
-git_fixture -C "$repo" rm -q bazel/only_base.py
+rm "$repo/bazel/only_base.py"
 chmod -x "$repo/bazel/change-base.sh"
 printf 'head\n' > "$repo/README"
 git_fixture -C "$repo" add -A
 git_fixture -C "$repo" commit -q -m head
-head=$(git -C "$repo" rev-parse HEAD)
+{ read -r head && read -r base; } < <(git -C "$repo" rev-parse HEAD HEAD~)
 
 head_checkout() {
-  git -C "$repo" worktree add -q --detach "$work/$1" "$head"
+  git -C "$repo" worktree add -q --detach "$1" "$head"
 }
 
 with_base_checkers() {
-  local tree=$work/$1
   head_checkout "$1"
-  (cd "$tree" && rm -f -- bazel/bazel_patterns.py bazel/change-base.sh bazel/check-inventory.sh bazel/checker.py \
-    bazel/only_base.py bazel/only_head.py bazel/test-inventory.sh)
-  git -C "$repo" archive "$base" -- bazel/bazel_patterns.py bazel/change-base.sh bazel/check-inventory.sh \
-    bazel/checker.py bazel/only_base.py bazel/test-inventory.sh | tar -x -C "$tree"
+  printf 'base\n' > "$1/bazel/checker.py"
+  printf 'only the base has this checker file\n' > "$1/bazel/only_base.py"
+  rm "$1/bazel/only_head.py"
+  chmod +x "$1/bazel/change-base.sh"
 }
 
-run_check() {
-  local tree=$work/$1
-  shift
-  status=0
-  output=$(env "$@" LEGION_BASE_SHA="$base" BAZEL="$fake_bazel" bash "$tree/bazel/check-inventory.sh" 2>&1) || status=$?
-  candidate_runs=$(grep -c '^arguments:' <<< "$output" || true)
-  arguments=$(sed -n 's/^arguments://p' <<< "$output")
+with_other_file() {
+  with_base_checkers "$1"
+  printf 'changed\n' > "$1/README"
+}
+
+with_foreign_checker() {
+  with_base_checkers "$1"
+  printf 'neither\n' > "$1/bazel/checker.py"
+}
+
+with_untracked_file() {
+  with_base_checkers "$1"
+  printf 'notes\n' > "$1/notes.txt"
+}
+
+with_untracked_checker() {
+  with_base_checkers "$1"
+  printf 'neither commit has this checker file\n' > "$1/bazel/new-checker.py"
+}
+
+with_head_mode() {
+  with_base_checkers "$1"
+  chmod -x "$1/bazel/change-base.sh"
+}
+
+with_head_checker_kept() {
+  with_base_checkers "$1"
+  git -C "$1" checkout -q -- bazel/only_head.py
+}
+
+checks=()
+start_check() {
+  local name=$1 setup=$2
+  shift 2
+  checks+=("$name")
+  (
+    "$setup" "$work/$name"
+    status=0
+    env "$@" LEGION_BASE_SHA="$base" BAZEL="$fake_bazel" bash "$work/$name/bazel/check-inventory.sh" > "$work/$name.log" 2>&1 ||
+      status=$?
+    printf '%s\n' "$status" > "$work/$name.status"
+  ) > "$work/$name.setup" 2>&1 &
+}
+
+start_check base-checkers with_base_checkers
+start_check other-file with_other_file
+start_check foreign-checker with_foreign_checker
+start_check untracked with_untracked_file
+start_check new-checker with_untracked_checker
+start_check mode with_head_mode
+start_check head-checker-kept with_head_checker_kept
+start_check head head_checkout
+start_check mismatch with_base_checkers QUERY_NEEDS_MATCHING_CHECKER=1
+start_check leaves with_base_checkers INVENTORY_LEAVES=left.txt
+start_check leaves-early with_base_checkers INVENTORY_LEAVES="$work/leaves-early/left.txt"
+wait
+
+has_line() {
+  local line
+  while IFS= read -r line; do
+    if [[ $line == "$2" ]]; then
+      echo true
+      return
+    fi
+  done <<< "$1"
+  echo false
+}
+
+has_match() {
+  local line
+  while IFS= read -r line; do
+    if [[ $line =~ $2 ]]; then
+      echo true
+      return
+    fi
+  done <<< "$1"
+  echo false
+}
+
+load() {
+  local line
+  status="none: the setup failed: $(< "$work/$1.setup")"
+  [[ ! -f $work/$1.status ]] || status=$(< "$work/$1.status")
+  output=
+  [[ ! -f $work/$1.log ]] || output=$(< "$work/$1.log")
+  candidate_runs=0
+  arguments=
+  while IFS= read -r line; do
+    if [[ $line == arguments:* ]]; then
+      candidate_runs=$((candidate_runs + 1))
+      arguments=${line#arguments:}
+    fi
+  done <<< "$output"
 }
 
 matches() { [[ $1 =~ $2 ]] && echo true || echo false; }
@@ -111,62 +196,72 @@ reused() {
   check "$1: the candidate tree is checked once" "$(is "$candidate_runs" 1)"
   check "$1: the candidate run gets --rules and --base-rules (arguments:$arguments)" \
     "$(matches "$arguments" '^ --rules [^ ]+/candidate\.rules --base-rules [^ ]+/comparison\.rules$')"
-  check "$1: --rules is the graph captured from the head" "$(contains "$output" '^rules: rules of .*/head-tree$')"
-  check "$1: --base-rules is the graph captured from the base" "$(contains "$output" '^base rules: rules of .*/base-tree$')"
+  check "$1: --rules is the graph of the head tree with the checker files of $2" \
+    "$(has_match "$output" "^rules: rules of .*/head-tree with checker $2\$")"
+  check "$1: --base-rules is the graph captured from the base" \
+    "$(has_match "$output" '^base rules: rules of .*/base-tree with checker base$')"
+  check "$1: the candidate run uses the checker of $2" "$(has_line "$output" "checker: $2")"
 }
 
 queried() {
   check "$1: the check exits 0 (exit $status)" "$(is "$status" 0)"
   check "$1: the candidate tree is checked once" "$(is "$candidate_runs" 1)"
   check "$1: the candidate run gets no rule graph (arguments:$arguments)" "$(is "$arguments" '')"
-  check "$1: the log names the case" \
-    "$(contains "$output" "^test inventory: the candidate run queries the rule graphs again (the checkout is not $head, with or without the checker files of $base)$")"
+  check "$1: the log names the case" "$(has_line "$output" "test inventory: the candidate run queries the rule graphs again ($2)")"
 }
 
-with_base_checkers base-checkers
-run_check base-checkers
-reused "the head with the base's checker files"
-check "the head with the base's checker files: the candidate run uses the base's checker" \
-  "$(contains "$output" '^checker: base$')"
+not_head="the checkout is not $head, with or without the checker files of $base"
+
+load base-checkers
+reused "the head with the base's checker files" base
 check "the head with the base's checker files: the log names the case" \
-  "$(contains "$output" "^test inventory: the candidate run reuses the captured rule graphs (its checker files are $base's)$")"
+  "$(has_line "$output" "test inventory: the candidate run reuses the captured rule graphs (its checker files are $base's)")"
 
-with_base_checkers other-file
-printf 'changed\n' > "$work/other-file/README"
-run_check other-file
-queried "the head with the base's checker files and another changed file"
+load other-file
+queried "the head with the base's checker files and another changed file" "$not_head"
 
-with_base_checkers foreign-checker
-printf 'neither\n' > "$work/foreign-checker/bazel/checker.py"
-run_check foreign-checker
-queried "the head with a checker file that is not the base's"
+load foreign-checker
+queried "the head with a checker file that is not the base's" "$not_head"
 
-with_base_checkers untracked
-printf 'notes\n' > "$work/untracked/notes.txt"
-run_check untracked
-queried "the head with the base's checker files and an untracked file"
+load untracked
+queried "the head with the base's checker files and an untracked file" "$not_head"
 
-with_base_checkers mode
-chmod -x "$work/mode/bazel/change-base.sh"
-run_check mode
-queried "the head with the base's checker bytes in another mode"
+load new-checker
+queried "the head with the base's checker files and an untracked checker file that neither commit has" "$not_head"
 
-with_base_checkers head-checker-kept
-git -C "$work/head-checker-kept" checkout -q -- bazel/only_head.py
-run_check head-checker-kept
-queried "the head with the base's checker files and a checker file that the base lacks"
+load mode
+queried "the head with the base's checker bytes in another mode" "$not_head"
 
-head_checkout head
-run_check head
-reused "the head itself"
-check "the head itself: the candidate run uses the head's checker" "$(contains "$output" '^checker: head$')"
+load head-checker-kept
+queried "the head with the base's checker files and a checker file that the base lacks" "$not_head"
+
+load head
+reused "the head itself" head
 check "the head itself: the log names the case" \
-  "$(contains "$output" "^test inventory: the candidate run reuses the captured rule graphs (the checkout is $head)$")"
+  "$(has_line "$output" "test inventory: the candidate run reuses the captured rule graphs (the checkout is $head)")"
 
-with_base_checkers leaves
-run_check leaves INVENTORY_LEAVES=left.txt
+load mismatch
+check "a head tree whose query fails with the base's checker files fails the check (exit $status)" "$(is "$status" 1)"
+check "a head tree whose query fails with the base's checker files: the candidate tree is not checked" \
+  "$(is "$candidate_runs" 0)"
+check "a head tree whose query fails with the base's checker files: the query of the head tree ran with them" \
+  "$(has_match "$output" '^the query of .*/head-tree fails: bazel/checker\.py is base, README is head$')"
+check "a head tree whose query fails with the base's checker files: the comparison is UNKNOWN" \
+  "$(has_line "$output" '::error::The checker of the change base: could not capture the candidate and comparison rule graphs; comparison UNKNOWN.')"
+
+load leaves
 check "a candidate that changes during its run fails the check (exit $status)" "$(is "$status" 1)"
 check "a candidate that changes during its run is named" \
-  "$(contains "$output" '^::error::The candidate changed during inventory. Run the check again.$')"
+  "$(has_line "$output" '::error::The candidate changed during inventory. Run the check again.')"
 
+load leaves-early
+queried "a candidate that changes during the replay" "the checkout changed during the replay"
+
+if ((FAIL > 0)); then
+  for name in "${checks[@]}"; do
+    printf '\n--- %s\n' "$name"
+    load "$name"
+    printf 'exit %s\n%s\n' "$status" "$output"
+  done
+fi
 summary "check-inventory.sh's reuse of the captured rule graphs"
