@@ -116,7 +116,7 @@ func TestAnEditReadsNoOtherLinkOfItsDocumentForTheTypedNodes(t *testing.T) {
 
 func requireTypedReads(t testing.TB, plan json.RawMessage, typed, placing float64) {
 	t.Helper()
-	const few, bothVersionsInTheIndexAndTheRow = 12, 3
+	const few, indexAndTable = 12, 2
 	read := map[string]float64{}
 	for _, scan := range explaintest.ScanReads(t, plan) {
 		read[scan.Relation] += scan.RowsRead
@@ -124,7 +124,7 @@ func requireTypedReads(t testing.TB, plan json.RawMessage, typed, placing float6
 	if links := read["block_refs"]; links == 0 || links > 2*placing {
 		t.Errorf("the plan reads %g links, want those of the one decision that a link places, which has %g:\n%s", links, placing, explaintest.Outline(t, plan))
 	}
-	for table, most := range map[string]float64{"graph_nodes": bothVersionsInTheIndexAndTheRow*typed + few, "document_blocks": few, "graph_tuples": few, "asks": few} {
+	for table, most := range map[string]float64{"graph_nodes": indexAndTable*typed + few, "document_blocks": few, "graph_tuples": few, "asks": few} {
 		if rows := read[table]; rows > most {
 			t.Errorf("the plan reads %g rows of %s, want at most %g:\n%s", rows, table, most, explaintest.Outline(t, plan))
 		}
