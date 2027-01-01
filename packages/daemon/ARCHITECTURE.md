@@ -451,6 +451,15 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Dispatch decides verified close from its own evidence and commits the issue status.
   The daemon takes the closed state from Dispatch.
 
+- When Dispatch shows an issue done, its task reconcile releases each task the issue's team holds, and so stops the process the task's launch runs.
+  It keeps a retro's task.
+  It also keeps a task whose current attempt's launch the agent of an open retro after the close ran (`record.LingerRetroAgents`), until that retro ends, because the retro still uses that session (workflow's close spares that agent in `keptRetroAgents`); it starts nothing again for that retro.
+  It also keeps a legacy production check's task (`legacyProductionTask`, a key under `generated/production/`) whose current attempt has no report yet (`taskgraph.Slot.ContinueAfterClose`), and may launch that task again after a verified close.
+  A stop of the issue, a cancel of the task or a release under way still releases each of these; a person's removal of the done root's legion label also releases the retro worker's task.
+  It keeps no retro worker's task whose claim failed or ran out of tries (`supervise.IsGone`): that claim runs no process, and its retro may never end.
+  When a retro after the close ends and its agent works no other open retro, workflow ends that agent with an `issue_close` row (`stopIssueAfterRetro`); the outbox then wakes the task reconcile of the issue whose task that agent holds, because nothing else reads a done issue again, and that reconcile releases the task.
+  Each decision that names a task logs one info line, `task release: …`, that names the tasks it released and the tasks it kept, each with why (`internal/daemon/task_closed_retro_workers.go`); while it keeps a task, a decision that repeats the last one logs nothing.
+
 - The retained phase workflow accepts worker requests through `handoff_complete` and `request_backward_move`.
   It refuses both where the worker's claim serves an earlier run of the issue, since that turn's step belongs to a run that is over.
   People and controllers may move issues through their authorized Dispatch status writes.
