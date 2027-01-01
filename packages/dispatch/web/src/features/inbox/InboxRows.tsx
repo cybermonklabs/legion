@@ -177,7 +177,9 @@ function AnsweredShortRow({
             ) : (
               <span className="min-w-0 grow truncate text-sm">{question}</span>
             );
-          default:
+          case "approval":
+          case "end":
+          case "kind":
             return shortRowMark(row, part);
         }
       }}
