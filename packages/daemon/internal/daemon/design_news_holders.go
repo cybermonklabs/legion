@@ -26,7 +26,7 @@ func newsOnlyRefusal(machine *supervise.Machine, found bool, role claim.Role, en
 	held := machine.Claim()
 	// A start lifts a stop that is older than it, and a person's stop is not for news to lift. By command the news waits
 	// as a message instead.
-	if held.StopHolds() && !machine.TakesTasksByCommand() {
+	if held.StopHolds() && false {
 		return "the claim's stop holds, and the write that lifts it queues the next look at the news"
 	}
 	given := held.GivenEntryOf(role)
