@@ -270,12 +270,12 @@ func receiveHealth(ctx context.Context, response listenerwire.Health, d *listene
 		}
 		return unhealthy(inactive)
 	}
-	consumerInfo, err := durableInfo(ctx, d.client, d.receiver.consumer)
+	consumerInfo, counting, err := durableInfoCounted(ctx, d.client, d.receiver.consumer)
 	if err == nil && !boundHere(report, consumerInfo) {
 		if waitErr := d.clk().Sleep(ctx, durableProbeConfirm); waitErr != nil {
 			return dependencyHealth("durable consumer", waitErr, true)
 		}
-		consumerInfo, err = durableInfo(ctx, d.client, d.receiver.consumer)
+		consumerInfo, counting, err = durableInfoCounted(ctx, d.client, d.receiver.consumer)
 	}
 	if report = d.receiver.report(); report.State != receiveActive {
 		return standbyHealth(ctx, response, report, d, held)
@@ -303,7 +303,7 @@ func receiveHealth(ctx context.Context, response listenerwire.Health, d *listene
 		carryReport(&response, "durable consumer", err)
 	case !boundHere(report, consumerInfo):
 		return dependencyHealth("durable consumer", errDurableUnbound, true)
-	default:
+	case !counting:
 		response.DurableLag = &listenerwire.DurableLag{NumAckPending: consumerInfo.NumAckPending, NumPending: consumerInfo.NumPending}
 	}
 	return okAnswer(ctx, response, d, held)
