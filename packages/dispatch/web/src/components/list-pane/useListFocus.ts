@@ -49,6 +49,12 @@ export interface PhoneBarFocus {
   matchingControl: string | undefined;
 }
 
+/** Whether the focus is in the reading column `pane`, or in a dialog a control in it opened
+ *  (`controlBehind`). */
+export function focusWithin(pane: Element | null): boolean {
+  return pane?.contains(controlBehind(pane, document.activeElement)) === true;
+}
+
 export function useListFocus<Row extends ListRow>({
   bulkBarRef,
   byId,
@@ -63,6 +69,7 @@ export function useListFocus<Row extends ListRow>({
   listScroller,
   mode,
   ownSend,
+  paneAt,
   paneRef,
   paneScroller,
   paneSelection,
@@ -88,6 +95,8 @@ export function useListFocus<Row extends ListRow>({
   listScroller: RefObject<HTMLElement | null>;
   mode: InboxMode;
   ownSend: { tookRow: (id: string) => boolean };
+  /** Told the column wrapper as React attaches it and lets it go (`PaneHands`). */
+  paneAt: (pane: HTMLElement | null) => void;
   paneRef: RefObject<HTMLDivElement | null>;
   paneScroller: () => HTMLElement | null;
   paneSelection: PaneSelection<Row>;
@@ -120,10 +129,7 @@ export function useListFocus<Row extends ListRow>({
       handle.focusRow(id, next, "auto", () => onFocus?.(id));
     }
   };
-  const focusInPane = () => {
-    const pane = paneRef.current;
-    return pane?.contains(controlBehind(pane, document.activeElement)) === true;
-  };
+  const focusInPane = () => focusWithin(paneRef.current);
   const focusInList = () => listRef.current?.contains(document.activeElement) === true;
   const listedRow = (id: string | null): HTMLElement | null =>
     id === null
@@ -253,6 +259,7 @@ export function useListFocus<Row extends ListRow>({
   const holdPane = useCallback(
     (node: HTMLDivElement | null) => {
       paneRef.current = node;
+      paneAt(node);
       // The column has gone, taking the question the record was made on off the screen and the
       // focus the scroller held to `document.body` with it. Nothing else reports that: no blur
       // fires for a node React removes and `body` takes no `focusin`. So this is the drop that
@@ -262,7 +269,7 @@ export function useListFocus<Row extends ListRow>({
       // column's width, where the selection stands and the column goes.
       if (node === null) paneReturn.current = null;
     },
-    [paneRef]
+    [paneAt, paneRef]
   );
   // Fact (b), stated as itself: wherever the focus lands, the record stands only while that
   // place is inside the column. A focus the column itself takes - the head's Snooze under `h`,

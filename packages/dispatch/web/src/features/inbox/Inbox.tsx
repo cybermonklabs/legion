@@ -41,6 +41,7 @@ import {
   type Placement,
   type RowFacts,
 } from "../../components/list-pane/ListPane";
+import type { PaneHand } from "../../components/list-pane/pane-hand";
 import { pickEntry } from "../../components/list-pane/pane-selection";
 import { ROW_OWNER_SELECTOR } from "../../components/list-pane/row-pane-keys";
 import { BAR_STEPS_LIST_WIDTH } from "../../components/list-pane/useInboxLayout";
@@ -1159,16 +1160,15 @@ function InboxBody({
   // still armed, so its refusal keeps the row whatever press is armed: the box's own held send
   // says so for a thread (`threadSendRefused`), and the Inbox's record of the refusal for an
   // ask's Reply or Answer, whose words are the card's drafts (`askSendRefused`).
-  const replyUnderWay = (row: InboxListRow, list: InboxListPane): boolean =>
+  const replyUnderWay = (
+    row: InboxListRow,
+    own: Pick<OwnSendFace<InboxListRow>, "askSendRefused">,
+    hand: PaneHand
+  ): boolean =>
     (row.kind === "thread" || row.kind === "answered") &&
-    ((!changeUnderWay(row) &&
-      list.focusInPane() &&
-      document.activeElement !== null &&
-      takesText(document.activeElement)) ||
+    ((!changeUnderWay(row) && hand.typingInPane) ||
       (row.kind === "thread" && threadSendRefused(queryClient, row.thread)) ||
-      ((list.ownDrawn.askSendRefused(rowId(row)) ||
-        list.refs.pane.current === null ||
-        !pressMadeIn(list.refs.pane.current)) &&
+      ((own.askSendRefused(rowId(row)) || !hand.pressInPane) &&
         (row.kind === "thread"
           ? threadReplyWritten(queryClient, row.thread)
           : askReplyWritten(row.answered.id))));

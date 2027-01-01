@@ -24,6 +24,7 @@ type ListFocus = ReturnType<typeof useListFocus<Row>>;
 
 const queryClient = new QueryClient();
 const paneSelection = { paneId: undefined } as unknown as PaneSelection<Row>;
+const ignorePane = (): void => undefined;
 
 function focusRefs(): FocusRefs {
   return {
@@ -59,6 +60,7 @@ function Column({
     listScroller: refs.listScroller,
     mode: "cards",
     ownSend: { tookRow: () => false },
+    paneAt: ignorePane,
     paneRef: refs.pane,
     paneScroller: () => null,
     paneSelection,

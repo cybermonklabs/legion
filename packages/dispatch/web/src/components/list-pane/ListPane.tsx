@@ -7,6 +7,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import type { AskAnswered } from "../../features/ask-body/ask-writes";
 import type { DismissedWindowHandle } from "../../features/inbox/dismissed-window";
@@ -32,6 +33,7 @@ import { changeEndAfterKeep } from "./keep-start";
 import { ListPaneFrame } from "./ListPaneFrame";
 import { withPastRead } from "./own-marks";
 import { type OwnSendFace, type OwnSendHold, useInboxOwnSend } from "./own-send-landing";
+import { type PaneHand, PaneHands } from "./pane-hand";
 import { type ListAddress, type PaneSelection, usePaneSelection } from "./pane-selection";
 import { PANE_SCROLLER_SELECTOR, type ReadingViewTarget } from "./ReadingView";
 import type { RowPaneKeys } from "./row-pane-keys";
@@ -55,7 +57,13 @@ export interface PageActs<Row extends ListRow> {
   /** Whether the reader's own write took the row with this id out of the list, read with the
    *  marks of their writes (`writtenHere`) the caller passes: in render, the last commit's. */
   readonly leftByReader: (id: string, writtenHere: ReadonlyMap<string, number | null>) => boolean;
-  readonly replyUnderWay: (row: Row, list: ListPaneState<Row>) => boolean;
+  /** Whether a reply the reader is writing keeps this row, read with what their own sends say
+   *  (`own`) and where their hand is at this render (`PaneHand`). */
+  readonly replyUnderWay: (
+    row: Row,
+    own: Pick<OwnSendFace<Row>, "askSendRefused">,
+    hand: PaneHand
+  ) => boolean;
   readonly snoozeRefused: (id: string) => boolean;
   readonly snoozing: ReadonlySet<string>;
   readonly takenByReader: (id: string) => boolean;
@@ -301,6 +309,10 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
 }: ListPaneProps<Row, Bands>): ReactNode {
   const { list: listRef, listScroller } = refs;
   const drawnBefore = useDrawnRecord(drawn);
+  // Where the reader's hand is on the page as this render reads it: the row under their focus or
+  // pointer, and the focus, typing and press in the reading pane (`PaneHands`).
+  const [hands] = useState(() => new PaneHands());
+  const paneHand = useSyncExternalStore(hands.subscribe, hands.read, hands.read);
   /** The rows the list drew at the commit under way, or at the last one, for its effects and
    *  handlers. */
   const presented = (): readonly PlacedRow<Row>[] => drawn.committed().presented;
@@ -330,12 +342,11 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
    *  (`pressMadeIn`) - and leaves the focus on the body after any other, since a refetch or
    *  another session's change can empty the selection under a reader who pressed nothing. */
   const phoneBarFocus = useRef<PhoneBarFocus | null>(null);
-  // The row the reader's hand is on (focus or pointer), read from the DOM as last committed. When
+  // The row the reader's hand is on (focus or pointer), read from the page (`paneHand`). When
   // the server has dropped it (answered or resolved elsewhere) or handed its turn the other way
   // (their own ask-back, an agent's note or reply), it is kept - `held` - where the reader last
   // saw it, until their focus or pointer leaves it; `release` re-renders so the row is chosen
   // afresh without it and takes its new place then.
-  const viewport = useRef<ViewportAnchor>(null);
   const [, setReleased] = useState(0);
   const release = useCallback(() => setReleased((count) => count + 1), []);
   const rows = () => [...(listRef.current?.querySelectorAll<HTMLElement>(ROW_SELECTOR) ?? [])];
@@ -415,7 +426,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     pane: split,
     presented,
     region: regionRef,
-    replyUnderWay: (row) => acts.replyUnderWay(row, list),
+    replyUnderWay: (row) => acts.replyUnderWay(row, ownSend.drawn, paneHand),
     rowsReady: ready,
     snoozeRefused: acts.snoozeRefused,
     snoozing: acts.snoozing,
@@ -533,6 +544,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     listScroller,
     mode,
     ownSend,
+    paneAt: hands.paneAt,
     paneRef,
     paneScroller,
     paneSelection,
@@ -697,7 +709,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
             ownSend.leaving(id) ||
             list.replying.has(id)
           }
-          ref={viewport}
+          ref={hands.anchorAt}
           rootRef={listRef}
           scroller={mode === "columns" ? listScroller : scroller}
         >
@@ -814,7 +826,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   const { cardsLeft, handHeld, held, heldUnder, keptBands, layout, listQuery, pastRead, replying } =
     holdRows({
       idOf,
-      anchor: viewport.current?.interacted() ?? null,
+      handId: paneHand.handId,
       askWriteOut: (id) => hold.askWriteOut(id, ownSend.drawn),
       bands: hold.bands,
       bulkSnoozing: acts.barSnoozing,
@@ -822,7 +834,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
       candidates,
       done: hold.done,
       filter: hold.filter,
-      focusInPane,
+      focusInPane: paneHand.focusInPane,
       groupBy: hold.groupBy,
       heldUnder: drawnBefore.heldUnder,
       inInbox: stillListed,

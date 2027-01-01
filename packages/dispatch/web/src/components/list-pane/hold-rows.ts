@@ -52,7 +52,7 @@ function heldRow<Row extends ListRow>(
 }
 
 export function holdRows<Row extends ListRow>({
-  anchor,
+  handId,
   askWriteOut,
   bands,
   bulkSnoozing,
@@ -78,7 +78,8 @@ export function holdRows<Row extends ListRow>({
   words,
   writtenHere,
 }: {
-  anchor: { readonly id: string; readonly row: HTMLElement } | null;
+  /** The row under the reader's hand as the page stands at this render (`PaneHand`). */
+  handId: string | undefined;
   askWriteOut: (id: string) => boolean;
   bands: readonly { readonly key: string; readonly rows: readonly Row[] }[];
   bulkSnoozing: ReadonlySet<string>;
@@ -86,7 +87,8 @@ export function holdRows<Row extends ListRow>({
   candidates: readonly Row[];
   done: boolean;
   filter: InboxRoute;
-  focusInPane: () => boolean;
+  /** Whether the focus is in the reading pane at this render (`PaneHand`). */
+  focusInPane: boolean;
   groupBy: NonNullable<InboxRoute["group"]>;
   /** The row under the reader's hand the list held at its last commit, and the words it was held
    *  under; `holdRows` returns this render's. */
@@ -126,7 +128,6 @@ export function holdRows<Row extends ListRow>({
   //
   // A hover left on a row of the list the reading view hides is no live hand. The list the page
   // draws while the view has no row to show is not hidden, and its hand holds as anywhere else.
-  const handId = anchor === null || anchor.row.closest("[hidden]") !== null ? undefined : anchor.id;
   const typed = words.join(" ");
   const heldBefore = heldUnder;
   const heldUnderWords =
@@ -199,7 +200,7 @@ export function holdRows<Row extends ListRow>({
         (listed !== undefined ||
           (!takeLanded(id) &&
             askMovedTo(byId.values(), changedAskOf(placed.row), id) === undefined))) ||
-      (paneSelection.paneId === id && focusInPane() && ownSend.hasNewerPress(id));
+      (paneSelection.paneId === id && focusInPane && ownSend.hasNewerPress(id));
     const out = sameLayout && (snoozing.has(id) || bulkSnoozing.has(id));
     const inboxRow = inboxRowOf(placed.row);
     const written =
