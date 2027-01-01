@@ -2959,7 +2959,9 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 
 // PendingForward is a forward on its way to the stream, whose acknowledgement Wait reads. A refusal of
 // the forward's subject on its connection while it waits makes its outcome uncertain; a forward that is
-// safe to send twice (sendsSafelyTwice) then gets its definite answer from a connection of its own.
+// safe to send twice (sendsSafelyTwice) then gets its definite answer from a connection of its own. A
+// loss of the connection that ends the wait first keeps the uncertain outcome beside
+// ErrRequestLostWithConnection.
 type PendingForward struct {
 	client      *Client
 	msg         *nats.Msg
@@ -2983,6 +2985,7 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 	}
 	bounded, stop := f.watch.bound(deadlineCtx)
 	defer stop()
+	f.client.forwardWaitBoundForTest(bounded)
 	replyCtx, stopHearing := context.WithCancel(bounded)
 	defer stopHearing()
 	go func() {
@@ -3001,7 +3004,7 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 				}
 			} else if named, lost := f.watch.lossOf(deadlineCtx, bounded, err); lost {
 				if response, err = readyReply(f.replies); response == nil && err == nil {
-					return StoredAck{}, named
+					return StoredAck{}, outcomeBeside(f.sent, named)
 				}
 			} else if deadlineCtx.Err() != nil || errors.Is(err, nats.ErrTimeout) {
 				break

@@ -74,6 +74,8 @@ func (*clientTestHooks) closedHookForTest() {}
 
 func (*clientTestHooks) beforeSubjectsKeptForTest() {}
 
+func (*clientTestHooks) forwardWaitBoundForTest(context.Context) {}
+
 func (*Client) afterPublishTransportForTest(string, bool) {}
 
 func (*Client) replyWaitBeginsForTest() {}
@@ -111,6 +113,10 @@ func (*windowTestHooks) afterSizeCheckForTest() {}
 func (*windowTestHooks) beforeRefusalForTest() {}
 
 func (*windowTestHooks) beforeRefusalEnqueueForTest() {}
+
+func (*windowTestHooks) acknowledgementWaitForTest(future nats.PubAckFuture) nats.PubAckFuture {
+	return future
+}
 
 type lifeTestHooks struct{}
 

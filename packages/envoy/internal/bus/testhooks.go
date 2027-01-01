@@ -106,6 +106,7 @@ type clientTestHooks struct {
 	definiteClose          atomic.Pointer[func(*nats.Conn)]
 	definiteFlush          atomic.Pointer[func(*nats.Conn)]
 	definiteEnd            atomic.Pointer[func(context.Context)]
+	forwardWaitBound       atomic.Pointer[func(bounded context.Context)]
 }
 
 // WithAfterPublishTransport calls after with each topic's transport once a publish has chosen it.
@@ -273,6 +274,12 @@ func (h *clientTestHooks) closedHookForTest() { calledForTest(h.closedHook) }
 
 func (h *clientTestHooks) beforeSubjectsKeptForTest() { calledForTest(h.beforeSubjectsKept) }
 
+func (h *clientTestHooks) forwardWaitBoundForTest(bounded context.Context) {
+	if bound := h.forwardWaitBound.Load(); bound != nil {
+		(*bound)(bounded)
+	}
+}
+
 func (c *Client) afterPublishTransportForTest(topic string, jetStream bool) {
 	if c != nil && c.afterPublishTransport != nil {
 		c.afterPublishTransport(topic, jetStream)
@@ -382,6 +389,7 @@ type windowTestHooks struct {
 	sizeCheckAnswered     atomic.Pointer[func()]
 	beforeRefusal         atomic.Pointer[func()]
 	beforeRefusalEnqueue  atomic.Pointer[func()]
+	acknowledgementWait   atomic.Pointer[func(future nats.PubAckFuture) nats.PubAckFuture]
 }
 
 func loadedForTest(hook *atomic.Pointer[func()]) {
@@ -415,6 +423,13 @@ func (h *windowTestHooks) afterSizeCheckForTest() { loadedForTest(&h.sizeCheckAn
 func (h *windowTestHooks) beforeRefusalForTest() { loadedForTest(&h.beforeRefusal) }
 
 func (h *windowTestHooks) beforeRefusalEnqueueForTest() { loadedForTest(&h.beforeRefusalEnqueue) }
+
+func (h *windowTestHooks) acknowledgementWaitForTest(future nats.PubAckFuture) nats.PubAckFuture {
+	if wait := h.acknowledgementWait.Load(); wait != nil {
+		return (*wait)(future)
+	}
+	return future
+}
 
 type lifeTestHooks struct {
 	checkRead   atomic.Pointer[func()]
