@@ -7,12 +7,13 @@ now() { date +%s.%N; }
 since() { awk -v a="$1" -v b="$(now)" 'BEGIN { printf "%.1f", b - a }'; }
 q -c "select version()" -c "select name, setting, unit from pg_settings where name in ('shared_buffers','fsync','synchronous_commit','full_page_writes','wal_level','wal_compression','max_wal_size','checkpoint_timeout','data_checksums','vacuum_buffer_usage_limit','io_method','io_workers','effective_io_concurrency','maintenance_io_concurrency','wal_buffers','autovacuum') order by 1" || exit 1
 q -c "create extension if not exists pg_visibility" || exit 1
-T=(t1 t2 t3 t4) ROWS=${ROWS:-45000}
-# Each table: 1.3 GB, most of it in its TOAST table, as artifact_versions' is.
+T=(t1 t2 t3 t4) ROWS=${ROWS:-1300000}
+# Each table: 1.3 GB, all of it in the table itself. An index is built before the first clean-up, as the multiply builds them: its scan marks the rows, so that
+# the first clean-up no longer writes each page whole and freezes none. Without that scan (the first try, freeze2) a plain VACUUM froze every page.
 t0=$(now)
 for i in 1 2 3 4; do
-  q -c "create table s$i (id bigint, note text, body text)" -c "alter table s$i alter body set storage external" \
-    -c "insert into s$i select g, repeat(md5(g::text), 6), (select string_agg(md5(g::text || k::text), '') from generate_series(1, 850) k) from generate_series(1, $ROWS) g" &
+  q -c "create table s$i (id bigint, note text, body text)" -c "alter table s$i alter body set storage plain" \
+    -c "insert into s$i select g, repeat(md5(g::text), 6), (select string_agg(md5(g::text || k::text), '') from generate_series(1, 24) k) from generate_series(1, $ROWS) g" &
 done; wait
 echo "sources made in $(since "$t0") s: $(q -c "select pg_size_pretty(sum(pg_total_relation_size(c.oid))) from pg_class c where relname like 's_' and relkind = 'r'")"
 stat() { q -c "select json_build_object('wal', pg_current_wal_insert_lsn() - '0/0', 'syncs', (select sum(fsyncs) from pg_stat_io where object = 'wal'), 'sync_ms', (select sum(fsync_time) from pg_stat_io where object = 'wal'),
@@ -27,7 +28,9 @@ side() { # N SQL: the statement on each table, N at once
 round() { # NAME FIRST N FREEZE
   local name=$1 first=$2 n=$3 sql=$4 a b t first_s before freeze_s check_s
   q -c "drop table if exists t1, t2, t3, t4"
-  for i in 1 2 3 4; do q -c "create table t$i (like s$i)" -c "alter table t$i alter body set storage external" -c "insert into t$i select * from s$i" & done; wait
+  for i in 1 2 3 4; do q -c "create table t$i (like s$i)" -c "alter table t$i alter body set storage plain" -c "insert into t$i select * from s$i" & done; wait
+  q -c checkpoint
+  for i in 1 2 3 4; do q -c "create index on t$i (id)" & done; wait
   q -c checkpoint
   t=$(now); side 4 "$first" || return 1; first_s=$(since "$t")
   before=$(frozen); q -c checkpoint -c "select pg_stat_force_next_flush()" >/dev/null
