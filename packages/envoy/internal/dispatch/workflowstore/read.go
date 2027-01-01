@@ -892,6 +892,14 @@ type IssuePlans struct {
 	newest   *MadePlan
 }
 
+// SelectedPlan returns the same plan node NewestPlan would read for the issue.
+func (plans IssuePlans) SelectedPlan() *Plan {
+	if plans.newest == nil {
+		return nil
+	}
+	return &plans.newest.Plan
+}
+
 // IssuesPlans answers, by issue, each version of the plan of each run of each issue of keys, with
 // the moment that version's write made it, oldest first in compare's order, and the count of the
 // tuples of the issue's plan nodes. One run keeps one plan node, whose made_at is its first

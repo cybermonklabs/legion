@@ -3,7 +3,6 @@ package issues
 import (
 	"cmp"
 	"context"
-	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -13,17 +12,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -31,6 +27,7 @@ type issueTimeline struct {
 	IssueKey string           `json:"issue_key"`
 	AsOf     time.Time        `json:"as_of"`
 	DueDate  *string          `json:"due_date" format:"date"`
+	ClosedAt *time.Time       `json:"closed_at" required:"true"`
 	Tasks    []timelineTask   `json:"tasks" nullable:"false"`
 	Outputs  []timelineOutput `json:"outputs" nullable:"false"`
 }
@@ -61,21 +58,26 @@ func (s *Server) getIssueTimeline(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
+	tie, err := s.CallerProject(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	answer := issueTimeline{IssueKey: key, Tasks: []timelineTask{}, Outputs: []timelineOutput{}}
-	err := s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
+	err = s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
 		ctx, viewer, err := core.SnapshotViewerOf(r.Context(), tx)
 		if err != nil {
 			return err
 		}
 		var project string
-		if err := tx.QueryRow(ctx, `select project_key, to_char(due_date, 'YYYY-MM-DD'), transaction_timestamp() from issues where key = $1`, key).
-			Scan(&project, &answer.DueDate, &answer.AsOf); err != nil {
+		if err := tx.QueryRow(ctx, `select project_key, to_char(due_date, 'YYYY-MM-DD'), closed_at, transaction_timestamp() from issues where key = $1`, key).
+			Scan(&project, &answer.DueDate, &answer.ClosedAt, &answer.AsOf); err != nil {
 			return err
 		}
 		if !core.ProjectSeen(ctx)(project) {
 			return pgx.ErrNoRows
 		}
-		return answer.readFacts(ctx, tx, viewer)
+		return answer.readFacts(legionkit.TaskDependencyContext(ctx, tie), tx, viewer, s.Deps.MergeWindowRepos)
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
@@ -84,14 +86,14 @@ func (s *Server) getIssueTimeline(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (answer *issueTimeline) readFacts(ctx context.Context, q store.Queryer, viewer model.Viewer) error {
+func (answer *issueTimeline) readFacts(ctx context.Context, q store.Queryer, viewer model.Viewer, reviewRepos []string) error {
 	key := answer.IssueKey
-	steps, plans, native, err := issueStepFacts(ctx, q, key)
+	facts, err := issueStepFacts(ctx, q, key, true)
 	if err != nil {
 		return err
 	}
 	labels := make(map[string]string)
-	for _, made := range plans {
+	for _, made := range facts.versions {
 		for _, task := range made.Plan.Tasks {
 			if label := contracts.FirstNonEmptyLine(task.Text); label != "" {
 				labels[task.ID] = label
@@ -99,20 +101,23 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q store.Queryer, vie
 		}
 	}
 	var selected workflowstore.Plan
-	if len(plans) > 0 {
-		selected = plans[len(plans)-1].Plan
+	if facts.selectedPlan != nil {
+		selected = *facts.selectedPlan
 	}
 	if err := answer.readPlan(ctx, q, selected, labels); err != nil {
 		return err
 	}
-	index := answer.addRuns(steps.Tasks, native, selected.Generation, labels)
+	index := answer.addRuns(facts.steps.Tasks, labels)
+	for i := range answer.Tasks {
+		answer.Tasks[i].DoneAt = facts.doneAt[answer.Tasks[i].Key]
+	}
 	pulls := make(map[delivery.PullRequestKey]map[int]bool)
 	for _, task := range selected.Tasks {
 		if i, ok := index[task.ID]; ok {
 			addTimelinePull(pulls, i, task.Repository, task.PullRequest)
 		}
 	}
-	for _, task := range steps.Tasks {
+	for _, task := range facts.steps.Tasks {
 		if i, ok := index[task.Task]; ok {
 			for _, step := range task.Steps {
 				if step.Repo != nil && step.PullRequest != nil {
@@ -121,23 +126,29 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q store.Queryer, vie
 			}
 		}
 	}
-	if err := answer.readPulls(ctx, q, viewer, pulls); err != nil {
+	if err := answer.readPulls(ctx, q, viewer, pulls, reviewRepos); err != nil {
 		return err
 	}
 	return answer.readDocuments(ctx, q)
 }
 
 func (answer *issueTimeline) readPlan(ctx context.Context, q store.Queryer, selected workflowstore.Plan, labels map[string]string) error {
-	var id, ref string
-	err := q.QueryRow(ctx, `select artifacts.id::text, artifacts.ref_key`+documentkit.LiveIssueArtifactsWhere+
-		` and kind = 'doc' and name = 'plan.md' order by created_at, artifacts.id limit 1`, answer.IssueKey).Scan(&id, &ref)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && access.HidesID(ctx, id) {
+	var selectedID string
+	if selected.Document != nil {
+		selectedID = selected.Document.ArtifactID
+	}
+	doc, err := documentkit.ReadIssuePlanDocument(ctx, q, answer.IssueKey, selectedID)
+	if err != nil {
+		return err
+	}
+	if doc == nil {
 		keys := make(map[string]string, len(selected.Tasks))
 		for _, task := range selected.Tasks {
 			keys[task.TaskKey()] = task.ID
 		}
 		for _, task := range selected.Tasks {
-			entry := newTimelineTask(task.ID, labels[task.ID], true)
+			label := cmp.Or(contracts.FirstNonEmptyLine(task.Text), labels[task.ID])
+			entry := newTimelineTask(task.ID, label, true)
 			if task.Needs != nil {
 				entry.Needs = append(entry.Needs, *task.Needs...)
 			}
@@ -150,34 +161,20 @@ func (answer *issueTimeline) readPlan(ctx context.Context, q store.Queryer, sele
 		}
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	_, stored, _, err := versions.Newest(ctx, q, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	markdown, blocks, err := docs.VersionBlocks(id, stored)
-	if err != nil {
-		return err
-	}
-	for _, block := range blocks {
+	for _, block := range doc.Blocks {
 		if block.Type != "plan_task" {
 			continue
 		}
-		task := newTimelineTask(block.ID, contracts.FirstNonEmptyLine(planBlockBody(markdown, block)), true)
+		task := newTimelineTask(block.ID, contracts.FirstNonEmptyLine(planBlockBody(doc.Markdown, block)), true)
 		for _, attr := range block.Attributes {
 			switch attr.Name {
 			case "size":
-				if minutes, err := strconv.Atoi(attr.Value); err == nil {
+				if minutes, err := strconv.Atoi(attr.Minutes); err == nil && minutes >= 1 && minutes <= contracts.MinutesAttributeMax {
 					task.EstimateMinutes = &minutes
 				}
 			case "needs":
 				for _, need := range strings.Fields(attr.Value) {
-					if target, ok := text.CanonicalBlockRef(need); ok && target.IssueKey+"/"+target.ID == ref {
+					if target, ok := text.CanonicalBlockRef(need); ok && target.IssueKey+"/"+target.ID == doc.RefKey {
 						task.Needs = append(task.Needs, target.Block)
 					}
 				}
@@ -193,17 +190,6 @@ func newTimelineTask(key, label string, inPlan bool) timelineTask {
 		Needs: []string{}, Runs: []timelineRun{}, Outputs: []timelineOutput{}}
 }
 
-func timelineRole(step model.StepRecord) string {
-	switch {
-	case step.Kind == workflowstore.StepKindMerge || step.Role == "merger":
-		return "merge"
-	case step.Role == workflowstore.RoleAcceptance:
-		return "accept"
-	default:
-		return report.HandoffPhase(step.Role)
-	}
-}
-
 func timelineStarts(a, b timelineRun) int {
 	switch {
 	case a.StartedAt != nil && b.StartedAt != nil:
@@ -217,7 +203,7 @@ func timelineStarts(a, b timelineRun) int {
 	}
 }
 
-func (answer *issueTimeline) addRuns(steps []model.StepTask, native []model.StepRecord, generation int64, labels map[string]string) map[string]int {
+func (answer *issueTimeline) addRuns(steps []model.StepTask, labels map[string]string) map[string]int {
 	inPlan := make(map[string]int, len(answer.Tasks))
 	for i := range answer.Tasks {
 		inPlan[answer.Tasks[i].Key] = i
@@ -231,7 +217,7 @@ func (answer *issueTimeline) addRuns(steps []model.StepTask, native []model.Step
 		i, planned := inPlan[records.Task]
 		var runs []timelineRun
 		for _, step := range records.Steps {
-			if role := timelineRole(step); role != "" {
+			if role := workflowstore.StepPhase(step.Kind, step.Role, step.Type); role != "" {
 				run := timelineRun{Role: role, Attempt: step.Attempt, StartedAt: step.StartedAt, EndedAt: step.EndedAt, SessionID: step.Session, Agent: step.Agent}
 				if step.Result != "" {
 					run.Result = &step.Result
@@ -256,14 +242,6 @@ func (answer *issueTimeline) addRuns(steps []model.StepTask, native []model.Step
 	for _, task := range historical {
 		index[task.Key] = len(answer.Tasks)
 		answer.Tasks = append(answer.Tasks, task)
-	}
-	for _, run := range native {
-		if i, ok := index[run.Task]; ok && run.Result == workflowstore.ResultPassed && run.EndedAt != nil {
-			task := &answer.Tasks[i]
-			if (!task.InPlan || run.Generation == generation) && (task.DoneAt == nil || run.EndedAt.After(*task.DoneAt)) {
-				task.DoneAt = run.EndedAt
-			}
-		}
 	}
 	return index
 }

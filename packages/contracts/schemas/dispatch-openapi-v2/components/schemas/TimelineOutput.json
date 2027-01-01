@@ -3,6 +3,9 @@
     {
       "additionalProperties": false,
       "properties": {
+        "awaits_first_review": {
+          "type": "boolean"
+        },
         "closed_at": {
           "format": "date-time",
           "type": [
@@ -68,6 +71,7 @@
         "draft",
         "opened_at",
         "first_review_at",
+        "awaits_first_review",
         "merged_at",
         "closed_at"
       ],

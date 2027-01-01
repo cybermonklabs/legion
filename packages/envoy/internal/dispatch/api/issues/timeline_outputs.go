@@ -9,8 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/swaggest/jsonschema-go"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -35,7 +35,7 @@ func (timelineOutput) PrepareJSONSchema(schema *jsonschema.Schema) error {
 		return variant.WithAdditionalProperties(jsonschema.SchemaOrBool{TypeBoolean: new(false)}).ToSchemaOrBool()
 	}
 	schema.WithOneOf(
-		variant("pull_request", "repo", "number", "title", "url", "state", "draft", "opened_at", "first_review_at", "merged_at", "closed_at"),
+		variant("pull_request", "repo", "number", "title", "url", "state", "draft", "opened_at", "first_review_at", "awaits_first_review", "merged_at", "closed_at"),
 		variant("document", "name", "ref", "at"),
 	)
 	schema.RemoveType(jsonschema.Object)
@@ -44,16 +44,17 @@ func (timelineOutput) PrepareJSONSchema(schema *jsonschema.Schema) error {
 }
 
 type timelinePullRequest struct {
-	Repo          string     `json:"repo"`
-	Number        int        `json:"number"`
-	Title         string     `json:"title"`
-	URL           string     `json:"url"`
-	State         string     `json:"state" enum:"open,closed,merged"`
-	Draft         bool       `json:"draft"`
-	OpenedAt      *time.Time `json:"opened_at"`
-	FirstReviewAt *time.Time `json:"first_review_at"`
-	MergedAt      *time.Time `json:"merged_at"`
-	ClosedAt      *time.Time `json:"closed_at"`
+	Repo              string     `json:"repo"`
+	Number            int        `json:"number"`
+	Title             string     `json:"title"`
+	URL               string     `json:"url"`
+	State             string     `json:"state" enum:"open,closed,merged"`
+	Draft             bool       `json:"draft"`
+	OpenedAt          *time.Time `json:"opened_at"`
+	FirstReviewAt     *time.Time `json:"first_review_at"`
+	AwaitsFirstReview bool       `json:"awaits_first_review"`
+	MergedAt          *time.Time `json:"merged_at"`
+	ClosedAt          *time.Time `json:"closed_at"`
 }
 
 type timelineDocument struct {
@@ -81,9 +82,16 @@ const timelinePulls = `
 	)
 	select coalesce(h.repo, d.repo), w.number, coalesce(nullif(h.title, ''), d.title, ''),
 		coalesce(nullif(h.url, ''), nullif(d.url, ''), 'https://github.com/' || coalesce(h.repo, d.repo) || '/pull/' || w.number),
-		coalesce(h.state, 'merged'), coalesce(h.state = 'open' and f.draft, false),
+		coalesce(h.state, 'merged'), coalesce(h.state = 'open' and coalesce(
+			case when cf.head_sha = h.head_sha then cf.draft end,
+			case when f.head_sha = h.head_sha then f.draft end), false),
 		coalesce(d.created_at, h.opened_at),
-		(select min(r.submitted_at) from pull_request_reviews r where lower(r.repo) = w.repo and r.number = w.number),
+		least(f.first_review_at, cf.first_review_at),
+		coalesce(h.state = 'open' and config.repo is not null
+			and least(f.first_review_at, cf.first_review_at) is null
+			and not exists (
+				select 1 from pull_request_reviews r where r.repo = any(array[w.repo, config.repo]) and r.number = w.number
+			), false),
 		coalesce(h.merged_at, d.merged_at), h.closed_at
 	from wanted w
 	left join lateral (
@@ -94,23 +102,28 @@ const timelinePulls = `
 		select repo, title, url, created_at, merged_at from delivery_pull_requests d
 		where lower(d.repo) = w.repo and d.number = w.number order by d.repo limit 1
 	) d on true
-	left join pull_request_window_facts f on f.repo = w.repo and f.number = w.number and f.head_sha = h.head_sha
+	left join lateral (
+		select repo from unnest($4::text[]) with ordinality as configured(repo, position)
+		where lower(repo) = w.repo order by position limit 1
+	) config on true
+	left join pull_request_window_facts f on f.repo = w.repo and f.number = w.number
+	left join pull_request_window_facts cf on cf.repo = config.repo and cf.number = w.number and config.repo <> w.repo
 	where h.repo is not null or d.repo is not null
 	order by w.repo, w.number`
 
-func (answer *issueTimeline) readPulls(ctx context.Context, q store.Queryer, viewer model.Viewer, tasks map[delivery.PullRequestKey]map[int]bool) error {
+func (answer *issueTimeline) readPulls(ctx context.Context, q store.Queryer, viewer model.Viewer, tasks map[delivery.PullRequestKey]map[int]bool, reviewRepos []string) error {
 	repos, numbers := make([]string, 0, len(tasks)), make([]int, 0, len(tasks))
 	for pull := range tasks {
 		repos, numbers = append(repos, pull.Repo), append(numbers, pull.Number)
 	}
-	rows, err := q.Query(ctx, timelinePulls, answer.IssueKey, repos, numbers)
+	rows, err := q.Query(ctx, timelinePulls, answer.IssueKey, repos, numbers, reviewRepos)
 	if err != nil {
 		return err
 	}
 	pulls, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (timelinePullRequest, error) {
 		var pull timelinePullRequest
 		err := row.Scan(&pull.Repo, &pull.Number, &pull.Title, &pull.URL, &pull.State, &pull.Draft,
-			&pull.OpenedAt, &pull.FirstReviewAt, &pull.MergedAt, &pull.ClosedAt)
+			&pull.OpenedAt, &pull.FirstReviewAt, &pull.AwaitsFirstReview, &pull.MergedAt, &pull.ClosedAt)
 		return pull, err
 	})
 	if err != nil {
@@ -144,27 +157,29 @@ const timelineDocuments = `
 	with runs as (
 		select * from unnest($2::int[], $3::text[], $4::timestamptz[], $5::timestamptz[]) as r(task, session, started, ended)
 	), documents as materialized (
-		select a.id, a.name, a.slug, a.is_primary from artifacts a
-		where a.issue_key = $1 and a.kind = 'doc'
-		and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id)
-		and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
+		select artifacts.id, artifacts.name, artifacts.slug, artifacts.is_primary
+		` + documentkit.LiveIssueArtifactsWhere + ` and artifacts.kind = 'doc'
 	), assigned as materialized (
 		select distinct on (d.id, r.task) d.id, r.task, v.created_at as at
 		from documents d join artifact_versions v on v.artifact_id = d.id
-		join runs r on v.created_at between r.started and r.ended
-			and (v.authors @> jsonb_build_array(jsonb_build_object('kind', 'session', 'id', r.session))
-				or v.authors @> jsonb_build_array(jsonb_build_object('act', jsonb_build_object('session', r.session))))
+		join lateral (
+			select distinct on (r.session) r.task from runs r
+			where v.created_at between r.started and r.ended
+				and (v.authors @> jsonb_build_array(jsonb_build_object('kind', 'session', 'id', r.session))
+					or v.authors @> jsonb_build_array(jsonb_build_object('act', jsonb_build_object('session', r.session))))
+			order by r.session, r.started desc, r.task
+		) r on true
 		order by d.id, r.task, v.number desc
 	)
-	select d.id::text, d.name, d.slug, d.is_primary, v.task, v.at
+	select d.name, d.slug, d.is_primary, v.task, v.at
 	from documents d join assigned v on v.id = d.id
 	union all
-	select d.id::text, d.name, d.slug, d.is_primary, null, v.created_at
+	select d.name, d.slug, d.is_primary, null, v.created_at
 	from documents d join lateral (
 		select created_at from artifact_versions where artifact_id = d.id order by number desc limit 1
 	) v on true
 	where not exists (select 1 from assigned a where a.id = d.id)
-	order by 6, 3, 5`
+	order by 5, 2, 4`
 
 func (answer *issueTimeline) readDocuments(ctx context.Context, q store.Queryer) error {
 	var indexes []int
@@ -187,14 +202,11 @@ func (answer *issueTimeline) readDocuments(ctx context.Context, q store.Queryer)
 	if err != nil {
 		return fmt.Errorf("read timeline documents: %w", err)
 	}
-	var id, slug string
+	var slug string
 	var primary bool
 	var index *int
 	var doc timelineDocument
-	_, err = pgx.ForEachRow(rows, []any{&id, &doc.Name, &slug, &primary, &index, &doc.At}, func() error {
-		if access.HidesID(ctx, id) {
-			return nil
-		}
+	_, err = pgx.ForEachRow(rows, []any{&doc.Name, &slug, &primary, &index, &doc.At}, func() error {
 		doc.Ref = refs.ArtifactRef(&answer.IssueKey, "", nil, slug, "doc", primary)
 		output := timelineOutput{Kind: "document", timelineDocument: new(doc)}
 		if index == nil {

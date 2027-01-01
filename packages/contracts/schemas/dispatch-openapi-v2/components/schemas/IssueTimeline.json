@@ -5,6 +5,13 @@
       "format": "date-time",
       "type": "string"
     },
+    "closed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "due_date": {
       "format": "date",
       "type": [
@@ -32,6 +39,7 @@
     "issue_key",
     "as_of",
     "due_date",
+    "closed_at",
     "tasks",
     "outputs"
   ],

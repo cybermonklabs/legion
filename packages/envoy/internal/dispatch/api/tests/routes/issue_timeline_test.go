@@ -51,11 +51,12 @@ type timelineTestTask struct {
 }
 
 type timelineTestAnswer struct {
-	Key     string               `json:"issue_key"`
-	AsOf    time.Time            `json:"as_of"`
-	DueDate json.RawMessage      `json:"due_date"`
-	Tasks   []timelineTestTask   `json:"tasks"`
-	Outputs []timelineTestOutput `json:"outputs"`
+	Key      string               `json:"issue_key"`
+	AsOf     time.Time            `json:"as_of"`
+	DueDate  json.RawMessage      `json:"due_date"`
+	ClosedAt json.RawMessage      `json:"closed_at"`
+	Tasks    []timelineTestTask   `json:"tasks"`
+	Outputs  []timelineTestOutput `json:"outputs"`
 }
 
 const timelinePlan = `:::plan_task{#ready steps="planner"}
@@ -98,6 +99,46 @@ func TestIssueTimelineEmptyPlan(t *testing.T) {
 			t.Fatalf("timeline = %+v, want issue key, as_of, null due_date, tasks [] and issue outputs", answer)
 		}
 	}
+}
+
+func TestIssueTimelineDatesTheLatestIssueClose(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	issue := tour.Issue(t)
+	tour.IssueDocument(t, issue.Key, "plan.md", fmt.Sprintf(timelinePlan, issue.Key))
+	timelineRun(t, tour, issue, "work", "open-worker", apitest.DatabaseClock(t, tour.Database).Add(-time.Hour), nil)
+
+	change := func(status string) *time.Time {
+		t.Helper()
+		reply := apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": status}, "alice")
+		written := apitest.DecodeBody[struct {
+			ClosedAt *time.Time `json:"closed_at"`
+		}](t, apitest.WantStatus(t, "change issue status to "+status, reply, http.StatusOK))
+		return written.ClosedAt
+	}
+	check := func(stage string, want *time.Time) {
+		t.Helper()
+		answer := timelineAnswer(t, tour, issue.Key, "alice")
+		var closed *time.Time
+		err := json.Unmarshal(answer.ClosedAt, &closed)
+		if err != nil || (closed == nil) != (want == nil) || closed != nil && want != nil && !closed.Equal(*want) {
+			t.Errorf("%s: timeline closed_at = %s, want %v (decode: %v)", stage, answer.ClosedAt, want, err)
+		}
+		if len(answer.Tasks) != 2 || answer.Tasks[1].Key != "work" || string(answer.Tasks[1].DoneAt) != "null" {
+			t.Errorf("%s: issue closure must leave the open task without a pass, got %+v", stage, answer.Tasks)
+		}
+	}
+
+	check("before closing", nil)
+	first := change("done")
+	check("first close", first)
+	change("todo")
+	check("after reopening", nil)
+	second := change("done")
+	if first == nil || second == nil || !second.After(*first) {
+		t.Fatalf("fixture must record two distinct close times, got %v then %v", first, second)
+	}
+	check("second close", second)
 }
 
 func TestIssueTimelineAttemptsAndOpenRun(t *testing.T) {
@@ -147,6 +188,25 @@ func TestIssueTimelineAttemptsAndOpenRun(t *testing.T) {
 		if run.Role != "implement" || run.Attempt != i+1 || string(run.Result) != want || (string(run.EndedAt) == "null") != (i == 2) || run.Session != fmt.Sprintf("worker-%d", i) || run.Agent != "widget-builder" {
 			t.Errorf("run %d = %+v, want attempt %d with result %s", i, run, i+1, want)
 		}
+	}
+}
+
+func TestIssueTimelineSortsRunsAcrossPlanGenerations(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	issue := tour.Issue(t)
+	tour.IssueDocument(t, issue.Key, "plan.md", fmt.Sprintf(timelinePlan, issue.Key))
+	base := apitest.DatabaseClock(t, tour.Database).Add(-time.Hour)
+	timelineRun(t, tour, issue, "work", "later-start", base.Add(time.Minute), map[string]any{"generation": 1})
+	timelineRun(t, tour, issue, "work", "earlier-start", base, map[string]any{"generation": 2})
+
+	answer := timelineAnswer(t, tour, issue.Key, "alice")
+	if len(answer.Tasks) != 2 || answer.Tasks[1].Key != "work" {
+		t.Fatalf("want the work task in plan order, got %+v", answer.Tasks)
+	}
+	runs := answer.Tasks[1].Runs
+	if len(runs) != 2 || runs[0].Session != "earlier-start" || runs[1].Session != "later-start" {
+		t.Fatalf("runs = %+v, want earlier start before later start across generations", runs)
 	}
 }
 
@@ -275,11 +335,18 @@ func TestIssueTimelineAttributesDocumentVersionsWithinTheRun(t *testing.T) {
 	tour.WriteStep(t, issue, id, map[string]any{"ended_at": start.Add(2 * time.Minute), "result": "passed"})
 	insideAt, outsideAt := start.Add(time.Minute), start.Add(3*time.Minute)
 	for _, doc := range []struct {
-		name string
-		at   time.Time
-	}{{"inside.md", insideAt}, {"outside.md", outsideAt}} {
+		name    string
+		at      time.Time
+		session string
+	}{
+		{"inside.md", insideAt, "document-writer"},
+		{"outside.md", outsideAt, "document-writer"},
+		{"other-writer.md", insideAt, "other-session"},
+	} {
 		artifact := tour.IssueDocument(t, issue.Key, doc.name, "# Notes\n")
-		apitest.SeedExec(t, tour.Database, "a version written by the run's session", `update artifact_versions set created_at = $2, authors = '[{"kind":"session","id":"document-writer"}]' where artifact_id = $1`, artifact.ID, doc.at)
+		apitest.SeedExec(t, tour.Database, "attribute a document version", `update artifact_versions set
+			created_at = $2, authors = jsonb_build_array(jsonb_build_object('kind', 'session', 'id', $3::text)) where artifact_id = $1`,
+			artifact.ID, doc.at, doc.session)
 	}
 	answer := timelineAnswer(t, tour, issue.Key, "alice")
 	if len(answer.Tasks) != 2 || len(answer.Tasks[1].Outputs) != 1 {
@@ -289,11 +356,15 @@ func TestIssueTimelineAttributesDocumentVersionsWithinTheRun(t *testing.T) {
 	if inside.Kind != "document" || inside.Name != "inside.md" || !inside.At.Equal(insideAt) || !strings.HasPrefix(inside.Ref, "dispatch://"+issue.Key+"/artifact/") {
 		t.Errorf("task document output = %+v", inside)
 	}
-	if !slices.ContainsFunc(answer.Outputs, func(out timelineTestOutput) bool {
-		return out.Kind == "document" && out.Name == "outside.md" && out.At.Equal(outsideAt)
-	}) ||
-		slices.ContainsFunc(answer.Outputs, func(out timelineTestOutput) bool { return out.Name == "inside.md" }) {
-		t.Errorf("issue outputs = %+v, want outside.md here and inside.md only on task", answer.Outputs)
+	for name, at := range map[string]time.Time{"outside.md": outsideAt, "other-writer.md": insideAt} {
+		if !slices.ContainsFunc(answer.Outputs, func(out timelineTestOutput) bool {
+			return out.Kind == "document" && out.Name == name && out.At.Equal(at)
+		}) {
+			t.Errorf("issue outputs = %+v, want %s at issue level", answer.Outputs, name)
+		}
+	}
+	if slices.ContainsFunc(answer.Outputs, func(out timelineTestOutput) bool { return out.Name == "inside.md" }) {
+		t.Errorf("issue outputs = %+v, want inside.md only on task", answer.Outputs)
 	}
 }
 
@@ -316,7 +387,6 @@ func TestIssueTimelineQueryCountDoesNotGrow(t *testing.T) {
 	t.Parallel()
 	trace := &apitest.PoolStatements{}
 	tour := testserver.NewRouteTourTracing(t, trace)
-	issue := tour.Issue(t)
 	marked := context.WithValue(t.Context(), apitest.CountedRead{}, true)
 	var one int
 	if err := tour.Database.Pool.QueryRow(marked, "select 1").Scan(&one); err != nil || one != 1 {
@@ -327,33 +397,45 @@ func TestIssueTimelineQueryCountDoesNotGrow(t *testing.T) {
 	}
 	measure := func(count int) int {
 		t.Helper()
+		issue := tour.Issue(t)
+		start := apitest.DatabaseClock(t, tour.Database).Add(-time.Hour)
 		var plan strings.Builder
 		for i := 1; i <= count; i++ {
 			fmt.Fprintf(&plan, ":::plan_task{#work-%d steps=\"implementer\"}\nBuild part %d\n:::\n\n", i, i)
 		}
-		if count == 1 {
-			tour.IssueDocument(t, issue.Key, "plan.md", plan.String())
-		} else {
-			issue = tour.Issue(t)
-			tour.IssueDocument(t, issue.Key, "plan.md", plan.String())
-		}
+		tour.IssueDocument(t, issue.Key, "plan.md", plan.String())
 		for i := 1; i <= count; i++ {
-			apitest.WritePullRequestHeads(t, tour.Database, apitest.PullRequestHead{Repo: fmt.Sprintf("example/widget-%d-%d", count, i), Number: i, State: "open", Issue: issue.Key})
+			repo := fmt.Sprintf("example/widget-%d-%d", count, i)
+			task, session := fmt.Sprintf("work-%d", i), fmt.Sprintf("worker-%d", i)
+			apitest.WritePullRequestHeads(t, tour.Database, apitest.PullRequestHead{Repo: repo, Number: i, State: "open", Issue: issue.Key})
+			timelineRun(t, tour, issue, task, session, start, map[string]any{"repo": repo, "pull_request": i})
+			artifact := tour.IssueDocument(t, issue.Key, task+".md", "# Notes\n")
+			apitest.SeedExec(t, tour.Database, "attribute fixture document to its run", `update artifact_versions set
+				created_at = $2, authors = jsonb_build_array(jsonb_build_object('kind', 'session', 'id', $3::text)) where artifact_id = $1`,
+				artifact.ID, start.Add(time.Minute), session)
 		}
-		request := timelineRequest(t, issue.Key, "bob")
+		testserver.MakeDependencyNoticeProjectPrivate(t, tour, tour.ProjectOf(t, issue))
+		request := timelineRequest(t, issue.Key, "alice")
 		before := trace.Count()
 		answer := apitest.DecodeBody[timelineTestAnswer](t, apitest.WantStatus(t, "read the measured timeline", tour.Serve(request.WithContext(context.WithValue(request.Context(), apitest.CountedRead{}, true))), http.StatusOK))
 		statements := slices.DeleteFunc(trace.Since(before), func(stmt apitest.DrivenStatement) bool { return !stmt.Marked })
-		var pulls int
-		for _, output := range answer.Outputs {
-			if output.Kind == "pull_request" {
-				pulls++
+		if !slices.ContainsFunc(statements, func(stmt apitest.DrivenStatement) bool {
+			return strings.Contains(stmt.Sql, "from wanted join pull_request_heads")
+		}) {
+			t.Fatal("the measured request skipped the pull request visibility query")
+		}
+		if len(answer.Tasks) != count {
+			t.Fatalf("wanted %d tasks, got %d", count, len(answer.Tasks))
+		}
+		for i, task := range answer.Tasks {
+			key, session := fmt.Sprintf("work-%d", i+1), fmt.Sprintf("worker-%d", i+1)
+			if task.Key != key || len(task.Runs) != 1 || task.Runs[0].Session != session || len(task.Outputs) != 2 ||
+				task.Outputs[0].Kind != "pull_request" || task.Outputs[0].Number != i+1 ||
+				task.Outputs[1].Kind != "document" || task.Outputs[1].Name != key+".md" {
+				t.Fatalf("wanted one run, pull request, and document for %s, got %+v", key, task)
 			}
 		}
-		if len(statements) == 0 || len(answer.Tasks) != count || pulls != count {
-			t.Fatalf("wanted %d tasks and pull requests with a nonempty query trace; got %d tasks, %d pull requests and %d statements", count, len(answer.Tasks), pulls, len(statements))
-		}
-		t.Logf("%d tasks and %d pull requests in distinct repositories: %d SQL statements", count, count, len(statements))
+		t.Logf("%d tasks, runs, task pull requests in distinct repositories, and task documents: %d SQL statements", count, len(statements))
 		return len(statements)
 	}
 	if small, large := measure(1), measure(24); !reflect.DeepEqual(small, large) {
