@@ -257,7 +257,7 @@ func (s *searchBeginTrace) routeOpenings(t *testing.T, name, unknown string, sql
 		t.Fatalf("UNKNOWN: the route did not send %s on its own context (%s), so its transaction was not put to the test", name, unknown)
 	}
 	if !reached {
-		t.Fatalf("UNKNOWN: none of the route's %d sends of %s completed or was ended by Postgres with SQLSTATE 57014 (%s; the last one answered %v)",
+		t.Fatalf("UNKNOWN: none of the route's %d sends of %s completed or was ended by Postgres as query_canceled (%s; the last one answered %v)",
 			len(openings), name, unknown, last)
 	}
 	return openings

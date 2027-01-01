@@ -24,7 +24,7 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { useDraftUpload } from "../artifacts/ArtifactUpload";
+import { useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { AskAvatar } from "../ask-body/ask-agent";
 import {
   HeldFoot,
@@ -66,6 +66,7 @@ import { AskReaches } from "./AskRecipients";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
+import { settleDraftUpload, startDraftUploads, useDraftUploads } from "./draft-uploads";
 import { heldPressWords } from "./held-press-words";
 import { INBOX_NOT_REFRESHED, readInboxAfterSend } from "./inbox-read-back";
 import {
@@ -305,17 +306,22 @@ export function AskReplyComposer({
   const settled = takesReply(ask);
   const [draft, setDraft] = useReplyDraft(ask.id, settled);
   const fieldHandle = useRef<MentionFieldHandle | null>(null);
-  const upload = useDraftUpload(
-    (text: string, { askId, settled: pastedSettled }: ReplyUploadDraft) => {
-      const field = askId === ask.id ? (fieldHandle.current?.textarea() ?? null) : null;
-      appendUploadText(field, draft.text, text, () =>
-        setReplyDraft(askId, (current) => ({
-          text: appendToDraft(current.text, text),
-          writtenSettled: pastedSettled,
-        }))
-      );
-    }
-  );
+  const upload = useDraftUploadWithCounter<ReplyUploadDraft>({
+    add: (count, { askId }) => startDraftUploads(`reply:${askId}`, count),
+    pending: useDraftUploads(`reply:${ask.id}`),
+    settle: (text, { askId, settled: pastedSettled }) => {
+      if (text !== undefined) {
+        const field = askId === ask.id ? (fieldHandle.current?.textarea() ?? null) : null;
+        appendUploadText(field, draft.text, text, () =>
+          setReplyDraft(askId, (current) => ({
+            text: appendToDraft(current.text, text),
+            writtenSettled: pastedSettled,
+          }))
+        );
+      }
+      settleDraftUpload(`reply:${askId}`);
+    },
+  });
   const uploading = upload.pending > 0;
   const question = useQuestionLabel(ask);
   const mutationKey = ["ask-reply", ask.id];

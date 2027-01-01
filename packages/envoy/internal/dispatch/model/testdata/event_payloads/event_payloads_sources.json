@@ -3469,12 +3469,21 @@
       ]
     },
     {
+      "file": "result.superseded-retired-shape.json",
+      "event_type": "result.superseded",
+      "construction": "retired_shape",
+      "source_path": "packages/envoy/internal/dispatch/api/checks/results_supersession.go",
+      "source_symbol": "Server.recordResultSupersession",
+      "notes": "The writer of this source commit also stored commit_sha.",
+      "source_commit": "b44cc3dd716"
+    },
+    {
       "file": "result.superseded-writer.json",
       "event_type": "result.superseded",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/results_supersession.go",
-      "source_symbol": "server.recordResultSupersession",
-      "notes": "Current writer stores result_id, supersedes, check_block_id and commit_sha only, not the annotation reason/contexts."
+      "source_path": "packages/envoy/internal/dispatch/api/checks/results_supersession.go",
+      "source_symbol": "Server.recordResultSupersession",
+      "notes": "Current writer stores result_id, supersedes and check_block_id only, not the commit or the annotation reason/contexts."
     },
     {
       "file": "role.undelivered-writer-copy-gone.json",
@@ -5747,6 +5756,7 @@
     {
       "event_type": "result.superseded",
       "files": [
+        "result.superseded-retired-shape.json",
         "result.superseded-writer.json"
       ],
       "payload_members": [
