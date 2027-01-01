@@ -142,7 +142,7 @@ func (c *checkStatesSettler) run(ctx context.Context, wake <-chan struct{}) {
 			return
 		}
 	}
-	duty.RunWoken(ctx, duty.WokenLoop{Wake: wake, MinGap: c.schedule.MinGap, Hooks: c.hooks.Woken, Pass: c.pass})
+	duty.RunWoken(ctx, duty.WokenLoop{Wake: wake, MinGap: c.schedule.MinGap, Hooks: c.hooks.WokenHooks(), Pass: c.pass})
 }
 
 type checkStatesBacklog struct {
@@ -373,7 +373,7 @@ func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, fai
 		var giveWay time.Duration
 		for range c.schedule.Rounds {
 			more, err := c.settleRound(ctx, issue, giveWay)
-			if errors.Is(err, docs.ErrSchemaChangedDuringWrite) || docs.IsTransactionSchemaChanged(err) {
+			if docs.IsTransactionSchemaChanged(err) {
 				owed = true
 				return
 			}
@@ -417,9 +417,7 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 			return false, err
 		}
 	}
-	if c.hooks.AfterMarks != nil {
-		c.hooks.AfterMarks(issue)
-	}
+	c.hooks.RunAfterMarks(issue)
 	var exists bool
 	var basisOwed, parentBasisOwed *string
 	var pullScopeOwed []string
@@ -476,9 +474,7 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 		computed.parentBasisOwed = parentBasisOwed
 		computed.pullScopeOwed = pullScopeOwed
 		computed.legacySerialMoved = legacySerialMoved
-		if c.hooks.AfterCompute != nil {
-			c.hooks.AfterCompute(issue)
-		}
+		c.hooks.RunAfterCompute(issue)
 		if err := c.recordCIExpiry(ctx, &computed); err != nil {
 			return false, err
 		}
@@ -501,6 +497,9 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 }
 
 func (c *checkStatesSettler) dropRefused(ctx context.Context, issue string, marks []int64, refusal *checkStateRefusal) (more bool, err error) {
+	if err := docs.CheckTransactionSchema(ctx); err != nil {
+		return false, err
+	}
 	if _, err := duty.ExecFenced(ctx, c.pool, `delete from check_states_owed where id = any($1)`, marks); err != nil {
 		return false, fmt.Errorf("delete the marks of %s, whose check states Postgres refused: %w", issue, err)
 	}
@@ -551,14 +550,6 @@ func holdsCheckStatesToPublish(ctx context.Context, q core.Queryer, issue string
 		return false, fmt.Errorf("read whether %s has check states to publish: %w", issue, err)
 	}
 	return held, nil
-}
-
-func checkStatesSerial(ctx context.Context, q core.Queryer, issue string) (int64, error) {
-	var serial int64
-	if err := q.QueryRow(ctx, `select coalesce((select serial from check_state_serials where issue_key = $1), 0)`, issue).Scan(&serial); err != nil {
-		return 0, fmt.Errorf("read the check states serial of %s: %w", issue, err)
-	}
-	return serial, nil
 }
 
 type headStates struct {
@@ -1180,9 +1171,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 			if err := commit(); err != nil {
 				return 0, err
 			}
-			if c.hooks.AfterPart != nil {
-				c.hooks.AfterPart(issue)
-			}
+			c.hooks.RunAfterPart(issue)
 			if err := begin(); err != nil {
 				return 0, err
 			}
