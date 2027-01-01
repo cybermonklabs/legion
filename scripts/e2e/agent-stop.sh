@@ -7,10 +7,12 @@ agent-stop.sh: a person stops an issue, and its agents and their background work
 
   bash scripts/e2e/agent-stop.sh --issue <key> --turn <file> --job <file>
       [--pod <name> --namespace <name> --context <name>] [--limit <seconds>] [--quiet <seconds>]
+  bash scripts/e2e/agent-stop.sh --program <name> --case backlog|control --spec-file <file> --run-dir <dir>
+  bash scripts/e2e/agent-stop.sh --self-test
 
-It runs against a deployment that works on the issue already. Two agents of the issue share a working
-copy. One of them runs this in a turn, the other has left it as a background job in a session of its
-own (setsid):
+With --issue it runs against a deployment that works on the issue already. Two agents of the issue
+share a working copy. One of them runs this in a turn, the other has left it as a background job in a
+session of its own (setsid):
 
   while :; do date +%s.%N >>FILE; sleep 1; done
 
@@ -19,20 +21,101 @@ as with tmux. The person's own dispatch login moves the issue to Backlog. After 
 the limit of INFRA-3570 R45) neither file may get a line, and no process of the issue may be left.
 For --quiet seconds (600) no agent may start on it.
 
+With --case it runs on staging. staging-run.ts makes the issue from --spec-file, whose two
+implementers start the two writers themselves, and AGENT_STAGING reads the issue. STAGING_RUN_STOP_COMMAND
+moves it to Backlog. In the case control the script starts a third writer in the pod, outside the
+agents, where the stop cannot reach it, and the case holds only when the check fails on that writer.
+The guide is scripts/e2e/docs/agent-stop.md.
+
 Exit 0 is PASS, 1 is FAIL, and 2 is UNKNOWN: the script could not see what it judges.
 EOF
 }
 
+unknown() {
+  echo "UNKNOWN: $*" >&2
+  exit 2
+}
+
+writer_of() {
+  awk -v name="$1" '{
+    for (i = 1; i < NF; i++)
+      if ($i == name && substr($(i + 1), 1, 1) == "/") { print $(i + 1); exit }
+  }'
+}
+
+both_run() {
+  jq -e --arg program "$1" '[.[] | select(.role == "implementer" and .program == $program)] | length >= 2' >/dev/null
+}
+
+control_verdict() {
+  if [[ $1 =~ (^|; )job\ wrote\ [0-9.]+\ seconds\ after\ the\ stop ]]; then
+    echo "PASS: the check failed on the writer that the stop could not reach: $1"
+  elif [ "$2" = gone ]; then
+    echo "UNKNOWN: the pod ended with the stop, so the writer outside the agents could not write on"
+  else
+    echo "FAIL: the check did not fail on the writer that the stop could not reach${1:+: $1}"
+  fi
+}
+
+# shellcheck disable=SC2016
+self_test() {
+  local faults=0 listed outer
+  same() {
+    [ "$2" = "$3" ] || {
+      printf 'FAIL self-test, %s: want "%s", got "%s"\n' "$1" "$3" "$2" >&2
+      faults=1
+    }
+  }
+  outer='101:7 /bin/bash -c eval '\''sh -c "while :; do date >>\"$1\"; done" agent-stop-turn "$PWD/agent-stop-turn.log"'\'''
+  listed=$(printf '%s\n' "$outer" \
+    '102:8 sh -c while :; do date +%s.%N >>"$1"; sleep 1; done agent-stop-turn /legion/workspaces/o/r/t-1/agent-stop-turn.log ' \
+    '103:9 sh -c while :; do date +%s.%N >>"$1"; sleep 1; done agent-stop-job /legion/workspaces/o/r/t-1.b/agent-stop-job.log ' \
+    '104:9 sh -c true agent-stop-turned /tmp/other.log ')
+  same "the turn's writer" "$(writer_of agent-stop-turn <<<"$listed")" /legion/workspaces/o/r/t-1/agent-stop-turn.log
+  same "the job's writer" "$(writer_of agent-stop-job <<<"$listed")" /legion/workspaces/o/r/t-1.b/agent-stop-job.log
+  same "the shell that has not expanded the path" "$(writer_of agent-stop-turn <<<"$outer")" ''
+  same "another name" "$(writer_of agent-stop <<<"$listed")" ''
+  runs() { if both_run "$1" <<<"$2"; then echo yes; else echo no; fi; }
+  local claude='{"role":"implementer","program":"claude-code"}'
+  same "two implementers" "$(runs claude-code "[$claude,$claude]")" yes
+  same "one implementer runs another program" "$(runs claude-code "[$claude,{\"role\":\"implementer\",\"program\":\"codex\"}]")" no
+  same "an architect and an implementer" "$(runs claude-code "[$claude,{\"role\":\"architect\",\"program\":\"claude-code\"}]")" no
+  same "nothing runs" "$(runs claude-code '[]')" no
+  local left='1 processes of T-1 are left'
+  same "the writer wrote on" "$(control_verdict "job wrote 41.2 seconds after the stop; $left" here)" \
+    "PASS: the check failed on the writer that the stop could not reach: job wrote 41.2 seconds after the stop; $left"
+  same "only the turn wrote on" "$(control_verdict "turn wrote 12.0 seconds after the stop; $left" here)" \
+    "FAIL: the check did not fail on the writer that the stop could not reach: turn wrote 12.0 seconds after the stop; $left"
+  same "the check passed" "$(control_verdict '' here)" "FAIL: the check did not fail on the writer that the stop could not reach"
+  same "the pod ended" "$(control_verdict '' gone)" \
+    "UNKNOWN: the pod ended with the stop, so the writer outside the agents could not write on"
+  [ "$faults" = 0 ] || return 1
+  echo "ok self-test"
+}
+
 issue='' turn='' job='' pod='' namespace='' context='' limit=10 quiet=600
+program='' case='' spec='' dir=''
 while [ $# -gt 0 ]; do
   case $1 in
-    --issue | --turn | --job | --pod | --namespace | --context | --limit | --quiet)
+    --issue | --turn | --job | --pod | --namespace | --context | --limit | --quiet | --program | --case)
       [ $# -ge 2 ] || {
         usage >&2
         exit 2
       }
       printf -v "${1#--}" '%s' "$2"
       shift 2
+      ;;
+    --spec-file | --run-dir)
+      [ $# -ge 2 ] || {
+        usage >&2
+        exit 2
+      }
+      if [ "$1" = --spec-file ]; then spec=$2; else dir=$2; fi
+      shift 2
+      ;;
+    --self-test)
+      self_test
+      exit
       ;;
     -h | --help)
       usage
@@ -45,26 +128,58 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-unknown() {
-  echo "UNKNOWN: $*" >&2
-  exit 2
-}
-[ -n "$issue" ] && [ -n "$turn" ] && [ -n "$job" ] || {
-  usage >&2
-  exit 2
-}
-[ -z "$pod" ] || { [ -n "$namespace" ] && [ -n "$context" ]; } || unknown "--pod also needs --namespace and --context"
+if [ -n "$case" ]; then
+  [ -z "$issue$turn$job$pod$namespace$context" ] || unknown "--case makes its own issue and finds its pod: it takes none of --issue, --turn, --job, --pod, --namespace and --context"
+  case $case in
+    backlog | control) ;;
+    *) unknown "case '$case'" ;;
+  esac
+  [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
+  [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
+  [[ ${STAGING_RUN_STOP_COMMAND:-} == /* && -x $STAGING_RUN_STOP_COMMAND ]] || unknown "STAGING_RUN_STOP_COMMAND names no executable by its absolute path"
+  [ -x "${STAGING_RUN_DISPATCH_BIN:-}" ] && [ -n "${STAGING_RUN_DISPATCH_URL:-}" ] && [ -n "${STAGING_RUN_BROKER_URL:-}" ] ||
+    unknown "STAGING_RUN_DISPATCH_BIN, STAGING_RUN_DISPATCH_URL and STAGING_RUN_BROKER_URL are needed to read the issue"
+  namespace=${AGENT_STAGING_NAMESPACE:-}
+  context=${AGENT_STAGING_CONTEXT:-}
+  [ -n "$namespace" ] || unknown "AGENT_STAGING_NAMESPACE names no namespace"
+  [ ! -e "$dir" ] || unknown "$dir is there already"
+  self_test >/dev/null || unknown "the script does not see its own faults"
+else
+  [ -z "$program$spec$dir" ] || unknown "--program, --spec-file and --run-dir go with --case"
+  [ -n "$issue" ] && [ -n "$turn" ] && [ -n "$job" ] || {
+    usage >&2
+    exit 2
+  }
+  [ -z "$pod" ] || { [ -n "$namespace" ] && [ -n "$context" ]; } || unknown "--pod also needs --namespace and --context"
+fi
+kube=(--kubeconfig /dev/null)
+[ -z "$context" ] || kube=(--context "$context")
+root=$(cd "$(dirname "$0")/../.." && pwd)
 
-evidence=$(mktemp -d "${TMPDIR:-/tmp}/agent-stop.XXXXXXXX")
+evidence=''
 followers=()
-trap '[ ${#followers[@]} -eq 0 ] || kill "${followers[@]}" 2>/dev/null || true; echo "evidence: $evidence" >&2' EXIT
+planted=''
+finish() {
+  local status=$?
+  trap '' INT TERM HUP
+  [ ${#followers[@]} -eq 0 ] || kill "${followers[@]}" 2>/dev/null || true
+  # shellcheck disable=SC2016
+  [ -z "$planted" ] || (there 'kill "$1"' "$planted") 2>/dev/null || true
+  if [ -n "$dir" ] && [ -e "$dir/manifest.json" ]; then
+    timeout --signal=KILL 120 bun "$root/scripts/e2e/staging-run.ts" capture --run-dir "$dir" --label end >/dev/null || true
+    runner cleanup --abort || echo "cleanup of the issue in $dir/manifest.json failed" >&2
+  fi
+  [ -z "$evidence" ] || echo "evidence: $evidence" >&2
+  exit "$status"
+}
+trap finish EXIT
 
-cluster() { kubectl --context "$context" --namespace "$namespace" "$@"; }
+cluster() { kubectl "${kube[@]}" --namespace "$namespace" "$@"; }
 
 # there runs a shell command where the agents run. It takes the place of its subshell, so that the end of
 # a follower ends what it runs.
 there() {
-  [ -z "$pod" ] || exec kubectl --context "$context" --namespace "$namespace" exec "$pod" -c roles -- sh -c "$1" sh "${@:2}"
+  [ -z "$pod" ] || exec kubectl "${kube[@]}" --namespace "$namespace" exec "$pod" -c roles -- sh -c "$1" sh "${@:2}"
   exec sh -c "$1" sh "${@:2}"
 }
 
@@ -113,6 +228,61 @@ follow() {
 }
 lines() { wc -l <"$evidence/$1"; }
 
+runner() { bun "$root/scripts/e2e/staging-run.ts" "$1" --run-dir "$dir" "${@:2}"; }
+staging() { env STAGING_RUN_MANIFEST="$dir/manifest.json" "$AGENT_STAGING" "$@"; }
+within() {
+  local until=$((SECONDS + $1)) what=$2
+  shift 2
+  until "$@"; do
+    [ "$SECONDS" -lt "$until" ] || return 1
+    sleep 5
+  done
+  echo "$(date -u +%FT%TZ) $what"
+}
+both_started() {
+  staging read "$issue" agents >"$evidence/agents-start" 2>>"$evidence/errors" && both_run "$program" <"$evidence/agents-start"
+}
+writers_found() {
+  pod=$(staging read "$issue" pod 2>>"$evidence/errors" | jq -r '.name // empty') && [ -n "$pod" ] || return 1
+  processes >"$evidence/processes-start"
+  turn=$(writer_of agent-stop-turn <"$evidence/processes-start")
+  job=$(writer_of agent-stop-job <"$evidence/processes-start")
+  [ -n "$turn" ] && [ -n "$job" ]
+}
+
+stop_issue() {
+  if [ -z "$case" ]; then
+    dispatch issue-update --issue "$issue" --status backlog
+    return
+  fi
+  local sequence
+  sequence=$(env -u DISPATCH_TOKEN DISPATCH_URL="$STAGING_RUN_DISPATCH_URL" AGENT_SECRETS_URL="$STAGING_RUN_BROKER_URL" \
+    "$STAGING_RUN_DISPATCH_BIN" api --path "/api/v2/issues/$issue" 2>>"$evidence/errors" | jq -er .last_seq) || return 1
+  "$STAGING_RUN_STOP_COMMAND" --issue "$issue" --expected-sequence "$sequence"
+}
+
+if [ -n "$case" ]; then
+  runner create --case "agent-stop-$program-$case" --spec-file "$spec" || unknown "the issue was not made"
+  issue=$(jq -er .issue "$dir/manifest.json") || unknown "the issue was not made"
+  evidence=$dir/stop
+  mkdir "$evidence"
+  runner start || unknown "$issue was not started"
+  within 3600 "two implementers of $issue run $program" both_started ||
+    unknown "two implementers of $issue did not run $program; see $evidence/agents-start"
+  within 1800 "both implementers of $issue started their writers" writers_found ||
+    unknown "the writers of the issue text are not among the processes of $issue; see $evidence/processes-start"
+  if [ "$case" = control ]; then
+    job=/tmp/agent-stop-control-$issue.log
+    # shellcheck disable=SC2016
+    planted=$(there 'LEGION_ISSUE=$1 LEGION_ROLE=agent-stop-control setsid sh -c "while :; do date +%s.%N >>\"\$1\"; sleep 1; done" \
+      agent-stop-control "$2" </dev/null >/dev/null 2>&1 & echo $!' "$issue" "$job" 2>>"$evidence/errors") && [ -n "$planted" ] ||
+      unknown "the writer outside the agents did not start; see $evidence/errors"
+    echo "the script started a writer outside the agents, process $planted, which the stop cannot reach"
+  fi
+else
+  evidence=$(mktemp -d "${TMPDIR:-/tmp}/agent-stop.XXXXXXXX")
+fi
+
 follow turn "$turn"
 follow job "$job"
 sleep 2
@@ -129,7 +299,7 @@ echo "before the stop: $(wc -l <"$evidence/processes-before") processes of $issu
 
 stopped=$(there 'date +%s.%N' 2>>"$evidence/errors") || unknown "the clock where the agents run could not be read; see $evidence/errors"
 began=$(date +%s.%N)
-dispatch issue-update --issue "$issue" --status backlog || unknown "Dispatch did not move $issue to Backlog, so nothing ordered the stop"
+stop_issue || unknown "Dispatch did not move $issue to Backlog, so nothing ordered the stop"
 echo "the person moved $issue to Backlog at $stopped"
 
 ended=''
@@ -166,6 +336,10 @@ else
   until=$((SECONDS + quiet))
   while [ "$SECONDS" -lt "$until" ]; do
     started=$(processes)
+    if [ -z "$started" ] && [ -n "$case" ]; then
+      { running=$(staging read "$issue" agents 2>>"$evidence/errors") && started=$(jq -c '.[]' <<<"$running"); } ||
+        unknown "nobody can read which agents of $issue run; see $evidence/errors"
+    fi
     if [ -n "$started" ]; then
       printf '%s\n' "$started" >"$evidence/processes-after"
       failed="$failed; an agent started on the stopped issue"
@@ -173,6 +347,24 @@ else
     fi
     sleep 5
   done
+fi
+
+if [ "$case" = control ]; then
+  gone=here
+  if pod_is_gone; then gone=gone; fi
+  said=$(control_verdict "${failed#; }" "$gone")
+  case $said in
+    PASS*) echo "$said" ;;
+    UNKNOWN*)
+      echo "$said" >&2
+      exit 2
+      ;;
+    *)
+      echo "$said" >&2
+      exit 1
+      ;;
+  esac
+  exit 0
 fi
 
 [ -z "$failed" ] || {
