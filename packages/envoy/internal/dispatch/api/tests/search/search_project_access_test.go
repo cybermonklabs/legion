@@ -550,7 +550,8 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 }
 
 // TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotReadOnTheOneKeywordList reads the same searches
-// with DISPATCH_SEARCH_KEYWORD_LIST=one.
+// with DISPATCH_SEARCH_KEYWORD_LIST=one, and with DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED=one, without
+// which carol's would read a list for each kind.
 func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotReadOnTheOneKeywordList(t *testing.T) {
 	t.Parallel()
 	noSearchAnswersAnItemOfVault(t, oneList)
@@ -567,7 +568,6 @@ func noSearchAnswersAnItemOfVault(t *testing.T, lists searchkit.SearchKeywordLis
 	t.Run("reads", func(t *testing.T) {
 		requireNoReadAnswersVault(t, held, absent, "bob", "token")
 	})
-	requireOnlyTheOneKeywordListRead(t, held, lists)
 
 	t.Run("the reads of a restricted member of OPEN", func(t *testing.T) {
 		const carol = "carol@example.com"
@@ -737,6 +737,7 @@ func noSearchAnswersAnItemOfVault(t *testing.T, lists searchkit.SearchKeywordLis
 			}
 		}
 	})
+	requireOnlyTheOneKeywordListRead(t, lists, held, absent)
 }
 
 // TestASearchReadsARowOfNoProjectByItsOwnersRule: a comment on an agent conversation's file belongs

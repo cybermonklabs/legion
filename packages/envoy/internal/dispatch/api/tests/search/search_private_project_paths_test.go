@@ -166,7 +166,7 @@ func aPlainNumberAnswersAsIfThatProjectWereNeverWritten(t *testing.T, lists sear
 	held, _ := seedPrivateProjectNumbers(t, true, lists)
 	absent, _ := seedPrivateProjectNumbers(t, false, lists)
 	requireEachPageAsNeverWritten(t, held, absent, "issue VAULT-1", "q=1", "q=1&number_project=VAULT")
-	requireOnlyTheOneKeywordListRead(t, held, lists)
+	requireOnlyTheOneKeywordListRead(t, lists, held, absent)
 }
 
 // TestARunIDAPrivateProjectsCommentHoldsAnswersAsIfThatProjectWereNeverWritten: a bare run ID, a
@@ -609,23 +609,25 @@ func noSearchAnswersAnAgentAnItemOfVault(t *testing.T, lists searchkit.SearchKey
 	held := testserver.SeedProjectAccessOn(t, true, searching)
 	absent := testserver.SeedProjectAccessOn(t, false, searching)
 	requireNoReadAnswersVault(t, held, absent, "bob-agent", "agent")
-	requireOnlyTheOneKeywordListRead(t, held, lists)
+	requireOnlyTheOneKeywordListRead(t, lists, held, absent)
 }
 
-func requireOnlyTheOneKeywordListRead(t *testing.T, f testserver.ProjectAccessFixture, lists searchkit.SearchKeywordListsForTest) {
+func requireOnlyTheOneKeywordListRead(t *testing.T, lists searchkit.SearchKeywordListsForTest, fixtures ...testserver.ProjectAccessFixture) {
 	t.Helper()
 	if lists != oneList {
 		return
 	}
-	api.ServerDetachedForTest(f.Served).Wait()
-	var one, other int
-	if err := f.Database.Pool.QueryRow(t.Context(), `
-		select count(*) filter (where step ->> 'path' like 'one-%'), count(*) filter (where step ->> 'path' not like 'one-%')
-		  from search_records r cross join lateral jsonb_array_elements(r.steps) step where step ->> 'name' = $1`,
-		searchkit.SearchStepBM25ReadForTest).Scan(&one, &other); err != nil {
-		t.Fatalf("read the paths of the fixture's searches: %v", err)
-	}
-	if one == 0 || other != 0 {
-		t.Errorf("%d searches read the one keyword list and %d another, want every one of them on the one list", one, other)
+	for at, f := range fixtures {
+		api.ServerDetachedForTest(f.Served).Wait()
+		var one, other int
+		if err := f.Database.Pool.QueryRow(t.Context(), `
+			select count(*) filter (where step ->> 'path' like 'one-%'), count(*) filter (where step ->> 'path' not like 'one-%')
+			  from search_records r cross join lateral jsonb_array_elements(r.steps) step where step ->> 'name' = $1`,
+			searchkit.SearchStepBM25ReadForTest).Scan(&one, &other); err != nil {
+			t.Fatalf("read the paths of the searches of fixture %d: %v", at, err)
+		}
+		if one == 0 || other != 0 {
+			t.Errorf("fixture %d: %d searches read the one keyword list and %d another, want every one of them on the one list", at, one, other)
+		}
 	}
 }
