@@ -137,6 +137,32 @@ func TestATurnWithNoToolStepKeepsItsStartAsTheLastStep(t *testing.T) {
 	}
 }
 
+// The start of a turn moves the claim's issue. A turn that is no work of the agent, such as a command that Claude Code answers
+// itself, moves nothing: a person who looks at an agent does not make its issue look busy.
+func TestATurnWithoutWorkLeavesTheStartOfTheLastTurnWithWork(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateWorking)
+	worked := h.store.step(h.token)
+	if worked.TurnStartedAt.IsZero() {
+		t.Fatal("UNKNOWN: the record has no start of the turn with work, so this test sees no change of it")
+	}
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.advance(time.Hour)
+	h.must(StreamTurnStart{Claim: h.token, NoWork: true})
+	h.wantState(StateWorking)
+	if step := h.store.step(h.token); step != worked {
+		t.Errorf("the record in a turn without work = %+v, want it as the turn with work left it: %+v", step, worked)
+	}
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.wantState(StateIdle)
+	h.advance(time.Hour)
+	h.must(StreamTurnStart{Claim: h.token})
+	if step := h.store.step(h.token); !step.TurnStartedAt.Equal(h.clock.Now()) {
+		t.Errorf("the next turn with work started at %s in the record, want %s", step.TurnStartedAt, h.clock.Now())
+	}
+}
+
 func TestTheTurnsEndLeavesTheCallTheRecordNames(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

@@ -56,6 +56,7 @@ type taskwayRuns struct {
 	launches      claimLaunchReader
 	reread        func(issue string)
 	readIssues    func(claim.Token)
+	dateWork      func(claim.Token)
 	waiting       map[claim.Token]agentStateOfPod
 	started       map[claim.Token]startedTask
 	endsAtExit    map[claim.Token]string

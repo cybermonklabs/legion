@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"testing"
@@ -56,11 +57,17 @@ func (r *liveWaitRig) runsTurn(turn string) { r.says(shimwire.LauncherAgent{Turn
 func (r *liveWaitRig) compacts(turn string) {
 	r.says(shimwire.LauncherAgent{Turn: turn, Compacting: true})
 }
+
+// asksNothing runs a turn that has not asked the model yet, such as a command that Claude Code answers itself.
+func (r *liveWaitRig) asksNothing(turn string) {
+	r.says(shimwire.LauncherAgent{Turn: turn, Unasked: true})
+}
+
 func (r *liveWaitRig) rests() { r.says(shimwire.LauncherAgent{}) }
 
 func (r *liveWaitRig) ends(number uint64, end shimwire.LauncherTurnEnd) {
 	r.t.Helper()
-	end.Number, end.Reason, end.At = number, launcherwire.EndReasonCompleted, r.now
+	end.Number, end.Reason, end.At = number, cmp.Or(end.Reason, launcherwire.EndReasonCompleted), r.now
 	if err := r.runs.TurnEnded(r.ctx, r.second.Claim, "pod-1", shimwire.LauncherTurnEnded{ID: end.Turn,
 		Generation: r.second.ProcessGeneration, Session: r.board.proof.Session, End: end}); err != nil {
 		r.t.Fatalf("save the end of %s: %v", end.Turn, err)
@@ -101,6 +108,31 @@ func TestTheStartOfATurnEndsTheWaitThatAnEarlierTurnDeclared(t *testing.T) {
 			r.declared()
 			r.ends(2, shimwire.LauncherTurnEnd{Turn: "turn-2", Compaction: true})
 			r.rests()
+		}},
+		"a turn that has asked the model nothing runs": {do: func(r *liveWaitRig) {
+			r.declared()
+			r.asksNothing("turn-2")
+		}},
+		"a turn that asked the model nothing has ended": {do: func(r *liveWaitRig) {
+			r.declared()
+			r.ends(2, shimwire.LauncherTurnEnd{Turn: "turn-2", Unasked: true})
+			r.rests()
+		}},
+		"a person stopped a turn that had asked the model nothing": {want: interrupted, do: func(r *liveWaitRig) {
+			r.declared()
+			r.asksNothing("turn-2")
+			r.ends(2, shimwire.LauncherTurnEnd{Turn: "turn-2", Reason: launcherwire.EndReasonStopped})
+			r.rests()
+		}},
+		"the next turn asks the model after its start": {want: interrupted, do: func(r *liveWaitRig) {
+			r.declared()
+			r.asksNothing("turn-2")
+			r.runsTurn("turn-2")
+		}},
+		"the next turn runs after one that asked nothing": {want: interrupted, do: func(r *liveWaitRig) {
+			r.declared()
+			r.ends(2, shimwire.LauncherTurnEnd{Turn: "turn-2", Unasked: true})
+			r.runsTurn("turn-3")
 		}},
 		"the next turn runs": {want: interrupted, do: func(r *liveWaitRig) {
 			r.declared()
@@ -146,6 +178,28 @@ func TestTheStartOfATurnEndsTheWaitThatAnEarlierTurnDeclared(t *testing.T) {
 				t.Errorf("the agent got %d messages, the first %q, want none", len(r.sent), r.sent[0].Text)
 			}
 		})
+	}
+}
+
+// A person looks at a waiting agent with /context, which Claude Code answers itself. The agent hears nothing of it, so its
+// wait stands, and the daemon wakes it when the time comes.
+func TestACommandThatAsksTheModelNothingLeavesTheAgentItsWakeUp(t *testing.T) {
+	t.Parallel()
+	r := newLiveWaitRig(t)
+	r.declared()
+	r.passes(1)
+	r.asksNothing("turn-2")
+	r.passes(3)
+	r.wantEnded("while the command runs")
+	r.ends(2, shimwire.LauncherTurnEnd{Turn: "turn-2", Unasked: true})
+	r.rests()
+	r.passes(3)
+	r.wantEnded("after the command")
+	r.now = r.now.Add(2 * time.Hour)
+	r.passes(12)
+	r.wantEnded("after the time", report.WaitEndDeadline)
+	if len(r.sent) != 1 || r.sent[0].IdempotencyKey != "legion-task-wait/"+deadWaitID {
+		t.Errorf("the agent got the messages %+v, want the one that the time of its wait came", r.sent)
 	}
 }
 

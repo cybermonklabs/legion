@@ -114,6 +114,7 @@ type LauncherAgent struct {
 	Turn         string `json:"turn,omitempty"`
 	EndsUnsent   bool   `json:"endsUnsent,omitempty"`
 	Compacting   bool   `json:"compacting,omitempty"`
+	Unasked      bool   `json:"-"`
 
 	Unsaved *LauncherUnsaved `json:"unsaved,omitempty"`
 }
@@ -186,6 +187,7 @@ type LauncherTurnEnd struct {
 	LastTry  bool                   `json:"lastTry,omitempty"`
 
 	Compaction bool                 `json:"compaction,omitempty"`
+	Unasked    bool                 `json:"-"`
 	Overdue    *LauncherOverdueCall `json:"overdue,omitempty"`
 }
 

@@ -21,6 +21,7 @@ type AgentState struct {
 	Turn         string
 	EndsUnsent   bool
 	Compacting   bool
+	Unasked      bool
 	Thumbprint   string
 	PodToken     string
 }

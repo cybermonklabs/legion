@@ -219,8 +219,20 @@ func TestTheBootWiresTheNoticesOfAWaitingTask(t *testing.T) {
 	}
 }
 
-func TestTheBootReadsTheIssueAgainWhenATurnCanHaveEndedAWait(t *testing.T) {
-	t.Parallel()
+// bootedRuns is a daemon after its boot with one worker, whose agent a launcher runs in pod-1.
+type bootedRuns struct {
+	t       *testing.T
+	sup     *supervisor
+	st      *store.Store
+	w       *workflowRuntime
+	runs    *taskwayRuns
+	worker  claim.Token
+	machine *supervise.Machine
+	reads   chan string
+}
+
+func newBootedRuns(t *testing.T) *bootedRuns {
+	t.Helper()
 	ctx := t.Context()
 	_, _, w, st, _ := decideRig(t)
 	rig := newIssueRig(t)
@@ -249,12 +261,32 @@ func TestTheBootReadsTheIssueAgainWhenATurnCanHaveEndedAWait(t *testing.T) {
 	if err := decideAgentRuns(ctx, plan{agentRuns: runs}, sup, w, st); err != nil {
 		t.Fatal(err)
 	}
+	return &bootedRuns{t: t, sup: sup, st: st, w: w, runs: runs, worker: worker, machine: machine, reads: reads}
+}
+
+// told gives the daemon a state of the agent on that connection of its launcher.
+func (r *bootedRuns) told(connection uint64, agent shimwire.LauncherAgent) {
+	c := r.machine.View().Claim
+	agent.Session, agent.Conversation = c.Session, c.Session
+	r.runs.AgentStateTold(r.worker, "pod-1", connection, shimwire.LauncherChild{Generation: c.Generation, PID: 42, Agent: &agent})
+}
+
+func (r *bootedRuns) ended(end shimwire.LauncherTurnEnd) {
+	r.t.Helper()
+	c := r.machine.View().Claim
+	end.At = time.Now()
+	if err := r.runs.TurnEnded(r.t.Context(), r.worker, "pod-1", shimwire.LauncherTurnEnded{ID: end.Turn, Generation: c.Generation, Session: c.Session, End: end}); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func TestTheBootReadsTheIssueAgainWhenATurnCanHaveEndedAWait(t *testing.T) {
+	t.Parallel()
+	r := newBootedRuns(t)
+	w, runs, worker, reads, told := r.w, r.runs, r.worker, r.reads, r.told
+	c := r.machine.View().Claim
 	if w.outbox.agentRuns != runs {
 		t.Error("the sender of a wait's message cannot see the turns of the agents")
-	}
-	told := func(connection uint64, agent shimwire.LauncherAgent) {
-		agent.Session, agent.Conversation = c.Session, c.Session
-		runs.AgentStateTold(worker, "pod-1", connection, shimwire.LauncherChild{Generation: c.Generation, PID: 42, Agent: &agent})
 	}
 	told(1, shimwire.LauncherAgent{Turn: "turn-1"})
 	if read := testwait.Receive(t, "the issue is read when a turn starts", reads); read != custodyTestIssue {
@@ -268,13 +300,116 @@ func TestTheBootReadsTheIssueAgainWhenATurnCanHaveEndedAWait(t *testing.T) {
 		t.Errorf("in a compaction the turn that runs is %q, want none", turn)
 	}
 	testwait.Receive(t, "the issue is read when a compaction starts", reads)
-	end := func(turn string, number uint64) {
-		t.Helper()
-		if err := runs.TurnEnded(ctx, worker, "pod-1", shimwire.LauncherTurnEnded{ID: turn, Generation: c.Generation, Session: c.Session,
-			End: shimwire.LauncherTurnEnd{Turn: turn, Number: number, Reason: launcherwire.EndReasonCompleted, At: time.Now()}}); err != nil {
-			t.Fatal(err)
-		}
+	told(1, shimwire.LauncherAgent{Turn: "turn-3", Unasked: true})
+	if turn := runs.turnOf(worker, c.Session); turn != "" {
+		t.Errorf("the turn that runs is %q while it has asked the model nothing, want none", turn)
 	}
-	end("turn-1", 1)
+	testwait.Receive(t, "the issue is read when a turn starts that has asked the model nothing", reads)
+	told(1, shimwire.LauncherAgent{Turn: "turn-3"})
+	if turn := runs.turnOf(worker, c.Session); turn != "turn-3" {
+		t.Errorf("the turn that runs is %q after it asked the model, want turn-3", turn)
+	}
+	testwait.Receive(t, "the issue is read when the turn first asks the model", reads)
+	r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: launcherwire.EndReasonCompleted})
 	testwait.Receive(t, "the issue is read when the end of a turn is saved", reads)
+}
+
+// The time since which an issue is quiet counts from the start of the last turn in which its agent worked. A person who looks
+// at an agent with a command that Claude Code answers itself moves nothing, and neither does a compaction.
+func TestOnlyATurnInWhichTheAgentWorksMovesItsIssue(t *testing.T) {
+	t.Parallel()
+	completed := launcherwire.EndReasonCompleted
+	for name, tc := range map[string]struct {
+		do    func(*bootedRuns)
+		moves bool
+		dates int // How often the daemon dates the work itself: a turn that works from its start is dated by the claim's machine.
+	}{
+		"a command that asks the model nothing": {do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
+			r.told(1, shimwire.LauncherAgent{})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed, Unasked: true})
+		}},
+		"a compaction": {do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Compacting: true, Unasked: true})
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Compacting: true})
+			r.told(1, shimwire.LauncherAgent{})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed, Compaction: true})
+		}},
+		"a compaction whose first request the daemon missed": {do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Compacting: true, Unasked: true})
+			r.told(2, shimwire.LauncherAgent{})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed, Compaction: true})
+		}},
+		"a state of an earlier connection comes late": {do: func(r *bootedRuns) {
+			r.told(2, shimwire.LauncherAgent{Turn: "turn-2", Unasked: true})
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-2"})
+		}},
+		"a turn that asks the model": {moves: true, dates: 1, do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1"})
+			r.told(1, shimwire.LauncherAgent{})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
+		}},
+		"a turn of an earlier launcher": {moves: true, do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1"})
+			r.told(1, shimwire.LauncherAgent{})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
+		}},
+		"a command that a person stopped": {moves: true, dates: 1, do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
+			r.told(1, shimwire.LauncherAgent{})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: launcherwire.EndReasonStopped})
+		}},
+		"a command that a person stopped, and its end comes before the state": {moves: true, dates: 1, do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: launcherwire.EndReasonStopped})
+		}},
+		"a turn whose first request the daemon missed": {moves: true, dates: 1, do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
+			r.told(2, shimwire.LauncherAgent{})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newBootedRuns(t)
+			before := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+			if held, err := r.st.PutClaimStep(t.Context(), r.worker, supervise.StepRecord{TurnStartedAt: before}); err != nil || !held {
+				t.Fatalf("save the start of the last turn with work: %t, %v", held, err)
+			}
+			moved := func() time.Time {
+				step, err := r.st.ClaimStep(t.Context(), r.worker)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return step.TurnStartedAt
+			}
+			dated := 0
+			r.runs.mu.Lock()
+			date := r.runs.dateWork
+			r.runs.dateWork = func(token claim.Token) {
+				if dated++; date != nil {
+					date(token)
+				}
+			}
+			r.runs.mu.Unlock()
+			tc.do(r)
+			if dated != tc.dates {
+				t.Errorf("the daemon dated the work %d times, want %d", dated, tc.dates)
+			}
+			if tc.moves {
+				testwait.Eventually(t, "the turn moves the issue", func() bool { return moved().After(before) })
+				return
+			}
+			taken := make(chan struct{})
+			r.sup.drained(r.worker, taken)
+			testwait.Receive(t, "the claim's machine takes the start of the turn", taken)
+			if start := r.machine.View().Claim.LastTurnStart; start.IsZero() {
+				t.Fatal("UNKNOWN: the claim's machine took no start of a turn, so this case sees nothing")
+			}
+			if at := moved(); !at.Equal(before) {
+				t.Errorf("the issue moved at %s, want it left at %s", at, before)
+			}
+		})
+	}
 }

@@ -40,6 +40,7 @@ type StreamTurnStart struct {
 	DeliveryID string
 	Generation uint64
 	Again      bool
+	NoWork     bool
 }
 
 // StreamTurnEnd is the end of the claim's turn the shim reported. Number is the shim's number of
