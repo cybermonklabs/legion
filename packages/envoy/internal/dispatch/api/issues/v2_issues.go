@@ -787,7 +787,7 @@ func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	subscribers, ok := s.issueSubscribers(w, r, r.PathValue("key"))
+	subscribers, ok := s.issueSubscribers(w, r)
 	if !ok {
 		return
 	}

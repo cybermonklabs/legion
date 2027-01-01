@@ -66,8 +66,10 @@ func (r *Reader) StoredBindings() (map[string]Binding, bool) {
 		return nil, false
 	}
 	defer r.seriesMu.Unlock()
-	kept, err, fresh := r.freshBindings()
-	return kept, fresh && err == nil
+	if kept, err, fresh := r.freshBindings(); fresh && err == nil {
+		return kept, true
+	}
+	return nil, false
 }
 
 func (r *Reader) cachedBindings() (map[string]Binding, error, bool) {

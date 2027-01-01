@@ -30,7 +30,10 @@ func (f *FakePodReader) Bindings(context.Context) (map[string]podview.Binding, e
 }
 
 func (f *FakePodReader) StoredBindings() (map[string]podview.Binding, bool) {
-	return f.BindingsField, f.BindingsInMemory
+	if !f.BindingsInMemory {
+		return nil, false
+	}
+	return f.BindingsField, true
 }
 
 func (f *FakePodReader) StoredReadings(sessions []podview.Session) ([]podview.Reading, bool) {

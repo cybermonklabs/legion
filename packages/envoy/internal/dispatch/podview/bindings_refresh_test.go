@@ -61,8 +61,8 @@ func TestStoredBindingsAreThoseOfAFinishedReadAlone(t *testing.T) {
 		reader := New(t.Context(), Config{Project: "example-project", Locations: exampleLocations}, client, time.Now, nil)
 		stored := func(when string, want bool) {
 			t.Helper()
-			if _, got := reader.StoredBindings(); got != want {
-				t.Errorf("%s the bindings are from memory: %t, want %t", when, got, want)
+			if kept, got := reader.StoredBindings(); got != want || (kept != nil) != want {
+				t.Errorf("%s the bindings are from memory: %t, and the answer holds some: %t, want %t for both", when, got, kept != nil, want)
 			}
 		}
 		read := func(samples string) error {
