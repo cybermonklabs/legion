@@ -5,7 +5,7 @@
 -- Both name a document by a short number. z_places.numbers holds for it what a search asks before it ranks: the document's id, project, issue and time.
 -- The number stands for one version of a document: a new version gets rows of its own, and "present" says which number a search takes. z_places.owed names the documents whose words
 -- have no rows yet, with their text; z_places.missing holds small documents, 3 MB together, and the large ones, to be put there.
--- It writes the schema z_places, and ten documents of 1 MB one each of 0.3 and 3 MB one of 12,000 words and one of 200 in the project with the most documents, which places-end.sql takes out again.
+-- It writes the schema z_places, and ten documents of 1 MB one each of 0.3 and 3 MB one of 12,000 words, one of 200 and up to 400 of ordinary size with their true words in the project with the most documents, which places-end.sql takes out again.
 \set ON_ERROR_STOP on
 \timing on
 create schema if not exists z_places;
@@ -21,10 +21,11 @@ create table z_places.large_docs as
          (select left(case when i in (1, 2, 12) then repeat('lantern harbour ', 300) || E'\n\n' else '' end || string_agg(markdown, E'\n\n' order by o), case i when 11 then 314573 when 12 then 3145728 else 1048576 end) from (select markdown, md5(artifact_id::text || i) as o from pool order by o limit 320) t) as markdown from generate_series(1, 12) i;
 insert into z_places.large_docs select 14, md5('z-large-14')::uuid, project_key, created_at, array_to_string((regexp_split_to_array(markdown, '\s+'))[1:12000], ' ') from z_places.large_docs where n = 3;
 insert into z_places.large_docs select 15, md5('z-large-15')::uuid, project_key, created_at, array_to_string((regexp_split_to_array(markdown, '\s+'))[1:200], ' ') from z_places.large_docs where n = 4;
+insert into z_places.large_docs select 100 + o, md5('z-large-small-' || o)::uuid, (select min(project_key) from z_places.large_docs), timestamptz '2026-07-01', markdown from (select x.markdown, row_number() over (order by md5(d.artifact_id::text || 'small')) as o from (select artifact_id, number from public.document_search where artifact_id not in (select artifact_id from z_places.large_docs) order by md5(artifact_id::text || 'small') limit 1200) d join public.artifact_versions x using (artifact_id, number) where octet_length(x.markdown) between 1000 and 100000) t where o <= 400;
 insert into public.artifacts (id, slug, name, kind, created_by, created_at, project_key, ref_key) select artifact_id, 'z-large-' || n, 'z large ' || n, 'doc', '{"id": "tester", "kind": "session"}', created_at, project_key, 'project/' || project_key || '/z-large-' || n from z_places.large_docs;
 insert into public.document_search (artifact_id, number, created_at, search, project_key) select artifact_id, 1, created_at, public.search_vector('', public.search_document_text(markdown)), project_key from z_places.large_docs;
 set session_replication_role = origin;
-select 'LARGE DOCUMENTS, bytes of text, different words, words with 255 places, words first seen at the last place:', octet_length(l.markdown), length(d.search), (select count(*) from unnest(d.search) u where array_length(u.positions, 1) = 255), (select count(*) from unnest(d.search) u where u.positions[1] = 16383) from z_places.large_docs l join public.document_search d using (artifact_id) order by n;
+select 'LARGE DOCUMENTS, bytes of text, different words, words with 255 places, words first seen at the last place:', octet_length(l.markdown), length(d.search), (select count(*) from unnest(d.search) u where array_length(u.positions, 1) = 255), (select count(*) from unnest(d.search) u where u.positions[1] = 16383) from z_places.large_docs l join public.document_search d using (artifact_id) where n < 100 order by n;
 set max_parallel_workers_per_gather = 8;
 set parallel_setup_cost = 0;
 set parallel_tuple_cost = 0;
@@ -40,12 +41,9 @@ create index on z_places.numbers (artifact_id, version);
 create sequence z_places.next_no;
 select setval('z_places.next_no', (select max(no) from z_places.numbers)) is not null as numbered;
 create table z_places.owed (artifact_id uuid primary key, version int not null, project_key text, issue_key text, created_at timestamptz not null, is_doc boolean not null, markdown text not null, search tsvector not null);
-create table z_places.missing as select x.*, sum(octet_length(markdown)) over (order by n) as bytes_so_far, false as large from (
-  select (row_number() over (order by md5(d.artifact_id::text || 'missing')))::int as n, d.artifact_id, d.number as version, a.project_key, a.issue_key, d.created_at, true as is_doc, x.markdown, d.search
-  from (select * from public.document_search order by md5(artifact_id::text || 'missing') limit 2500) d join public.artifacts a on a.id = d.artifact_id and a.kind = 'doc' and a.slug not like 'z-large-%' join public.artifact_versions x on x.artifact_id = d.artifact_id and x.number = d.number
-  where x.markdown is not null and public.search_vector('', public.search_document_text(x.markdown)) = d.search) x;
+create table z_places.missing as select l.n, l.artifact_id, 1 as version, l.project_key, null::text as issue_key, l.created_at, true as is_doc, l.markdown, d.search, sum(octet_length(l.markdown)) over (order by l.n) as bytes_so_far, false as large from z_places.large_docs l join public.document_search d using (artifact_id) where l.n > 100;
 delete from z_places.missing where bytes_so_far > 3145728;
-insert into z_places.missing select 100000 + l.n, l.artifact_id, 1, l.project_key, null, l.created_at, true, l.markdown, d.search, 0, true from z_places.large_docs l join public.document_search d using (artifact_id);
+insert into z_places.missing select 100000 + l.n, l.artifact_id, 1, l.project_key, null, l.created_at, true, l.markdown, d.search, 0, true from z_places.large_docs l join public.document_search d using (artifact_id) where l.n < 100;
 select 'DOCUMENTS THAT CAN BE OWED: small', count(*) filter (where not large), 'bytes', max(bytes_so_far), 'large', count(*) filter (where large) from z_places.missing;
 vacuum (analyze) z_places.numbers;
 select 'AT the pairs of document and word, for both layouts', clock_timestamp()::timestamptz(0);

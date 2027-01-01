@@ -27,10 +27,11 @@ create or replace function z_places.clean(layout text, old int, words tsvector) 
   else delete from z_places.parts where part = any(array(select generate_series(0, 127)::smallint)) and no = old; end if;
   get diagnostics n = row_count; delete from z_places.numbers where no = old and not present; return n; end $$;
 create or replace function z_places.edited(t text, i int) returns tsvector language sql stable as $$ select public.search_vector('', public.search_document_text('a line put in near the top of the text by edit number ' || i || E'\n' || t)) $$;
+create or replace procedure z_places.settle(layout text, doc uuid) language plpgsql as $$ declare w record; begin select * into w from z_places.step(layout, doc, (select search from public.document_search where artifact_id = doc), now()); commit; end $$;
 create or replace procedure z_places.write_one(name text, doc uuid, t text) language plpgsql as $$
 declare layout text; pass int; words tsvector; old_words tsvector; was int; w record; a pg_lsn; b timestamptz; n int; ms numeric; begin
   foreach layout in array array['W', 'K'] loop
-    select search into old_words from public.document_search where artifact_id = doc;
+    call z_places.settle(layout, doc); select search into old_words from public.document_search where artifact_id = doc;
     for pass in 1 .. 3 loop
       b := clock_timestamp(); words := z_places.edited(t, pass); ms := extract(epoch from clock_timestamp() - b) * 1000; select no into was from z_places.numbers where artifact_id = doc and present; commit;
       if pass = 2 then checkpoint; end if;
@@ -42,7 +43,8 @@ declare layout text; pass int; words tsvector; old_words tsvector; was int; w re
     end loop;
   end loop; end $$;
 create or replace procedure z_places.edit_again(layout text, doc uuid, t text, times int, every numeric, batch int) language plpgsql as $$
-declare i int; words tsvector; old_words tsvector; olds int[] := '{}'; vectors text[] := '{}'; was int; w record; b timestamptz; c timestamptz; took numeric[] := '{}'; cleaned numeric[] := '{}'; late int := 0; a pg_lsn := pg_current_wal_insert_lsn(); n bigint := 0; k int; begin
+declare i int; words tsvector; old_words tsvector; olds int[] := '{}'; vectors text[] := '{}'; was int; w record; b timestamptz; c timestamptz; took numeric[] := '{}'; cleaned numeric[] := '{}'; late int := 0; a pg_lsn; n bigint := 0; k int; begin
+  call z_places.settle(layout, doc); a := pg_current_wal_insert_lsn();
   select search into old_words from public.document_search where artifact_id = doc; c := clock_timestamp();
   for i in 1 .. times loop
     select no into was from z_places.numbers where artifact_id = doc and present; commit;
@@ -56,10 +58,13 @@ declare i int; words tsvector; old_words tsvector; olds int[] := '{}'; vectors t
 end $$;
 create or replace function z_places.large_doc(which int) returns uuid language sql stable as $$ select artifact_id from z_places.large_docs l where l.n = which $$;
 create or replace function z_places.large_text(which int) returns text language sql stable as $$ select markdown from z_places.large_docs l where l.n = which $$;
+create or replace procedure z_places.choose(saves int) language plpgsql as $$ begin
+  drop table if exists z_places.chosen; create table z_places.chosen as select d.artifact_id, x.markdown, d.search, hashtext(d.artifact_id::text) & 1 as half, row_number() over (order by md5(d.artifact_id::text || 'many')) as o from (select * from public.document_search order by md5(artifact_id::text || 'many') limit saves * 30) d join public.artifact_versions x on x.artifact_id = d.artifact_id and x.number = d.number join z_places.numbers m on m.artifact_id = d.artifact_id and m.present and m.is_doc
+    where octet_length(x.markdown) between 15000 and 25000; delete from z_places.chosen c using (select artifact_id, row_number() over (partition by half order by o) as n from z_places.chosen) r where r.artifact_id = c.artifact_id and r.n > saves; analyze z_places.chosen; end $$;
+create or replace procedure z_places.settle_all(layout text) language plpgsql as $$ declare one record; begin for one in select artifact_id from z_places.chosen order by o loop call z_places.settle(layout, one.artifact_id); end loop; end $$;
 create or replace procedure z_places.many(layout text, saves int, half int) language plpgsql as $$
 declare one record; w record; a pg_lsn; b timestamptz; n bigint := 0; made numeric := 0; c timestamptz; words tsvector; olds int[] := '{}'; k int := 0; s numeric; lsn numeric; begin
-  create temp table if not exists z_chosen as select d.artifact_id, x.markdown, d.search, 0 as was from (select * from public.document_search order by md5(artifact_id::text || 'many') limit saves * 20) d join public.artifact_versions x on x.artifact_id = d.artifact_id and x.number = d.number join z_places.numbers m on m.artifact_id = d.artifact_id and m.present and m.is_doc
-    where octet_length(x.markdown) between 15000 and 25000 and (half is null or hashtext(d.artifact_id::text) & 1 = half) order by md5(d.artifact_id::text || 'many') limit saves; analyze z_chosen; update z_chosen z set was = m.no from z_places.numbers m where m.artifact_id = z.artifact_id and m.present; commit;
+  create temp table if not exists z_chosen as select c.artifact_id, c.markdown, c.search, 0 as was from z_places.chosen c where half is null or c.half = many.half order by c.o limit saves; analyze z_chosen; update z_chosen z set was = m.no from z_places.numbers m where m.artifact_id = z.artifact_id and m.present; commit;
   a := pg_current_wal_insert_lsn(); b := clock_timestamp();
   for one in select * from z_chosen loop c := clock_timestamp(); words := z_places.edited(one.markdown, 1); made := made + extract(epoch from clock_timestamp() - c) * 1000; select * into w from z_places.step(layout, one.artifact_id, words, now()); commit; n := n + w.wrote; k := k + 1; end loop;
   s := extract(epoch from clock_timestamp() - b); lsn := pg_wal_lsn_diff(pg_current_wal_insert_lsn(), a);
@@ -81,9 +86,10 @@ for layout, table in (('W', 'words'), ('K', 'parts')):
     told(f"vacuum z_places.{table};"); before = size(table)
     told(f"call z_places.edit_again('{layout}', {DOC(14)}, {TEXT(14)}, {int(opt.get('edits', 90))}, {float(opt.get('every', 2))}, 10);")
     time.sleep(2); after = size(table); print(f"AGAIN {layout} | its rows grew by {(int(after[0]) - int(before[0])) / 1048576:.1f} MB, its indexes by {(int(after[1]) - int(before[1])) / 1048576:.1f} MB | dead rows {before[2]} then {after[2]} | autovacuum came {int(after[3]) - int(before[3])} times", flush=True)
-for layout in 'WK': told(f"call z_places.many('{layout}', {int(opt.get('saves', 300))}, null);")
+told(f"call z_places.choose({int(opt.get('saves', 300))});"); print('CHOSEN for the rate, in each half:', psql("select string_agg(n::text, ' and ') from (select count(*) n from z_places.chosen group by half) x"))
+for layout in 'WK': told(f"call z_places.settle_all('{layout}'); checkpoint; call z_places.many('{layout}', {int(opt.get('saves', 300))}, null);")
 print('TWO PROCESSES AT ONCE, each with documents of its own; the log of each line holds what both wrote:')
-for layout in 'WK': T = [threading.Thread(target=told, args=(f"call z_places.many('{layout}', {int(opt.get('saves', 300))}, {half});",)) for half in (0, 1)]; [t.start() for t in T]; [t.join() for t in T]
+for layout in 'WK': told(f"call z_places.settle_all('{layout}'); checkpoint;"); T = [threading.Thread(target=told, args=(f"call z_places.many('{layout}', {int(opt.get('saves', 300))}, {half});",)) for half in (0, 1)]; [t.start() for t in T]; [t.join() for t in T]
 for layout in 'WK':
     held = []; step = threading.Thread(target=lambda: held.append(psql(f"begin; select * from z_places.step('{layout}', {DOC(14)}, z_places.edited({TEXT(14)}, 5), now()); select pg_sleep(4); rollback;"))); step.start(); time.sleep(2)
     t = time.time(); got = psql(f"set lock_timeout = '1s'; begin; update public.artifacts set last_seq = last_seq + 1 where id = {DOC(14)}; update public.document_search set number = number where artifact_id = {DOC(14)}; insert into z_places.owed select artifact_id, 2, project_key, null, now(), true, 'x', 'x' from z_places.large_docs where n = 14 on conflict do nothing; rollback; select 'done';", True); took = time.time() - t
