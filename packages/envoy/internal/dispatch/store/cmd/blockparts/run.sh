@@ -3,7 +3,7 @@
 # of each statement of the baseline, on one PostgreSQL server.
 set -euo pipefail
 url=${1:-$LEGION_TEST_PG_DSN}
-out=${2:-/work/out/blockparts}
+out=${2:-$(mktemp -d)}
 root=$(git rev-parse --show-toplevel)
 mkdir -p "$out"/{files,statements,both}
 cd "$root/packages/envoy"
