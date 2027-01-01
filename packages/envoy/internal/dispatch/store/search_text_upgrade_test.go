@@ -92,6 +92,11 @@ func TestSearchTextMigrationKeepsEveryRowShapesVector(t *testing.T) {
 			t.Errorf("%s: the trigger indexed a new row otherwise than the generated column indexed the same text:\n generated %s\n trigger   %s", shape, vector, triggered[shape])
 		}
 	}
+	if _, err := store.Pool.Exec(ctx, `
+		update messages set search = $1::text::tsvector where issue_key = 'CORE-a' and body = $2
+	`, candidateBefore, candidate); err != nil {
+		t.Fatalf("restore the candidate's old vector: %v", err)
+	}
 	var candidateAfter, candidateExpected string
 	if err := store.Pool.QueryRow(ctx, `select search::text, to_tsvector('english', search_text($1))::text from messages where body = $1`, candidate).Scan(&candidateAfter, &candidateExpected); err != nil {
 		t.Fatalf("read candidate after: %v", err)
