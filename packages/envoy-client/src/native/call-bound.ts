@@ -1,3 +1,4 @@
+import type { HostWord } from "./host";
 import { later, type Session, type SessionEvent, type Turn, update } from "./session-state";
 
 const MOST_IN_A_ROW = 64;
@@ -118,6 +119,8 @@ const newsSince = (before: Session, { follows }: Session) =>
 const ownWishes = (before: Session, after: Session): readonly string[] =>
   newsSince(before, after).flatMap(({ changes = [] }) => changes.map(({ id }) => `wish ${id}`));
 
+const isHandled = (word: HostWord): boolean => word === "handled" || word === "handled-before";
+
 function settled(before: Session, after: Session, event: SessionEvent): readonly Settled[] {
   switch (event.kind) {
     case "answer":
@@ -135,7 +138,12 @@ function settled(before: Session, after: Session, event: SessionEvent): readonly
         ? []
         : before.row.entries
             .filter(({ place }) => place.kind === "open" && place.call === event.call)
-            .map(({ key }) => ({ kind: "receipt", what: `done ${key}` }));
+            .flatMap(({ key }): readonly Settled[] => [
+              { kind: "receipt", what: `done ${key}` },
+              ...(isHandled(event.word)
+                ? []
+                : [{ kind: "refuse" as const, what: `turned away ${key}` }]),
+            ]);
     case "saved":
       return before.follows.news
         .filter(({ id }) => id === event.id)
