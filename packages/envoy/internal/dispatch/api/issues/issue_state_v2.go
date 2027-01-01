@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -215,7 +214,6 @@ type issueStatePlan struct {
 	appended []*model.Event
 	displays map[string][]string
 	answer   core.StatusChangeAnswer
-	sweeps   []core.IssueStateSweep
 }
 
 func (run *issueStateRun) attempt(
@@ -348,7 +346,7 @@ func (run *issueStateRun) plan(
 	}
 	planned := &issueStatePlan{
 		plan: plan, joined: joined, checks: preparation.checks,
-		displays: make(map[string][]string), sweeps: []core.IssueStateSweep{},
+		displays: make(map[string][]string),
 	}
 	discovery := &requestkit.IssueStateDiscovery{Projections: make(map[string]*checkkit.IssueStateVerification)}
 	for _, step := range steps {
@@ -562,11 +560,6 @@ func (run *issueStateRun) apply(
 		for key, body := range written.Displays {
 			planned.displays[key] = append(planned.displays[key], body)
 		}
-		if written.Closed {
-			planned.sweeps = append(planned.sweeps, core.IssueStateSweep{
-				Issue: written.Issue.Key, Withdrawn: issuekit.AskIDs(written.Withdrawn), Actor: run.writer.Actor,
-			})
-		}
 	}
 	eligibility, err := events.IssueEligibilityNotices(ctx, tx, planned.joined.Unblocked, issuekit.IssueEligibilityActor)
 	if err != nil {
@@ -613,7 +606,7 @@ func (run *issueStateRun) apply(
 	}
 	if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
 		return core.QueueRequestKeyRecovery(ctx, b, core.IssueStateRecovery{
-			Finished: true, Answer: planned.answer, Sweeps: planned.sweeps,
+			Finished: true, Answer: planned.answer,
 		})
 	}); err != nil {
 		return core.StatusChangeAnswer{}, err
@@ -663,12 +656,5 @@ func (run *issueStateRun) publish(ctx context.Context, planned *issueStatePlan) 
 	}
 	for key, bodies := range planned.displays {
 		conversationkit.Of(s).StoreBodyDisplayTrees(ctx, key, bodies...)
-	}
-	for _, sweep := range planned.sweeps {
-		withdrawn := make([]asks.Ask, 0, len(sweep.Withdrawn))
-		for _, id := range sweep.Withdrawn {
-			withdrawn = append(withdrawn, asks.Ask{ID: id})
-		}
-		issuekit.Of(s).SweepClosedIssueAsks(run.outliving, sweep.Issue, withdrawn, sweep.Actor)
 	}
 }
