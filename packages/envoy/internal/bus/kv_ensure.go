@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-	"weak"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -31,7 +30,7 @@ func EnsureKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamConte
 
 func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration, owner *Client, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (KeyValue, error) {
 	mode := openOnly
-	if _, fixture := fixtureConns.Load(weak.Make(conn)); fixture || !slices.Contains(CopiedBuckets(), config.Bucket) {
+	if fixtureConn(conn) || !slices.Contains(CopiedBuckets(), config.Bucket) {
 		mode = openOrCreate
 	}
 	return openKeyValue(ctx, logger, guard, owner, conn, js, config, mode)
@@ -87,6 +86,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 			return streamCreateUnconfirmed, err
 		}
 		outcome, err = sentAgain(ctx, logger, create, send)
+		acknowledged := err == nil
 		switch {
 		case errors.Is(err, nats.ErrStreamNameAlreadyInUse) && mode == createOnly:
 			err = namedRequest(create, fmt.Errorf("%w: another client made it after the lookup: %w", ErrBucketExists, err))
@@ -105,7 +105,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 		default:
 			err = namedRequest(create, refusedSettings(err, nil, &nats.StreamConfig{Replicas: config.Replicas}))
 		}
-		if err != nil && unread.Load() {
+		if err != nil && (acknowledged || unread.Load()) {
 			err = fmt.Errorf("%w: %w", err, ErrStreamCreateSent)
 		}
 		created = err == nil
@@ -125,7 +125,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 		}
 		before, raiseErr := 0, error(nil)
 		if !operatorMade {
-			before, raiseErr = raiseStream(ctx, logger, js, info, config.Replicas)
+			before, raiseErr = raiseStream(ctx, logger, reads, info, config.Replicas)
 		}
 		switch {
 		case raiseErr != nil:
@@ -171,9 +171,9 @@ func streamNotFound(err error) bool {
 	return errors.Is(err, nats.ErrStreamNotFound) || errors.Is(err, jetstream.ErrStreamNotFound)
 }
 
-func readBucketStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, bucket string) (*nats.StreamInfo, error) {
+func readBucketStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, bucket string, each func(send func() (*nats.StreamInfo, error)) (*nats.StreamInfo, error)) (*nats.StreamInfo, error) {
 	stream := "KV_" + bucket
-	info, err := readAgain(ctx, logger, stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(stream) })
+	info, err := readAgainEach(ctx, logger, stream+" STREAM.INFO", readLimitOf(ctx), each, func() (*nats.StreamInfo, error) { return js.StreamInfo(stream) })
 	eventline.APIError("readBucketStream", "STREAM.INFO", err)
 	if err != nil {
 		return nil, fmt.Errorf("raise %s: %w", stream, err)
@@ -181,7 +181,7 @@ func readBucketStream(ctx context.Context, logger *slog.Logger, js nats.JetStrea
 	return info, nil
 }
 
-func raiseStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.StreamInfo, replicas int) (int, error) {
+func raiseStream(ctx context.Context, logger *slog.Logger, js servedJetStream, info *nats.StreamInfo, replicas int) (int, error) {
 	if info.Config.Replicas >= replicas {
 		return 0, nil
 	}
@@ -190,7 +190,7 @@ func raiseStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCont
 		raised.Replicas = replicas
 		return raised, true
 	}
-	update, err := updateStream(ctx, logger, js, info, servedSettings{}, raise, func(again *nats.StreamInfo) bool { return again.Config.Replicas >= replicas })
+	update, err := updateStream(ctx, logger, js, info, raise, func(again *nats.StreamInfo) bool { return again.Config.Replicas >= replicas })
 	if err != nil {
 		return 0, fmt.Errorf("raise %s: %w", info.Config.Name, refusedSettings(err, &update.from.Config, &update.sent))
 	}
@@ -248,11 +248,11 @@ func setKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamCo
 	ctx, cancel := hangGuard(withWaitClock(ctx, owner.ownClock()), owner.ownStartGuard())
 	defer cancel()
 	ctx = withReadLimit(ctx)
-	js = owner.readsOwnRefusals(conn, namedJetStream(conn, js))
+	reads := owner.readsOwnRefusals(conn, namedJetStream(conn, js))
 	logger := owner.log()
 	stream := "KV_" + bucket
 	read := stream + " STREAM.INFO"
-	info, err := readAgain(ctx, logger, read, readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(stream) })
+	info, err := readAgain(ctx, logger, read, readLimitOf(ctx), func() (*nats.StreamInfo, error) { return reads.StreamInfo(stream) })
 	eventline.APIError("setKeyValueMaxAge", "STREAM.INFO", err)
 	if err != nil {
 		return 0, fmt.Errorf("set %s max age: %w", stream, namedRequest(read, err))
@@ -265,7 +265,7 @@ func setKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamCo
 		aged.MaxAge = maxAge
 		return aged, true
 	}
-	if _, err := updateStream(ctx, logger, js, info, servedSettings{}, age, func(again *nats.StreamInfo) bool { return again.Config.MaxAge == maxAge }); err != nil {
+	if _, err := updateStream(ctx, logger, reads, info, age, func(again *nats.StreamInfo) bool { return again.Config.MaxAge == maxAge }); err != nil {
 		return 0, fmt.Errorf("set %s max age: %w", stream, err)
 	}
 	return maxAge, nil
@@ -296,12 +296,12 @@ func RaiseMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext,
 	ctx, cancel := hangGuard(ctx, startHangGuard)
 	defer cancel()
 	ctx = withReadLimit(ctx)
-	js = readsRefusals(conn, js)
+	reads := readsRefusals(conn, namedJetStream(conn, js))
 	logger := loggerOwning(conn)
 	stream := "KV_" + bucket
 	read := stream + " STREAM.INFO"
 	enough := func(config *nats.StreamConfig) bool { return config.MaxAge == 0 || config.MaxAge >= age }
-	info, err := readAgain(ctx, logger, read, readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(stream) })
+	info, err := readAgain(ctx, logger, read, readLimitOf(ctx), func() (*nats.StreamInfo, error) { return reads.StreamInfo(stream) })
 	eventline.APIError("RaiseMaxAge", "STREAM.INFO", err)
 	if err != nil {
 		return fmt.Errorf("raise %s's max age: %w", stream, namedRequest(read, err))
@@ -319,7 +319,7 @@ func RaiseMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext,
 		raised.MaxAge = age
 		return raised, true
 	}
-	if _, err := updateStream(ctx, logger, js, info, servedSettings{}, raise, func(again *nats.StreamInfo) bool { return enough(&again.Config) }); err != nil {
+	if _, err := updateStream(ctx, logger, reads, info, raise, func(again *nats.StreamInfo) bool { return enough(&again.Config) }); err != nil {
 		return fmt.Errorf("raise %s's max age: %w", stream, err)
 	}
 	return nil

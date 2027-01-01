@@ -9,6 +9,7 @@ import (
 	"crypto/ecdsa"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -360,9 +361,60 @@ func registerRollSession(ctx context.Context, port int, session *rollSession, me
 		return err
 	}
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("register: status %d: %s", response.StatusCode, answer)
+		return &rollRefusal{status: response.StatusCode, retryAfter: response.Header.Get("Retry-After"), answer: answer}
 	}
 	return nil
+}
+
+type rollRefusal struct {
+	status     int
+	retryAfter string
+	answer     []byte
+}
+
+func (r *rollRefusal) Error() string {
+	return fmt.Sprintf("register: status %d: %s", r.status, r.answer)
+}
+
+func (r *rollRefusal) wait() (time.Duration, bool) {
+	if r.status != http.StatusServiceUnavailable {
+		return 0, false
+	}
+	if seconds, err := strconv.Atoi(r.retryAfter); err == nil && seconds > 0 {
+		return time.Duration(seconds) * time.Second, true
+	}
+	var refusal struct {
+		Reason string `json:"reason"`
+	}
+	return time.Second, json.Unmarshal(r.answer, &refusal) == nil && refusal.Reason == "consumer_error"
+}
+
+const rollRefusedAtMost = 10 * time.Second
+
+func resumeRollSession(t *testing.T, port int, session *rollSession, measurements *rollMeasurements, streamID string) error {
+	t.Helper()
+	ctx := testwait.Context(t)
+	var first time.Time
+	for {
+		err := registerRollSession(ctx, port, session, measurements, streamID)
+		var refused *rollRefusal
+		if !errors.As(err, &refused) {
+			return err
+		}
+		wait, again := refused.wait()
+		if !again {
+			return err
+		}
+		if first.IsZero() {
+			first = time.Now()
+		}
+		since := time.Since(first)
+		if since+wait > rollRefusedAtMost {
+			return fmt.Errorf("%w (refused for %s; the test asks again for at most %s)", err, since.Round(time.Millisecond), rollRefusedAtMost)
+		}
+		t.Logf("the listener asks for the registration of %s again: %v", session.id, err)
+		time.Sleep(wait)
+	}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -643,7 +695,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 					require.True(t, ok)
 					testnats.AwaitConsumerCopies(t, js, bus.Stream, name, len(cluster.Servers))
 					require.NoError(t, session.conn.FlushWithContext(testnats.Context(t)))
-					require.NoError(t, registerRollSession(testwait.Context(t), listenerPort, session, measurements, streamID))
+					require.NoError(t, resumeRollSession(t, listenerPort, session, measurements, streamID))
 				})
 			}
 		}) {

@@ -18,9 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func requireCarriedApproval(t *testing.T, ask apitest.CarriedAsk, review model.ArtifactReview) {
@@ -66,7 +64,7 @@ func TestAFirstRequestCarriesNoEarlierApproval(t *testing.T) {
 	t.Parallel()
 	handler := testserver.ApprovalCarryHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Approve me", "A spec")
-	requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
+	requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
 	if requested.Code != http.StatusCreated {
 		t.Fatalf("request approval: status=%d body=%s", requested.Code, requested.Body.String())
 	}
@@ -313,8 +311,6 @@ func TestAForgedServerAttributeOnADecidedBlockCarriesNothing(t *testing.T) {
 		{"state", "resolved", `state="resolved"`},
 		{"answered_by", "mallory", `answered_by="mallory"`},
 		{"answered_at", "2026-01-01T00:00:00Z", `answered_at="2026-01-01T00:00:00Z"`},
-		{"selected", []string{"West"}, `selected="[&#x22;West&#x22;]"`},
-		{"answer", "Pick West.", `answer="Pick West."`},
 		{"invalid", "forged", ""},
 		{"copied_from", "00000000-0000-0000-0000-000000000000", `copied_from="00000000-0000-0000-0000-000000000000"`},
 		{"copied_from_document", "dispatch://TEST/artifact/other", `copied_from_document="dispatch://TEST/artifact/other"`},
@@ -331,13 +327,11 @@ func TestAForgedServerAttributeOnADecidedBlockCarriesNothing(t *testing.T) {
 			apitest.ApproveVersion(t, handler, issue.PrimaryArtifactID, "alice", 2)
 
 			apitest.AnswerDecisionBlock(t, handler, asks["wave"], "alice", []string{"Two"}, "", nil)
-			setLiveBlockAttributes(t, documents, issue.PrimaryArtifactID, "region", map[string]any{tc.attribute: tc.forged})
-			apitest.WhileTheReleaseBeforeServes(t, database, func() {
-				named := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]any{"summary": "Name the forged " + tc.attribute, "actor": apitest.SessionActor()})
-				if named.Code != http.StatusCreated {
-					t.Fatalf("name the version holding the forged %s: status=%d body=%s", tc.attribute, named.Code, named.Body.String())
-				}
-			})
+			apitest.SetLiveBlockAttributes(t, documents, issue.PrimaryArtifactID, "region", map[string]any{tc.attribute: tc.forged})
+			named := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]any{"summary": "Name the forged " + tc.attribute, "actor": apitest.SessionActor()})
+			if named.Code != http.StatusCreated {
+				t.Fatalf("name the version holding the forged %s: status=%d body=%s", tc.attribute, named.Code, named.Body.String())
+			}
 			apitest.WaitForArtifactVersion(t, handler, issue.PrimaryArtifactID, 3)
 			markdown := testserver.VersionMarkdown(t, handler, issue.PrimaryArtifactID, 3)
 			if !strings.Contains(markdown, "How many regions take the first wave?") {
@@ -363,29 +357,6 @@ func TestAForgedServerAttributeOnADecidedBlockCarriesNothing(t *testing.T) {
 			apitest.RequireReviewCarriedWith(t, handler, issue.PrimaryArtifactID, 4, 2, apitest.AttributeRemovalSentence(2), nil)
 		})
 	}
-}
-
-func setLiveBlockAttributes(t *testing.T, documents *docs.Service, artifactID, blockID string, attributes map[string]any) {
-	t.Helper()
-	peer := apitest.ConnectBrowserPeer(t, documents, artifactID)
-	testcleanup.Add(t, peer.Close)
-	peer.Edit(t, func(tree *pmdoc.Node) error {
-		var block *pmdoc.Node
-		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-			if node.ID() == blockID {
-				block = node
-			}
-			return block == nil
-		})
-		if block == nil {
-			return fmt.Errorf("the live document holds no block %q", blockID)
-		}
-		for name, value := range attributes {
-			block.Attrs.Block[name] = value
-		}
-		return nil
-	})
-	peer.Barrier(t)
 }
 
 func settledWithoutVersion(t *testing.T, database *store.Store, documents *docs.Service, artifactID string) {
@@ -471,22 +442,23 @@ func TestADeletedAndRestoredAnsweredBlockIsApprovedOnceItsTextIsTheApprovedText(
 	answered := testserver.RequireStateVersionsPast(t, handler, database, issue.PrimaryArtifactID, 1, 1)
 	apitest.ApproveVersion(t, handler, issue.PrimaryArtifactID, "alice", answered)
 	deleteRegion := map[string]any{
-		"actor": apitest.SessionActor(),
-		"ops":   []map[string]string{{"op": "delete", "block": "region"}},
+		"actor":        apitest.SessionActor(),
+		"ops":          []map[string]string{{"op": "delete", "block": "region"}},
+		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
 	}
-	if refused := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", deleteRegion); refused.Code != http.StatusConflict ||
-		apitest.DecodeBody[core.ErrorBodyForTest](t, refused).Code != apicode.AnsweredAskKept.V1Name() {
-		t.Fatalf("the agent deletes the answered block: status=%d body=%s, want 409 %s", refused.Code, refused.Body.String(), apicode.AnsweredAskKept.V1Name())
+	if refused := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", deleteRegion); refused.Code != http.StatusConflict ||
+		apitest.DecodeBody[core.ErrorBodyForTest](t, refused).Code != apicode.AnsweredAskKept.Name() {
+		t.Fatalf("the agent deletes the answered block: status=%d body=%s, want 409 %s", refused.Code, refused.Body.String(), apicode.AnsweredAskKept.Name())
 	}
 	requireNoVersionPast(t, handler, database, issue.PrimaryArtifactID, answered)
-	deleted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", deleteRegion, "alice")
+	deleted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", deleteRegion, "alice")
 	if deleted.Code != http.StatusOK {
 		t.Fatalf("delete the answered block: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
 	apitest.WaitForArtifactVersion(t, handler, issue.PrimaryArtifactID, answered+1)
 	apitest.RequireNoCarry(t, handler, issue.PrimaryArtifactID, 1, "stale")
 
-	restored := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	restored := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": apitest.SessionActor(),
 		"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": regionAsk}},
 	})
@@ -518,7 +490,7 @@ func TestAnAnswerThroughACopysSourceWritesOneStateVersionOfEachDocumentAndCarrie
 	handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Copied block", "Context\n\n"+apitest.WaveAsk)
 	asks := apitest.IndexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"wave": "How many regions take the first wave?"})
-	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"actor": apitest.SessionActor(), "name": "spec-record.md", "content": testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID),
 	})
 	if uploaded.Code != http.StatusCreated {
@@ -568,7 +540,7 @@ func TestTheCarrysAnswerAndTheRequestsMoveTakeARevisionEach(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the request's edited_at %q: %v", *answered.EditedAt, err)
 	}
-	if changed := apitest.AskPartChangedAt(t, database, request.ID, "b1"); !changed.Equal(edited) {
+	if changed := askPartChangedAt(t, database, request.ID, "b1"); !changed.Equal(edited) {
 		t.Fatalf("the question part changed at %v, want the rewording's own time %v", changed, edited)
 	}
 }

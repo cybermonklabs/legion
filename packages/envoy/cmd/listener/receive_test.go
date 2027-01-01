@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -40,6 +41,7 @@ func testReceiveTiming() receiveConfig {
 		inProgressEvery: inProgressEvery,
 		inflightGrace:   300 * time.Millisecond,
 		handBackDelay:   handBackDelay,
+		handBackRead:    handBackReadWait,
 	}
 }
 
@@ -110,7 +112,7 @@ func newReceiverRigAs(t *testing.T, busURI, stateURI, seed, machineID, instance 
 		t.Fatalf("open the listener state bucket for %s: %v", instance, err)
 	}
 	logs := &cmdtest.LockedBuffer{}
-	logger := logging.NewWithWriter(machineID, logs)
+	logger := logging.NewWithWriter(machineID, logs, logging.WithLevel(slog.LevelDebug))
 	rig := &receiverRig{
 		client:   client,
 		lease:    newLease(kv, machineID, instance, leaseTiming, time.Now, logger, nil),
@@ -264,6 +266,12 @@ func awaitReceived(t *testing.T, received <-chan receivedMessage, within time.Du
 	case <-time.After(within):
 		t.Fatalf("%s: nothing received within %s", what, within)
 		return receivedMessage{}
+	}
+}
+
+func awaitReceivedPastHandBacks(t *testing.T, received <-chan receivedMessage, data string, within time.Duration, what string) {
+	t.Helper()
+	for awaitReceived(t, received, within, what+", for "+data).data != data {
 	}
 }
 

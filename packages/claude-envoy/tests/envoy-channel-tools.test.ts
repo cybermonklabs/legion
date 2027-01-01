@@ -28,13 +28,16 @@ function sessionWith(followed: string[], stopping = false): ChannelSession {
       inbox: () => [],
     },
     topics: () => ["notifications.agent.ses_claude", ...followed],
+    role: () => "none",
     follow: async (topics) => {
       const fresh = topics.filter((topic) => !followed.includes(topic))
       followed.push(...fresh)
-      return { added: fresh, warnings: [] }
+      return { added: fresh, already: [], refused: [], warnings: [] }
     },
-    unfollow: async () => ({ removed: [] }),
+    unfollow: async () => ({ removed: [], kept: [] }),
     rememberRole: async () => undefined,
+    ensureRegistered: async () => undefined,
+    whileClaiming: (_role, claim) => claim(),
     stopping: () => stopping,
     onRoleRegained: () => undefined,
     capabilitiesChanged: () => undefined,

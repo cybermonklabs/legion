@@ -35,7 +35,7 @@ async function runHook(
   })
   const [exitCode, stdoutText, stderr] = await Promise.all([
     run.exited,
-    stdoutTarget === "pipe" ? new Response(run.stdout).text() : Promise.resolve(""),
+    run.stdout instanceof ReadableStream ? new Response(run.stdout).text() : Promise.resolve(""),
     new Response(run.stderr).text(),
   ])
   return { exitCode, stdout: stdoutText, stderr }
@@ -57,7 +57,6 @@ function parsedOutput(stdout: string): HookOutput {
   return JSON.parse(stdout)
 }
 
-/** List only non-empty notice-related files in the notices directory. */
 async function noticeFiles(scratch: string): Promise<string[]> {
   try {
     return await readdir(join(scratch, "notices"))
@@ -199,7 +198,6 @@ test("a new episode arriving after the hook consumed the notice writes a new fil
     expect(parsedOutput(first.stdout).systemMessage).toBe(firstNotice)
     expect(readSessionNoticeSync(file)).toBeUndefined()
 
-    // A new outage episode writes another notice
     const secondNotice = "second episode notice"
     await writeSessionNotice(file, secondNotice)
     expect(readSessionNoticeSync(file)).toBe(secondNotice)
@@ -246,7 +244,6 @@ test("exactly one of two concurrent hooks emits the notice; the other emits noth
     const file = sessionNoticeFile(scratch, SESSION)
     await writeSessionNotice(file, noticeText)
 
-    // Run two hooks concurrently — atomic rename ensures exactly one wins
     const [first, second] = await Promise.all([
       runHook(payload(), { CLAUDE_PLUGIN_DATA: scratch }),
       runHook(payload(), { CLAUDE_PLUGIN_DATA: scratch }),

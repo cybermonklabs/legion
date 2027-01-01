@@ -16,13 +16,13 @@ function repositoriesUnknownError(): EnvoyApiError {
 }
 
 describe("inboundUnavailableWithTopics", () => {
-  test("forwards newSession to the wrapped tracker", () => {
+  test("forwards sessionChanged to the wrapped tracker", () => {
     const told: InboundOutage[] = []
     const restored: InboundOutage[] = []
     const tracker = inboundUnavailableWithTopics((outage) => told.push(outage), {
       restored: (outage) => restored.push(outage),
     })
-    tracker.newSession()
+    tracker.sessionChanged()
     expect(told).toEqual([])
     expect(restored).toEqual([])
   })
@@ -82,7 +82,7 @@ describe("inboundUnavailableWithTopics", () => {
     expect(afterSecond).toBe(afterFirst + 1)
   })
 
-  test("newSession clears tracked withheld so the wrapper does not add a duplicate on accepted", () => {
+  test("sessionChanged clears tracked withheld so the wrapper does not add a duplicate on accepted", () => {
     const told: InboundOutage[] = []
     const restored: InboundOutage[] = []
     const tracker = inboundUnavailableWithTopics((outage) => told.push(outage), {
@@ -91,7 +91,7 @@ describe("inboundUnavailableWithTopics", () => {
 
     tracker.refused(repositoriesUnknownError())
     tracker.refused(new Error("refused completely"))
-    tracker.newSession()
+    tracker.sessionChanged()
     tracker.accepted()
 
     const githubCount = restored.filter(({ kind }) => kind === "github_withheld").length

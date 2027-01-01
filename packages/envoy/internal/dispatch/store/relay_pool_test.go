@@ -8,15 +8,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// openRelayTestStore is a store opened as cmd/dispatch opens it - a shared pool with the delivery
-// relay's pool opened beside it, as the boot opens it before it builds the outbox. The shared pool
-// here holds four connections rather than sharedPoolSize's, as
-// TestListenerIsServedWhileTheSharedPoolIsFullyAcquired opens its store: what these tests read is
-// the relay's own pool, which is the same at any shared size. Holding every shared
-// connection per test while other packages share the server would exceed its test budget
-// (testlimits.SuiteHeadroom).
 func openRelayTestStore(t *testing.T) *Store {
 	t.Helper()
 	config := openTestStore(t).Pool.Config().Copy()
@@ -152,11 +147,12 @@ func TestTheRelayAnswersWhileRequestsHoldEverySharedConnection(t *testing.T) {
 		t.Fatalf("end the relay's transaction: %v", err)
 	}
 
-	// The same statement unmarked waits for a connection the held ones never give back, so its
-	// own deadline is what ends it: this is what the relay was doing before it had a pool.
-	requestCtx, cancelRequest := context.WithTimeout(ctx, 250*time.Millisecond)
-	defer cancelRequest()
-	if err := database.Pool.QueryRow(requestCtx, "select 1").Scan(&one); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("an unmarked statement with every shared connection held: %v, want context.DeadlineExceeded", err)
-	}
+	testwait.Bubble(t, func(t testing.TB) {
+		requestCtx, cancelRequest := context.WithTimeout(ctx, time.Minute)
+		defer cancelRequest()
+		var one int
+		if err := database.Pool.QueryRow(requestCtx, "select 1").Scan(&one); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the same statement unmarked with every shared connection held: %v, want it to wait for one until its context's deadline, %v", err, context.DeadlineExceeded)
+		}
+	})
 }

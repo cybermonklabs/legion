@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, jest, setDefaultTimeout, spyOn, test } from "bun:test"
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { SESSION_HEARTBEAT_MS, SESSION_LIVE_WINDOW_MS } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
+import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher"
 import {
   createEnvoyClient,
   type SetRoleInput,
@@ -19,17 +20,18 @@ import pkg from "../package.json" with { type: "json" }
 import type { RoleRegainHook } from "../src/envoy-channel-server"
 import {
   type Delay,
+  endPane,
   type LegionClaim,
   legionPane,
   logLegion,
   paneDaemonClient,
-  ROLE_CLAIM_RETRY_MS,
-  ROLE_CLAIM_WAIT_MS,
   SAVED_MARKER_SUFFIX,
   startLegionClaim,
   stopPane,
   waitForTranscript,
 } from "../src/legion-claim"
+import { ROLE_CLAIM_RETRY_MS, ROLE_CLAIM_WAIT_MS } from "../src/legion-role-claim"
+import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
 
@@ -195,9 +197,11 @@ test("registers once the transcript exists, claims the claim token's role soft, 
       },
     },
     session: {
+      ensureRegistered: async () => undefined,
       rememberRole: async (role) => {
         remembered.push(role)
       },
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: (hook) => {
         regain = hook
       },
@@ -244,6 +248,7 @@ test("registers once the transcript exists, claims the claim token's role soft, 
       retryUnansweredConditionally: true,
       retryState: { conditioned: false, legacy: false },
       clientInstanceID: INSTANCE,
+      signal: expect.any(AbortSignal),
     },
   ])
   expect(remembered).toEqual([String(registered["claimToken"])])
@@ -348,9 +353,11 @@ test.each([
     clientInstanceID: INSTANCE,
     client,
     session: {
+      ensureRegistered: async () => undefined,
       rememberRole: async (role) => {
         remembered.push(role)
       },
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: () => undefined,
     },
     signal: new AbortController().signal,
@@ -414,9 +421,11 @@ test("a claim that landed logs each of the listener's warnings about it on the p
       }),
     },
     session: {
+      ensureRegistered: async () => undefined,
       rememberRole: async (role) => {
         remembered.push(role)
       },
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: () => undefined,
     },
     signal: new AbortController().signal,
@@ -463,7 +472,12 @@ test("a registration the daemon refuses logs the refusal, stops the pane, and cl
         return { claimed: false, holder: "x" }
       },
     },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
+      onRoleRegained: () => undefined,
+    },
     signal: new AbortController().signal,
     log: (line) => lines.push(line),
     stop: () => {
@@ -500,7 +514,12 @@ test("a role another live session holds stops the pane after it has said it is r
     }),
     clientInstanceID: INSTANCE,
     client: { setRole: async () => ({ claimed: false, holder: "ses_other" }) },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
+      onRoleRegained: () => undefined,
+    },
     signal: new AbortController().signal,
     log: (line) => lines.push(line),
     stop: () => {
@@ -554,9 +573,11 @@ test("a claim refused by a standing claim under this session's own id is asked a
       },
     },
     session: {
+      ensureRegistered: async () => undefined,
       rememberRole: async (role) => {
         remembered.push(role)
       },
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: () => undefined,
     },
     signal: new AbortController().signal,
@@ -580,6 +601,7 @@ test("a claim refused by a standing claim under this session's own id is asked a
       retryUnansweredConditionally: true,
       retryState: { conditioned: false, legacy: false },
       clientInstanceID: INSTANCE,
+      signal: expect.any(AbortSignal),
     })),
   )
   expect(setRoles).toHaveLength(3)
@@ -631,7 +653,12 @@ test("the wait asks on its own interval until the live window passes, and the gr
         }
       },
     },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
+      onRoleRegained: () => undefined,
+    },
     signal: new AbortController().signal,
     log: () => undefined,
     stop: () => {
@@ -682,7 +709,12 @@ test("a claim under this session's own id that is never granted stops the pane o
         return { claimed: false, holder: SESSION }
       },
     },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
+      onRoleRegained: () => undefined,
+    },
     signal: new AbortController().signal,
     log: (line) => lines.push(line),
     stop: () => {
@@ -726,7 +758,12 @@ test("a registration the daemon failed (5xx) stops the pane without replaying", 
     }),
     clientInstanceID: INSTANCE,
     client: { setRole: async () => ({ claimed: false, holder: "x" }) },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
+      onRoleRegained: () => undefined,
+    },
     signal: new AbortController().signal,
     log: (line) => lines.push(line),
     stop: () => {
@@ -781,7 +818,12 @@ async function bootOn(
         warnings: [],
       }),
     },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
+      onRoleRegained: () => undefined,
+    },
     signal: new AbortController().signal,
     log: () => undefined,
     stop: () => undefined,
@@ -791,6 +833,166 @@ async function bootOn(
   })
   return { posted, transcript, booted: claim.booted }
 }
+
+async function coldClaim(env: NodeJS.ProcessEnv) {
+  const configDir = await tempDir()
+  const pane = await legionPane({
+    LEGION_BOOT_TOKEN: "boot-1",
+    LEGION_DAEMON_URL: "http://daemon.test",
+    CLAUDE_CONFIG_DIR: configDir,
+    ...env,
+  })
+  if (pane === undefined) throw new Error("no Legion pane")
+  const { posted, fetch } = daemonAnswering((path) =>
+    path.endsWith("/claims/register")
+      ? Response.json(registeredClaim)
+      : new Response(null, { status: 204 }),
+  )
+  const polls: PromiseWithResolvers<void>[] = []
+  const roles: SetRoleInput[] = []
+  const stop = new AbortController()
+  const lines: string[] = []
+  let stopped = false
+  let firstTurn: (() => void) | undefined
+  const claim = startLegionClaim({
+    pane,
+    sessionID: SESSION,
+    daemon: createLegionDaemonClient("http://daemon.test", {
+      pluginContract: PLUGIN_CONTRACT,
+      fetch,
+    }),
+    clientInstanceID: INSTANCE,
+    client: {
+      setRole: async (input): Promise<SetRoleResult> => {
+        roles.push(input)
+        return {
+          claimed: true,
+          interest: { session_id: SESSION, machine_id: "m", dir: "/w", topics: [] },
+          warnings: [],
+        }
+      },
+    },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
+      onRoleRegained: () => undefined,
+    },
+    signal: stop.signal,
+    log: (line) => lines.push(line),
+    stop: () => {
+      stopped = true
+    },
+    onFirstTurn: (started) => {
+      firstTurn = started
+    },
+    env,
+    delay: async () => {
+      const poll = Promise.withResolvers<void>()
+      polls.push(poll)
+      await poll.promise
+    },
+  })
+  const transcript = join(configDir, "projects", "-work", `${SESSION}.jsonl`)
+  return {
+    claim,
+    posted,
+    polls,
+    roles,
+    lines,
+    transcript,
+    stopped: () => stopped,
+    submit: () => firstTurn?.(),
+    close: async () => {
+      stop.abort()
+      for (const poll of polls) poll.resolve()
+      await claim.booted
+    },
+  }
+}
+
+test("a launcher socket registers and readies a cold session without a transcript or a first turn", async () => {
+  jest.useFakeTimers()
+  const pane = await coldClaim({
+    [LAUNCHER_SOCKET_VARIABLE]: "/tmp/launcher.sock",
+    LEGION_CLAUDE_SESSION_ID: "an-old-launcher-id",
+    LEGION_CLAIM_FIRST_TURN_BOUND_MS: "25",
+  })
+  try {
+    await turnsUntil(
+      "registration or a transcript wait",
+      () => pane.posted.length > 0 || pane.polls.length > 0,
+    )
+    expect(pane.posted[0]).toEqual({
+      path: "/legion/v1/claims/register",
+      body: {
+        bootToken: "boot-1",
+        sessionId: SESSION,
+        agentId: SESSION,
+        pluginContract: PLUGIN_CONTRACT,
+      },
+    })
+    await pane.claim.booted
+    expect(pane.posted[1]).toEqual({
+      path: "/legion/v1/claims/ready",
+      body: {
+        claimToken: registeredClaim["claimToken"],
+        sessionId: SESSION,
+        secret: registeredClaim["secret"],
+        generation: registeredClaim["generation"],
+      },
+    })
+    expect(pane.roles).toEqual([])
+    await expect(stat(pane.transcript)).rejects.toMatchObject({ code: "ENOENT" })
+    jest.advanceTimersByTime(24)
+    await turn()
+    expect(pane.roles).toEqual([])
+    jest.advanceTimersByTime(1)
+    await pane.claim.claimed
+    expect(pane.roles.map(({ role, sessionID }) => ({ role, sessionID }))).toEqual([
+      { role: String(registeredClaim["claimToken"]), sessionID: SESSION },
+    ])
+    await expect(stat(pane.transcript)).rejects.toMatchObject({ code: "ENOENT" })
+    expect(pane.stopped()).toBe(false)
+    expect(pane.lines).toEqual([])
+  } finally {
+    await pane.close()
+  }
+})
+
+test.each([undefined, "", " "] as const)(
+  "without a configured launcher socket (%s), registration waits for both the transcript and its saved marker",
+  async (socket) => {
+    const pane = await coldClaim({
+      [LAUNCHER_SOCKET_VARIABLE]: socket,
+      LEGION_CLAUDE_SESSION_ID: SESSION,
+    })
+    try {
+      await turnsUntil("the missing transcript wait", () => pane.polls.length === 1)
+      expect(pane.posted).toEqual([])
+      await mkdir(join(pane.transcript, ".."), { recursive: true })
+      await writeFile(pane.transcript, "{}\n")
+      pane.polls[0]?.resolve()
+      await turnsUntil(
+        "the saved marker wait",
+        () => pane.polls.length === 2 || pane.posted.length > 0,
+      )
+      expect(pane.posted).toEqual([])
+      await writeFile(`${pane.transcript}${SAVED_MARKER_SUFFIX}`, "")
+      pane.polls[1]?.resolve()
+      await pane.claim.booted
+      expect(pane.posted.map(({ path }) => path)).toEqual([
+        "/legion/v1/claims/register",
+        "/legion/v1/claims/ready",
+      ])
+      expect(pane.posted[0]?.body["ompSessionFile"]).toBe(pane.transcript)
+      pane.submit()
+      await pane.claim.claimed
+    } finally {
+      await pane.close()
+    }
+  },
+)
 
 test("in a pod whose launcher keeps the transcript, the registration waits for the launcher's first save", async () => {
   const polls: PromiseWithResolvers<void>[] = []
@@ -830,6 +1032,8 @@ async function registeredPane(options: {
   readonly env: Record<string, string>
   readonly beforeRegistration?: (submitPrompt: () => void) => void
   readonly registration?: Record<string, unknown>
+  readonly signal?: AbortSignal
+  readonly setRole?: (input: SetRoleInput) => Promise<SetRoleResult>
 }): Promise<{
   readonly submitPrompt: () => void
   readonly claim: LegionClaim
@@ -864,6 +1068,7 @@ async function registeredPane(options: {
     client: {
       setRole: async (input): Promise<SetRoleResult> => {
         setRoles.push(input)
+        if (options.setRole !== undefined) return await options.setRole(input)
         return {
           claimed: true,
           interest: { session_id: SESSION, machine_id: "m", dir: "/w", topics: [] },
@@ -872,12 +1077,14 @@ async function registeredPane(options: {
       },
     },
     session: {
+      ensureRegistered: async () => undefined,
       rememberRole: async (role) => {
         remembered.push(role)
       },
+      whileClaiming: (_role, claim) => claim(),
       onRoleRegained: () => undefined,
     },
-    signal: new AbortController().signal,
+    signal: options.signal ?? new AbortController().signal,
     log: (line) => lines.push(line),
     stop: () => {
       stops += 1
@@ -915,6 +1122,7 @@ test("the name is taken at the turn the server signals, not at the boot, and two
       retryUnansweredConditionally: true,
       retryState: { conditioned: false, legacy: false },
       clientInstanceID: INSTANCE,
+      signal: expect.any(AbortSignal),
     },
   ])
   expect(pane.remembered).toEqual([token])
@@ -938,9 +1146,34 @@ test("a registration that replaces a session has the claim name that session as 
       retryUnansweredConditionally: true,
       retryState: { conditioned: false, legacy: false },
       clientInstanceID: INSTANCE,
+      signal: expect.any(AbortSignal),
       previousSessionID: "ses_replaced",
     },
   ])
+  expect(pane.stops()).toBe(0)
+})
+
+test("the server's stop cancels a role claim that is still on its way, and does not stop the pane again", async () => {
+  const stopping = new AbortController()
+  const asked = Promise.withResolvers<AbortSignal | undefined>()
+  const pane = await registeredPane({
+    env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000" },
+    signal: stopping.signal,
+    setRole: async ({ signal }) => {
+      const cancelled = Promise.withResolvers<never>()
+      signal?.addEventListener("abort", () => cancelled.reject(signal.reason), { once: true })
+      asked.resolve(signal)
+      return await cancelled.promise
+    },
+  })
+  pane.submitPrompt()
+  const signal = await settled("the claim to reach the listener", asked.promise)
+  stopping.abort()
+  expect(signal?.aborted).toBe(true)
+  await settled("the claim to end", pane.claim.claimed)
+  expect(pane.setRoles).toHaveLength(1)
+  expect(pane.remembered).toEqual([])
+  expect(pane.lines).toEqual([])
   expect(pane.stops()).toBe(0)
 })
 
@@ -1055,3 +1288,102 @@ test("stopPane once the server's stop has begun writes nothing and ends nothing"
     pane.restore()
   }
 })
+
+const notSent = (recorded: number, current: number): string =>
+  `[legion] not sending SIGTERM: the pane's parent was process ${recorded} at this server's start and is process ${current} now, and only an unchanged parent above process 1 is the pane; this server stops when its input closes\n`
+
+test("endPane sends one SIGTERM to the parent this server started under while it is still the parent", () => {
+  const pane = paneServer()
+  try {
+    endPane()
+
+    expect(pane.kills.mock.calls).toEqual([[process.ppid, "SIGTERM"]])
+    expect(pane.written).not.toHaveBeenCalled()
+  } finally {
+    pane.restore()
+  }
+})
+
+test("endPane signals nothing once this server's parent is not the one it started under, says both, and returns", () => {
+  const pane = paneServer()
+  const exits = spyOn(process, "exit").mockImplementation(() => {
+    throw new Error("endPane exited the process")
+  })
+  const started = process.ppid + 1
+  try {
+    endPane(pane.server.log, { recorded: started, current: process.ppid })
+
+    expect(pane.kills).not.toHaveBeenCalled()
+    expect(exits).not.toHaveBeenCalled()
+    expect(pane.written.mock.calls.map(([line]) => line)).toEqual([notSent(started, process.ppid)])
+  } finally {
+    exits.mockRestore()
+    pane.restore()
+  }
+})
+
+test("endPane signals no parent that is process 1, or process 0 outside this namespace", () => {
+  const pane = paneServer()
+  try {
+    endPane(pane.server.log, { recorded: 4242, current: 1 })
+    endPane(pane.server.log, { recorded: 1, current: 1 })
+    endPane(pane.server.log, { recorded: 0, current: 0 })
+
+    expect(pane.kills).not.toHaveBeenCalled()
+    expect(pane.written.mock.calls.map(([line]) => line)).toEqual([
+      notSent(4242, 1),
+      notSent(1, 1),
+      notSent(0, 0),
+    ])
+  } finally {
+    pane.restore()
+  }
+})
+
+test.skipIf(process.platform !== "linux")(
+  "a pane whose parent has exited sends no SIGTERM to the subreaper that adopted it",
+  async () => {
+    const observer = Bun.spawn(
+      [process.execPath, join(import.meta.dir, "end-pane-orphan.ts"), "observer"],
+      {
+        env: { ...process.env, ...NO_TRANSPILER_CACHE },
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    )
+    try {
+      const [report, stderr] = await settled(
+        "the observer, the pane's first parent and the orphaned pane to end",
+        Promise.all([
+          new Response(observer.stdout).text(),
+          new Response(observer.stderr).text(),
+          observer.exited,
+        ]),
+      )
+      expect({
+        exitCode: observer.exitCode,
+        signalCode: observer.signalCode,
+        stderr,
+      }).toMatchObject({ exitCode: 0, signalCode: null })
+      const {
+        observer: adopter,
+        parent,
+        pane,
+      } = JSON.parse(report) as {
+        readonly observer: number
+        readonly parent: number
+        readonly pane: readonly unknown[]
+      }
+      expect(pane).toEqual([
+        { ready: true, parent },
+        { ended: true, parent: adopter },
+      ])
+      expect(stderr.split("\n").filter((line) => line.startsWith("[legion]"))).toEqual([
+        notSent(parent, adopter).trimEnd(),
+      ])
+    } finally {
+      observer.kill("SIGKILL")
+    }
+  },
+)

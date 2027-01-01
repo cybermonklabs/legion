@@ -68,7 +68,7 @@ fi
 [ "$clients" = 0 ] || mode=clients
 if [ "$deployment_ref_given" = 1 ]; then
   [ "$mode" = daemons ] || usage "--deployment-ref is for direct daemon checks"
-  [[ $deployment_ref =~ ^[0-9a-f]{40}$ ]] || usage "--deployment-ref must be a full lowercase commit ID"
+  [[ $deployment_ref =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] || usage "--deployment-ref must be a full lowercase commit ID"
 fi
 [ "$mode" = listeners ] || [ -n "$projects_manifest" ] || usage "DAEMON_RELEASE_GATE_PROJECTS is required: name the deployment's project manifest"
 [ "$mode" = listeners ] || renderer_path_valid || usage "DAEMON_RELEASE_GATE_PROJECTS_RENDERER must name an absolute executable path"
@@ -329,7 +329,6 @@ trap 'gate_reader_stop; rm -rf "$work"' EXIT
 shut=0
 unknown=0
 compared=0
-judged_verb=runs
 
 printable() {
   if printable_ascii "$1"; then
@@ -366,7 +365,7 @@ resolve_deployment_head() {
     deployment_error="cannot read ${deployment} at $deployment_ref: $(first_line "$work/err")"
     return 1
   fi
-  if ! [[ $answer =~ ^[0-9a-f]{40}$ ]] ||
+  if ! [[ $answer =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] ||
     { [ "$deployment_ref" != HEAD ] && [ "$answer" != "$deployment_ref" ]; }; then
     deployment_error="cannot identify ${deployment} at $deployment_ref: GitHub answered $(printable "$answer")"
     return 1
@@ -477,8 +476,8 @@ if not isinstance(repository, str) or repository.lower() != sys.argv[2].lower():
 if manifest.get("stack") != "prod":
     sys.exit("stack must be prod")
 revision = manifest.get("revision")
-if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
-    sys.exit("revision must be a full lowercase deployment commit ID")
+if not isinstance(revision, str):
+    sys.exit("revision must be a deployment commit ID")
 
 projects = {}
 for index, entry in enumerate(manifest["projects"], start=1):
@@ -521,11 +520,11 @@ load_entries() {
     return 0
   fi
   local manifest_revision status=0
-  if ! manifest_revision=$(jq -er '.revision' "$work/candidate.json" 2>"$work/err"); then
+  if ! manifest_revision=$(jq -ae '.revision' "$work/candidate.json" 2>"$work/err"); then
     entries_error="cannot read the revision of project manifest $manifest_label: $(first_line "$work/err")"
     return 0
   fi
-  if [ "$manifest_revision" != "$deployment_head" ]; then
+  if [ "$manifest_revision" != "\"$deployment_head\"" ]; then
     entries_error="project manifest $manifest_label names revision $manifest_revision, but $deployment at $deployment_ref is $deployment_head"
     return 0
   fi
@@ -757,7 +756,7 @@ PY
 }
 
 judge() {
-  local key=$1 ref=$2 repo via=""
+  local key=$1 ref=$2 verb=${3:-runs} repo via=""
   compared=$((compared + 1))
   if ! read_pin "$key" "$ref"; then
     unknown=$((unknown + 1))
@@ -773,7 +772,7 @@ judge() {
       return
     fi
     if ! grep -qxF -- "$repo" "$work/aliases"; then
-      printf 'GATE SHUT: %s %s an image built from %s\n' "$key" "$judged_verb" "$(printable "$source")"
+      printf 'GATE SHUT: %s %s an image built from %s\n' "$key" "$verb" "$(printable "$source")"
       shut=$((shut + 1))
       return
     fi
@@ -784,11 +783,11 @@ judge() {
     unknown=$((unknown + 1))
     return
   fi
-  compare_revision "$key" "$revision" "$revision" "$via"
+  compare_revision "$key" "$revision" "$revision" "$via" "$verb"
 }
 
 compare_revision() {
-  local key=$1 runs=$2 revision=$3 via=$4 answer status behind_by
+  local key=$1 runs=$2 revision=$3 via=$4 verb=${5:-runs} answer status behind_by
   if ! answer=$(gh api "repos/cybermonklabs/legion/compare/${commit}...${revision}" --jq '{status,behind_by}' 2>"$work/err"); then
     printf 'UNKNOWN: %s: cannot compare %s...%s in cybermonklabs/legion: %s\n' "$key" "$commit" "$revision" "$(first_line "$work/err")"
     unknown=$((unknown + 1))
@@ -800,14 +799,14 @@ compare_revision() {
     return
   fi
   case "$status:$behind_by" in
-    ahead:0) printf 'PASS: %s %s %s (ahead of %s)%s\n' "$key" "$judged_verb" "$runs" "$commit" "$via" ;;
-    identical:0) printf 'PASS: %s %s %s (identical to %s)%s\n' "$key" "$judged_verb" "$runs" "$commit" "$via" ;;
+    ahead:0) printf 'PASS: %s %s %s (ahead of %s)%s\n' "$key" "$verb" "$runs" "$commit" "$via" ;;
+    identical:0) printf 'PASS: %s %s %s (identical to %s)%s\n' "$key" "$verb" "$runs" "$commit" "$via" ;;
     behind:*)
-      printf 'GATE SHUT: %s %s %s (behind %s by %s)%s\n' "$key" "$judged_verb" "$runs" "$commit" "$(printable "$behind_by")" "$via"
+      printf 'GATE SHUT: %s %s %s (behind %s by %s)%s\n' "$key" "$verb" "$runs" "$commit" "$(printable "$behind_by")" "$via"
       shut=$((shut + 1))
       ;;
     diverged:*)
-      printf 'GATE SHUT: %s %s %s (diverged from %s, behind by %s)%s\n' "$key" "$judged_verb" "$runs" "$commit" "$(printable "$behind_by")" "$via"
+      printf 'GATE SHUT: %s %s %s (diverged from %s, behind by %s)%s\n' "$key" "$verb" "$runs" "$commit" "$(printable "$behind_by")" "$via"
       shut=$((shut + 1))
       ;;
     *)
@@ -815,58 +814,6 @@ compare_revision() {
       unknown=$((unknown + 1))
       ;;
   esac
-}
-
-running_images() {
-  local namespace=${running_daemon%%/*} name=${running_daemon#*/} selector
-  running_error=""
-  if ! kubectl --context "$kube_context" --request-timeout=60s -n "$namespace" get deployment "$name" -o json >"$work/deployment.json" 2>"$work/err"; then
-    running_error="cannot read the Deployment: $(first_line "$work/err")"
-    return 1
-  fi
-  if ! selector=$(jq -r '.spec.selector | select((.matchExpressions // []) == []) | .matchLabels | to_entries
-      | select(length > 0) | map("\(.key)=\(.value)") | join(",")' "$work/deployment.json" 2>"$work/err") || [ -z "$selector" ]; then
-    running_error="its Deployment selects its pods by no plain list of labels"
-    return 1
-  fi
-  if ! kubectl --context "$kube_context" --request-timeout=60s -n "$namespace" get pods -l "$selector" -o json >"$work/pods.json" 2>"$work/err"; then
-    running_error="cannot list its pods: $(first_line "$work/err")"
-    return 1
-  fi
-  if ! jq -r --arg reference "$image_reference" '
-      [.items[] | select(.status.phase != "Succeeded" and .status.phase != "Failed")]
-      | if length == 0 then "UNREAD\tno pod of it runs" else .[]
-        | .metadata.name as $pod | (.status.containerStatuses // []) as $containers
-        | if (.spec.containers | length) != 1 then "UNREAD\tits pod \($pod) runs more than one container, so which is the daemon is unknown"
-          elif ($containers | length) != 1 or $containers[0].ready != true or $containers[0].state.running == null then "UNREAD\tits pod \($pod) is not ready"
-          elif $containers[0].imageID | test($reference) and test("@sha256:[0-9a-f]{64}$") then "IMAGE\t\($containers[0].imageID)"
-          else "UNREAD\tits pod \($pod) names no image digest" end
-        end' "$work/pods.json" >"$work/running" 2>"$work/err" || [ ! -s "$work/running" ]; then
-    running_error="cannot read its pods: $([ -s "$work/err" ] && first_line "$work/err" || printf 'kubectl listed nothing')"
-    return 1
-  fi
-  sort -u -o "$work/running" "$work/running"
-}
-
-project_daemon() {
-  local key=$1 pinned=$2 running what detail
-  judged_verb=pins
-  judge "$key" "$pinned"
-  judged_verb=runs
-  running="$key ($running_daemon in $(printable "$kube_context"))"
-  if ! running_images; then
-    printf 'UNKNOWN: %s: %s\n' "$running" "$running_error"
-    unknown=$((unknown + 1))
-    return
-  fi
-  while IFS=$'\t' read -r what detail; do
-    if [ "$what" = IMAGE ]; then
-      judge "$running" "$detail"
-    else
-      printf 'UNKNOWN: %s: %s\n' "$running" "$(printable "$detail")"
-      unknown=$((unknown + 1))
-    fi
-  done <"$work/running"
 }
 
 stack_pin() {
@@ -948,6 +895,8 @@ gate_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
 readonly gate_lib
 # shellcheck source=lib/daemon-release-gate-read-vm-hub.sh
 source "${gate_lib}/daemon-release-gate-read-vm-hub.sh"
+# shellcheck source=lib/daemon-release-gate-read-running-daemon.sh
+source "${gate_lib}/daemon-release-gate-read-running-daemon.sh"
 # shellcheck source=lib/daemon-release-gate-read-image-clients.sh
 source "${gate_lib}/daemon-release-gate-read-image-clients.sh"
 # shellcheck source=lib/daemon-release-gate-read-developer-box.sh

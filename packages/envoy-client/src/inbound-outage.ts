@@ -134,9 +134,6 @@ export interface InboundOutageTelling {
   readonly count: number;
   readonly since: number;
   readonly writes: boolean;
-  /** Call when a display attempt that `writes` counted failed; the tracker
-   *  clears the written flag so the next same-depth refusal triggers `tell`
-   *  again.  Safe to call after recovery or from a stale episode. */
   readonly rearm: () => void;
 }
 
@@ -144,7 +141,7 @@ export interface InboundUnavailable {
   noRelay(error: unknown, relayMissing?: string): void;
   refused(error: unknown): void;
   accepted(): void;
-  newSession(): void;
+  sessionChanged(): void;
 }
 
 export interface InboundUnavailableOptions {
@@ -164,6 +161,7 @@ interface FamilyTellings {
 interface CurrentOutage {
   told: InboundOutage;
   written: boolean;
+  refreshed: boolean;
   counted: Set<OutageFamily>;
 }
 
@@ -221,13 +219,15 @@ export function inboundUnavailable(
     if (stopping()) return;
     const at = now();
     if (current !== undefined && OUTAGE_DEPTH[kind] <= OUTAGE_DEPTH[current.told.kind]) {
+      current.refreshed = true;
       if (!current.written && due(current.told.kind, at)) write(current, true, at);
       return;
     }
     const writtenBefore = current?.written === true;
     const told = { kind, why: messageFor(error) };
-    current ??= { told, written: false, counted: new Set() };
+    current ??= { told, written: false, refreshed: true, counted: new Set() };
     current.told = told;
+    current.refreshed = true;
     const family = OUTAGE_FAMILY[kind];
     if (!current.counted.has(family)) {
       current.counted.add(family);
@@ -264,9 +264,9 @@ export function inboundUnavailable(
       const last = current;
       if (last === undefined || stopping()) return;
       current = undefined;
-      restored?.(last.told, telling(last, last.written));
+      if (last.refreshed) restored?.(last.told, telling(last, last.written));
     },
-    newSession() {
+    sessionChanged() {
       families.inbound = fresh();
       families.github = fresh();
       if (current === undefined) return;
@@ -274,6 +274,7 @@ export function inboundUnavailable(
       current = {
         told: current.told,
         written: false,
+        refreshed: false,
         counted: new Set([family]),
       };
       families[family] = { count: 1, since: now(), written: undefined };
@@ -295,10 +296,10 @@ export function inboundUnavailableWithTopics(
   });
   return {
     noRelay: tracker.noRelay,
-    newSession() {
+    sessionChanged() {
       withheld = undefined;
       ended = [];
-      tracker.newSession();
+      tracker.sessionChanged();
     },
     refused(error) {
       if (refusalKind(error) === "github_withheld") {

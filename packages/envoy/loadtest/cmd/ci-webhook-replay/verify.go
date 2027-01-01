@@ -86,6 +86,10 @@ func judge(sent []sentLine, copies []copyLine, facts map[string]dbFacts, runs ma
 		if len(stored[id]) != 1 {
 			problems = append(problems, fmt.Sprintf("%s %d copies on the stream, want 1", prefix, len(stored[id])))
 		}
+		wantDigest := s.CopySHA256
+		if wantDigest == "" {
+			wantDigest = s.SHA256
+		}
 		var c copyLine
 		for _, seq := range slices.Sorted(maps.Keys(stored[id])) {
 			c = stored[id][seq]
@@ -94,8 +98,8 @@ func judge(sent []sentLine, copies []copyLine, facts map[string]dbFacts, runs ma
 				problems = append(problems, fmt.Sprintf("%s the copy at sequence %d: %s", prefix, seq, c.Invalid))
 			case c.Kind != s.Event:
 				problems = append(problems, fmt.Sprintf("%s the copy at sequence %d is under kind %s", prefix, seq, c.Kind))
-			case c.SHA256 != s.SHA256:
-				problems = append(problems, fmt.Sprintf("%s the copy at sequence %d holds a payload other than the body sent", prefix, seq))
+			case c.SHA256 != wantDigest:
+				problems = append(problems, fmt.Sprintf("%s the copy at sequence %d holds an unexpected payload digest", prefix, seq))
 			}
 		}
 		effect := ciKinds[s.Event]

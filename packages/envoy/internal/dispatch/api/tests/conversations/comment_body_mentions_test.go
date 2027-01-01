@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -412,17 +413,17 @@ func TestCommentPartiesOfNamesThePersonByKind(t *testing.T) {
 		{"an agent address in a code span", "`dispatch://agent/s1` names nobody.", nil, nil, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			parties, err := core.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(tc.body, text.Origins{}))
+			parties, err := conversationkit.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(tc.body, text.Origins{}))
 			if (err != nil) != tc.refused {
 				t.Fatalf("commentPartiesOf(%q) error = %v, want refusal: %v", tc.body, err, tc.refused)
 			}
 			if err != nil {
 				return
 			}
-			if !slices.Equal(core.CommentPartiesTargetsForTest(&parties), tc.targets) || !slices.Equal(core.CommentPartiesPeopleForTest(&parties), tc.people) ||
-				core.CommentPartiesNamedForTest(&parties) != tc.named {
+			if !slices.Equal(parties.Targets, tc.targets) || !slices.Equal(parties.People, tc.people) ||
+				parties.Named != tc.named {
 				t.Errorf("commentPartiesOf(%q) = %#v / people %#v / named %v, want %#v / people %#v / named %v",
-					tc.body, core.CommentPartiesTargetsForTest(&parties), core.CommentPartiesPeopleForTest(&parties), core.CommentPartiesNamedForTest(&parties), tc.targets, tc.people, tc.named)
+					tc.body, parties.Targets, parties.People, parties.Named, tc.targets, tc.people, tc.named)
 			}
 		})
 	}
@@ -433,15 +434,15 @@ func TestCommentPartiesOfKeepsEachPersonsLoginOnceInOrder(t *testing.T) {
 	t.Parallel()
 	body := "[Bob wrote this](dispatch://person/bob@example.com), [@Bob](dispatch://person/bob@example.com), " +
 		"[@Alice](dispatch://person/alice@example.com) and [@Bob again](dispatch://person/bob@example.com) should see this."
-	parties, err := core.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(body, text.Origins{}))
+	parties, err := conversationkit.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(body, text.Origins{}))
 	if err != nil {
 		t.Fatalf("commentPartiesOf(%q) = %v", body, err)
 	}
-	if want := []string{"bob@example.com", "alice@example.com"}; !slices.Equal(core.CommentPartiesPeopleForTest(&parties), want) {
-		t.Fatalf("people = %#v, want %#v: each login once, in the order the body names them", core.CommentPartiesPeopleForTest(&parties), want)
+	if want := []string{"bob@example.com", "alice@example.com"}; !slices.Equal(parties.People, want) {
+		t.Fatalf("people = %#v, want %#v: each login once, in the order the body names them", parties.People, want)
 	}
-	if len(core.CommentPartiesTargetsForTest(&parties)) != 0 {
-		t.Fatalf("targets = %#v, want none: nothing is delivered to a person", core.CommentPartiesTargetsForTest(&parties))
+	if len(parties.Targets) != 0 {
+		t.Fatalf("targets = %#v, want none: nothing is delivered to a person", parties.Targets)
 	}
 }
 

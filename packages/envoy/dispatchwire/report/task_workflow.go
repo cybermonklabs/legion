@@ -77,7 +77,8 @@ type TaskLaunchQuery struct {
 
 // TaskLaunchEligibility confirms that the exact bound launch may receive work.
 type TaskLaunchEligibility struct {
-	Eligible bool `json:"eligible"`
+	Eligible bool           `json:"eligible"`
+	TaskText *SavedTaskText `json:"task_text,omitempty" description:"When the launch's task text was saved and first read. It never holds the text."`
 }
 
 // IssueWorkflowSnapshot is the answer to GET /api/v2/issues/{key}/workflow.
@@ -89,7 +90,7 @@ type IssueWorkflowSnapshot struct {
 
 // WorkflowIssueFacts holds admission and relationship facts for a snapshot reader.
 type WorkflowIssueFacts struct {
-	Status    string                  `json:"status"`
+	Status    string                  `json:"status" closedset:"issue_status"`
 	Labeled   bool                    `json:"labeled"`
 	Parent    *WorkflowParentTask     `json:"parent"`
 	Children  []WorkflowChildSnapshot `json:"children" nullable:"false"`
@@ -155,6 +156,7 @@ type TaskSlot struct {
 	ID                     string                 `json:"id"`
 	Key                    string                 `json:"key"`
 	Role                   string                 `json:"role"`
+	TakeRepository         string                 `json:"take_repository,omitempty"`
 	Serves                 *string                `json:"serves" nullable:"true"`
 	MergeOccurrence        *string                `json:"merge_occurrence" nullable:"true"`
 	ReadinessRevision      int64                  `json:"readiness_revision"`
@@ -178,7 +180,7 @@ type TaskSlot struct {
 // TaskChild describes the issue bound to a task, not an arbitrary issue child.
 type TaskChild struct {
 	Issue  string `json:"issue"`
-	Status string `json:"status"`
+	Status string `json:"status" closedset:"issue_status"`
 	Open   bool   `json:"open"`
 }
 
@@ -249,6 +251,8 @@ type TaskAttempt struct {
 	Report            *Receipt               `json:"report,omitempty"`
 	Decision          TaskDecision           `json:"decision,omitempty"`
 	CheckSerial       int64                  `json:"check_serial,omitempty"`
+	TestedCommit      string                 `json:"tested_commit,omitempty" description:"For a testing task's report: the commit whose checks decide it. That is the commit the report names, or else the head of the task's pull request when the report arrived."`
+	ChecksNotPassed   []string               `json:"checks_not_passed,omitempty" description:"For a testing task's report that the checks failed: each applicable check, other than CI, that did not pass at the tested commit."`
 	Current           bool                   `json:"current"`
 	PassStands        bool                   `json:"pass_stands"`
 	Delivered         bool                   `json:"delivered"`

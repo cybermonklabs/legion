@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -90,7 +89,12 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		return 1
 	}
 	defer database.Pool.Close()
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, ciBackfillClient(env.lookup)...)
+	credential, err := subcommandBusCredential(env)
+	if err != nil {
+		fmt.Fprintf(errOut, "ci-backfill: %v\n", err)
+		return 1
+	}
+	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, append(ciBackfillClient(env.lookup), credential)...)
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-backfill: connect NATS: %v\n", err)
 		return 1

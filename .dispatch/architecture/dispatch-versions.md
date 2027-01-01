@@ -3,5 +3,6 @@ title: Stored document versions accessor
 parent: dispatch-platform
 depends_on:
   dispatch-pmdoc: build
-paths: [packages/envoy/internal/dispatch/versions]
+  dispatch-store: build
+paths: [packages/envoy/internal/dispatch/versions, packages/envoy/cmd/dispatch/boot_config_versions.go]
 ---

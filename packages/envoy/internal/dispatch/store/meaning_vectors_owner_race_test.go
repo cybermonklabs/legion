@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -20,7 +22,6 @@ func TestMeaningVectorOwnerMetadataDoesNotOverwriteConcurrentEmbedding(t *testin
 					t.Fatal(err)
 				}
 			}
-			exec(`insert into projects (key, name, default_assignee) values ('MVTO', 'Destination', 'alice@d.example')`)
 			exec(`insert into artifacts (id, project_key, slug, name, kind, created_by)
 				values ($1::uuid, 'LABL', 'doc', 'Document', 'doc', '{"kind":"user","id":"alice"}')`, id)
 			exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
@@ -44,6 +45,9 @@ func TestMeaningVectorOwnerMetadataDoesNotOverwriteConcurrentEmbedding(t *testin
 				   where v.kind = p_kind and v.owner_id = p_owner and e.kind = v.kind and e.id = v.id
 				     and a.id::text = p_owner;
 				end $$`)
+				exec(`drop trigger meaning_vectors_artifact_changed on artifacts;
+					create trigger meaning_vectors_artifact_changed after update of created_by on artifacts
+					for each row execute function meaning_vectors_owner_changed()`)
 			}
 			writer, err := db.Pool.Begin(ctx)
 			if err != nil {
@@ -69,7 +73,7 @@ func TestMeaningVectorOwnerMetadataDoesNotOverwriteConcurrentEmbedding(t *testin
 			}
 			ownerDone := make(chan error, 1)
 			go func() {
-				_, err := owner.Exec(ctx, `update artifacts set project_key='MVTO', created_by='{"kind":"agent","id":"bob"}' where id=$1::uuid`, id)
+				_, err := owner.Exec(ctx, `update artifacts set created_by='{"kind":"agent","id":"bob"}' where id=$1::uuid`, id)
 				ownerDone <- err
 			}()
 			ownerReceived := false
@@ -141,13 +145,70 @@ func TestMeaningVectorOwnerMetadataDoesNotOverwriteConcurrentEmbedding(t *testin
 				from meaning_vectors where kind='document_block' and owner_id=$1`, id).Scan(&model, &author, &newVector); err != nil {
 				t.Fatal(err)
 			}
-			wantModel, wantNewVector := "second", true
+			wantModel, wantNewVector, wantAuthor := "second", true, "user"
 			if control {
-				wantModel, wantNewVector = "first", false
+				wantModel, wantNewVector, wantAuthor = "first", false, "agent"
 			}
-			if model != wantModel || newVector != wantNewVector || author != "agent" {
-				t.Fatalf("control=%t: model=%q new vector=%t author=%q; want model=%q new vector=%t author=agent", control, model, newVector, author, wantModel, wantNewVector)
+			if model != wantModel || newVector != wantNewVector || author != wantAuthor {
+				t.Fatalf("control=%t: model=%q new vector=%t author=%q; want model=%q new vector=%t author=%q", control, model, newVector, author, wantModel, wantNewVector, wantAuthor)
 			}
 		})
+	}
+}
+
+// TestAKeyMoveWaitsForTheEmbeddingWriterAndThenMovesItsWindowsKey repeats the repair until its queue is empty. One pass can
+// leave the entry for a later one: a claim takes no entry seen after the start of the oldest open transaction, and
+// PostgreSQL lets an idle connection catch up in one that shows the start of its last statement.
+func TestAKeyMoveWaitsForTheEmbeddingWriterAndThenMovesItsWindowsKey(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := openLabelTestStore(t)
+	const id = "11111111-1111-4111-8111-111111111111"
+	changeRow(t, db, `insert into projects (key, name, default_assignee) values ('MVTO', 'Destination', 'alice@d.example')`)
+	changeRow(t, db, `insert into artifacts (id, project_key, slug, name, kind, created_by)
+		values ($1::uuid, 'LABL', 'doc', 'Document', 'doc', '{"kind":"user","id":"alice"}')`, id)
+	changeRow(t, db, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+		values ('document_block', $1, 'test', 'hash', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'first', now())`, id+"#b1")
+
+	writer, writerPID := beginRowSecurityTransaction(t, ctx, db, pgx.TxOptions{})
+	if _, err := writer.Exec(ctx, `update embeddings set model = 'second',
+		embedding = ('[' || array_to_string(array_fill(0.02::real, array[1536]), ',') || ']')::vector
+		where kind = 'document_block' and id = $1`, id+"#b1"); err != nil {
+		t.Fatal(err)
+	}
+	mover, moverPID := beginRowSecurityTransaction(t, ctx, db, pgx.TxOptions{})
+	moved := startRowSecurityStatement(t, ctx, mover, `update artifacts set project_key = 'MVTO', created_by = '{"kind":"agent","id":"bob"}' where id = $1::uuid`, id)
+	if err, early := awaitBlockedBy(t, db, writerPID, moverPID, moved); early {
+		t.Fatalf("the key move did not wait for the embedding writer: %v", err)
+	}
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the key move after the embedding writer commits", moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := mover.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if queued := repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs where kind = 'document_block' and owner_id = $1`, id); queued != 1 {
+		t.Fatalf("the key move queued %d repairs of its document, want 1", queued)
+	}
+	finishRepairs(t, ctx, db)
+
+	var held, label string
+	if err := db.Pool.QueryRow(ctx, `select subject_project, project_key from embeddings where kind = 'document_block' and id = $1`, id+"#b1").Scan(&held, &label); err != nil {
+		t.Fatal(err)
+	}
+	if held != "MVTO" || label != "LABL" {
+		t.Errorf("the window's key names the project %q and its label %q, want MVTO and LABL: no move writes the label", held, label)
+	}
+	var copies string
+	if err := db.Pool.QueryRow(ctx, `select coalesce(string_agg(concat_ws(' ', project_key, model, author_kind,
+			case when embedding = ('[' || array_to_string(array_fill(0.02::real, array[1536]), ',') || ']')::halfvec(1536) then 'new' else 'other' end, 'vector'), ', ' order by project_key), 'none')
+		from meaning_vectors where kind = 'document_block' and owner_id = $1`, id).Scan(&copies); err != nil {
+		t.Fatal(err)
+	}
+	if want := "MVTO second agent new vector"; copies != want {
+		t.Errorf("the vector copies under the moved document are %q, want %q", copies, want)
 	}
 }

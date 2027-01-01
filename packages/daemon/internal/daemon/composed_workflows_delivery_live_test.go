@@ -248,10 +248,14 @@ func (f *composedOutside) deliveryListener() *statesListener {
 	}
 	defer conn.Close(f.t.Context())
 	head := f.gitHome.Head(f.t, "main")
-	tag, err := conn.Exec(f.t.Context(), `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())`, composedSourceRepo, head)
-	if err != nil || tag.RowsAffected() != 1 {
-		f.t.Fatalf("configure the isolated repository's default branch at %s: %s (%v)", head, tag, err)
+	if _, err := conn.Exec(f.t.Context(), `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now()) on conflict (repo) do nothing`, composedSourceRepo, head); err != nil {
+		f.t.Fatal(err)
+	}
+	var recorded bool
+	if err := conn.QueryRow(f.t.Context(), `select default_branch = 'main' and base_sha = $2
+		from merge_window_repositories where repo = $1`, composedSourceRepo, head).Scan(&recorded); err != nil || !recorded {
+		f.t.Fatalf("verify the isolated repository's default branch at %s: recorded=%t (%v)", head, recorded, err)
 	}
 	composedCapture(f.t, f.name+"-repository-default.json", map[string]string{
 		"repository": composedSourceRepo, "default_branch": "main", "head": head,
@@ -266,6 +270,12 @@ func (f *composedOutside) deliveryListener() *statesListener {
 func (f *composedOutside) openDeliveryPull(listener *statesListener, issue, branch, base string) composedPull {
 	f.t.Helper()
 	head := f.gitHome.Commit(f.t, branch, map[string]string{branch + ".txt": "work for " + issue + "\n"}, "Produce "+branch)
+	return f.openDeliveryPullAt(listener, issue, branch, base, head)
+}
+
+// openDeliveryPullAt opens the pull request of branch, whose head the caller already made, into base.
+func (f *composedOutside) openDeliveryPullAt(listener *statesListener, issue, branch, base, head string) composedPull {
+	f.t.Helper()
 	status, answer := dispatchAnswerWith(f.t, f.home.github, http.MethodPost, "/repos/"+composedSourceRepo+"/pulls", map[string]string{
 		"head": branch, "base": base, "title": issue + " " + branch, "body": issue,
 	}, func(*http.Request) {})

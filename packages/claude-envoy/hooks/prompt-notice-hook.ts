@@ -48,9 +48,6 @@ try {
           }),
         )
       } catch (writeError) {
-        // Output failed — park the notice at the retry path so the next prompt
-        // picks it up. Do not rename back to the original path because a new
-        // episode may have been written there.
         releaseSessionNotice(claim.claimed, claim.original)
         throw writeError
       }

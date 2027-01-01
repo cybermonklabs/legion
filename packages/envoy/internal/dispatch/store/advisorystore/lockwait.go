@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 )
 
 // DefaultStatementTimeout is a setting of the session's own, a placeholder no server parameter
@@ -15,35 +18,40 @@ import (
 const DefaultStatementTimeout = "dispatch.default_statement_timeout"
 
 // LiftDefaultStatementTimeout is the set_config, transaction-local, that a lock wait sends before
-// its lock: where the statement_timeout in force is the session's default - on every session of the
-// server's role, the role's (store.RoleStatementTimeout) - it lifts it, for a lock whose holder can
-// rightly hold it longer than that default, where a cut wait fails what waited; where the
-// transaction set a bound of its own, it sets that bound again, so the wait runs under it. It reads
-// which in the same statement: the bound in force is the session's default where it equals the
-// default the connection recorded as it opened (DefaultStatementTimeout), both as current_setting
-// shows them, so a transaction that set its bound to the session's default reads as one that set
-// none. Where the connection holds no recorded default - a `discard all` or `reset all` cleared it,
-// and it reads empty, or nothing recorded it, and it reads NULL - it reads pg_settings for that
-// statement alone, and compares the setting with its reset_val, both in the catalog's milliseconds.
+// its lock: where the statement_timeout in force is the session's default - the role's
+// (store.RoleStatementTimeout), or the one that the connection sent at startup - it lifts it, for a
+// lock whose holder can rightly hold it longer than that default, where a cut wait fails what
+// waited; where the transaction or the session set a bound of its own (`set local` or `set`), it
+// sets that bound again, so the wait runs under it. It reads which in the same statement: the bound
+// in force is the session's default where it equals the default the connection recorded as it
+// opened (DefaultStatementTimeout), both as current_setting shows them, so a bound set to that
+// default reads as none set. Where the connection holds no recorded default - a `discard all` or
+// `reset all` cleared it, and it reads empty, or nothing recorded it, and it reads NULL - it reads
+// pg_settings for that statement alone, and compares the setting with its reset_val, both in the
+// catalog's milliseconds.
 // Postgres plans that read as an InitPlan, which runs only when the fallback reads it, so a lock
 // wait on a connection that recorded its default reads no pg_settings. A wait past the default
-// spends no CPU or I/O while it waits, though its backend still holds a connection slot.
-const LiftDefaultStatementTimeout = `select set_config('statement_timeout', ` +
-	`case when coalesce(current_setting('` + DefaultStatementTimeout + `', true), '') <> '' ` +
-	`then case when current_setting('statement_timeout') = current_setting('` + DefaultStatementTimeout + `', true) ` +
-	`then '0' else current_setting('statement_timeout') end ` +
-	`else (select case when setting = reset_val then '0' else setting end ` +
-	`from pg_catalog.pg_settings where name = 'statement_timeout') end, true)`
+// spends no CPU or I/O while it waits, though its backend still holds a connection slot. It names
+// each function and operator by its schema (pg_catalog), as the save and the restore do, so a
+// search_path the transaction set cannot put another in its place. Store's lock waits send the
+// same save and restore texts and this set_config (store.LiftDefaultStatementTimeout); a take that
+// waits in a timed batch sends the same set_config with the server's clock beside it (liftWithClock).
+const LiftDefaultStatementTimeout = `select pg_catalog.set_config('statement_timeout', ` +
+	`case when coalesce(pg_catalog.current_setting('` + DefaultStatementTimeout + `', true), '') OPERATOR(pg_catalog.<>) '' ` +
+	`then case when pg_catalog.current_setting('statement_timeout') OPERATOR(pg_catalog.=) pg_catalog.current_setting('` + DefaultStatementTimeout + `', true) ` +
+	`then '0' else pg_catalog.current_setting('statement_timeout') end ` +
+	`else (select case when setting OPERATOR(pg_catalog.=) reset_val then '0' else setting end ` +
+	`from pg_catalog.pg_settings where name OPERATOR(pg_catalog.=) 'statement_timeout') end, true)`
 
 const statementTimeoutBefore = "dispatch.statement_timeout_before"
 
 const (
 	// SaveStatementTimeout keeps the statement_timeout in force in statementTimeoutBefore,
 	// transaction-local, for RestoreStatementTimeout.
-	SaveStatementTimeout = `select set_config('` + statementTimeoutBefore + `', current_setting('statement_timeout'), true)`
+	SaveStatementTimeout = `select pg_catalog.set_config('` + statementTimeoutBefore + `', pg_catalog.current_setting('statement_timeout'), true)`
 	// RestoreStatementTimeout sets the statement_timeout SaveStatementTimeout kept,
 	// transaction-local.
-	RestoreStatementTimeout = `select set_config('statement_timeout', current_setting('` + statementTimeoutBefore + `'), true)`
+	RestoreStatementTimeout = `select pg_catalog.set_config('statement_timeout', pg_catalog.current_setting('` + statementTimeoutBefore + `'), true)`
 )
 
 func (t Take) waits() bool { return t.statement.Mode != Tried && !t.embedded }
@@ -77,6 +85,17 @@ func (w *liftedPrepare) arm(statements []*pgx.QueuedQuery) {
 
 func (w *liftedPrepare) RewriteQuery(ctx context.Context, conn *pgx.Conn, sql string, args []any) (string, []any, error) {
 	return sql, args, prepareUnderLift(ctx, conn, w.statements)
+}
+
+// OwnRewriter answers whether arg is one of the two arguments this package puts on the statements
+// around a lock. Both leave the statement and its arguments unchanged, and what a liftedPrepare
+// sends by itself it has rolled back before pgx sends the statement.
+func OwnRewriter(arg any) bool {
+	switch arg.(type) {
+	case *clockArm, *liftedPrepare:
+		return true
+	}
+	return false
 }
 
 const (
@@ -205,7 +224,7 @@ func RefreshLiftedPrepares(config *pgx.ConnConfig) {
 	next := config.OnPgError
 	config.OnPgError = func(conn *pgconn.PgConn, pgErr *pgconn.PgError) bool {
 		keep := next == nil || next(conn, pgErr)
-		return keep && (pgErr.Code != "0A000" || !runsLiftedPrepare(conn))
+		return keep && (!sqlstate.Of(pgErr.Code).Is(pgerrcode.FeatureNotSupported) || !runsLiftedPrepare(conn))
 	}
 }
 

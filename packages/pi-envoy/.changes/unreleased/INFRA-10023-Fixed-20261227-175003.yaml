@@ -1,11 +1,9 @@
 kind: Fixed
 body: |-
-  A session's transcript gets the first Envoy inbound unavailable notice and its restore,
-  then at most one notice an hour, which counts the outages since the first; the pane and the log keep every one.
-  An outage that outlasts the hour or worsens is written then,
-  GitHub topics withheld are counted apart, and a session switched to starts afresh.
-  A failed registry heartbeat is logged each time and shown in the pane once until a heartbeat settles.
-  A broker token renewal that fails while the token in hand is live is logged, not shown in the pane.
+  Automatic NATS connection, registration and renewal failures are logged for the operator.
+  The connection recovers silently once a token is available.
+  A failed session_start reports the failure to its caller.
+  If Envoy withheld GitHub events it cannot replay, the affected session receives one notice per interruption.
 time: 2026-12-27T17:50:03Z
 custom:
     Issue: INFRA-10023

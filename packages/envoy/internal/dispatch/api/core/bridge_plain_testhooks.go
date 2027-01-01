@@ -11,10 +11,6 @@ import (
 
 const ActReadForTest = ActRead
 
-type AdviceAskForTest = adviceAsk
-
-type AdviceAsksForTest = adviceAsks
-
 type ApprovedSpecDocumentFieldsForTest struct {
 	Id      string
 	Issue   string
@@ -41,17 +37,9 @@ type JoinOrderForTest = joinOrder
 
 func MomentEventForTest(v *moment) int64 { return v.event }
 
-type MovedApprovalDocumentForTest = movedApprovalDocument
-
 func NewApprovedSpecDocumentForTest(f ApprovedSpecDocumentFieldsForTest) *approvedSpecDocument {
 	return &approvedSpecDocument{id: f.Id, issue: f.Issue, name: f.Name, terms: f.Terms, version: f.Version}
 }
-
-func NewWriteAdviceForTest(f WriteAdviceFieldsForTest) *WriteAdvice {
-	return &WriteAdvice{IssueStatus: f.IssueStatus, YourOpenAsks: f.YourOpenAsks, documentBlocks: f.DocumentBlocks}
-}
-
-var NewestReviewAsApprovalForTest = newestReviewAsApproval
 
 var OrderDefinitionsForTest = orderDefinitions
 
@@ -61,12 +49,6 @@ var ParentHistoryAboveForTest = parentHistory.above
 
 const ParentHistoryQueryForTest = parentHistoryQuery
 
-var ReadDocumentBlocksForTest = readDocumentBlocks
-
-var SessionWriteTypesForTest = sessionWriteTypes
-
-var SessionWritesSinceHumanQueryForTest = sessionWritesSinceHumanQuery
-
 func SpecFormDocumentFindingsForTest(v *specFormDocument) []SpecFormFinding { return v.Findings }
 
 func SpecFormDocumentListForTest(v *specFormDocument) *SpecFormList { return &v.List }
@@ -74,13 +56,3 @@ func SpecFormDocumentListForTest(v *specFormDocument) *SpecFormList { return &v.
 func SpecFormResultDocumentsForTest(v *specFormResult) []specFormDocument { return v.Documents }
 
 var SpecFormResultSummaryForTest = specFormResult.summary
-
-var WithAdviceForTest = WithAdvice
-
-var WithRawAdviceForTest = withRawAdvice
-
-type WriteAdviceFieldsForTest struct {
-	IssueStatus    string
-	YourOpenAsks   []adviceAsk
-	DocumentBlocks *documentBlocks
-}

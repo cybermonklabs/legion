@@ -488,7 +488,7 @@ describe.skipIf(!envoyStackEnabled)(
     const RECONNECT_ROW_MS = 180_000;
 
     test(
-      "reconnects after two refusals once a token is live again, logging the failed trade silently with no warning",
+      "reconnects after the token expires, logging renewal failures and their recovery with no warning",
       async () => {
         const started = Date.now();
         const rowDeadline = started + RECONNECT_ROW_MS - ROW_ROOM_MS;
@@ -571,19 +571,6 @@ describe.skipIf(!envoyStackEnabled)(
           if (!(await until(() => hub.refusals() >= 2, refusedBy)))
             throw failed(`natsd had not refused 2 connections by ${into(refusedBy)}`);
           expect(opened.isClosed()).toBe(false);
-          const loggedBy = rowDeadline - reconnectMs;
-          if (
-            !(await until(
-              () => logged.some((line) => line.includes("could not be renewed")),
-              loggedBy
-            ))
-          )
-            throw failed(`the keeper had not logged a failed trade by ${into(loggedBy)}`);
-          expect(logged.some((line) => line.includes("renewal"))).toBe(true);
-          for (const one of broker.state.minted) {
-            expect(logged.join("\n")).not.toContain(one.value);
-          }
-          expect(warnings).toEqual([]);
 
           note("the broker is back");
           const back = Date.now();
@@ -595,6 +582,26 @@ describe.skipIf(!envoyStackEnabled)(
           expect(
             await byDeadline(opened.rtt(), rowDeadline, "natsd's answer to the round trip")
           ).toBeGreaterThanOrEqual(0);
+          const allRenewalFailures = logged.filter((line) => line.includes("it is tried again"));
+          expect(allRenewalFailures.length).toBeGreaterThanOrEqual(1);
+          expect(allRenewalFailures.some((line) => line.includes("could not be renewed"))).toBe(
+            true
+          );
+          const allRecoveries = logged.filter((line) =>
+            line.includes("broker token renewal recovered after")
+          );
+          expect(allRecoveries).toHaveLength(1);
+          const failurePlural = allRenewalFailures.length === 1 ? "" : "s";
+          expect(allRecoveries[0]).toContain(
+            `broker token renewal recovered after ${allRenewalFailures.length} failure${failurePlural}`
+          );
+          const lastFailureIndex = logged.lastIndexOf(
+            allRenewalFailures[allRenewalFailures.length - 1]!
+          );
+          expect(logged.indexOf(allRecoveries[0]!)).toBeGreaterThan(lastFailureIndex);
+          for (const one of broker.state.minted) {
+            expect(logged.join("\n")).not.toContain(one.value);
+          }
           for (const one of broker.state.minted) {
             expect(warnings.join("\n")).not.toContain(one.value);
           }
@@ -611,7 +618,7 @@ describe.skipIf(!envoyStackEnabled)(
     const REVOKED_ROW_MS = 120_000;
 
     test(
-      "a token revoked before it lapses is dropped at the second refusal, and the connection comes back",
+      "a revoked live token is refused at the server, dropped at the second refusal, and the connection comes back with no warning",
       async () => {
         const started = Date.now();
         const rowDeadline = started + REVOKED_ROW_MS - ROW_ROOM_MS;
@@ -679,10 +686,22 @@ describe.skipIf(!envoyStackEnabled)(
             );
           expect(hub.refusals()).toBeGreaterThanOrEqual(2);
           expect(broker.state.minted.length).toBe(2);
-          expect(logged.join("\n")).toContain(
-            "refused the connection's live broker token (Authorization Violation)"
+          const liveRefusals = logged.filter((line) =>
+            line.includes("refused the connection's live broker token (Authorization Violation)")
           );
-          for (const one of broker.state.minted) expect(logged.join("\n")).not.toContain(one.value);
+          expect(liveRefusals.length).toBeGreaterThanOrEqual(2);
+          const refusalPlural = liveRefusals.length === 1 ? "" : "s";
+          const serverRecoveries = logged.filter((line) =>
+            line.includes(`recovered after ${liveRefusals.length} server refusal${refusalPlural}`)
+          );
+          expect(serverRecoveries).toHaveLength(1);
+          for (const one of broker.state.minted) {
+            expect(logged.join("\n")).not.toContain(one.value);
+          }
+          for (const one of broker.state.minted) {
+            expect(warnings.join("\n")).not.toContain(one.value);
+          }
+          expect(warnings).toEqual([]);
           expect(opened.isClosed()).toBe(false);
           expect(
             await byDeadline(opened.rtt(), rowDeadline, "natsd's answer to the round trip")

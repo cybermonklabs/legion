@@ -20,8 +20,8 @@ const STILL_FRAMES = 4;
 const STILL_PX = 1;
 const AFTER_END_MS = 3_000;
 const DRAWING_MS = 9_000;
-const SIDE_MS = 300;
-const UNMEASURABLE_GAP_MS = 50;
+const SIDE_US = 300_000;
+const FRAME_MS = 16.7;
 
 const PARAGRAPHS = [
   "The flip audit compares each ledger row with its mirror before a move, and it stops the move when a row and its mirror disagree. Today it runs after the nightly export, so a move that starts while the export is still writing is checked against rows that are up to an hour old, and a stale row can pass the check.",
@@ -113,6 +113,7 @@ interface Sample {
   readonly question: number | null;
   readonly height: number | null;
   readonly drawing: number | null;
+  readonly eased: boolean;
   readonly options: number | null;
   readonly answer: number | null;
   readonly scrollY: number;
@@ -133,14 +134,28 @@ declare global {
 
 function startSampler(page: Page, opened: Opened): Promise<void> {
   return page.evaluate(
-    ({ cardSelector }) => {
+    ({ cardSelector, frameMs }) => {
       const samples: Sample[] = [];
       window.__plainSamples = samples;
       const focused = document.activeElement;
       const tenths = (value: number) => Math.round(value * 10) / 10;
+      const easeOneFrame = (card: Element | null, question: Element | null) => {
+        let eased = false;
+        for (const ease of card?.getAnimations({ subtree: true }) ?? []) {
+          if (!(ease instanceof CSSTransition) || ease.transitionProperty !== "height") continue;
+          const at = ease.playState === "paused" ? Number(ease.currentTime) + frameMs : 0;
+          ease.pause();
+          if (at < Number(ease.effect?.getComputedTiming().endTime)) ease.currentTime = at;
+          else ease.finish();
+          if (ease.effect instanceof KeyframeEffect && ease.effect.target === question)
+            eased = true;
+        }
+        return eased;
+      };
       const sample = (t: number) => {
         const card = document.querySelector(cardSelector);
-        const question = card?.querySelector("[data-ask-question]");
+        const question = card?.querySelector("[data-ask-question]") ?? null;
+        const eased = easeOneFrame(card, question);
         const options = [...(card?.querySelectorAll("fieldset") ?? [])].find(
           (set) => set.querySelector("[data-ask-option]") !== null
         );
@@ -161,6 +176,7 @@ function startSampler(page: Page, opened: Opened): Promise<void> {
             question?.firstElementChild == null
               ? null
               : tenths(question.firstElementChild.getBoundingClientRect().height),
+          eased,
           height: box === undefined ? null : tenths(box.height),
           live: question?.getAttribute("aria-live") ?? null,
           options: pageTop(options),
@@ -179,7 +195,7 @@ function startSampler(page: Page, opened: Opened): Promise<void> {
         })
       );
     },
-    { cardSelector: opened.cardSelector }
+    { cardSelector: opened.cardSelector, frameMs: FRAME_MS }
   );
 }
 
@@ -219,25 +235,6 @@ function largestMove(
   return largest;
 }
 
-function expectMeasured(samples: readonly Sample[], from: number, to: number): void {
-  const gaps: { at: number; ms: number }[] = [];
-  for (let index = from + 1; index <= to; index += 1) {
-    const ms = Math.round((samples[index]?.t ?? 0) - (samples[index - 1]?.t ?? 0));
-    if (ms > UNMEASURABLE_GAP_MS)
-      gaps.push({ at: Math.round((samples[index]?.t ?? 0) - (samples[0]?.t ?? 0)), ms });
-  }
-  test.info().annotations.push({
-    description: gaps.map((gap) => `${gap.ms} ms at ${gap.at} ms`).join(", ") || "none",
-    type: "gaps the reading missed",
-  });
-  expect(
-    gaps,
-    `the reading missed frames, so this run measures nothing: ${gaps
-      .map((gap) => `${gap.ms} ms at ${gap.at} ms`)
-      .join(", ")}`
-  ).toStrictEqual([]);
-}
-
 function firstWordsAt(samples: readonly Sample[]): number {
   const baseline = samples[0]?.asked ?? "";
   const index = samples.findIndex((sample) => sample.asked !== "" && sample.asked !== baseline);
@@ -263,52 +260,32 @@ function savedWordingAt(samples: readonly Sample[], after: number): number {
   return index;
 }
 
-interface Step {
-  readonly px: number;
-  readonly ms: number;
-}
-
-interface HeightRun {
-  readonly steps: Step[];
-  readonly px: number;
-}
-
-function heightChanges(samples: readonly Sample[], from: number, to: number): HeightRun[] {
-  const runs: HeightRun[] = [];
-  let steps: Step[] = [];
+function heightChanges(samples: readonly Sample[], from: number, to: number): number[][] {
+  const runs: number[][] = [];
+  let steps: number[] = [];
   const close = () => {
-    if (steps.length > 0) {
-      runs.push({ px: steps.reduce((sum, step) => sum + step.px, 0), steps });
-    }
+    if (steps.length > 0) runs.push(steps);
     steps = [];
   };
   for (let index = Math.max(from, 1); index <= to; index += 1) {
     if (Math.abs(oneMove(samples, index, "drawing") ?? 0) > 0.5) close();
     const move = oneMove(samples, index, "height");
-    const ms = (samples[index]?.t ?? 0) - (samples[index - 1]?.t ?? 0);
-    if (move !== null && Math.abs(move) > 0.5 && ms > 0) steps.push({ ms, px: move });
+    if (move !== null && Math.abs(move) > 0.5) steps.push(move);
     else close();
   }
   close();
   return runs;
 }
 
-function speed(step: Step | undefined): number {
-  return step === undefined ? 0 : Math.abs(step.px) / step.ms;
-}
-
-const FASTER_PX_PER_MS = STILL_PX / 16.7;
-
-function easesOut(steps: readonly Step[]): boolean {
-  const grew = steps
-    .map((step, index) => ({ index, speed: speed(step) }))
-    .filter(
-      ({ index, speed: now }) => index >= 1 && now > speed(steps[index - 1]) + FASTER_PX_PER_MS
-    );
+function easesOut(steps: readonly number[]): boolean {
+  const sizes = steps.map((step) => Math.abs(step));
+  const grew = sizes.flatMap((size, index) =>
+    index >= 1 && size > (sizes[index - 1] ?? 0) + STILL_PX ? [index] : []
+  );
   if (grew.length > 1) return false;
   const [opening] = grew;
   if (opening === undefined) return true;
-  return opening.index === 1 && opening.speed <= speed(steps[opening.index + 1]) + FASTER_PX_PER_MS;
+  return opening === 1 && (sizes[1] ?? 0) <= (sizes[2] ?? 0) + STILL_PX;
 }
 
 function distinctLengths(samples: readonly Sample[], from: number, to: number): number {
@@ -320,33 +297,35 @@ function distinctLengths(samples: readonly Sample[], from: number, to: number): 
   return lengths.size;
 }
 
-function sideBefore(samples: readonly Sample[], saved: number): number {
-  const until = (samples[saved]?.t ?? 0) - SIDE_MS;
+function sideBefore(timesUs: readonly number[], saved: number): number {
+  const until = (timesUs[saved] ?? 0) - SIDE_US;
   let index = saved;
-  while (index > 0 && (samples[index]?.t ?? Number.POSITIVE_INFINITY) > until) index -= 1;
+  while (index > 0 && (timesUs[index] ?? Infinity) > until) index -= 1;
   return index;
 }
 
-function sideAfter(samples: readonly Sample[], saved: number): number {
-  const until = (samples[saved]?.t ?? 0) + SIDE_MS;
+function sideAfter(timesUs: readonly number[], saved: number): number {
+  const until = (timesUs[saved] ?? 0) + SIDE_US;
   let index = saved;
-  while (index + 1 < samples.length && (samples[index]?.t ?? Infinity) < until) index += 1;
+  while (index + 1 < timesUs.length && (timesUs[index] ?? Infinity) < until) index += 1;
   return index;
 }
 
 function stationaryWindow(samples: readonly Sample[], applied: number): { lo: number; hi: number } {
   const firstWords = firstWordsAt(samples);
   const saved = savedWordingAt(samples, firstWords);
-  const lo = sideBefore(samples, saved);
-  const hi = sideAfter(samples, saved);
+  // Frame timestamps are exposed as fractional milliseconds. Compare their integer microseconds.
+  const timesUs = samples.map(({ t }) => Math.round(t * 1_000));
+  const lo = sideBefore(timesUs, saved);
+  const hi = sideAfter(timesUs, saved);
   expect(
-    (samples[saved]?.t ?? 0) - (samples[lo]?.t ?? 0),
+    (timesUs[saved] ?? 0) - (timesUs[lo] ?? 0),
     "the interval before the saved wording spans at least 300 ms"
-  ).toBeGreaterThanOrEqual(SIDE_MS);
+  ).toBeGreaterThanOrEqual(SIDE_US);
   expect(
-    (samples[hi]?.t ?? 0) - (samples[saved]?.t ?? 0),
+    (timesUs[hi] ?? 0) - (timesUs[saved] ?? 0),
     "the interval after the saved wording spans at least 300 ms"
-  ).toBeGreaterThanOrEqual(SIDE_MS);
+  ).toBeGreaterThanOrEqual(SIDE_US);
   expect(applied, "the badge reached Rewritten within the window").toBeGreaterThanOrEqual(
     firstWords
   );
@@ -355,7 +334,6 @@ function stationaryWindow(samples: readonly Sample[], applied: number): { lo: nu
 
 function expectStationary(samples: readonly Sample[], applied: number): void {
   const { lo, hi } = stationaryWindow(samples, applied);
-  expectMeasured(samples, lo, hi);
   const top = largestMove(samples, lo + 1, hi, ["question"]);
   test.info().annotations.push({
     description: `${top.px} px of ${top.measure}, ${top.at} ms after sampling began`,
@@ -374,7 +352,6 @@ function expectStationary(samples: readonly Sample[], applied: number): void {
     Math.abs(below.px),
     `what is below the question moves ${below.px} px of ${below.measure} in one frame`
   ).toBeLessThanOrEqual(STEP_PX);
-  expectMeasured(samples, 1, samples.length - 1);
   const overRun = largestMove(samples, 1, samples.length - 1, ["options", "answer"]);
   test.info().annotations.push({
     description: `${overRun.px} px of ${overRun.measure} at ${overRun.at} ms`,
@@ -414,18 +391,17 @@ function expectStationary(samples: readonly Sample[], applied: number): void {
   }
   const changes = heightChanges(samples, 1, samples.length - 1);
   test.info().annotations.push({
-    description:
-      changes.map((change) => change.steps.map((step) => step.px).join(" ")).join(" | ") || "none",
+    description: changes.map((steps) => steps.join(" ")).join(" | ") || "none",
     type: "steps of each change of the question's height",
   });
   expect(
     changes.length,
     "the question's height changed while the words came, so the ease is exercised"
   ).toBeGreaterThan(0);
-  for (const change of changes)
+  for (const steps of changes)
     expect(
-      easesOut(change.steps),
-      `the steps ${change.steps.map((step) => `${step.px} px in ${Math.round(step.ms)} ms`).join(", ")} never grow`
+      easesOut(steps),
+      `the steps ${steps.map((step) => `${step} px`).join(", ")} never grow`
     ).toBe(true);
   const grew = distinctLengths(samples, firstWordsAt(samples), hi);
   test.info().annotations.push({
@@ -457,7 +433,7 @@ async function pressRewrite(page: Page, askId: string): Promise<void> {
   const answered = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
-      new URL(response.url()).pathname === `/api/v1/asks/${askId}/rewrites`
+      new URL(response.url()).pathname === `/api/v2/asks/${askId}/rewrites`
   );
   await page.keyboard.press("r");
   expect((await answered).status()).toBe(202);
@@ -468,7 +444,7 @@ function countStreams(page: Page, askId: string): () => number {
   page.on("request", (request) => {
     if (
       request.method() === "GET" &&
-      new URL(request.url()).pathname === `/api/v1/asks/${askId}/rewrites/stream`
+      new URL(request.url()).pathname === `/api/v2/asks/${askId}/rewrites/stream`
     )
       reads += 1;
   });
@@ -487,6 +463,7 @@ function drawnSamples(move: number): Sample[] {
       badge: index >= saved - 5 ? "Rewritten" : "Rewriting…",
       busy: after ? null : "true",
       drawing: 300 + Math.min(index, 40),
+      eased: false,
       focusKept: true,
       height: 300 - (index >= saved + 1 ? 4 : 0) + (index >= saved + 20 ? 6 : 0),
       live: "polite",
@@ -518,12 +495,6 @@ function jumpedSamples(jump: number): Sample[] {
   );
 }
 
-function stalledSamples(gap: number): Sample[] {
-  const samples = drawnSamples(0);
-  const at = 130;
-  return samples.map((sample, index) => (index >= at ? { ...sample, t: sample.t + gap } : sample));
-}
-
 function heldSamples(steps: readonly number[], retargetAt: number): Sample[] {
   const samples = drawnSamples(0);
   const start = 20;
@@ -541,7 +512,21 @@ test("the per-frame rule passes a smooth draft and fails a shrink or a jump", ()
   expect(() => expectStationary(drawnSamples(0), 115)).not.toThrow();
   expect(() => expectStationary(shrunkSamples(), 115)).toThrow(/question's top moves/);
   expect(() => expectStationary(jumpedSamples(24), 115)).toThrow(/below the question moves/);
-  expect(() => expectStationary(stalledSamples(133), 115)).toThrow(/measures nothing/);
+  const boundaryTimes = [7_680, 7_692.3, 7_992.3, 8_292.3, 8_309] as const;
+  const draft = drawnSamples(0);
+  const boundary = boundaryTimes.map((t, index) => {
+    const sample = draft[index + 9];
+    if (sample === undefined) throw new Error("missing a synthetic Rewrite frame");
+    return { ...sample, t, wording: index < 2 ? "shown" : "saved" };
+  });
+  expect(stationaryWindow(boundary.slice(0, -1), 2)).toEqual({ lo: 1, hi: 3 });
+  expect(stationaryWindow(boundary, 2)).toEqual({ lo: 1, hi: 3 });
+  const short = boundary
+    .slice(0, 4)
+    .map((sample, index) => (index === 3 ? { ...sample, t: 8_291.3 } : sample));
+  expect(() => stationaryWindow(short, 2)).toThrow(
+    /the interval after the saved wording spans at least 300 ms/
+  );
 });
 
 test("one change of the drawing's height starts one ease, not two", () => {
@@ -571,6 +556,10 @@ for (const surface of ["reading pane", "conversation"] as const) {
       await page.waitForTimeout(AFTER_END_MS + 200);
 
       const samples = await samplesOf(page);
+      expect(
+        samples.filter((sample) => sample.eased).length,
+        "the frames in which the sampler drove the ease of the question's height"
+      ).toBeGreaterThan(0);
       const applied = samples.findIndex((sample) => sample.badge === "Rewritten");
       lastIndexBy(samples, (samples[applied]?.t ?? 0) + AFTER_END_MS);
       expectStationary(samples, applied);
@@ -598,7 +587,6 @@ test("a plain card with no Rewrite draws its question once and never moves", asy
     await page.waitForTimeout(DRAWING_MS);
     const samples = await samplesOf(page);
     const last = lastIndexBy(samples, (samples[0]?.t ?? 0) + DRAWING_MS - 500);
-    expectMeasured(samples, 0, last);
     const largest = largestMove(samples, 1, last, ["question"]);
     test.info().annotations.push({
       description: `${largest.px} px of ${largest.measure}, ${largest.at} ms after the card was drawn`,

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func requireReadingParent(t *testing.T, database *store.Store, document apitest.DecisionDocument, reading, want string) {
@@ -152,7 +153,7 @@ func TestTheCensusHoldsAPersonWhoseAnswerWasTakenOff(t *testing.T) {
 	defer tx.Rollback(ctx)
 	change := asks.Reopened()
 	change.Who, change.At, change.Event = model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC(), graphstore.NoEvent
-	if settled, err := asks.Settle(ctx, tx, askID, change); err != nil || settled.State != asks.StateOpen || settled.Answer != nil {
+	if settled, err := asks.SettleAtOnce(ctx, tx, askID, change); err != nil || settled.State != asks.StateOpen || settled.Answer != nil {
 		t.Fatalf("reopen the ask: %+v, %v; want it open with no answer", settled, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -187,6 +188,7 @@ func TestTheCensusHoldsTheAuthorOfAnAskPastTheBound(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	ctx := context.Background()
+	facts.LetRowsDiffer(t, database.Pool)
 	apitest.CreateReferenceAPIProject(t, handler, "LKY")
 	slug := incompressibleText(t, 2688)
 	var document, refKey string
@@ -200,7 +202,7 @@ func TestTheCensusHoldsTheAuthorOfAnAskPastTheBound(t *testing.T) {
 	if graphstore.AddressFits(refKey) {
 		t.Fatalf("the document's ref_key fits the store's bound, so this proves nothing")
 	}
-	asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/asks", map[string]any{
+	asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document+"/asks", map[string]any{
 		"question": "Keep the document's long name?",
 	}, "bob")
 	if asked.Code != http.StatusCreated {

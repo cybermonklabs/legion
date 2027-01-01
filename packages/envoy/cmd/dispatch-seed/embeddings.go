@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
 const embeddingModel = "seed-embed-v1"
@@ -41,15 +42,39 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 			return fmt.Errorf("drop the HNSW index %s: %w", index.name, err)
 		}
 	}
+	at := baseTime.Add(seedSpan)
+	issueKeys := make([]string, min(batchRows, len(r.plan.issues)))
+	if err := r.inItemBatches(ctx, "issue embedding inputs", len(r.plan.issues), batchRows,
+		func(ctx context.Context, tx pgx.Tx, from, to int) error {
+			keys := issueKeys[:to-from]
+			for i := range keys {
+				keys[i] = r.plan.issues[from+i].Key
+			}
+			_, err := tx.Exec(ctx, `
+				with input as materialized (
+					select key, project_key, issue_embedding_text(title, issue_embedding_spec(key)) as body
+					from issues where key = any($1)
+				)
+				insert into embedding_queue (kind, id, text_snapshot, content_hash, project_key, pending_since)
+				select 'issue', key, body, encode(sha256(convert_to(body, 'UTF8')), 'hex'), project_key, $2
+				from input
+			`, keys, at)
+			return err
+		}); err != nil {
+		return err
+	}
 	centres := newEmbeddingCentres()
-	kinds, ids, err := r.embeddedRows(ctx)
+	model, rowsToEmbed := embeddingModel, r.embeddedRows
+	if r.sizes.embedder != "" {
+		model, rowsToEmbed = r.sizes.embedder, r.everyWaitingRow
+	}
+	kinds, ids, err := rowsToEmbed(ctx)
 	if err != nil {
 		return err
 	}
 	random := rand.New(rand.NewPCG(randomSeed+2, randomSeed^0xd1b54a32d192ed03))
 	literal := make([]string, 0, embeddingBatch)
-	at := baseTime.Add(seedSpan)
-	if err := r.inBatches(ctx, "embeddings", len(ids), embeddingBatch,
+	if err := r.inItemBatches(ctx, "embeddings", len(ids), embeddingBatch,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			literal = literal[:0]
 			for index := from; index < to; index++ {
@@ -61,17 +86,30 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 				literal = append(literal, vectorLiteral(aroundCentre(centre, random)))
 			}
 			if copies {
-				if _, err := tx.Exec(ctx, `alter table public.embeddings disable trigger meaning_vectors_update`); err != nil {
+				if _, err := tx.Exec(ctx, `alter table public.embeddings disable trigger meaning_vectors_insert, disable trigger meaning_vectors_update`); err != nil {
 					return fmt.Errorf("turn off the per-row copy into meaning_vectors for the batch: %w", err)
 				}
 			}
 			if _, err := tx.Exec(ctx, `
-				update embeddings e
-				   set embedding = v.embedding::vector, model = $1, embedded_hash = e.content_hash,
-				       embedded_at = $2, pending_since = $2, next_attempt_at = $2, attempt_count = 0
+				insert into embeddings
+				       (kind, id, text_snapshot, content_hash, embedded_hash, covers, project_key, model, embedding, embedded_at, pending_since)
+				select q.kind, q.id, q.text_snapshot, q.content_hash, q.content_hash, q.covers,
+				       q.project_key, $1, v.embedding::vector, $2, q.pending_since
 				  from unnest($3::text[], $4::text[], $5::text[]) as v (kind, id, embedding)
-				 where e.kind = v.kind and e.id = v.id
-			`, embeddingModel, at, kinds[from:to], ids[from:to], literal); err != nil {
+				  join embedding_queue q using (kind, id)
+				on conflict (kind, id) do update
+				   set text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash,
+				       embedded_hash = excluded.embedded_hash, covers = excluded.covers,
+				       project_key = excluded.project_key, model = excluded.model, embedding = excluded.embedding,
+				       embedded_at = excluded.embedded_at, pending_since = excluded.pending_since
+			`, model, at, kinds[from:to], ids[from:to], literal); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				delete from embedding_queue q
+				 using unnest($1::text[], $2::text[]) as v (kind, id)
+				 where q.kind = v.kind and q.id = v.id
+			`, kinds[from:to], ids[from:to]); err != nil {
 				return err
 			}
 			if !copies {
@@ -80,7 +118,7 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 			if _, err := tx.Exec(ctx, meaningVectorCopies, kinds[from:to], ids[from:to]); err != nil {
 				return fmt.Errorf("copy the batch's vectors into meaning_vectors: %w", err)
 			}
-			if _, err := tx.Exec(ctx, `alter table public.embeddings enable trigger meaning_vectors_update`); err != nil {
+			if _, err := tx.Exec(ctx, `alter table public.embeddings enable trigger meaning_vectors_insert, enable trigger meaning_vectors_update`); err != nil {
 				return fmt.Errorf("turn the per-row copy into meaning_vectors on again: %w", err)
 			}
 			return nil
@@ -102,9 +140,69 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 	}); err != nil {
 		return fmt.Errorf("build the HNSW indexes: %w", err)
 	}
-	r.subject.Model = embeddingModel
+	if _, err := r.database.Pool.Exec(ctx, `delete from search_upkeep_marks where source = any($1)`, upkeep.OwnSources); err != nil {
+		return fmt.Errorf("clear the seed's search upkeep marks: %w", err)
+	}
+	if err := r.rebuildWindowAges(ctx); err != nil {
+		return err
+	}
+	if r.sizes.embedder != "" {
+		if _, err := r.database.Pool.Exec(ctx, `update public.meaning_vectors_fill set paused = true`); err != nil {
+			return fmt.Errorf("pause the build of the per-project vector graphs: %w", err)
+		}
+	}
+	r.subject.Model = model
 	r.subject.QueryVectorRow = fmt.Sprintf("%s %s", kinds[0], ids[0])
 	return nil
+}
+
+const windowAgeBatch = 10_000
+
+func (r *seedRun) rebuildWindowAges(ctx context.Context) error {
+	if r.upkeepTriggers.off == nil {
+		return nil
+	}
+	lastKind, lastID := "", ""
+	for {
+		var nextKind, nextID *string
+		var kinds, ids []string
+		if err := r.database.Pool.QueryRow(ctx, `
+			with page as materialized (
+				select kind, id from embeddings where (kind, id) > ($1, $2) order by kind, id limit $3
+			)
+			select (select kind from page order by kind desc, id desc limit 1),
+			       (select id from page order by kind desc, id desc limit 1),
+			       coalesce(array_agg(kind) filter (where kind in `+refs.WindowKinds+`), '{}'),
+			       coalesce(array_agg(id) filter (where kind in `+refs.WindowKinds+`), '{}')
+			  from page
+		`, lastKind, lastID, windowAgeBatch).Scan(&nextKind, &nextID, &kinds, &ids); err != nil {
+			return fmt.Errorf("read the windows whose ages the seed rebuilds: %w", err)
+		}
+		if nextKind == nil {
+			return nil
+		}
+		if len(ids) > 0 {
+			if _, err := r.database.Pool.Exec(ctx, upkeep.RefreshWindowAges, kinds, ids); err != nil {
+				return fmt.Errorf("rebuild the window ages: %w", err)
+			}
+		}
+		lastKind, lastID = *nextKind, *nextID
+	}
+}
+
+func (r *seedRun) everyWaitingRow(ctx context.Context) (kinds, ids []string, err error) {
+	rows, err := r.database.Pool.Query(ctx, `select kind, id from embedding_queue order by kind, id`)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the rows of embedding_queue: %w", err)
+	}
+	var kind, id string
+	if _, err := pgx.ForEachRow(rows, []any{&kind, &id}, func() error {
+		kinds, ids = append(kinds, kind), append(ids, id)
+		return nil
+	}); err != nil {
+		return nil, nil, fmt.Errorf("read the rows of embedding_queue: %w", err)
+	}
+	return kinds, ids, nil
 }
 
 type hnswIndex struct{ name, create string }
@@ -132,10 +230,11 @@ func (r *seedRun) hnswIndexes(ctx context.Context) ([]hnswIndex, error) {
 
 func (r *seedRun) perRowCopyStands(ctx context.Context) (bool, error) {
 	var stands bool
-	if err := r.database.Pool.QueryRow(ctx, `select exists (select 1 from pg_trigger
-		where tgrelid = 'public.embeddings'::regclass and tgname = 'meaning_vectors_update' and tgenabled = 'O')`).
+	if err := r.database.Pool.QueryRow(ctx, `select count(*) = 2 from pg_trigger
+		where tgrelid = 'public.embeddings'::regclass and tgenabled = 'O'
+		  and tgname in ('meaning_vectors_insert', 'meaning_vectors_update')`).
 		Scan(&stands); err != nil {
-		return false, fmt.Errorf("read the trigger meaning_vectors_update of embeddings: %w", err)
+		return false, fmt.Errorf("read the triggers meaning_vectors_insert and meaning_vectors_update of embeddings: %w", err)
 	}
 	return stands, nil
 }
@@ -212,7 +311,7 @@ func (r *seedRun) embeddedRows(ctx context.Context) (kinds, ids []string, err er
 		select w.kind, w.id
 		  from unnest($1::text[], $2::text[]) with ordinality as o (kind, owner_key, n)
 		  join (select distinct on (kind, split_part(id, '#', 1)) kind, split_part(id, '#', 1) as owner_key, id
-		          from embeddings
+		          from embedding_queue
 		         where kind in `+refs.WindowKinds+`
 		         order by kind, split_part(id, '#', 1), id) w
 		    on w.kind = o.kind and w.owner_key = o.owner_key

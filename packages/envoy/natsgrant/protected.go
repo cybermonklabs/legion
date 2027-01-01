@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -11,10 +12,26 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
 
 const protectedRetentionCeiling = 32
+
+const (
+	catchupRequestsStream     = "ENVOY_CATCHUP_REQUESTS"
+	catchupRequestsDurable    = "envoy-catchup"
+	catchupRetirementsDurable = "catchup-retirements"
+	catchupOldMailDurable     = "catchup-old-mail"
+)
+
+func catchupTopicDurables() []string {
+	names := make([]string, 12)
+	for index := range names {
+		names[index] = "catchup-topic-" + strconv.Itoa(index+1)
+	}
+	return names
+}
 
 type consumerFamily uint8
 
@@ -142,7 +159,7 @@ func TopologyOwner() ConsumerOwner {
 
 var protectedProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
-// hubMachineID takes each id a hub takes for a static listener (infra/core's CheckMachineIDInMode),
+// hubMachineID takes each id a hub takes for a static listener (infra/core's CheckMachineID),
 // which is wider than ServiceMachineID: an id the inventory refused would leave that listener's
 // durable without a deny.
 func hubMachineID(id string) bool {
@@ -223,8 +240,12 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 	pc.add(bus.ListenerCIRepairsDurable, consumerCIRepairs, "", 0)
 	pc.add(bus.ClickHouseDurable, consumerClickHouse, "", 0)
 	pc.add(OSSVFindDurable, consumerOSSVFind, "", 0)
-	pc.add(topology.CatchupRetirementsDurable, consumerCatchup, "", 0)
-	pc.addOn(topology.CatchupRequestsStream, topology.CatchupRequestsDurable, consumerCatchup, "", 0)
+	pc.add(catchupRetirementsDurable, consumerCatchup, "", 0)
+	for _, name := range catchupTopicDurables() {
+		pc.add(name, consumerCatchup, "", 0)
+	}
+	pc.addOn(catchupRequestsStream, catchupRequestsDurable, consumerCatchup, "", 0)
+	pc.addOn(native.MailboxStream, catchupOldMailDurable, consumerCatchup, "", 0)
 	for generation := 1; generation <= protectedRetentionCeiling; generation++ {
 		name := bus.RetentionDurableName(generation)
 		pc.add(name, consumerRetention, "", generation)

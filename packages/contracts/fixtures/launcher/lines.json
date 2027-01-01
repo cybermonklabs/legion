@@ -177,7 +177,7 @@
       "line": { "v": 1, "id": "r-9", "kind": "start-task" }
     },
     {
-      "name": "pass my saved wait on",
+      "name": "I have saved a wait",
       "reader": "Request",
       "is": "DeclareWaitRequest",
       "line": {
@@ -355,6 +355,8 @@
         "role": "implementer",
         "session": "f2a7a0a4-6c55-4f0e-8a3a-0f3b9f0e2d61",
         "task_issue": "LEGION-311",
+        "task_key": "build-api",
+        "team_run": "5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9",
         "attempt": "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
         "launch": 2,
         "binding_id": "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0",
@@ -407,6 +409,22 @@
       }
     },
     {
+      "name": "the agent may start, and an earlier launch left a report and a wait that do not count",
+      "reader": "StartTaskAnswer",
+      "is": "MayStart",
+      "line": {
+        "id": "r-9",
+        "state": "may-start",
+        "issue": "LEGION-311",
+        "task": "build-api",
+        "attempt": "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
+        "launch": 2,
+        "binding_id": "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0",
+        "earlier_report": "/legion/saved/8e6bf817-2eff-481a-a548-19e2b661c673.json",
+        "earlier_wait": "/legion/saved/0b9f3c0e-52f5-4f0b-8f5a-2d8f6a3b7c10.json"
+      }
+    },
+    {
       "name": "the agent has nothing to do now",
       "reader": "StartTaskAnswer",
       "is": "MustWait",
@@ -440,10 +458,16 @@
       }
     },
     {
-      "name": "the wait is saved and has no final answer yet",
+      "name": "the launcher has read the saved wait",
       "reader": "DeclareWaitAnswer",
       "is": "WaitSaved",
       "line": { "id": "r-10", "state": "saved" }
+    },
+    {
+      "name": "no saved wait with this key can be read",
+      "reader": "DeclareWaitAnswer",
+      "is": "WaitRefused",
+      "line": { "id": "r-10", "state": "refused", "code": "not-readable" }
     },
     {
       "name": "a wait in a version that the launcher does not know",
@@ -460,8 +484,8 @@
         "key": "9d2f6b1a-7c3e-4d58-a1b2-c3d4e5f60718",
         "kind": "report",
         "method": "PUT",
-        "path": "/api/v2/issues/LEGION-311/runs/3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d/report",
-        "body": "{\"launch\": 2, \"summary\": \"Built <the> API & its tests\",\n  \"body\": \"\"}",
+        "path": "/api/v2/issues/LEGION-311/runs/3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d/reports",
+        "body": "{\"launch\": 2, \"summary\": \"Built <the> API & its tests\",\n  \"body\": \"\", \"saved_at\": \"2026-12-28T06:52:42.123Z\"}",
         "issue": "LEGION-311",
         "attempt": "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
         "launch": 2,
@@ -478,33 +502,16 @@
         "v": 1,
         "key": "0b9f3c0e-52f5-4f0b-8f5a-2d8f6a3b7c10",
         "kind": "wait",
-        "body": "{\"waiting_on\":\"the check result\",\"wake_at\":\"2026-12-28T08:00:00Z\",\"own_job\":false}",
+        "method": "PUT",
+        "path": "/api/v2/issues/LEGION-311/workflow/waits/0b9f3c0e-52f5-4f0b-8f5a-2d8f6a3b7c10",
+        "body": "{\"task_wait\":{\"task_key\":\"build-api\",\"attempt\":\"3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d\",\"launch\":2,\"session\":\"f2a7a0a4-6c55-4f0e-8a3a-0f3b9f0e2d61\",\"team_run\":\"5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9\",\"binding_id\":\"c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0\",\"waiting_on\":\"the benchmark\",\"wake_at\":\"2026-12-28T08:00:00Z\"}}",
+        "own_job": true,
         "issue": "LEGION-311",
         "attempt": "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
         "launch": 2,
         "binding_id": "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0",
         "session": "f2a7a0a4-6c55-4f0e-8a3a-0f3b9f0e2d61",
-        "saved_at": "2026-12-28T06:52:42Z"
-      }
-    },
-    {
-      "name": "the body of a wait for something outside the pod",
-      "reader": "WaitBody",
-      "is": "WaitBody",
-      "line": {
-        "waiting_on": "the check result",
-        "wake_at": "2026-12-28T08:00:00Z",
-        "own_job": false
-      }
-    },
-    {
-      "name": "the body of a wait for the agent's own job, with a time in another zone",
-      "reader": "WaitBody",
-      "is": "WaitBody",
-      "line": {
-        "waiting_on": "the benchmark",
-        "wake_at": "2026-12-28T10:00:00+02:00",
-        "own_job": true
+        "saved_at": "2026-12-28T06:52:42.318Z"
       }
     },
     {
@@ -621,13 +628,16 @@
         "v": 1,
         "key": "k",
         "kind": "wait",
+        "method": "PUT",
+        "path": "/p",
         "body": "{}",
+        "own_job": false,
         "issue": "LEGION-208",
         "attempt": "a",
         "launch": 0,
         "binding_id": "b",
         "session": "s",
-        "saved_at": "2026-12-28T06:52:42Z"
+        "saved_at": "2026-12-28T06:52:42.318Z"
       }
     },
     {
@@ -637,13 +647,71 @@
         "v": 1,
         "key": "k",
         "kind": "wait",
+        "method": "PUT",
+        "path": "/p",
         "body": "{}",
+        "own_job": false,
         "issue": "LEGION-208",
         "attempt": "a",
         "launch": 1,
         "binding_id": "b",
         "session": "s",
         "saved_at": "today"
+      }
+    },
+    {
+      "name": "a saved wait with no path, so nobody can send it",
+      "reader": "SavedRequest",
+      "line": {
+        "v": 1,
+        "key": "k",
+        "kind": "wait",
+        "method": "PUT",
+        "body": "{}",
+        "own_job": false,
+        "issue": "LEGION-208",
+        "attempt": "a",
+        "launch": 1,
+        "binding_id": "b",
+        "session": "s",
+        "saved_at": "2026-12-28T06:52:42.318Z"
+      }
+    },
+    {
+      "name": "a saved wait that does not say whether it is for the agent's own job",
+      "reader": "SavedRequest",
+      "line": {
+        "v": 1,
+        "key": "k",
+        "kind": "wait",
+        "method": "PUT",
+        "path": "/p",
+        "body": "{}",
+        "issue": "LEGION-208",
+        "attempt": "a",
+        "launch": 1,
+        "binding_id": "b",
+        "session": "s",
+        "saved_at": "2026-12-28T06:52:42.318Z"
+      }
+    },
+    {
+      "name": "a saved wait that says as a text whether it is for the agent's own job",
+      "reader": "SavedRequest",
+      "line": {
+        "v": 1,
+        "key": "k",
+        "kind": "wait",
+        "method": "PUT",
+        "path": "/p",
+        "body": "{}",
+        "own_job": "true",
+        "issue": "LEGION-208",
+        "attempt": "a",
+        "launch": 1,
+        "binding_id": "b",
+        "session": "s",
+        "saved_at": "2026-12-28T06:52:42.318Z"
       }
     },
     {
@@ -782,25 +850,6 @@
         "launch": 0,
         "binding_id": "b",
         "saved": "/s"
-      }
-    },
-    {
-      "name": "a time to wake at with no seconds, which Go cannot read",
-      "reader": "WaitBody",
-      "line": { "waiting_on": "the check result", "wake_at": "2026-12-28T08:00Z", "own_job": false }
-    },
-    {
-      "name": "a wait that does not say whether it is for the agent's own job",
-      "reader": "WaitBody",
-      "line": { "waiting_on": "the benchmark", "wake_at": "2026-12-28T08:00:00Z" }
-    },
-    {
-      "name": "a wait that says as a text whether it is for the agent's own job",
-      "reader": "WaitBody",
-      "line": {
-        "waiting_on": "the benchmark",
-        "wake_at": "2026-12-28T08:00:00Z",
-        "own_job": "true"
       }
     },
     {

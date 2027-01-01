@@ -1,0 +1,13 @@
+# nats-mailrules-stated-name-is-left-out: a name that the request states goes as the oldest one, so the repeat adds it again and counts somebody twice.
+# package: ./internal/catchup/mailrules/
+# must fail: TestARepeatedRequestCountsNobodyTwice
+--- a/packages/envoy/internal/catchup/mailrules/names.go
++++ b/packages/envoy/internal/catchup/mailrules/names.go
+@@ -59,7 +59,6 @@
+ 		newest = min(newest, name.Since)
+ 		name.Since = newest
+ 		add(name)
+-		stated[name.Session] = true
+ 	}
+ 	delete(stated, own)
+ 	if len(n.Sessions) < NamesMax {

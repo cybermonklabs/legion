@@ -26,15 +26,12 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
 //go:embed testdata/rosterfront/sessions.json
 var rosterFrontFixture []byte
 
 const rosterFrontSpreadMs = 90_000
-
-const rosterFrontFixtureLagMs = 324695
 
 const rosterFrontMillisDigits = 13
 
@@ -141,7 +138,7 @@ func syntheticSessions(fixture []listenerwire.SessionInfo, n int, now time.Time)
 }
 
 func (f *rosterFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodGet && r.URL.Path == listenerclient.SessionsRoute {
+	if r.Method == http.MethodGet && r.URL.Path == listenerSessionsRoute {
 		f.sessions(w, r)
 		return
 	}
@@ -228,10 +225,10 @@ func putMillis(b []byte, v int64) {
 }
 
 func runRosterFront(args []string) error {
-	fs := flag.NewFlagSet("roster-front", flag.ExitOnError)
+	fs := newCommandFlagSet("roster-front", flag.ExitOnError)
 	listen := fs.String("listen", "", "the address the front listens on, host:port (required)")
 	upstream := fs.String("upstream", "", "the listener's base URL, such as http://127.0.0.1:<the stack's listener port> (required)")
-	pad := fs.Int("pad", listSeedSizes().Sessions, "the sessions GET /v1/sessions answers: the listener's own, then synthetic ones up to this count (default the list seed's roster size)")
+	pad := fs.Int("pad", listSeedSizes().Sessions, "the sessions GET /v1/sessions answers: the listener's own, then synthetic ones, ses-list-00000 onward as loadgen seed-lists names them, up to this count (default the list seed's roster size)")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}

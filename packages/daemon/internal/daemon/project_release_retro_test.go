@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -55,8 +57,24 @@ func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testi
 	orphan := record.Issue{Key: "LEGION-215", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-214", Parent: record.ParentOf("LEGION-214"), Title: "a member of a root the daemon keeps no record of",
 		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "Z"}
+	looked := checkRoot()
+	looked.Key, looked.Tree, looked.Title, looked.Rank = "LEGION-216", "LEGION-216", "a closed root whose production check look is open", "V"
+	parked := looked
+	parked.Key, parked.Tree, parked.Title, parked.Rank = "LEGION-217", "LEGION-217", "a root parked in verification whose production check look is open", "T"
+	parked.Phase, parked.Status, parked.LingerUntil = phase.Verifying, "backlog", nil
+	halted := looked
+	halted.Key, halted.Tree, halted.Title, halted.Rank = "LEGION-218", "LEGION-218", "a stopped closed root whose production check look is open", "S"
 	putOutboxIssue(t, pool, records, lingering)
-	for _, tree := range []string{root.Tree, queued.Tree, lingering.Tree} {
+	seeded := map[string]bool{}
+	for _, issue := range []record.Issue{looked, parked, halted} {
+		putOutboxIssue(t, pool, records, issue)
+		putProductionCheck(t, pool, records, openCheck(issue, "a1b2c3d4"))
+		seeded[issue.Key] = true
+	}
+	if _, err := pool.Exec(ctx, `update issues set stopped_by = $1 where key = $1`, halted.Key); err != nil {
+		t.Fatalf("stop %s: %v", halted.Key, err)
+	}
+	for _, tree := range []string{root.Tree, queued.Tree, lingering.Tree, looked.Tree, parked.Tree, halted.Tree} {
 		openTree(t, pool, "LEGION", tree)
 	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -65,18 +83,24 @@ func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testi
 	starts, of := map[claim.Token]bool{}, map[claim.Token]string{}
 	for _, stopped := range []struct {
 		issue  record.Issue
+		second bool
 		starts bool
-	}{{root, true}, {retro, true}, {closed, false}, {queued, false}, {member, false}, {orphan, false}} {
+	}{{issue: root, starts: true}, {issue: retro, starts: true}, {issue: closed}, {issue: queued}, {issue: member}, {issue: orphan},
+		{issue: looked}, {issue: looked, second: true}, {issue: parked}, {issue: halted}} {
 		issue := stopped.issue
-		putOutboxIssue(t, pool, records, issue)
-		token, session := mustClaimToken(t, issue.Key, claim.RoleImplementer), "ses_implementer_"+issue.Key
+		token, session, what := mustClaimToken(t, issue.Key, claim.RoleImplementer), "ses_implementer_"+issue.Key, issue.Title
+		if stopped.second {
+			token, session, what = secondAgentToken(t, issue.Key, claim.RoleImplementer), session+"_second", "a second implementer of "+what+", not its look's worker"
+		} else if !seeded[issue.Key] {
+			putOutboxIssue(t, pool, records, issue)
+		}
 		if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 			Role: claim.RoleImplementer, Generation: 1, Session: session, State: supervise.StateQueued, ProjectReleaseStopped: true}); err != nil {
 			t.Fatal(err)
 		}
 		stop = append(stop, store.ProjectReleaseClaim{Token: token, Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
 			Session: session, State: supervise.StateWorking})
-		starts[token], of[token] = stopped.starts, issue.Title
+		starts[token], of[token] = stopped.starts, what
 	}
 	retroRecordsOf(t, pool, records).openRetroAfterClose(retro, mustClaimToken(t, retro.Key, claim.RoleImplementer))
 
@@ -231,6 +255,215 @@ func TestTheNextBootStartsTheRetrosAgentAProjectReleaseStoppedForItsReport(t *te
 	}
 }
 
+func TestTheBootsStartOfARetrosAgentNamesTheTaskOfItsOpenRetro(t *testing.T) {
+	t.Parallel()
+	closed := retroClosedChild()
+	r := newRetroOutboxRig(t, []record.Issue{retroRunningTree(), closed})
+	machine, token := releaseStoppedClaimOf(r, closed, claim.RoleImplementer)
+	run := closed.Generation
+	started := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
+	var ended bool
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.MarkRunStarted(ctx, tx, closed.Key, run, closed.Tree, started.Add(-24*time.Hour), true); err != nil {
+			return err
+		}
+		if err := r.records.MarkRetroStarted(ctx, tx, closed.Key, run, started); err != nil {
+			return err
+		}
+		earlier := record.TaskRetroKey{Issue: closed.Key, Generation: run, Task: "a"}
+		if err := r.records.OpenTaskRetro(ctx, tx, earlier, closed.Tree, started, started, token, 1); err != nil {
+			return err
+		}
+		var err error
+		if _, ended, err = r.records.EndTaskRetro(ctx, tx, earlier, started.Add(time.Second), record.RetroOutcomePassed, record.RetroEndReport); err != nil {
+			return err
+		}
+		return r.records.OpenTaskRetro(ctx, tx, record.TaskRetroKey{Issue: closed.Key, Generation: run, Task: "b"}, closed.Tree,
+			started, started.Add(2*time.Second), token, 1)
+	}); err != nil || !ended {
+		t.Fatalf("open the agent's retro of task a, end it, and open its retro of task b: a ended %t, %v", ended, err)
+	}
+
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
+	if _, err := intake.ApplyFact(r.ctx, r.pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine); err != nil {
+		t.Fatalf("apply the boot: %v", err)
+	}
+	leaves, err := r.runner.bootLeaves(r.ctx, []store.ProjectReleaseClaim{{Token: token, Tree: closed.Tree, Issue: closed.Key,
+		Role: claim.RoleImplementer, Session: retroAgentSession, State: supervise.StateWorking}})
+	if err != nil {
+		t.Fatalf("read which claims the next boot leaves: %v", err)
+	}
+	if leaves[token] {
+		t.Fatal("the release says the next boot leaves the retro's agent stopped, want it started")
+	}
+	rows, err := r.runner.listDue(r.ctx, closed.Key, []record.OutboxKind{record.OutboxKindSupervise}, time.Now())
+	if err != nil {
+		t.Fatalf("list the closed issue's rows: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("the boot queued %+v for the closed issue, want the one start of the retro's agent", rows)
+	}
+	decoded, err := record.DecodeOutboxPayload(rows[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, ok := decoded.(record.SuperviseRequest)
+	if !ok || start.Op != "start" || start.Role != claim.RoleImplementer || start.RetroRun != run || start.Task != "" ||
+		start.Phase != "" || !start.RuleResume {
+		t.Fatalf("the boot's start = %+v, want the implementer's start of retro run %d with no task and no phase, marked ruleResume", decoded, run)
+	}
+
+	if err := r.runner.execute(r.ctx, rows[0]); err != nil {
+		t.Fatalf("the boot's start of the retro's agent = %v, want it started", err)
+	}
+	machine.Wait()
+	if got := machine.Claim(); got.State == supervise.StateQueued || got.LastStartRow != rows[0].ID {
+		t.Fatalf("the agent after the boot's start = %s (release mark %t) with last start %d, want it started by row %d",
+			got.State, got.ProjectReleaseStopped, got.LastStartRow, rows[0].ID)
+	}
+	if start.PlanTask != "b" {
+		t.Fatalf("the boot's start names task %q, want b, the task of the agent's open retro", start.PlanTask)
+	}
+}
+
+func TestTheBootStartsAReleaseStoppedClaimPastAQueuedStartItsStopFences(t *testing.T) {
+	t.Parallel()
+	closed := retroClosedChild()
+	r := newRetroOutboxRig(t, []record.Issue{retroRunningTree(), closed})
+	token := mustClaimToken(t, closed.Key, claim.RoleImplementer)
+	run := r.openRetroAfterClose(closed, token)
+	start := record.SuperviseRequest{Op: "start", Tree: closed.Tree, Role: claim.RoleImplementer, Generation: closed.Generation,
+		RetroRun: run, RuleResume: true}
+	var fenced, ran int64
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if fenced, err = r.records.EnqueueID(ctx, tx, mustOutboxRow(t, closed.Key, start, time.Now())); err != nil {
+			return err
+		}
+		if ran, err = r.records.EnqueueID(ctx, tx, mustOutboxRow(t, closed.Key, start, time.Now())); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `delete from outbox where id = $1`, ran)
+		return err
+	}); err != nil {
+		t.Fatalf("queue the start the stop fences and the start that ran after the stop: %v", err)
+	}
+	machine, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: closed.Tree,
+		Issue: closed.Key, Role: claim.RoleImplementer, Generation: 1, State: supervise.StateQueued, ProjectReleaseStopped: true,
+		Session: retroAgentSession, SessionFile: sessionFileOf(retroAgentSession), StoppedStartRow: fenced, LastStartRow: ran})
+	if err != nil {
+		t.Fatalf("record the implementer the project release stopped: %v", err)
+	}
+	r.sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+	if got := machine.Claim(); got.StopHolds() {
+		t.Fatalf("the implementer = %+v, want its stop at row %d lifted by its start at row %d", got, fenced, ran)
+	}
+
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
+	if _, err := intake.ApplyFact(r.ctx, r.pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine); err != nil {
+		t.Fatalf("apply the boot: %v", err)
+	}
+	rows, err := r.runner.listDue(r.ctx, closed.Key, []record.OutboxKind{record.OutboxKindSupervise}, time.Now())
+	if err != nil {
+		t.Fatalf("list the closed issue's rows: %v", err)
+	}
+	var old, boot []record.OutboxRow
+	for _, row := range rows {
+		switch {
+		case row.ID == fenced:
+			old = append(old, row)
+		case row.ID > ran:
+			boot = append(boot, row)
+		}
+	}
+	if len(old) != 1 || len(boot) != 1 {
+		t.Fatalf("the closed issue's rows after the boot = %+v, want row %d the stop fences and one new start of the retro's agent", rows, fenced)
+	}
+
+	if err := r.runner.execute(r.ctx, old[0]); err != nil {
+		t.Fatalf("row %d = %v, want it finished without acting", fenced, err)
+	}
+	machine.Wait()
+	if got := machine.Claim(); got.State != supervise.StateQueued || got.LastStartRow != ran {
+		t.Fatalf("the implementer after row %d = %s with last start %d, want it left stopped: the stop fences that row", fenced, got.State, got.LastStartRow)
+	}
+	if err := r.runner.execute(r.ctx, boot[0]); err != nil {
+		t.Fatalf("the boot's start of the retro's agent = %v, want it started", err)
+	}
+	machine.Wait()
+	if got := machine.Claim(); got.State == supervise.StateQueued || got.LastStartRow != boot[0].ID {
+		t.Fatalf("the implementer after the boot's start = %s (release mark %t) with last start %d, want it started by row %d",
+			got.State, got.ProjectReleaseStopped, got.LastStartRow, boot[0].ID)
+	}
+}
+
+// The next boot starts no checker a project release stopped on an open look: the daemon starts no
+// production look, and the boot closes the check as not run.
+func TestTheNextBootStartsNoCheckerAProjectReleaseStoppedOnAnOpenLookAndClosesItsCheck(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                    string
+		parked, stops, noLookID bool
+	}{
+		{name: "a closed issue's open look"},
+		{name: "an open look an older daemon opened with no look id", noLookID: true},
+		{name: "a look of an issue parked in verification", parked: true},
+		{name: "a look of a stopped issue", stops: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			closed := checkRoot()
+			if tc.parked {
+				closed.Phase, closed.Status, closed.LingerUntil = phase.Verifying, "backlog", nil
+			}
+			r := newRetroOutboxRig(t, []record.Issue{closed})
+			if tc.stops {
+				if _, err := r.pool.Exec(r.ctx, `update issues set stopped_by = $1 where key = $1`, closed.Key); err != nil {
+					t.Fatalf("stop %s: %v", closed.Key, err)
+				}
+			}
+			check := openCheck(closed, "a1b2c3d4")
+			if tc.noLookID {
+				check.LookID, check.LookIDLook, check.LookIDOpenedAt = "", 0, time.Time{}
+			}
+			putProductionCheck(t, r.pool, r.records, check)
+			_, token := releaseStoppedClaimOf(r, closed, claim.RoleImplementer)
+
+			engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+				Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
+			if _, err := intake.ApplyFact(r.ctx, r.pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine); err != nil {
+				t.Fatalf("apply the boot: %v", err)
+			}
+			rows, err := r.runner.listDue(r.ctx, closed.Key, []record.OutboxKind{record.OutboxKindSupervise}, time.Now())
+			if err != nil {
+				t.Fatalf("list the issue's rows: %v", err)
+			}
+			for _, row := range rows {
+				decoded, err := record.DecodeOutboxPayload(row)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if request, ok := decoded.(record.SuperviseRequest); ok && request.Op == "start" {
+					t.Fatalf("the boot queued %+v, want no start: the daemon starts no production look", rows)
+				}
+			}
+			leaves, err := r.runner.bootLeaves(r.ctx, []store.ProjectReleaseClaim{{Token: token, Tree: closed.Tree, Issue: closed.Key,
+				Role: claim.RoleImplementer, Session: retroAgentSession, State: supervise.StateWorking}})
+			if err != nil {
+				t.Fatalf("read which claims the next boot leaves: %v", err)
+			}
+			if !leaves[token] {
+				t.Fatalf("the release says the next boot starts the implementer, want it left stopped: the boot starts no look")
+			}
+			if stored := readProductionCheck(t, r.pool, r.records, closed.Key); stored.Open() || stored.Outcome != record.CheckNotRun {
+				t.Fatalf("the check after the boot = %+v, want it closed as not run", stored)
+			}
+		})
+	}
+}
+
 func TestTheBootsStartOfAReleaseStoppedRootArchitectMarksNoMessage(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -246,17 +479,41 @@ func TestTheBootsStartOfAReleaseStoppedRootArchitectMarksNoMessage(t *testing.T)
 			r := newRetroOutboxRig(t, []record.Issue{root})
 			machine, token := releaseStoppedClaimOf(r, root, claim.RoleArchitect)
 			r.openRetroAfterClose(root, mustClaimToken(t, root.Key, claim.RoleImplementer))
-			now := time.Now()
-			row := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect,
-				Generation: root.Generation, WakeKind: pods.WakeRoleMessage, WakeDetail: string(token), RetroWake: true, RuleResume: tc.ruleResume}, now)
-			row.ID, row.CreatedAt = 79, now
+			var row record.OutboxRow
+			if tc.ruleResume {
+				engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+					Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
+				if _, err := intake.ApplyFact(r.ctx, r.pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine); err != nil {
+					t.Fatalf("apply the boot: %v", err)
+				}
+				rows, err := r.runner.listDue(r.ctx, root.Key, []record.OutboxKind{record.OutboxKindSupervise}, time.Now())
+				if err != nil {
+					t.Fatalf("list %s's rows: %v", root.Key, err)
+				}
+				if len(rows) != 1 {
+					t.Fatalf("the boot queued %+v for %s, want the one retro wake of its architect", rows, root.Key)
+				}
+				row = rows[0]
+			} else {
+				now := time.Now()
+				row = mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect,
+					Generation: root.Generation, WakeKind: pods.WakeRoleMessage, WakeDetail: string(token), RetroWake: true}, now)
+				row.ID, row.CreatedAt = 79, now
+			}
+			decoded, err := record.DecodeOutboxPayload(row)
+			if start, ok := decoded.(record.SuperviseRequest); err != nil || !ok || start.Op != "start" || start.Role != claim.RoleArchitect ||
+				!start.RetroWake || start.WakeKind != pods.WakeRoleMessage || start.WakeDetail != string(token) || start.RuleResume != tc.ruleResume {
+				t.Fatalf("the start of %s's architect = %+v (%v), want its retro wake for a message to %s, ruleResume %t",
+					root.Key, decoded, err, token, tc.ruleResume)
+			}
 
 			if err := r.runner.execute(r.ctx, row); err != nil {
 				t.Fatalf("the start of %s's architect = %v, want it resumed", root.Key, err)
 			}
 			machine.Wait()
-			if got := machine.Claim(); got.State == supervise.StateQueued || got.LastStartRow != 79 {
-				t.Fatalf("the architect after row 79 = %s (release mark %t) with last start %d, want it started by row 79", got.State, got.ProjectReleaseStopped, got.LastStartRow)
+			if got := machine.Claim(); got.State == supervise.StateQueued || got.LastStartRow != row.ID {
+				t.Fatalf("the architect after row %d = %s (release mark %t) with last start %d, want it started by that row",
+					row.ID, got.State, got.ProjectReleaseStopped, got.LastStartRow)
 			}
 			stored, err := testpg.ClaimSnapshot(r.ctx, r.st, "legion")
 			if err != nil {
@@ -273,7 +530,7 @@ func TestTheBootsStartOfAReleaseStoppedRootArchitectMarksNoMessage(t *testing.T)
 			}
 			for where, got := range held {
 				if got.MessageMarked() != tc.marked {
-					t.Fatalf("%s, the architect after row 79 is marked for a message at %s, want a mark that stands: %t", where, got.MessageMarkAt, tc.marked)
+					t.Fatalf("%s, the architect after row %d is marked for a message at %s, want a mark that stands: %t", where, row.ID, got.MessageMarkAt, tc.marked)
 				}
 			}
 		})
@@ -283,7 +540,7 @@ func TestTheBootsStartOfAReleaseStoppedRootArchitectMarksNoMessage(t *testing.T)
 func releaseStoppedClaimOf(r *retroOutboxRig, issue record.Issue, role claim.Role) (*supervise.Machine, claim.Token) {
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue.Key, role)
-	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, TreeEpoch: 1,
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree,
 		Issue: issue.Key, Role: role, Generation: 1, State: supervise.StateQueued, ProjectReleaseStopped: true,
 		Session: retroAgentSession, SessionFile: sessionFileOf(retroAgentSession)})
 	if err != nil {

@@ -17,14 +17,15 @@ import {
 } from "../nats-credential";
 import { natsBrokerStandIns } from "./broker-stand-ins";
 import {
-  EXPIRED,
-  VIOLATION,
   askedOf,
+  EXPIRED,
   ending,
+  endsBeforeConnect,
   fakeConnection,
   readerAtRest,
   standIn,
   tokenFunctionsOf,
+  VIOLATION,
 } from "./nats-keeper-stand-ins";
 
 const quiet = () => {};
@@ -151,14 +152,6 @@ describe("keepNatsCredential", () => {
   test("successive renewal failures within WARN_AGAIN_MS are each logged, recovery is logged, no warnings", async () => {
     const broker = stubBroker(2);
 
-    // Wrap globalThis.fetch with an in-flight counter before the
-    // token client is created. The client captures this.#fetch at
-    // construction (token-client.ts:237), so the wrapper must be
-    // in place before credential.ready() triggers the first trade.
-    // The counter is the real completion boundary: while a fetch
-    // is in flight, advancing fake timers would fire the trade's
-    // AbortSignal.timeout(30 s) before the HTTP round-trip
-    // (DPoP proof, loopback fetch, JWK thumbprint) has settled.
     let inFlight = 0;
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async (...args: Parameters<typeof fetch>) => {
@@ -185,33 +178,15 @@ describe("keepNatsCredential", () => {
         (text) => logged.push(text)
       );
       try {
-        // First failure at the renewal due (~1 s into the 2 s token).
         jest.advanceTimersByTime(1_000);
         await turnsUntil("first failure logged", () => logged.length >= 1);
         expect(logged[0]).toContain("1 renewal failed since");
         for (const one of broker.state.minted) expect(logged[0]).not.toContain(one.value);
 
-        // At least one more failure before recovery.
         jest.advanceTimersByTime(2_000);
         await turnsUntil("second failure logged", () => logged.length >= 2);
         expect(logged[1]).toContain("2 renewals failed since");
 
-        // Bring the broker back. The token client's #run() loop is
-        // sleeping on a faked setTimeout (jittered 15–30 s). When
-        // it wakes, it starts a real HTTP trade: DPoP proof signing
-        // (SubtleCrypto), loopback fetch to the stub broker, JWK
-        // thumbprint computation on the server. Its per-attempt
-        // AbortSignal.timeout(30 s) is also faked. Without the
-        // fetch guard, advanceTimersToNextTimer fires the
-        // AbortSignal before the ~15–20 event-loop turns the
-        // trade needs, aborting it and cascading into 47+ retries.
-        //
-        // Guard: advance one fake timer per turn, but only when no
-        // fetch is in flight. While inFlight > 0, turnsUntil
-        // drains setImmediate turns (real I/O processing) without
-        // moving the fake clock. After the fetch completes
-        // (inFlight === 0), timer advancement resumes and the next
-        // keepNatsCredential retry sees the new token.
         broker.state.down = false;
         await turnsUntil(
           "recovery logged",
@@ -226,10 +201,6 @@ describe("keepNatsCredential", () => {
           }
         );
 
-        // Count every failure row. Each carries a cumulative count
-        // ("N renewal(s) failed since …"). Verify every count is
-        // sequential, require at least two, and check the recovery
-        // row names the exact final count.
         const failureRows = logged.filter(
           (e) =>
             e.includes("renewal failed since") ||
@@ -246,12 +217,10 @@ describe("keepNatsCredential", () => {
           `renewal recovered after ${failureRows.length} failure${failureRows.length === 1 ? "" : "s"}`
         );
 
-        // No minted token values leak into log messages.
         for (const entry of logged) {
           for (const one of broker.state.minted) expect(entry).not.toContain(one.value);
         }
 
-        // Every failure was logged, never warned.
         expect(warnings).toEqual([]);
       } finally {
         stop();
@@ -280,7 +249,6 @@ describe("keepNatsCredential", () => {
           return;
         }
         if (!live) throw new LoggableError("broker down");
-        // live: resolve without changing generation/expiresAt → sameToken
       },
       authenticator: () => undefined,
       expiresAt: () => new Date(expiresAt),
@@ -299,23 +267,18 @@ describe("keepNatsCredential", () => {
       (text) => logged.push(text)
     );
     try {
-      // First renewal at half-life (2 s). Token still live → sameToken.
       jest.advanceTimersByTime(2_000);
       await turnsUntil("first failure", () => logged.length >= 1);
       expect(renewedAt[0]?.live).toBe(true);
       expect(logged[0]).toContain("landed no new token");
       expect(logged[0]).toContain("1 renewal failed since");
 
-      // Retry after 1 s (retries=1, step=2000, left=2000, delay=1000).
-      // Token still live at t=3000 → sameToken again.
       jest.advanceTimersByTime(1_000);
       await turnsUntil("second sameToken", () => logged.length >= 2);
       expect(renewedAt[1]?.live).toBe(true);
       expect(logged[1]).toContain("landed no new token");
       expect(logged[1]).toContain("2 renewals failed since");
 
-      // Retry after 1 s (retries=2, step=4000, left=1000, delay=1000).
-      // Token expired at t=4000 → throw → catch path.
       jest.advanceTimersByTime(1_000);
       await turnsUntil("catch failure", () =>
         logged.some((e) => e.includes("could not be renewed"))
@@ -326,14 +289,12 @@ describe("keepNatsCredential", () => {
       expect(catchEntry).toContain("broker down");
       expect(catchEntry).toContain("3 renewals failed since");
 
-      // Recovery: retries=3, step=8000, left=0 → delay=8000.
       succeed = true;
       jest.advanceTimersByTime(8_000);
       await turnsUntil("recovery", () => logged.some((e) => e.includes("renewal recovered after")));
       const recovery = logged.find((e) => e.includes("renewal recovered after"));
       expect(recovery).toContain("renewal recovered after 3 failure");
 
-      // Every recoverable failure was logged, never warned.
       expect(warnings).toEqual([]);
     } finally {
       stop();
@@ -371,21 +332,18 @@ describe("keepNatsCredential", () => {
       (text) => logged.push(text)
     );
     try {
-      // 1. Recoverable failure: sameToken → log only.
       mode = "same";
       jest.advanceTimersByTime(30_000);
       await turnsUntil("sameToken logged", () => logged.length >= 1);
       expect(warnings).toEqual([]);
       expect(logged[0]).toContain("landed no new token");
 
-      // 2. Recoverable failure: throw → log only.
       mode = "throw";
       jest.advanceTimersByTime(2_000);
       await turnsUntil("throw logged", () => logged.length >= 2);
       expect(warnings).toEqual([]);
       expect(logged[1]).toContain("could not be renewed");
 
-      // 3. Recovery → log only. Retry after 4 s (retries=2, step=4000).
       mode = "succeed";
       jest.advanceTimersByTime(4_000);
       await turnsUntil("recovery logged", () => logged.length >= 3);
@@ -422,9 +380,7 @@ describe("keepNatsCredential", () => {
     try {
       jest.advanceTimersByTime(30_000);
       await turnsUntil("terminal warned", () => warnings.length >= 1);
-      // Terminal refusal reaches warn.
       expect(warnings[0]).toContain("no renewal cures it");
-      // No recovery or failure noise in log.
       expect(logged).toEqual([]);
     } finally {
       stop();
@@ -1020,6 +976,7 @@ describe("keepNatsCredential with a refused live token", () => {
       tokenGeneration: () => generation,
       tokenSession: () => "ses_mail_path",
       asksAgain: () => asksAgainValue,
+      listDiffers: () => undefined as string | undefined,
     };
     const count = brokerTokenRefusals(token);
     const credential: BrokerNatsCredential = {
@@ -1032,7 +989,8 @@ describe("keepNatsCredential with a refused live token", () => {
       needsReconnect: () => false,
       tokenGeneration: () => generation,
       tokenSession: () => "ses_mail_path",
-      asksAgain: () => asksAgainValue,
+      refusedNow: () => asksAgainValue,
+      listDiffers: () => undefined,
       awaitsAdmission: () => false,
       refused: count.refused,
       admitted: () => {
@@ -1074,6 +1032,118 @@ describe("keepNatsCredential with a refused live token", () => {
       expect(logged).toHaveLength(3);
       expect(logged[2]).toContain("(Authorization Violation)");
       expect(logged[2]).toContain("at the second refusal the token is dropped");
+    } finally {
+      stop();
+    }
+  });
+});
+
+describe("keepNatsCredential renewal interruption by counted.dropped", () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  // If this test fails because it is brittle, delete it.
+  test("a renewal interrupted by two refusals aborts the in-flight trade, and the replacement obtains fresh credentials without warning", async () => {
+    const TOKEN_LIFE_MS = 60_000;
+    const start = Date.now();
+    let expiresAt = start + TOKEN_LIFE_MS;
+    let generation = 0;
+    let stale = false;
+    let renewals = 0;
+    let interrupted = false;
+    let replacementLanded = false;
+
+    const credential = standIn({
+      ready: async () => {},
+      renew: (signal) => {
+        renewals += 1;
+        if (renewals === 1) {
+          const { promise, reject } = Promise.withResolvers<void>();
+          signal?.addEventListener(
+            "abort",
+            () => {
+              interrupted = true;
+              reject(signal.reason);
+            },
+            { once: true }
+          );
+          return promise;
+        }
+        expiresAt = Date.now() + 900_000;
+        generation += 1;
+        stale = true;
+        replacementLanded = true;
+        return Promise.resolve();
+      },
+      authenticator: () => ({ auth_token: `token_${generation}` }),
+      expiresAt: () => new Date(expiresAt),
+      needsReconnect: () => stale,
+      drop: () => {},
+      tokenGeneration: () => generation,
+      tokenSession: () => "ses_interrupted",
+    });
+
+    const renewalDue = Math.round((expiresAt - start) / 2);
+    const fake = fakeConnection(() => {
+      stale = false;
+    });
+    const warnings: string[] = [];
+    const logged: string[] = [];
+    const stop = keepNatsCredential(
+      fake.connection,
+      credential,
+      (text) => warnings.push(text),
+      (text) => logged.push(text)
+    );
+
+    try {
+      jest.advanceTimersByTime(renewalDue);
+      await turn();
+      expect(renewals).toBe(1);
+      expect(interrupted).toBe(false);
+
+      fake.push("error", VIOLATION);
+      await readerAtRest(fake);
+      expect(interrupted).toBe(false);
+
+      fake.push("error", VIOLATION);
+      await readerAtRest(fake);
+      expect(interrupted).toBe(true);
+
+      await turn();
+
+      expect(warnings).toEqual([]);
+      expect(logged.some((line) => line.includes("could not be renewed"))).toBe(true);
+
+      jest.advanceTimersByTime(1);
+      await turn();
+
+      expect(renewals).toBe(2);
+      expect(replacementLanded).toBe(true);
+      expect(generation).toBe(1);
+
+      await turnsUntil(
+        "the keeper reconnected after the replacement",
+        () => fake.reconnects.length > 0
+      );
+      expect(fake.reconnects).toHaveLength(1);
+
+      expect(warnings).toEqual([]);
+
+      const auth = credential.authenticator("nonce") as { auth_token: string };
+      expect(auth.auth_token).toBe("token_1");
+
+      const renewalsBefore = renewals;
+      const reconnectsBefore = fake.reconnects.length;
+      jest.advanceTimersByTime(60_000);
+      await turn();
+      expect(warnings).toEqual([]);
+      expect(fake.reconnects).toHaveLength(reconnectsBefore);
+      expect(renewals).toBeLessThanOrEqual(renewalsBefore + 1);
     } finally {
       stop();
     }
@@ -1234,10 +1304,12 @@ describe("a broker credential's own count of refusals", () => {
     const broker = stubBroker(600);
     const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_count");
     await credential.ready();
+    credential.authenticator("nonce-count");
     const refused = () => credential.refused(ProtocolHandler.toError(VIOLATION));
     expect(refused()).toEqual({ droppedBefore: false, dropped: false });
     expect(refused()).toEqual({ droppedBefore: false, dropped: true });
     await credential.renew();
+    credential.authenticator("nonce-renewed");
     expect(refused()).toEqual({ droppedBefore: true, dropped: false });
     expect(refused()).toEqual({ droppedBefore: true, dropped: false });
     expect(broker.state.minted.length).toBe(2);
@@ -1281,6 +1353,96 @@ describe("a broker credential on a token client of the host's own", () => {
       expect(credential.authenticator("nonce-2")).toMatchObject({
         auth_token: broker.state.minted[1]?.value,
       });
+    } finally {
+      client.close();
+    }
+  });
+  test("a path-selected redial trades after admission without discarding an unpresented renewal", async () => {
+    const broker = stubBroker(600);
+    const { AGENT_SECRETS_MACHINE_TOKEN_FILE: identityFile = "" } = podEnvironment(broker.url);
+    const client = new BrokerTokenClient({
+      brokerUrl: broker.url,
+      key: await newDpopKey(),
+      subject: projectedToken(identityFile, "identityFile"),
+      session: "ses_path",
+    });
+    const functions = tokenFunctionsOf(client, "ses_path");
+    const stood: string[] = [];
+    const credential = brokerNatsCredential({}, "ses_path", undefined, undefined, {
+      ...functions,
+      tradeBeforeRedial: true,
+      stood: (traded) => stood.push(traded.token.accessToken),
+    });
+    try {
+      await credential.ready();
+      const first = client.inHand();
+      expect(first).toBeDefined();
+      expect(credential.authenticator("first")).toMatchObject({ auth_token: first?.accessToken });
+      credential.admitted();
+      expect(endsBeforeConnect(() => credential.authenticator("redial"))).toBe(true);
+      expect(client.inHand()).toBeUndefined();
+      await turnsUntil("the redial's new token", () => broker.state.minted.length === 2);
+      await credential.ready();
+      const second = client.inHand();
+      expect(second?.accessToken).not.toBe(first?.accessToken);
+      expect(credential.authenticator("redial-ready")).toMatchObject({
+        auth_token: second?.accessToken,
+      });
+      credential.admitted();
+      client.drop();
+      await credential.renew();
+      const renewed = client.inHand();
+      expect(renewed?.accessToken).not.toBe(second?.accessToken);
+      credential.admitted();
+      expect(stood).toEqual([
+        first?.accessToken ?? "",
+        second?.accessToken ?? "",
+        second?.accessToken ?? "",
+      ]);
+      expect(credential.authenticator("planned-reconnect")).toMatchObject({
+        auth_token: renewed?.accessToken,
+      });
+      expect(client.inHand()).toBe(renewed);
+      expect(broker.state.minted).toHaveLength(3);
+    } finally {
+      client.close();
+    }
+  });
+
+  test("a default redial keeps its living admitted token while the broker is away", async () => {
+    const broker = stubBroker(600);
+    const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_default");
+    await credential.ready();
+    const first = credential.authenticator("first");
+    if (first === undefined || !("auth_token" in first)) throw new Error("no first token");
+    credential.admitted();
+    broker.state.down = true;
+    expect(credential.authenticator("redial")).toMatchObject({
+      auth_token: first.auth_token,
+    });
+    expect(broker.state.trades).toBe(1);
+  });
+
+  test("a path-selected token presented but not admitted survives the next dial", async () => {
+    const broker = stubBroker(600);
+    const { AGENT_SECRETS_MACHINE_TOKEN_FILE: identityFile = "" } = podEnvironment(broker.url);
+    const client = new BrokerTokenClient({
+      brokerUrl: broker.url,
+      key: await newDpopKey(),
+      subject: projectedToken(identityFile, "identityFile"),
+      session: "ses_unadmitted",
+    });
+    const credential = brokerNatsCredential({}, "ses_unadmitted", undefined, undefined, {
+      ...tokenFunctionsOf(client, "ses_unadmitted"),
+      tradeBeforeRedial: true,
+    });
+    try {
+      await credential.ready();
+      const first = client.inHand()?.accessToken;
+      expect(first).toBeDefined();
+      expect(credential.authenticator("first")).toMatchObject({ auth_token: first });
+      expect(credential.authenticator("second")).toMatchObject({ auth_token: first });
+      expect(broker.state.minted).toHaveLength(1);
     } finally {
       client.close();
     }

@@ -289,7 +289,7 @@ pickerTest(
     await page
       .getByRole("row")
       .filter({ has: page.getByRole("button", { name: /Short epic/ }) })
-      .getByRole("button", { name: "Epic actions ▾" })
+      .getByRole("button", { name: "Epic actions" })
       .click();
     const mergeInto = listTrigger(page, "Merge into another epic");
     await pick(mergeInto, "regional");
@@ -298,7 +298,7 @@ pickerTest(
     await page.goto(`/issues/${scene.documented}/spec`);
     const version = listTrigger(page, "Version");
     await pick(version, "regional");
-    await read("the Spec tab's Version", version);
+    await read("the Spec view's Version", version);
     expect(wrong, wrong.join("; ")).toEqual([]);
   }
 );

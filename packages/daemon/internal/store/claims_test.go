@@ -819,7 +819,9 @@ func TestAQueuedClaimsAnsweredModelSurvivesItsWritesAndAnOldReleasesWriteDropsIt
 			t.Fatalf("%s cleared answered_model; the case needs the stale model still stored", name)
 		}
 		sameClaim(t, onlyClaim(t, restarted), want)
-		want = answered
+		restored := answered
+		restored.Generation = want.Generation
+		want = restored
 		if _, err := st.PutClaim(ctx, want); err != nil {
 			t.Fatal(err)
 		}
@@ -1929,7 +1931,7 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 	openRunningTree(t, st)
 	token := claim.Token("legion-legion-legion-208-implementer")
 	worker := supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
-		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 4, ServingGeneration: 1,
+		Role: claim.RoleImplementer, Generation: 4, ServingGeneration: 1,
 		State: supervise.StateReady, Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl"}
 	if _, err := st.PutClaim(ctx, worker); err != nil {
 		t.Fatalf("record the worker's claim: %v", err)

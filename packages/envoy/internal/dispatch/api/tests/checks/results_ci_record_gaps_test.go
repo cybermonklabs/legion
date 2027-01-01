@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -78,7 +80,7 @@ func TestOnlyTheNamesAGapTouchesReadUnread(t *testing.T) {
 	requireCIRecordGaps(t, database, repo, stuckHead, cievents.Gap{SuiteID: 750, Reason: cievents.GapSuiteRunning})
 
 	apitest.DeliverCIRuns(t, rig, repo, shortHead, []map[string]any{apitest.CompletedRun(711, "unit-tests", "success")})
-	rig.ActionsRun(repo, shortHead, "lint", 721, 720, "completed", "success", ciRunStartedAt, apitest.CiRunCompletedAt)
+	rig.ActionsRun(repo, shortHead, "lint", 721, 720, "completed", "success", apitest.CiRunStartedAt, apitest.CiRunCompletedAt)
 	rig.W().Suite(cieventstest.Suite{Repo: repo, SHA: shortHead, ID: 720, Count: 2, RunID: 7720,
 		Path: ".github/workflows/lint.yaml", StartedAt: apitest.CiTime(t, apitest.CiAttemptStartedAt)})
 	requireCIRecordGaps(t, database, repo, shortHead, cievents.Gap{SuiteID: 720, Reason: cievents.GapSuiteShort})
@@ -98,12 +100,12 @@ func TestOnlyTheNamesAGapTouchesReadUnread(t *testing.T) {
 			ciRecordLacks(shortHead, repo, 71, "integration")+"check suite 720 counts more runs of its newest attempt than the record holds")
 	}
 
-	rig.ActionsRun(repo, shortHead, "lint-race", 722, 720, "completed", "success", ciRunStartedAt, apitest.CiRunCompletedAt)
+	rig.ActionsRun(repo, shortHead, "lint-race", 722, 720, "completed", "success", apitest.CiRunStartedAt, apitest.CiRunCompletedAt)
 	requireCIRecordGaps(t, database, repo, shortHead)
 	for _, route := range testserver.CiReadsRoutes {
 		checks := route.Checks(t, handler, short)
 		passes(t, route, checks["c1"], shortHead, 711)
-		apitest.AssertCI(t, checks["c2"], "integration", model.CIStateNoResult, core.CiCaseAbsentForTest, apitest.CiUnconcludedLineOf("c2", "integration", core.CiCaseAbsentForTest))
+		apitest.AssertCI(t, checks["c2"], "integration", model.CIStateNoResult, checkkit.CiCaseAbsentForTest, apitest.CiUnconcludedLineOf("c2", "integration", checkkit.CiCaseAbsentForTest))
 	}
 	apitest.RequireNoCIReadOfGitHub(t, github, "the reads of two heads with a gap each")
 }
@@ -135,20 +137,20 @@ func TestAHeadWithNoEvidenceReadsUnreadInBothCallers(t *testing.T) {
 	}
 	events := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1)
 	apitest.WantEvents(t, "k3 at a head the record holds no row of", events, apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "unknown", Reason: "read_failed"})
-	if events[0].Payload.CICase != core.CiCaseReadFailedForTest {
-		t.Fatalf("k3 at a head with no row has ci_case %q, want %s", events[0].Payload.CICase, core.CiCaseReadFailedForTest)
+	if events[0].Payload.CICase != checkkit.CiCaseReadFailedForTest {
+		t.Fatalf("k3 at a head with no row has ci_case %q, want %s", events[0].Payload.CICase, checkkit.CiCaseReadFailedForTest)
 	}
 
 	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, "lint", 701, "completed", "success", apitest.CiRunCompletedAt)
 	requireCIRecordGaps(t, rig.Database, apitest.CiJobRepository, apitest.EachHeadH1)
 	for _, route := range testserver.CiReadsRoutes {
-		apitest.AssertCI(t, route.Checks(t, rig.Handler, rig.Issue)["k3"], apitest.CheckStatesJob, model.CIStateNoResult, core.CiCaseAbsentForTest,
-			apitest.CiUnconcludedLineOf("k3", apitest.CheckStatesJob, core.CiCaseAbsentForTest))
+		apitest.AssertCI(t, route.Checks(t, rig.Handler, rig.Issue)["k3"], apitest.CheckStatesJob, model.CIStateNoResult, checkkit.CiCaseAbsentForTest,
+			apitest.CiUnconcludedLineOf("k3", apitest.CheckStatesJob, checkkit.CiCaseAbsentForTest))
 	}
 	apitest.WantEvents(t, "k3 once the record holds a row of H1", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1),
 		apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"})
-	if row, _ := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k3"); row.CiCase != core.CiCaseAbsentForTest {
-		t.Fatalf("k3 at H1 has ci_case %q once the record holds a row of the head, want %s", row.CiCase, core.CiCaseAbsentForTest)
+	if row, _ := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k3"); row.CiCase != checkkit.CiCaseAbsentForTest {
+		t.Fatalf("k3 at H1 has ci_case %q once the record holds a row of the head, want %s", row.CiCase, checkkit.CiCaseAbsentForTest)
 	}
 }
 
@@ -247,7 +249,7 @@ func TestALateSuiteFactMarksTheStatesOwed(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesWithCI)
 			apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-			rig.Ci.ActionsRun(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, 9001, "completed", "success", ciRunStartedAt, apitest.CiRunCompletedAt)
+			rig.Ci.ActionsRun(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, 9001, "completed", "success", apitest.CiRunStartedAt, apitest.CiRunCompletedAt)
 			apitest.ApplyCIEnvelopes(t, rig.Database.Pool, ciLateEpoch, &ciLateSeq, ciLateWorkflowRun(t, apitest.CiJobRepository, apitest.EachHeadH1, 9001, 79001))
 			requireCIRecordGaps(t, rig.Database, apitest.CiJobRepository, apitest.EachHeadH1, cievents.Gap{SuiteID: 9001, Reason: cievents.GapSuiteMissing})
 			apitest.WantEvents(t, "k3 while suite 9001's completion is missing", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1),
@@ -302,9 +304,9 @@ func TestARunStoredBeforeItsPullRequestServesOnceTheHeadExists(t *testing.T) {
 	}
 	for _, route := range testserver.CiReadsRoutes {
 		k3 := route.Checks(t, handler, rig.Issue)["k3"]
-		if k3.CI == nil || k3.CI.State != model.CIStateNoResult || k3.CI.Case != core.CiCaseNoHeadForTest || len(k3.Results) != 0 {
+		if k3.CI == nil || k3.CI.State != model.CIStateNoResult || k3.CI.Case != checkkit.CiCaseNoHeadForTest || len(k3.Results) != 0 {
 			t.Fatalf("%s: before #70 is stored k3 reads ci %+v with results %+v, want no_result for %s and no result",
-				route.Name, k3.CI, k3.Results, core.CiCaseNoHeadForTest)
+				route.Name, k3.CI, k3.Results, checkkit.CiCaseNoHeadForTest)
 		}
 	}
 
@@ -342,7 +344,7 @@ func TestTheSettlerSetsNoListingRequest(t *testing.T) {
 	settler := rig.SettlerOf(t, (*api.ServerDepsForTest(served)), "check states counted", core.CheckStatesHooksForTest{})
 
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-	rig.Ci.ActionsRun(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, 9001, "completed", "success", ciRunStartedAt, apitest.CiRunCompletedAt)
+	rig.Ci.ActionsRun(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, 9001, "completed", "success", apitest.CiRunStartedAt, apitest.CiRunCompletedAt)
 	requireCIRecordGaps(t, rig.Database, apitest.CiJobRepository, apitest.EachHeadH1, cievents.Gap{SuiteID: 9001, Reason: cievents.GapSuiteRunning})
 	apitest.WantEvents(t, "k3 at a head whose record is not whole", apitest.EventsOfCheck(testserver.SettleOwedBy(t, rig.Database, settler), "k3", apitest.EachHeadH1),
 		apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "unknown", Reason: "read_failed"})
@@ -383,7 +385,7 @@ func TestTheMergeBotGateReadsTheOneSelection(t *testing.T) {
 		apitest.CiCheckBlock("c1", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="go-checks"`)+"\n"+
 			apitest.CiCheckBlock("c2", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="lint"`)+"\n"+
 			apitest.CiCheckBlock("c3", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="`+ciApprovalCheck.Name+`"`))
-	apitest.StoreCIChecksMap(t, database, repo, ciMapCommit, nil, map[string]int64{ciApprovalCheck.Name: ciApprovalCheck.AppID}, nil)
+	apitest.StoreCIChecksMap(t, database, repo, apitest.CiMapCommit, nil, map[string]int64{ciApprovalCheck.Name: ciApprovalCheck.AppID}, nil)
 	apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue)
 	apitest.DeliverCIRuns(t, options.CiRecord, repo, apitest.HeadCommit, []map[string]any{apitest.CompletedRun(81, "go-checks", "success")})
 	deliverCIRunsAlone(t, options.CiRecord, repo, apitest.HeadCommit, []map[string]any{apitest.CompletedRun(82, "lint", "success")})
@@ -392,7 +394,7 @@ func TestTheMergeBotGateReadsTheOneSelection(t *testing.T) {
 	apitest.DeliverCIRuns(t, options.CiRecord, repo, apitest.HeadCommit, []map[string]any{approval})
 	requireCIRecordGaps(t, database, repo, apitest.HeadCommit, cievents.Gap{SuiteID: 82, Reason: cievents.GapSuiteRunning})
 
-	r := gateRig{handler: handler, served: served, gate: api.NewGateReader((*api.ServerDepsForTest(served)), nil),
+	r := gateRig{handler: handler, served: served, gate: delivery.NewGateReader((*api.ServerDepsForTest(served)), nil),
 		github: &ciEachHeadGitHub{record: options.CiRecord, counter: github}, issue: issue, repo: repo}
 	recordAssigneeGateAcceptance(t, r, apitest.HeadCommit)
 	readsOf := func() int {
@@ -421,13 +423,13 @@ func TestTheMergeBotGateReadsTheOneSelection(t *testing.T) {
 		len(gated["c1"].Results) != 1 || gated["c1"].Results[0].ID != "ci-run:81" {
 		t.Fatalf("the gate reads c1 %+v with results %+v, want run 81's pass", ci, gated["c1"].Results)
 	}
-	if c2 := gated["c2"]; c2.CI == nil || c2.CI.State != model.CIStateUnread || c2.CI.Case != core.CiCaseRecordUndecidedForTest ||
+	if c2 := gated["c2"]; c2.CI == nil || c2.CI.State != model.CIStateUnread || c2.CI.Case != checkkit.CiCaseRecordUndecidedForTest ||
 		!strings.Contains(c2.CI.Detail, "check suite 82 has not completed") ||
-		c2.PassStands.Answer != model.PassStandsUnknown || c2.PassStands.Reason != core.PassStandsReasonRecordUndecidedForTest {
+		c2.PassStands.Answer != model.PassStandsUnknown || c2.PassStands.Reason != checkkit.PassStandsReasonRecordUndecidedForTest {
 		t.Fatalf("the gate reads c2 %+v with pass_stands %+v, want unread for %s naming suite 82, and a pass that stands unknown for it",
-			c2.CI, c2.PassStands, core.CiCaseRecordUndecidedForTest)
+			c2.CI, c2.PassStands, checkkit.CiCaseRecordUndecidedForTest)
 	}
-	if ci := gated["c3"].CI; ci == nil || ci.State != model.CIStateNoResult || ci.Case != core.CiCaseAbsentForTest ||
+	if ci := gated["c3"].CI; ci == nil || ci.State != model.CIStateNoResult || ci.Case != checkkit.CiCaseAbsentForTest ||
 		!strings.HasSuffix(ci.Detail, "a run Dispatch writes proves no check.") {
 		t.Fatalf("the gate reads c3 %+v, want absent, its detail saying a run Dispatch writes proves no check", ci)
 	}
@@ -441,10 +443,10 @@ func TestTheMergeBotGateReadsTheOneSelection(t *testing.T) {
 			len(c1.Results) != 1 || c1.Results[0].ID != "ci-run:81" {
 			t.Fatalf("%s: c1 reads %+v with results %+v, want run 81's pass, as at the gate", route.Name, c1.CI, c1.Results)
 		}
-		if c2 := checks["c2"].CI; c2 == nil || c2.State != model.CIStateUnread || c2.Case != core.CiCaseReadFailedForTest || c2.Detail != gated["c2"].CI.Detail {
-			t.Fatalf("%s: c2 reads %+v, want unread for %s with the gate's detail %q", route.Name, c2, core.CiCaseReadFailedForTest, gated["c2"].CI.Detail)
+		if c2 := checks["c2"].CI; c2 == nil || c2.State != model.CIStateUnread || c2.Case != checkkit.CiCaseReadFailedForTest || c2.Detail != gated["c2"].CI.Detail {
+			t.Fatalf("%s: c2 reads %+v, want unread for %s with the gate's detail %q", route.Name, c2, checkkit.CiCaseReadFailedForTest, gated["c2"].CI.Detail)
 		}
-		if c3 := checks["c3"].CI; c3 == nil || c3.State != model.CIStateNoResult || c3.Case != core.CiCaseAbsentForTest || c3.Detail != gated["c3"].CI.Detail {
+		if c3 := checks["c3"].CI; c3 == nil || c3.State != model.CIStateNoResult || c3.Case != checkkit.CiCaseAbsentForTest || c3.Detail != gated["c3"].CI.Detail {
 			t.Fatalf("%s: c3 reads %+v, want absent with the gate's detail %q", route.Name, c3, gated["c3"].CI.Detail)
 		}
 	}
@@ -456,7 +458,7 @@ func TestTheMergeBotGateReadsTheOneSelection(t *testing.T) {
 	deps := (*api.ServerDepsForTest(served))
 	deps.DispatchChecks = cievents.DispatchChecks{}
 	listless := r
-	listless.gate = api.NewGateReader(deps, nil)
+	listless.gate = delivery.NewGateReader(deps, nil)
 	failing(t, listless, "the gate that lists no run", "c2")
 	if c3 := listless.gateCheckAt(t, apitest.HeadCommit, "c3"); c3.CI == nil || c3.CI.State != model.CIStatePass ||
 		len(c3.Results) != 1 || c3.Results[0].ID != "ci-run:83" {

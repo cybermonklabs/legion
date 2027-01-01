@@ -17,10 +17,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -186,7 +187,7 @@ func (s stateAt) String() string {
 }
 
 func (s stateAt) same(other stateAt) bool {
-	return s.state == other.state && s.reason == other.reason && s.ciCase == other.ciCase && api.SameStringSetForTest(s.roles, other.roles)
+	return s.state == other.state && s.reason == other.reason && s.ciCase == other.ciCase && delivery.SameStringSetForTest(s.roles, other.roles)
 }
 
 func wantBoth(t *testing.T, what string, rig *testserver.CheckStatesRig, route http.Handler, check, repo, head, ownRepo string, want stateAt) {
@@ -284,9 +285,9 @@ func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing
 		t.Helper()
 		rig := ownRig(t, apitest.CheckStatesTwoChecks)
 		route := newRouteServer(t, rig)
-		pushHead(t, rig.Database, own, 70, "", apitest.EachHeadH1, rig.Issue, formerSecond(0))
+		pushHead(t, rig.Database, own, 70, "", apitest.EachHeadH1, rig.Issue, apitest.FormerSecond(0))
 		link(t, rig, linked, 71)
-		pushHead(t, rig.Database, linked, 71, "", apitest.EachHeadH1, "", formerSecond(0))
+		pushHead(t, rig.Database, linked, 71, "", apitest.EachHeadH1, "", apitest.FormerSecond(0))
 		testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "tester", "pass", apitest.EachHeadH1)
 		testserver.SettleOwed(t, rig)
 		wantBoth(t, "a pass in the own repository while both are open", rig, route, "k1", own, apitest.EachHeadH1, own, routeYes)
@@ -296,14 +297,14 @@ func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing
 	t.Run("a pass at a commit two repositories share, once the own pull request closes unmerged", func(t *testing.T) {
 		t.Parallel()
 		rig, route := twoRepositories(t)
-		writeHeadOf(t, rig.Database, own, 70, rig.Issue, prEventOf("closed", apitest.EachHeadH1, 10))
+		apitest.WriteHeadOf(t, rig.Database, own, 70, rig.Issue, apitest.PrEventOf("closed", apitest.EachHeadH1, 10))
 		testserver.SettleOwed(t, rig)
 		wantBoth(t, "#70 closed unmerged", rig, route, "k1", linked, apitest.EachHeadH1, own, routeNoResult)
 	})
 	t.Run("a pass at a commit two repositories share, once the own pull request pushes away", func(t *testing.T) {
 		t.Parallel()
 		rig, route := twoRepositories(t)
-		pushHead(t, rig.Database, own, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, formerSecond(10))
+		pushHead(t, rig.Database, own, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, apitest.FormerSecond(10))
 		testserver.SettleOwed(t, rig)
 		wantBoth(t, "#70 pushed to H2", rig, route, "k1", linked, apitest.EachHeadH1, own, routeNoResult)
 		wantPublished(t, "#70 pushed to H2", rig, "k1", own, apitest.EachHeadH1, routeYes)
@@ -317,7 +318,7 @@ func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing
 	t.Run("a pass at a commit two repositories share, once the own pull request merges there", func(t *testing.T) {
 		t.Parallel()
 		rig, route := twoRepositories(t)
-		writeHeadOf(t, rig.Database, own, 70, rig.Issue, prEventOf("merged", apitest.EachHeadH1, 10))
+		apitest.WriteHeadOf(t, rig.Database, own, 70, rig.Issue, apitest.PrEventOf("merged", apitest.EachHeadH1, 10))
 		events := testserver.SettleOwed(t, rig)
 		wantBoth(t, "#70 merged at H1", rig, route, "k1", linked, apitest.EachHeadH1, own, routeYes)
 		if at := eventsAt(events, own, apitest.EachHeadH1); len(at) != 0 {
@@ -358,8 +359,8 @@ func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing
 		status, conclusion string
 		want               stateAt
 	}{
-		{"queued", "", stateAt{state: "no", reason: "no_result", ciCase: core.CiCaseNotCompletedForTest}},
-		{"in_progress", "", stateAt{state: "no", reason: "no_result", ciCase: core.CiCaseNotCompletedForTest}},
+		{"queued", "", stateAt{state: "no", reason: "no_result", ciCase: checkkit.CiCaseNotCompletedForTest}},
+		{"in_progress", "", stateAt{state: "no", reason: "no_result", ciCase: checkkit.CiCaseNotCompletedForTest}},
 		{"completed", "success", stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}}},
 		{"completed", "neutral", stateAt{state: "no", reason: "no_result", ciCase: "neutral"}},
 		{"completed", "skipped", stateAt{state: "no", reason: "no_result", ciCase: "skipped"}},
@@ -454,8 +455,8 @@ func TestTheSettlersCIStateAtEachOpenHeadIsTheResultsRoutesSubjectStateInLegacyM
 		status, conclusion string
 		want               stateAt
 	}{
-		{"queued", "", stateAt{state: "no", reason: "no_result", ciCase: core.CiCaseNotCompletedForTest}},
-		{"in_progress", "", stateAt{state: "no", reason: "no_result", ciCase: core.CiCaseNotCompletedForTest}},
+		{"queued", "", stateAt{state: "no", reason: "no_result", ciCase: checkkit.CiCaseNotCompletedForTest}},
+		{"in_progress", "", stateAt{state: "no", reason: "no_result", ciCase: checkkit.CiCaseNotCompletedForTest}},
 		{"completed", "success", stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}}},
 		{"completed", "neutral", stateAt{state: "no", reason: "no_result", ciCase: "neutral"}},
 		{"completed", "skipped", stateAt{state: "no", reason: "no_result", ciCase: "skipped"}},

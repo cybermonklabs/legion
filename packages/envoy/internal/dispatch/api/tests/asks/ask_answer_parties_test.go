@@ -4,7 +4,6 @@ package asks_test
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -14,57 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
-
-type recordedParties struct {
-	targets []string
-	present bool
-}
-
-func answeredParties(t *testing.T, database *store.Store, askID string) []recordedParties {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select payload->'named_targets' from events
-		where type = 'ask.answered' and payload->>'id' = $1 order by id
-	`, askID)
-	if err != nil {
-		t.Fatalf("read the ask.answered events of ask %s: %v", askID, err)
-	}
-	defer rows.Close()
-	var recorded []recordedParties
-	for rows.Next() {
-		var raw []byte
-		if err := rows.Scan(&raw); err != nil {
-			t.Fatalf("scan an ask.answered event of ask %s: %v", askID, err)
-		}
-		var parties recordedParties
-		if raw != nil {
-			parties.present = true
-			if err := json.Unmarshal(raw, &parties.targets); err != nil {
-				t.Fatalf("decode named_targets %s: %v", raw, err)
-			}
-		}
-		recorded = append(recorded, parties)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the ask.answered events of ask %s: %v", askID, err)
-	}
-	return recorded
-}
-
-func answerWithText(t *testing.T, handler http.Handler, askID, text string, replaces *string) model.Ask {
-	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
-		"selected": []string{"Ship"}, "text": text, "expected_answer_at": replaces,
-	}, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("answer %q: status=%d body=%s", text, response.Code, response.Body.String())
-	}
-	return apitest.DecodeBody[model.Ask](t, response)
-}
 
 func TestAnAnswerRecordsTheAgentsAndRolesItsTextNames(t *testing.T) {
 	t.Parallel()
@@ -99,13 +49,13 @@ func TestAnAnswerRecordsTheAgentsAndRolesItsTextNames(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ask := apitest.CreateChangeableAsk(t, handler, issue.Key)
-			answerWithText(t, handler, ask.ID, tc.text, nil)
-			recorded := answeredParties(t, database, ask.ID)
+			apitest.AnswerWithText(t, handler, ask.ID, tc.text, nil)
+			recorded := apitest.AnsweredParties(t, database, ask.ID)
 			if len(recorded) != 1 {
 				t.Fatalf("the answer appended %d ask.answered events, want one", len(recorded))
 			}
-			if got := recorded[0]; !slices.Equal(got.targets, tc.want) || got.present != (tc.want != nil) {
-				t.Fatalf("the answer %q records named_targets %#v (present %v), want %#v", tc.text, got.targets, got.present, tc.want)
+			if got := recorded[0]; !slices.Equal(got.Targets, tc.want) || got.Present != (tc.want != nil) {
+				t.Fatalf("the answer %q records named_targets %#v (present %v), want %#v", tc.text, got.Targets, got.Present, tc.want)
 			}
 		})
 	}
@@ -116,39 +66,18 @@ func TestAChangedAnswerRecordsThePartiesOfItsNewText(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Changed answer parties", "A spec")
 	ask := apitest.CreateChangeableAsk(t, handler, issue.Key)
-	first := answerWithText(t, handler, ask.ID, "Ship it. [@Planner](dispatch://agent/session-planner) takes it.", nil)
-	firstAt := core.TimestampValueForTest(first.Answer.At)
-	answerWithText(t, handler, ask.ID, "Ship it. [@Reviewer](dispatch://role/reviewer) confirms first.", &firstAt)
-	recorded := answeredParties(t, database, ask.ID)
+	first := apitest.AnswerWithText(t, handler, ask.ID, "Ship it. [@Planner](dispatch://agent/session-planner) takes it.", nil)
+	firstAt := apiform.Timestamp(first.Answer.At)
+	apitest.AnswerWithText(t, handler, ask.ID, "Ship it. [@Reviewer](dispatch://role/reviewer) confirms first.", &firstAt)
+	recorded := apitest.AnsweredParties(t, database, ask.ID)
 	if len(recorded) != 2 {
 		t.Fatalf("the ask holds %d ask.answered events, want the first answer and its change", len(recorded))
 	}
-	if !slices.Equal(recorded[0].targets, []string{"session:session-planner"}) {
-		t.Fatalf("the first answer records %#v, want the planner it named", recorded[0].targets)
+	if !slices.Equal(recorded[0].Targets, []string{"session:session-planner"}) {
+		t.Fatalf("the first answer records %#v, want the planner it named", recorded[0].Targets)
 	}
-	if !slices.Equal(recorded[1].targets, []string{"role:reviewer"}) {
-		t.Fatalf("the changed answer records %#v, want the role its new text names alone", recorded[1].targets)
-	}
-}
-
-func TestAnAnswerThroughTheV2StateRouteRecordsTheAgentsItsTextNames(t *testing.T) {
-	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "V2 answer parties", "A spec")
-	ask := apitest.CreateChangeableAsk(t, handler, issue.Key)
-	text := "Ship it. [@Planner](dispatch://agent/session-planner) takes it, not `dispatch://role/in-code`."
-	response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state", map[string]any{
-		"state": "answered", "selected": []string{"Ship"}, "text": text, "expected_edited_at": nil,
-	}, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("answer %q through PUT /api/v2/asks/{id}/state: status=%d body=%s", text, response.Code, response.Body.String())
-	}
-	recorded := answeredParties(t, database, ask.ID)
-	if len(recorded) != 1 {
-		t.Fatalf("the answer appended %d ask.answered events, want one", len(recorded))
-	}
-	if want := []string{"session:session-planner"}; !recorded[0].present || !slices.Equal(recorded[0].targets, want) {
-		t.Fatalf("the /api/v2 answer %q records named_targets %#v (present %v), want %#v", text, recorded[0].targets, recorded[0].present, want)
+	if !slices.Equal(recorded[1].Targets, []string{"role:reviewer"}) {
+		t.Fatalf("the changed answer records %#v, want the role its new text names alone", recorded[1].Targets)
 	}
 }
 
@@ -169,9 +98,9 @@ func TestAReviewsAnswerOfAnApprovalRequestRecordsNoParty(t *testing.T) {
 	if !strings.Contains(text, "dispatch://agent/session-planner") {
 		t.Fatalf("the request's answer reads %q, want the reason that names the planner", text)
 	}
-	for _, recorded := range answeredParties(t, database, request.ID) {
-		if recorded.present {
-			t.Fatalf("the review's answer records named_targets %#v, want none", recorded.targets)
+	for _, recorded := range apitest.AnsweredParties(t, database, request.ID) {
+		if recorded.Present {
+			t.Fatalf("the review's answer records named_targets %#v, want none", recorded.Targets)
 		}
 	}
 }
@@ -197,12 +126,12 @@ func TestAnApproveOnlyTokensAnswerRecordsNoParty(t *testing.T) {
 			if !strings.Contains(stored, "dispatch://agent/session-planner") {
 				t.Fatalf("the approval request's answer reads %q, want the text that names the planner", stored)
 			}
-			recorded := answeredParties(t, rig.Database, asks.Approval)
+			recorded := apitest.AnsweredParties(t, rig.Database, asks.Approval)
 			if len(recorded) != 1 {
 				t.Fatalf("the answer appended %d ask.answered events, want one", len(recorded))
 			}
-			if recorded[0].present {
-				t.Fatalf("the approve-only token's answer records named_targets %#v, want none", recorded[0].targets)
+			if recorded[0].Present {
+				t.Fatalf("the approve-only token's answer records named_targets %#v, want none", recorded[0].Targets)
 			}
 		})
 	}

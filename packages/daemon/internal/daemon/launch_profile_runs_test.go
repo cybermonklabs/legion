@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -170,14 +171,14 @@ type profileAnswers struct {
 func (r *stepRecordsRig) wantProfileAnswers(when string, want profileAnswers) {
 	r.t.Helper()
 	var got profileAnswers
-	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
-		issue := r.d.state().Issues[r.key]
+	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, r.d.stateMeets(func(s api.State) bool {
+		issue := s.Issues[r.key]
 		got = profileAnswers{operator: r.d.claim(r.token(claim.RolePlanner)).LaunchProfile, state: issue.Workers[claim.RolePlanner].Claim.LaunchProfile}
 		if issue.Architect != nil {
 			got.architect = issue.Architect.LaunchProfile
 		}
 		return got == want
-	}) {
+	})) {
 		r.t.Fatalf("after %s the daemon answers the planner's launch profile %q on its claims route and %q on its state route, and the root architect's %q; want %q, %q and %q",
 			when, got.operator, got.state, got.architect, want.operator, want.state, want.architect)
 	}

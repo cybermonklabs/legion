@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -44,7 +45,7 @@ func chosenLabelAsk(t *testing.T) (http.Handler, string, string) {
 	apitest.AnswerSearchAsk(t, handler, askID, map[string]any{
 		"selected":           []string{chosenBrass, chosenCopper},
 		"text":               "Both, **checked** against each other.",
-		"expected_answer_at": core.TimestampValueForTest(first.At),
+		"expected_answer_at": apiform.Timestamp(first.At),
 	})
 	if _, err := database.Pool.Exec(context.Background(),
 		`update asks set options = jsonb_set(options, '{2,label}', to_jsonb($2::text)) where id = $1`,
@@ -131,7 +132,7 @@ func TestAReplacedAnswersEventCarriesTheTreeOfEachLabelItChose(t *testing.T) {
 	askID := apitest.DecodeBody[model.Ask](t, created).ID
 	first := apitest.AnswerSearchAsk(t, handler, askID, map[string]any{"selected": []string{chosenBronze, chosenCopper}})
 	apitest.AnswerSearchAsk(t, handler, askID, map[string]any{
-		"selected": []string{chosenBrass}, "expected_answer_at": core.TimestampValueForTest(first.At),
+		"selected": []string{chosenBrass}, "expected_answer_at": apiform.Timestamp(first.At),
 	})
 	if _, err := database.Pool.Exec(context.Background(),
 		`update asks set options = jsonb_set(options, '{2,label}', to_jsonb($2::text)) where id = $1`,
@@ -140,8 +141,9 @@ func TestAReplacedAnswersEventCarriesTheTreeOfEachLabelItChose(t *testing.T) {
 		t.Fatalf("rename the bronze option: %v", err)
 	}
 	want := map[string]json.RawMessage{
-		"payload.previous_answer.selected.0": pmdoc.DisplayJSON(chosenBronze, pmdoc.DisplayLatest),
-		"payload.previous_answer.selected.1": pmdoc.DisplayJSON(chosenCopper, pmdoc.DisplayLatest),
+		"payload.answer.selected.0":          pmdoc.DisplayJSONWithout(chosenBrass, pmdoc.DisplayLatest, nil),
+		"payload.previous_answer.selected.0": pmdoc.DisplayJSONWithout(chosenBronze, pmdoc.DisplayLatest, nil),
+		"payload.previous_answer.selected.1": pmdoc.DisplayJSONWithout(chosenCopper, pmdoc.DisplayLatest, nil),
 	}
 
 	target := "/api/v1/issues/" + issue.Key + "/events"

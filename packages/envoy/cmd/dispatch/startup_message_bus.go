@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -12,12 +11,15 @@ import (
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
+
+const outboxDialFailedMessage = "dispatch: connect the outbox's reply path"
 
 var outboxSendBuckets = func() []float64 {
 	var bounds []float64
@@ -27,18 +29,17 @@ var outboxSendBuckets = func() []float64 {
 	return append(bounds, 0.05, 0.075, 0.1, 0.25, 0.5, 1, 2.5, 5)
 }()
 
-func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
-	closeStream = func() {}
-	closeNATS = func() {}
+func (state *startupState) connectMessageBus() (closeNATS func()) {
+	var clients []natsExitClient
+	closeNATS = func() { closeNATSOnExit(clock.Real(), clients...) }
 	returned := false
 	defer func() {
 		if !returned {
-			defer closeNATS()
-			defer closeStream()
+			closeNATS()
 		}
 	}()
 
-	boot, env, envoyConfig, runner := state.boot, state.env, state.envoyConfig, &state.runner
+	boot, runner := state.boot, &state.runner
 	var natsClient *bus.Client
 	var replyPath *bus.ReplyPath
 	var presence *streamPresence
@@ -50,11 +51,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			outboxDialed = state.startOutboxDial()
 		}
 		var err error
-		options := serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))
-		if boot.StreamKeepPeriod > 0 {
-			options = append(options, bus.WithKeepInterval(boot.StreamKeepPeriod))
-		}
-		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, options...)
+		natsClient, err = state.connectNATS("dispatch", bus.WithKeepInterval(boot.StreamKeepPeriod), state.natsTries.First())
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
 			state.exitBoot()
@@ -67,27 +64,18 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			natsClient.Close()
 			state.exitBoot()
 		}
-		closeNATS = func() { closeNATSOnExit(clk, "publisher", natsClient.Close) }
+		clients = append(clients, natsExitClient{"publisher", natsClient.Close})
 		presence = newStreamPresence(streamState, bus.MissingStore(bus.Stream, natsClient.StreamsOperatorMade(), false, natsgo.ErrStreamNotFound))
 		runner.startJob(jobNATSStreamPresence, func() { presence.follow(state.ctx, natsClient, clk, logger) })
 		if outboxDialed != nil {
 			outbox := <-outboxDialed
 			if outbox.err != nil {
-				slog.Error("dispatch: connect the outbox's reply path", "error", outbox.err)
+				slog.Error(outboxDialFailedMessage, "error", outbox.err)
 				natsClient.Close()
 				state.exitBoot()
 			}
 			replyPath = outbox.path
-			closePublisher := closeNATS
-			closeNATS = func() {
-				outboxClosed := make(chan struct{})
-				go func() {
-					defer close(outboxClosed)
-					closeNATSOnExit(clk, "outbox", replyPath.Close)
-				}()
-				closePublisher()
-				<-outboxClosed
-			}
+			clients = append(clients, natsExitClient{"outbox", replyPath.Close})
 		}
 	}
 
@@ -102,31 +90,43 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	var agentStream agentstream.Source
 	if boot.Roles.Has(dispatchroles.API) {
 		if natsClient == nil {
-			if boot.TestHooksEnabled {
-				agentStream = agentstream.NewMemory()
-				slog.Info("dispatch: agent conversation relay served from the test hook")
-			} else {
+			agentStream = testHookAgentStream()
+			if agentStream == nil {
 				slog.Info("dispatch: agent conversation relay off: it needs NATS")
 			}
 		} else {
-			streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, serverBus()...)
+			source, closeConnection, err := state.openAgentStream(natsClient)
 			if err != nil {
 				slog.Error("dispatch: connect the agent conversation relay", "error", err)
 				state.exitBoot()
 			}
-			closeStream = func() { closeNATSOnExit(clock.Real(), "agent-stream", streamConn.Close) }
-			agentStream = agentstream.NewNATS(streamConn)
+			clients = append(clients, natsExitClient{"agent-stream", closeConnection})
+			agentStream = source
 		}
 	}
 
+	if boot.RoleDelivery == roleDeliveryService && runner.allows(jobOutboxPublisher) {
+		client, err := connectRoleService(boot.RoleCaller, state.envoyConfig.Envoy.NatsURLs, state.env.lookup, boot.NATSCredential)
+		if err != nil {
+			slog.Error("dispatch: connect the role service", "error", err)
+			state.exitBoot()
+		}
+		clients = append(clients, natsExitClient{"role-service", client.Close})
+		clk, logger := clock.Real(), slog.Default()
+		access := natsAccesses{{name: roleServiceReplies, right: client}}
+		access.awaitStart(state.ctx, clk)
+		runner.startJob(jobNATSAccess, func() { access.follow(state.ctx, clk, logger) })
+		state.natsAccess = access
+		state.roleSender = dispatchenvoy.NewRoleSender(boot.RoleCaller, client, clk, logger)
+	}
+
 	var agentPublisher core.AgentPublisher
-	switch {
-	case natsClient != nil:
+	if natsClient != nil {
 		agentPublisher = natsClient
-	case boot.TestHooksEnabled:
-		agentPublisher = api.NewAgentPublishRecorder()
-		slog.Info("dispatch: targeted messages for a session no store holds go to the test hook's recorder")
-	default:
+	} else {
+		agentPublisher = testHookAgentPublisher()
+	}
+	if agentPublisher == nil {
 		slog.Info("dispatch: a targeted message to a session no store holds fails: queueing it needs NATS")
 	}
 	state.natsClient = natsClient
@@ -135,7 +135,15 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	state.agentStream = agentStream
 	state.agentPublisher = agentPublisher
 	returned = true
-	return closeStream, closeNATS
+	return closeNATS
+}
+
+func (state *startupState) openAgentStream(publisher *bus.Client) (source *agentstream.NATS, closeConnection func(), err error) {
+	conn, err := dialAgentStream(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, state.natsTries.After(publisher))
+	if err != nil {
+		return nil, nil, err
+	}
+	return agentstream.NewNATS(conn), conn.Close, nil
 }
 
 type outboxDial struct {
@@ -150,7 +158,7 @@ func (state *startupState) startOutboxDial() <-chan outboxDial {
 	state.outboxLaneWindow = laneWindow
 	dialed := make(chan outboxDial, 1)
 	go func() {
-		path, err := dialOutbox(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, inbox, func(d time.Duration) { sends.Observe(d.Seconds()) })
+		path, err := dialOutbox(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, inbox, func(d time.Duration) { sends.Observe(d.Seconds()) }, state.natsTries.First())
 		dialed <- outboxDial{path, err}
 	}()
 	return dialed
@@ -164,20 +172,56 @@ func outboxReplies(machineID string, laneWindow int) (inbox string, window int) 
 	return bus.SharedInbox(), 1
 }
 
-func dialOutbox(urls []string, lookup func(string) (string, bool), inbox string, observe func(time.Duration), extra ...bus.ConnectOption) (*bus.ReplyPath, error) {
-	options := append(serverClient(bus.WithEnvironment(lookup), bus.WithName("dispatch-outbox")), extra...)
+func dialOutbox(urls []string, lookup func(string) (string, bool), credential natscred.Credential, inbox string, observe func(time.Duration), extra ...bus.ConnectOption) (*bus.ReplyPath, error) {
+	options, err := serverClient("dispatch-outbox", lookup, credential, extra...)
+	if err != nil {
+		return nil, err
+	}
 	return bus.DialReplyPath(urls, inbox, observe, options...)
 }
 
-func serverBus() []bus.DialOption {
-	return []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection()}
+func dialAgentStream(urls []string, lookup func(string) (string, bool), credential natscred.Credential, extra ...bus.DialOption) (*natsgo.Conn, error) {
+	options, err := serverBus(credential)
+	if err != nil {
+		return nil, err
+	}
+	return bus.Dial("dispatch-agent-stream", urls, lookup, append(options, extra...)...)
 }
 
-func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
-	for _, option := range serverBus() {
-		extra = append(extra, option)
+func (state *startupState) connectNATS(name string, extra ...bus.ConnectOption) (*bus.Client, error) {
+	options, err := serverClient(name, state.env.lookup, state.boot.NATSCredential, extra...)
+	if err != nil {
+		return nil, err
 	}
-	return extra
+	return bus.Connect(state.envoyConfig.Envoy.NatsURLs, options...)
+}
+
+func serverBus(credential natscred.Credential) ([]bus.DialOption, error) {
+	handed, err := bus.WithProcessCredential(credential)
+	if err != nil {
+		return nil, err
+	}
+	return []bus.DialOption{handed, bus.WithConnectInBackground(), bus.WithSilentCutDetection()}, nil
+}
+
+func serverClient(name string, lookup func(string) (string, bool), credential natscred.Credential, extra ...bus.ConnectOption) ([]bus.ConnectOption, error) {
+	shared, err := serverBus(credential)
+	if err != nil {
+		return nil, err
+	}
+	options := []bus.ConnectOption{bus.WithName(name), bus.WithEnvironment(lookup)}
+	for _, option := range shared {
+		options = append(options, option)
+	}
+	return append(options, extra...), nil
+}
+
+func subcommandBusCredential(env settingValues) (bus.DialOption, error) {
+	credential, _, err := resolveNATSCredential(env)
+	if err != nil {
+		return nil, err
+	}
+	return bus.WithProcessCredential(credential)
 }
 
 func busGitHubRate(client *bus.Client) githubRateStore {

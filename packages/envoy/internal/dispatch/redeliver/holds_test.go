@@ -13,10 +13,11 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -87,14 +88,15 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 	holds := githubrate.NewAccumulator()
 	counter := githubrate.NewCounter()
 	counter.SetAccumulator(holds, false)
-	limits := ratelimit.New(h.database.Pool, ratelimit.SetBy("dispatch-holds/1"))
+	limits := ratelimit.New(h.database.Pool)
+	limits.SetBy = "dispatch-holds/1"
 	app := &auth.AppConfig{ID: appID, ClientID: clientID, PEM: h.pemText}
 	calls, err := githubapp.New(app, installationsGitHub(t), githubapp.WithLimits(limits), githubapp.WithRateCounter(counter))
 	if err != nil {
 		t.Fatalf("the installations' client: %v", err)
 	}
 	sweeps, err := githubapp.New(app, h.webhook.URL(), githubapp.WithLimits(limits), githubapp.WithRateCounter(counter),
-		githubapp.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
+		githubapptest.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
 	if err != nil {
 		t.Fatalf("the sweep's client: %v", err)
 	}
@@ -123,7 +125,7 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 	h.deliverEvenly(600, "workflow_job", now.Add(-4*time.Minute), now.Add(-time.Second))
 	sweeper := &redeliver.Sweeper{
 		GitHub:     sweeps,
-		Open:       func(context.Context) (bus.KeyValue, error) { return h.state, nil },
+		Open:       func(context.Context) (envoybustest.KeyValue, error) { return h.state, nil },
 		Limits:     limits,
 		ReportHold: sweeps.ReportCallerHold(string(githubreads.WebhookRedelivery)),
 		Logger:     slog.New(slog.NewTextHandler(h.logs, nil)),
@@ -162,12 +164,7 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 		}
 	}
 	for _, want := range wants {
-		var until, started time.Time
-		var cause, setBy *string
-		if err := h.database.Pool.QueryRow(ctx, `select until, started_at, cause, set_by from github_rate_limits where scope = $1`, want.scope).
-			Scan(&until, &started, &cause, &setBy); err != nil {
-			t.Fatalf("read the row of %s: %v", want.scope, err)
-		}
+		until, started, cause, setBy := ratelimittest.RecordedHold(t, h.database, want.scope)
 		if cause == nil || *cause != string(want.cause) || setBy == nil || *setBy != "dispatch-holds/1" {
 			t.Errorf("the row of %s holds cause %s and set_by %s, want %s set by dispatch-holds/1", want.scope, nullable(cause), nullable(setBy), want.cause)
 		}
@@ -227,11 +224,7 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 	for range 50 {
 		record(10, time.Minute)
 	}
-	var first, last time.Time
-	if err := h.database.Pool.QueryRow(ctx, `select started_at, until from github_rate_limits where scope = $1`, githubapp.InstallationScope(10)).
-		Scan(&first, &last); err != nil {
-		t.Fatalf("read the row of installation 10: %v", err)
-	}
+	last, first, _, _ := ratelimittest.RecordedHold(t, h.database, githubapp.InstallationScope(10))
 	_, got := holds.Take("10")
 	if len(got) != 1 || got[0].HoldID != githubrate.HoldID(githubapp.InstallationScope(10), first) ||
 		!got[0].StartedAt.Equal(first) || !got[0].Until.Equal(last) || !last.After(first.Add(time.Minute)) {
@@ -257,16 +250,17 @@ func TestTheSweepsOwnBackoffHoldsItsCallsAloneForItsOwnCause(t *testing.T) {
 	holds := githubrate.NewAccumulator()
 	counter := githubrate.NewCounter()
 	counter.SetAccumulator(holds, false)
-	limits := ratelimit.New(h.database.Pool, ratelimit.SetBy("dispatch-backoff/1"))
+	limits := ratelimit.New(h.database.Pool)
+	limits.SetBy = "dispatch-backoff/1"
 	sweeps, err := githubapp.New(&auth.AppConfig{ID: appID, ClientID: clientID, PEM: h.pemText}, h.webhook.URL(),
 		githubapp.WithLimits(limits), githubapp.WithRateCounter(counter),
-		githubapp.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
+		githubapptest.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
 	if err != nil {
 		t.Fatalf("the sweep's client: %v", err)
 	}
 	sweeper := &redeliver.Sweeper{
 		GitHub:     sweeps,
-		Open:       func(context.Context) (bus.KeyValue, error) { return h.state, nil },
+		Open:       func(context.Context) (envoybustest.KeyValue, error) { return h.state, nil },
 		Limits:     limits,
 		ReportHold: sweeps.ReportCallerHold(string(githubreads.WebhookRedelivery)),
 		Logger:     slog.New(slog.NewTextHandler(h.logs, nil)),
@@ -317,12 +311,7 @@ func TestTheSweepsOwnBackoffHoldsItsCallsAloneForItsOwnCause(t *testing.T) {
 		{githubapp.AppScope, githubrate.StopsAll, "", githubrate.CauseSecondaryLimit},
 		{"redelivery", githubrate.StopsCaller, "webhook_redelivery", githubrate.CauseOwnBackoff},
 	} {
-		var until, started time.Time
-		var cause, setBy *string
-		if err := h.database.Pool.QueryRow(ctx, `select until, started_at, cause, set_by from github_rate_limits where scope = $1`, want.scope).
-			Scan(&until, &started, &cause, &setBy); err != nil {
-			t.Fatalf("read the row of %s: %v", want.scope, err)
-		}
+		until, started, cause, setBy := ratelimittest.RecordedHold(t, h.database, want.scope)
 		if nullable(cause) != string(want.cause) || nullable(setBy) != "dispatch-backoff/1" {
 			t.Errorf("the row of %s holds cause %s set by %s, want %s set by dispatch-backoff/1", want.scope, nullable(cause), nullable(setBy), want.cause)
 		}

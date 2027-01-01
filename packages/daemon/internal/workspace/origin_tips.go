@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/cybermonklabs/legion/packages/daemon/stockgit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -47,20 +49,20 @@ func NewOriginTips(start procgroup.Starter, origin GitOrigin, ca []byte, token f
 			return nil, fmt.Errorf("read origin's refs of %s: mint its token: %w", repository, err)
 		}
 		url := origin.URL(repository)
-		refs, err := lsRefs(ctx, client, url+"/git-upload-pack", secret)
+		refs, err := lsRefs(ctx, client, url, secret)
 		if err != nil {
-			return nil, fmt.Errorf("read origin's refs of %s: %w", repository, err)
+			return nil, fmt.Errorf("read origin's refs of %s: %s", repository, scrubToken(err.Error(), secret))
 		}
 		if refs.hasNotes {
-			if err := readOriginNotes(ctx, start, url, secret, ca, refs.tips); err != nil {
-				return refs.tips, fmt.Errorf("read origin's notes of %s: %w", repository, err)
+			if err := readOriginNotes(ctx, start, url, secret, ca, refs.format, refs.tips); err != nil {
+				return refs.tips, fmt.Errorf("read origin's notes of %s: %s", repository, scrubToken(err.Error(), secret))
 			}
 		}
 		return refs.tips, nil
 	}, nil
 }
 
-func readOriginNotes(ctx context.Context, start procgroup.Starter, url, token string, ca []byte, held map[string]bool) error {
+func readOriginNotes(ctx context.Context, start procgroup.Starter, url, token string, ca []byte, format string, held map[string]bool) error {
 	dir, err := os.MkdirTemp("", "legion-origin-notes-")
 	if err != nil {
 		return err
@@ -74,7 +76,7 @@ func readOriginNotes(ctx context.Context, start procgroup.Starter, url, token st
 	run := func(env []string, args ...string) (string, error) {
 		return RunCommand(ctx, start, budget, started, env, dir, nil, args)
 	}
-	if _, err := run(env, "git", "init", "--bare", "--quiet", "--template="); err != nil {
+	if _, err := run(env, "git", "init", "--bare", "--quiet", "--template=", "--object-format="+format); err != nil {
 		return err
 	}
 	remote := stockgit.Remote{URL: url, Token: token}
@@ -107,35 +109,118 @@ func readOriginNotes(ctx context.Context, start procgroup.Starter, url, token st
 type originRefs struct {
 	tips     map[string]bool
 	hasNotes bool
+	format   string
 }
 
-var lsRefsRequest = pktLine("command=ls-refs\n") + "0001" + pktLine("peel\n") +
+var lsRefsArguments = "0001" + pktLine("peel\n") +
 	pktLine("ref-prefix refs/heads/\n") + pktLine("ref-prefix refs/tags/\n") +
 	pktLine("ref-prefix refs/notes/\n") + "0000"
 
 func lsRefs(ctx context.Context, client *http.Client, url, token string) (originRefs, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(lsRefsRequest))
+	format, err := originObjectFormat(ctx, client, url, token)
 	if err != nil {
 		return originRefs{}, err
 	}
-	request.Header.Set("Content-Type", "application/x-git-upload-pack-request")
-	request.Header.Set("Accept", "application/x-git-upload-pack-result")
+	command := pktLine("command=ls-refs\n")
+	if format != "" {
+		command += pktLine("object-format=" + format + "\n")
+	}
+	body, err := originResponse(ctx, client, http.MethodPost, url+"/git-upload-pack", token, strings.NewReader(command+lsRefsArguments))
+	if err != nil {
+		return originRefs{}, err
+	}
+	defer func() { _ = body.Close() }()
+	return lsRefsAnswer(io.LimitReader(body, originTipsAnswerBytes), format)
+}
+
+func originObjectFormat(ctx context.Context, client *http.Client, url, token string) (string, error) {
+	body, err := originResponse(ctx, client, http.MethodGet, url+"/info/refs?service=git-upload-pack", token, nil)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = body.Close() }()
+	reader := bufio.NewReader(io.LimitReader(body, originTipsAnswerBytes))
+	line, flush, err := readPktLine(reader)
+	if err != nil {
+		return "", err
+	}
+	if !flush && line == "# service=git-upload-pack" {
+		_, flush, err = readPktLine(reader)
+		if err != nil {
+			return "", err
+		}
+		if !flush {
+			return "", errors.New("origin's service announcement did not end with a flush")
+		}
+		line, flush, err = readPktLine(reader)
+		if err != nil {
+			return "", err
+		}
+	}
+	if flush || line != "version 2" {
+		return "", fmt.Errorf("origin answered %q, not protocol v2", line)
+	}
+	format, hasRefs := "", false
+	for {
+		line, flush, err := readPktLine(reader)
+		switch {
+		case err != nil:
+			return "", err
+		case flush:
+			if !hasRefs {
+				return "", errors.New("origin did not advertise the ls-refs command")
+			}
+			return format, nil
+		}
+		if message, failed := strings.CutPrefix(line, "ERR "); failed {
+			return "", fmt.Errorf("origin answered an error: %s", strings.TrimSpace(message))
+		}
+		name, value, _ := strings.Cut(line, "=")
+		switch name {
+		case "ls-refs":
+			hasRefs = true
+		case "object-format":
+			if _, ok := commitid.HexLength(value); !ok {
+				return "", fmt.Errorf("origin advertised unsupported object format %q", value)
+			}
+			if format != "" && format != value {
+				return "", errors.New("origin advertised conflicting object formats")
+			}
+			format = value
+		}
+	}
+}
+
+func originResponse(ctx context.Context, client *http.Client, method, url, token string, body io.Reader) (io.ReadCloser, error) {
+	request, err := http.NewRequestWithContext(ctx, method, url, body)
+	if err != nil {
+		return nil, err
+	}
+	if method == http.MethodPost {
+		request.Header.Set("Content-Type", "application/x-git-upload-pack-request")
+		request.Header.Set("Accept", "application/x-git-upload-pack-result")
+	} else {
+		request.Header.Set("Accept", "application/x-git-upload-pack-advertisement")
+	}
 	request.Header.Set("Git-Protocol", "version=2")
 	request.SetBasicAuth("x-access-token", token)
 	response, err := client.Do(request)
 	if err != nil {
-		return originRefs{}, err
+		return nil, err
 	}
-	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
-		return originRefs{}, fmt.Errorf("origin answered %s", response.Status)
+		_ = response.Body.Close()
+		return nil, fmt.Errorf("origin answered %s", response.Status)
 	}
-	return lsRefsAnswer(io.LimitReader(response.Body, originTipsAnswerBytes))
+	return response.Body, nil
 }
 
-func lsRefsAnswer(answer io.Reader) (originRefs, error) {
+func lsRefsAnswer(answer io.Reader, format string) (originRefs, error) {
 	reader := bufio.NewReader(answer)
-	refs := originRefs{tips: map[string]bool{}}
+	if format == "" {
+		format = commitid.SHA1
+	}
+	refs := originRefs{tips: map[string]bool{}, format: format}
 	for {
 		line, flush, err := readPktLine(reader)
 		switch {
@@ -148,7 +233,7 @@ func lsRefsAnswer(answer io.Reader) (originRefs, error) {
 			return originRefs{}, fmt.Errorf("origin answered an error: %s", strings.TrimSpace(message))
 		}
 		fields := strings.Fields(line)
-		if len(fields) < 2 || !objectID(fields[0]) {
+		if len(fields) < 2 || commitid.FormatName(fields[0]) != format {
 			return originRefs{}, fmt.Errorf("origin answered %q, which is not a ref", line)
 		}
 		isNote := strings.HasPrefix(fields[1], "refs/notes/")
@@ -159,7 +244,7 @@ func lsRefsAnswer(answer io.Reader) (originRefs, error) {
 		refs.tips[strings.Clone(fields[0])] = true
 		for _, attribute := range fields[2:] {
 			if peeled, ok := strings.CutPrefix(attribute, "peeled:"); ok {
-				if !objectID(peeled) {
+				if commitid.FormatName(peeled) != format {
 					return originRefs{}, fmt.Errorf("origin answered %q, whose peeled tag is not an object id", line)
 				}
 				refs.tips[strings.Clone(peeled)] = true
@@ -191,16 +276,4 @@ func readPktLine(reader *bufio.Reader) (string, bool, error) {
 
 func pktLine(payload string) string {
 	return fmt.Sprintf("%04x%s", len(payload)+4, payload)
-}
-
-func objectID(value string) bool {
-	if len(value) != 40 && len(value) != 64 {
-		return false
-	}
-	for _, c := range value {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }

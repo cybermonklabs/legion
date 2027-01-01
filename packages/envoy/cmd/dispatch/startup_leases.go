@@ -16,12 +16,7 @@ func reserveLeases(boot bootConfig) (runner jobRunner, leaseCallers *store.Lease
 		slog.Error("dispatch: reserve the lease pool", "error", err)
 		os.Exit(1)
 	}
-	if boot.ExtraLeaseCaller != "" {
-		if _, err := leaseCallers.For(boot.ExtraLeaseCaller); err != nil {
-			slog.Error("dispatch: reserve the extra test lease caller", "error", err)
-			os.Exit(1)
-		}
-	}
+	reserveExtraLeaseCaller(boot, leaseCallers)
 	declaredCallers = leaseCallersOf(boot.Roles)
 	if err := leaseCallers.Complete(declaredCallers); err != nil {
 		slog.Error("dispatch: check the lease callers", "error", err)
