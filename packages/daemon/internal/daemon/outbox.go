@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/steprecord"
 
@@ -92,7 +93,7 @@ type outbox struct {
 	trees                 outboxTrees
 	tokens                appauth.Tokens
 	handlers              []intake.Handler
-	putProjectController  func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
+	putProjectController  func(context.Context, string, dispatch.ProjectControllerPublication) (legion.ProjectControllerRecord, error)
 	requestClose          func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error)
 	closeState            func(context.Context, string) (dispatch.CloseState, error)
 	controllerP0          bool
@@ -2392,6 +2393,12 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", held.State, "stopping", held.Stopping)
+		return nil
+	}
+	// Where the architect will not hold its role again, the decision is kept for the next one, as today.
+	if payload.Kind == "carried-gate-opened" && architectEnded(tree, held.State) == "" {
+		r.log.Info("outbox notice finished without publishing: the opening of a carried gate asks nothing of its architect",
+			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "version", payload.Version)
 		return nil
 	}
 	launch, err := r.deliveryLaunchOf(ctx, architect)

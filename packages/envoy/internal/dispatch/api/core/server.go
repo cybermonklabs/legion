@@ -1086,6 +1086,17 @@ func (s *Server) WriteAuthenticationError(w http.ResponseWriter, r *http.Request
 	s.WriteHandlerError(w, r, err)
 }
 
+// WriteSignInRefusal answers a request whose signed-in person could not be read, in form. A failure of the server is
+// logged with its cause, unless the request's own client left.
+func WriteSignInRefusal(w http.ResponseWriter, r *http.Request, form apirefusal.Form, err error) {
+	if !accesslog.ClosedByClient(w, err) {
+		if code, _ := identity.Refusal(err); code.V1Status() >= http.StatusInternalServerError {
+			slog.Warn("dispatch: caller lookup failed", append([]any{"route", accesslog.RouteOf(r.Context()), "code", code.V1Name()}, apirefusal.LogFields(err)...)...)
+		}
+	}
+	identity.WriteError(w, r, form, err)
+}
+
 func writeSignInUnavailable(w http.ResponseWriter, r *http.Request, err error) bool {
 	if !errors.Is(err, identity.ErrSignInUnavailable) {
 		return false
