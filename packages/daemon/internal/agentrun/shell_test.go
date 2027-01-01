@@ -360,6 +360,9 @@ func TestAMessageThatCarriedACommandAndIsFoundLateTellsItOnce(t *testing.T) {
 				if dies {
 					r.launch()
 					writer = r.viewAs(ana, "write")
+					if got, want := writer.earlier(), "in from "+ana+": Do it."; !slices.Contains(got, want) {
+						t.Errorf("after the new start the clients have %q, want %q", got, want)
+					}
 				}
 				pass(time.Minute)
 				writer.ended(writer.prompt("m-3", "Go on."), `{"stopReason":"end_turn"}`)
