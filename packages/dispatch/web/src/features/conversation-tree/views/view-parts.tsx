@@ -168,12 +168,10 @@ const LINE = "grid min-w-0 grid-cols-[20px_minmax(0,1fr)] gap-x-1";
 
 export function Item({
   row,
-  opens = row,
   children,
   ...part
 }: {
   readonly row: TreeRow;
-  readonly opens?: TreeRow;
   readonly children: ReactNode;
 } & DataPart): ReactNode {
   const { tree } = useView();
@@ -181,8 +179,8 @@ export function Item({
     <div className={LINE} {...part}>
       <OpenLink
         className={BULLET_LINK}
-        id={opens.id}
-        label={VIEW_WORDS.open(firstLineIn(tree, opens, 60))}
+        id={row.id}
+        label={VIEW_WORDS.open(firstLineIn(tree, row, 60))}
       >
         <BulletMark
           hollow={isProposalKind(row.kind) && row.state === "proposed"}
