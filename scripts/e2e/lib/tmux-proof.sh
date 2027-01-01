@@ -27,7 +27,6 @@ listener_pid=
 daemon_keeper_pid=
 watcher_pid=
 relay_pid=
-guard_pid=
 port_daemon=
 port_listener=
 port_dispatch=
@@ -109,7 +108,7 @@ cleanup() {
   rm -rf "$work/model-gateway-key" "$secrets/app-key" || true
   stop_tree "$watcher_pid"
   stop_tree "$relay_pid"
-  stop_tree "$guard_pid"
+  retire_airlock_guard
   stop_pid "$daemon_pid"
   stop_pid "$dispatch_pid"
   stop_pid "$listener_pid"
@@ -334,47 +333,6 @@ github_relay() {
     sleep 30
   done
 }
-
-
-
-
-
-
-
-
-
-
-
-
-airlock_guard() {
-  local end=$1 why refusal
-  set +e
-  trap - ERR
-  while :; do
-    if (($(date +%s) >= end - 300)); then
-      why="the daemon's airlock grant ends at $(date -u -d "@$end" +%FT%TZ), so the run ended its daemon and panes five minutes before it"
-      break
-    fi
-    refusal=$(grep -m 1 -F 'placeholder after the swap' "$evidence/logs/daemon.log")
-    if [ -n "$refusal" ]; then
-      why="the airlock refused a GitHub call of the daemon's, so the run ended its daemon and panes: ${refusal:0:600}"
-      break
-    fi
-    sleep 10
-  done
-  printf '%s\n' "$why" >"$evidence/pane-endpoint-violation.txt"
-  stop_pid "$daemon_pid"
-  TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" kill-server >/dev/null 2>&1
-}
-
-
-
-
-
-
-
-
-
 
 
 
@@ -786,14 +744,7 @@ proof_rig() {
   github_relay </dev/null &
   relay_pid=$!
   set +m
-  if [ "$github_route" = proxy ]; then
-    grant_end=$(airlock_grant_end) || fail "$grant_end"
-    note "the daemon's airlock grant $(<"$work/airlock-grant") ends at $(date -u -d "@$grant_end" +%FT%TZ); the run ends its daemon and panes five minutes before it, or at the airlock's first refusal"
-    set -m
-    airlock_guard "$grant_end" </dev/null &
-    guard_pid=$!
-    set +m
-  fi
+  [ "$github_route" != proxy ] || guard_airlock_grant
   pass
 }
 

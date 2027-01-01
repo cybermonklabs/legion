@@ -12,10 +12,11 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -303,7 +304,7 @@ func TestATokenThatListsProjectsNeitherMakesNorWidensATokenWithoutAList(t *testi
 			made := func(t *testing.T, what string, answer *httptest.ResponseRecorder, projects ...string) apitest.AgentTokenResponse {
 				t.Helper()
 				apitest.RequireTaken(t, what, answer, http.StatusCreated)
-				if listed := apitest.DecodeBody[core.CreateAgentTokenResponse](t, answer).Projects; !slices.Equal(listed, projects) {
+				if listed := apitest.DecodeBody[access.CreateAgentTokenResponse](t, answer).Projects; !slices.Equal(listed, projects) {
 					t.Errorf("%s: it lists %v, want %v", what, listed, projects)
 				}
 				return apitest.DecodeBody[apitest.AgentTokenResponse](t, answer)
