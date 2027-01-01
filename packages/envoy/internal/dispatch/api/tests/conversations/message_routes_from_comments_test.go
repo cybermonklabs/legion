@@ -17,9 +17,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -897,7 +898,7 @@ func agentRepliesRead(t *testing.T, database *store.Store, login, session string
 func TestTheMessageReplyRoutesOnADirectPostCheckTheSessionRule(t *testing.T) {
 	t.Parallel()
 	rig := newMessageRouteRig(t)
-	named := ciphertoken.Caller{Person: apitest.BrokerTestPerson, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{apitest.BrokerTestProject}}.Principal()
+	named := ciphertoken.Caller{Person: apitest.BrokerTestPerson, ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{apitest.BrokerTestProject}}.Principal()
 	rig.Listener.NameSuccessors(apitest.DirectSession, apitest.ReadAsBeforeSuccessors{Successors: []string{apitest.SuccessorSession}, Principal: named})
 	credentials := []struct {
 		name string

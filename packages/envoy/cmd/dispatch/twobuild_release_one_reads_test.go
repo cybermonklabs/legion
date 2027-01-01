@@ -11,8 +11,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -62,8 +63,8 @@ func releaseOneProjectToken(t *testing.T, broker *ciphertokentest.StubBroker, ca
 	t.Helper()
 	token := "project-" + session
 	broker.Says(token, ciphertoken.Introspection{
-		Active: true, Session: session, Person: dispatchTestLogin, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{project},
-		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID,
+		Active: true, Session: session, Person: dispatchTestLogin, ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{project},
+		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: cipheroauth.ExchangeClientID,
 		Thumbprint: caller.JKT(),
 	})
 	signed := caller.Signed(t, method, releaseOneBrokerOrigin+path, token)

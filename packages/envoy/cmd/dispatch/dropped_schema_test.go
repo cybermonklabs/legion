@@ -21,10 +21,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchlog"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -427,7 +427,7 @@ func droppedSchemaDelegatedToken(t *testing.T, broker *ciphertokentest.StubBroke
 		"act":    map[string]any{"sub": "legion-daemon:" + project},
 		"person": dispatchTestLogin, "project_scope": "delegated", "projects": []string{project},
 		"scope": "", "exp": time.Now().Add(time.Hour).Unix(), "valid_for": 8,
-		"client_id": ciphertoken.ExchangeClientID, "jkt": caller.JKT(),
+		"client_id": cipheroauth.ExchangeClientID, "jkt": caller.JKT(),
 	})
 	if err != nil {
 		t.Fatal(err)
