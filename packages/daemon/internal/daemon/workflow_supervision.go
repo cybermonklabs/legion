@@ -242,8 +242,9 @@ func (w *workflowRuntime) architectLaunchesFailing(c supervise.Claim) {
 	go func() {
 		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
 		defer cancel()
-		var queued bool
+		var queued, controller bool
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			controller = false
 			if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2
 				and payload->>'kind' = $3 and payload->>'role' = $4 and payload->'failure'->>'detail' = $5
 				and (payload->'failure'->'launchFailures'->>'count')::int = $6)`,
@@ -255,10 +256,17 @@ func (w *workflowRuntime) architectLaunchesFailing(c supervise.Claim) {
 			if err != nil {
 				return err
 			}
-			return w.records.Enqueue(ctx, tx, row)
+			if err := w.records.Enqueue(ctx, tx, row); err != nil || !claim.IsTreeRoot(c.Issue, c.Tree) {
+				return err
+			}
+			controller, err = w.tellRootArchitectCannotStart(ctx, tx, c)
+			return err
 		}); err != nil {
 			w.log.Warn("queue the notice of an architect whose launches keep failing", "claim", c.Token, "error", err)
 			return
+		}
+		if controller {
+			w.wakeOutbox(c.Issue, record.OutboxKindControllerNotice)
 		}
 		if !queued {
 			w.wakeOutbox(c.Issue, record.OutboxKindNotice)

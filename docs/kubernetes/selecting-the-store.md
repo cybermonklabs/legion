@@ -382,6 +382,10 @@ When each pass of one minute left new lines of the conversation unsaved, the lau
 The daemon then queues one `message-refused` notice for the architect.
 The same failure is told once, also after a restart of the daemon, and an agent causes at most one such notice an hour.
 A conversation whose row another writer moved counts as unsaved until the generation ends, and one that a newer generation keeps does not.
+When the saves of more than five agents of a project begin to fail within five minutes, the cause is not in one issue.
+The project's controller then hears of them in one `conversations-unsaved` notice, and no further architect hears of them.
+An architect who heard before the sixth agent failed keeps its notice.
+A later group waits until the controller's last notice is an hour old.
 Where the database cannot be reached but the agent wrote nothing new since a save, nothing is unsaved and nobody is told.
 Before the first save of a start, the conversation counts as unsaved even when the agent wrote nothing.
 

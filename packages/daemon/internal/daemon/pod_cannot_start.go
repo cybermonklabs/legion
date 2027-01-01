@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // The sources under which processed_events keeps the failures of an issue's pod that still count, and the
@@ -90,21 +91,38 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 		source, of, lastTold).Scan(&count); err != nil || count < limit {
 		return err
 	}
-	tag, err := tx.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3)
-		on conflict (source, event_id) do update set processed_at = excluded.processed_at where processed_events.processed_at < $4`,
-		podCannotStartSource, f.Issue, f.At, lastReady)
-	if err != nil || tag.RowsAffected() == 0 {
-		return err
-	}
 	slot, _ := f.Claim.Slot()
-	row, err := record.NewOutboxRow(f.Issue, record.ControllerNotice{Kind: "worker-died", Role: claim.Role(slot), Reason: fmt.Sprintf(
+	_, err := w.tellControllerCannotStart(ctx, tx, f.Issue, f.At, lastReady, claim.Role(slot), fmt.Sprintf(
 		"The pod of %s cannot start: %d %s. Pod: %s, UID %s. Node: %s. The last error: %s\n\n"+
 			"You may delete that pod, retire the node, and tell the people of the issue. You need no order for it. "+
 			"Look first: a pod with another UID is a later one, and a delete ends every agent in the pod. "+
 			"The daemon sends no second notice for this issue until one of its agents was ready again.",
-		f.Issue, count, what, f.Pod, cmp.Or(f.PodUID, "none"), cmp.Or(f.Node, "none"), storetext.FarSideError(f.Cause))}, w.clockNow())
-	if err != nil {
-		return err
+		f.Issue, count, what, f.Pod, cmp.Or(f.PodUID, "none"), cmp.Or(f.Node, "none"), storetext.FarSideError(f.Cause)))
+	return err
+}
+
+// tellRootArchitectCannotStart tells the project's controller of a root issue's architect whose starts fail,
+// because no architect above it can hear of it.
+func (w *workflowRuntime) tellRootArchitectCannotStart(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
+	return w.tellControllerCannotStart(ctx, tx, c.Issue, w.clockNow(), c.LastReady, c.Role, fmt.Sprintf(
+		"The architect of %s cannot start: its last %d starts failed. No other architect hears of it. The last error: %s\n\n"+
+			"The daemon goes on trying. Find the cause, and tell the people of the issue. You need no order for it. "+
+			"Other agents of the issue can work in the same pod. "+
+			"The daemon sends no second notice for this issue until its architect was ready again.",
+		c.Issue, c.Budgets.LaunchFailures, storetext.FarSideError(cmp.Or(c.LastStartFailure, c.LastDeathCause, "none"))))
+}
+
+// tellControllerCannotStart queues the notice unless the controller got one of this issue after ready.
+func (w *workflowRuntime) tellControllerCannotStart(ctx context.Context, tx pgx.Tx, issue string, at, ready time.Time, role claim.Role, reason string) (bool, error) {
+	tag, err := tx.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3)
+		on conflict (source, event_id) do update set processed_at = excluded.processed_at where processed_events.processed_at < $4`,
+		podCannotStartSource, issue, at, ready)
+	if err != nil || tag.RowsAffected() == 0 {
+		return false, err
 	}
-	return w.records.Enqueue(ctx, tx, row)
+	row, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: "worker-died", Role: role, Reason: reason}, w.clockNow())
+	if err != nil {
+		return false, err
+	}
+	return true, w.records.Enqueue(ctx, tx, row)
 }
