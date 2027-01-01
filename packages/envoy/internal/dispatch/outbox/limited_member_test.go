@@ -50,6 +50,7 @@ func TestACopyOfALimitedMembersEventGoesOnlyToLoginsThatNameItsProject(t *testin
 		resolves        *model.Actor
 		quotes          *model.Actor
 		askerGets       bool
+		everyoneFull    bool
 		onTopic, direct string
 	}{
 		{name: "a full member", actor: alice},
@@ -78,6 +79,12 @@ func TestACopyOfALimitedMembersEventGoesOnlyToLoginsThatNameItsProject(t *testin
 		{name: "a full member, who quotes a comment of a limited member's agent", actor: alice, askedFor: "limited", quotes: &ofLimited, askerGets: true,
 			onTopic: ofTheLogin, direct: ofTheLogin},
 		{name: "a full member, who resolves a full member's comment that quotes another", actor: alice, resolves: &alice, quotes: &alice},
+		{name: "a person, while nobody is limited", actor: limited, everyoneFull: true},
+		{name: "Dispatch after a person's write, while nobody is limited", actor: dispatch.After(limited), everyoneFull: true},
+		{name: "a person whose answer replaces another one's, while nobody is limited", actor: alice, askedFor: "alice", answer: "alice", replaced: "Limited",
+			askerGets: true, everyoneFull: true},
+		{name: "a person who quotes an agent's comment about its question, while nobody is limited", actor: alice, askedFor: "limited", quotes: &ofLimited,
+			askerGets: true, everyoneFull: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -97,7 +104,11 @@ func TestACopyOfALimitedMembersEventGoesOnlyToLoginsThatNameItsProject(t *testin
 				author = model.Actor{Kind: "session", ID: asker, Owner: new(test.askedFor)}
 			}
 			ask := seedAsk(t, database, "T-1", author, "Which way?")
-			execAll(t, database, limitedPerson,
+			person := limitedPerson
+			if test.everyoneFull {
+				person = `insert into people (email, member_kind) values ('limited', 'full')`
+			}
+			execAll(t, database, person,
 				`insert into project_access (project_key, principal_kind, principal, added_by) values ('TT', 'person', 'limited', '{"kind":"user","id":"alice"}')`,
 				`insert into ask_followers (ask_id, session_id) select id, unnest('{with-login,without-login}'::text[]) from asks`)
 			broker := events.NewBroker()
@@ -162,11 +173,11 @@ func TestACopyOfALimitedMembersEventGoesOnlyToLoginsThatNameItsProject(t *testin
 			}
 			if test.askerGets {
 				own := whole + "}"
-				if test.replaced != "" {
+				if test.replaced != "" && !test.everyoneFull {
 					own = model.WithoutPreviousAnswer(own)
 				}
 				want[contracts.LegacyAgentSubject(asker)] = own
-				reached = []string{asker, "with-login"}
+				reached = append([]string{asker}, reached...)
 			}
 			var roles []model.WriteRecipient
 			if test.actor.Kind == "user" {

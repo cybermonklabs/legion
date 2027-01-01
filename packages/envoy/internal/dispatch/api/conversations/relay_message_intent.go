@@ -62,7 +62,7 @@ func (m *MessageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var deleted, connectedOnly, anyPrivate bool
+	var deleted, connectedOnly, anyPrivate, byLimited bool
 	var heldUntil *time.Time
 	var protected access.ProtectedProjects
 	attempt, err := conversationkit.ScanMessageDelivery(tx.QueryRow(ctx, `
@@ -71,21 +71,20 @@ func (m *MessageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		       d.urgency, `+model.ConnectedOnlySQL+`,
 		       coalesce((select m.deleted_at is not null from messages m where m.id = d.message_id), true),
 		       d.claimed_at + `+model.DeliveryClaimLapseInterval+`,
-		       `+access.AnyPrivateProjectSQL+`, protected.keys, protected.undecided, protected.login, protected.own
+		       `+access.AnyPrivateProjectSQL+`, protected.keys, protected.undecided, protected.login, protected.own, protected.by_limited
 		from message_deliveries d
 		cross join lateral (
 			select `+access.ProtectedProjectsSQL("m.project_key", "m.owner", "m.target_project_keys", "m.copied_project_keys")+`,
-			       `+access.LoginsSQL(access.WriterLoginsSQL("coalesce(wrote.actor, m.author)", "wrote.caused_by"), "'{}'::text[]",
-		"(select i.project_key from issues i where i.key = m.issue_key)")+`
+			       `+postLoginsSQL("m.author", "(select i.project_key from issues i where i.key = m.issue_key)")+`
 			from messages m
 			`+postWriterJoin("m.id", "('message.created', 'message.answered', 'message.edited')")+`
 			`+access.ShownJoin(access.AnsweredSQL("m.in_reply_to::text", "null"))+`
 			where m.id = d.message_id
-		) protected (keys, undecided, login, own)
+		) protected (keys, undecided, login, own, by_limited)
 		where d.message_id = $1 and d.attempt = $2
 		for update of d
 	`, intent.PostID, intent.Attempt), &m.urgency, &connectedOnly, &deleted, &heldUntil, &anyPrivate,
-		&protected.Keys, &protected.Undecided, &protected.Login, &protected.Own)
+		&protected.Keys, &protected.Undecided, &protected.Login, &protected.Own, &byLimited)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return relayAttemptState{missing: true}, nil
 	}
@@ -121,7 +120,8 @@ func (m *MessageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 
 	state := relayAttemptState{
 		claim: AttemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried,
-		connectedOnly: connectedOnly || isSessionSwitch(m.Message, attempt.Delivery), anyPrivate: anyPrivate, protected: protected,
+		connectedOnly: connectedOnly || isSessionSwitch(m.Message, attempt.Delivery), anyPrivate: anyPrivate,
+		protected: protected, byLimited: byLimited,
 	}
 	if deleted {
 		state.refuseReason = deletedPostDeliveryError
@@ -197,7 +197,7 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		body: m.Message.Body, idempotencyKey: m.Intent.DedupeID, urgency: pending.urgency,
 		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: state.connectedOnly,
 		directSend: directSend, throughRoleService: m.throughRoleService,
-		anyPrivate: state.anyPrivate, protected: state.protected,
+		anyPrivate: state.anyPrivate, protected: state.protected, byLimited: state.byLimited,
 	}, nil, nil
 }
 

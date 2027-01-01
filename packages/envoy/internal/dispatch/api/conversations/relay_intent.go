@@ -337,6 +337,15 @@ func postWriterJoin(postID, types string) string {
 		) wrote on true`
 }
 
+// postLoginsSQL is three columns of a post that author, a stored model.Actor, wrote in project: those of access.LoginsSQL,
+// and whether a limited member is among the people who wrote it last. Its statement holds postWriterJoin and
+// access.ShownJoin.
+func postLoginsSQL(author, project string) string {
+	writers := access.WriterLoginsSQL("coalesce(wrote.actor, "+author+")", "wrote.caused_by")
+	return access.LoginsSQL(writers, "'{}'::text[]", project) + `,
+		       exists (select from limited_people writer where writer.email = any(` + writers + `))`
+}
+
 type relayAttemptState struct {
 	missing       bool
 	done          bool
@@ -351,6 +360,7 @@ type relayAttemptState struct {
 	connectedOnly bool
 	anyPrivate    bool
 	protected     access.ProtectedProjects
+	byLimited     bool
 }
 
 // mayHaveArrived is whether a session may have intent's post by a try before this one.

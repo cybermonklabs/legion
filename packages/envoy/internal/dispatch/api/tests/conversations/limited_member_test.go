@@ -61,6 +61,16 @@ func TestALimitedMembersPostGoesToASessionOnlyWithALoginThatNamesItsProject(t *t
 			"body": "Please look.", "reply_to": quoted, "reply_to_block": "b1", "mentions": []map[string]any{{"target": "session:s2", "delivery": "steer"}},
 		}, "alice").ID
 	}
+	quotingAgent := func(t *testing.T, handler http.Handler, issue string) string {
+		t.Helper()
+		token := apitest.MintPersonalToken(t, handler, "alice", "alice's machine", []string{}).Token
+		quoted := apitest.CreateThreadComment(t, handler, issue, map[string]any{"body": "The north quay."}, "bob@example.com").ID
+		response := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+			"body": "Please look.", "reply_to": quoted, "reply_to_block": "b1", "actor": apitest.NamedSession("s9"),
+			"mentions": []map[string]any{{"target": "session:s2", "delivery": "steer"}},
+		}, token)
+		return apitest.DecodeBody[model.Comment](t, apitest.WantStatus(t, "an agent quotes for alice", response, http.StatusCreated)).ID
+	}
 	answeringMessage := func(t *testing.T, handler http.Handler, issue string) string {
 		t.Helper()
 		answered := apitest.CreateIssueMessage(t, handler, issue, map[string]any{"body": "The north quay."}, "bob@example.com").ID
@@ -81,25 +91,30 @@ func TestALimitedMembersPostGoesToASessionOnlyWithALoginThatNamesItsProject(t *t
 	const (
 		messageAttempt = `select state, coalesce(error, '') from message_deliveries where message_id = $1 order by attempt desc limit 1`
 		mentionAttempt = `select state, coalesce(error, '') from comment_deliveries where comment_id = $1 order by attempt desc limit 1`
+		forTheWriter   = "not sent: no login of this session names a project that gives it this post"
+		forTheWords    = "not sent: this post shows words of an invited person, and this agent does not work in a project where it may read them. " +
+			"Write to it in a post of its own."
+		ownWords = ""
 	)
 	for _, post := range []struct {
 		name          string
 		write         func(t *testing.T, handler http.Handler, issue string) string
 		kind, attempt string
 		to            string
-		ownWords      bool
+		failure       string
 	}{
-		{"a direct message", direct, "messages", messageAttempt, "s2", false},
-		{"a message on an issue", onIssue, "messages", messageAttempt, "s2", false},
-		{"a mention in a comment", mention, "comments", mentionAttempt, "s2", false},
-		{"a mention in an edit", edit, "comments", mentionAttempt, "s2", false},
-		{"a full member's mention under the question of a limited member's agent", underQuestionOf("s9"), "comments", mentionAttempt, "s2", false},
-		{"a full member's mention of the limited member's agent under its own question", underQuestionOf("s2"), "comments", mentionAttempt, "s2", true},
+		{"a direct message", direct, "messages", messageAttempt, "s2", forTheWriter},
+		{"a message on an issue", onIssue, "messages", messageAttempt, "s2", forTheWriter},
+		{"a mention in a comment", mention, "comments", mentionAttempt, "s2", forTheWriter},
+		{"a mention in an edit", edit, "comments", mentionAttempt, "s2", forTheWriter},
+		{"a full member's mention under the question of a limited member's agent", underQuestionOf("s9"), "comments", mentionAttempt, "s2", forTheWords},
+		{"a full member's mention of the limited member's agent under its own question", underQuestionOf("s2"), "comments", mentionAttempt, "s2", ownWords},
 		{"a full member's mention of an agent under a question that a limited member's token asked in its name", underQuestionOf("s2"), "comments",
-			mentionAttempt, "s2", false},
-		{"a full member's mention in a reply that quotes a limited member's comment", quotingComment, "comments", mentionAttempt, "s2", false},
-		{"a full member's reply to a limited member's message", answeringMessage, "messages", messageAttempt, "s2", false},
-		{"a full member's reply to the limited member's agent, which the listener does not know", answeringItsMessage, "messages", messageAttempt, "ghost", true},
+			mentionAttempt, "s2", forTheWords},
+		{"a full member's mention in a reply that quotes a limited member's comment", quotingComment, "comments", mentionAttempt, "s2", forTheWords},
+		{"a mention by a full member's agent in a reply that quotes a limited member's comment", quotingAgent, "comments", mentionAttempt, "s2", forTheWords},
+		{"a full member's reply to a limited member's message", answeringMessage, "messages", messageAttempt, "s2", forTheWords},
+		{"a full member's reply to the limited member's agent, which the listener does not know", answeringItsMessage, "messages", messageAttempt, "ghost", ownWords},
 	} {
 		for _, session := range []struct {
 			name, named string
@@ -119,7 +134,7 @@ func TestALimitedMembersPostGoesToASessionOnlyWithALoginThatNamesItsProject(t *t
 						insert into agent_sessions (id, person, target_project_keys) values ($1, 'alice', $2::text[])
 						on conflict (id) do update set target_project_keys = excluded.target_project_keys`, post.to, named)
 				}
-				if post.ownWords {
+				if post.failure == ownWords {
 					apitest.SeedExec(t, database, "the tie of the session to its owner",
 						`insert into session_owners (session_id, login) values ($1, 'bob@example.com')`, post.to)
 				}
@@ -143,18 +158,30 @@ func TestALimitedMembersPostGoesToASessionOnlyWithALoginThatNamesItsProject(t *t
 				testserver.SeedMember(t, database, deps, "bob@example.com", "restricted", "TEST")
 				login(session.named)
 
-				copies, state, failure := relayed()
-				if !session.gets && !post.ownWords {
-					if len(copies) != 0 || state != model.DeliveryStateFailed || !strings.HasPrefix(failure, "not sent: no login of this session names a project") {
-						t.Fatalf("the post left in %d copies and its attempt is %s with %q, want no copy and a failure for the login", len(copies), state, failure)
-					}
-					login("{OTHER,TEST}")
+				retried := func() (copies []string, state, failure string) {
+					t.Helper()
 					apitest.WantStatus(t, "another person retries the delivery", apitest.DispatchRequest(t, handler, http.MethodPost,
 						"/api/v2/"+post.kind+"/"+id+"/deliveries", map[string]any{"delivery": "steer"}, "alice"), http.StatusCreated)
-					copies, state, failure = relayed()
+					return relayed()
 				}
-				if len(copies) != 1 || strings.Contains(copies[0], `"protected_projects":["login:TEST"]`) == post.ownWords {
-					t.Errorf("the post left as %q, want one copy that names the post's project for the login %t", copies, !post.ownWords)
+
+				copies, state, failure := relayed()
+				if !session.gets && post.failure != ownWords {
+					requireFailed := func(try string) {
+						t.Helper()
+						if len(copies) != 0 || state != model.DeliveryStateFailed || failure != post.failure {
+							t.Fatalf("after %s the post left in %d copies and its attempt is %s with %q, want no copy and a failure with %q",
+								try, len(copies), state, failure, post.failure)
+						}
+					}
+					requireFailed("the first try")
+					copies, state, failure = retried()
+					requireFailed("a retry")
+					login("{OTHER,TEST}")
+					copies, state, failure = retried()
+				}
+				if len(copies) != 1 || strings.Contains(copies[0], `"protected_projects":["login:TEST"]`) == (post.failure == ownWords) {
+					t.Errorf("the post left as %q, want one copy that names the post's project for the login %t", copies, post.failure != ownWords)
 				}
 				if state == model.DeliveryStateFailed {
 					t.Errorf("the attempt failed: %s", failure)
@@ -167,7 +194,7 @@ func TestALimitedMembersPostGoesToASessionOnlyWithALoginThatNamesItsProject(t *t
 func TestTheHolderOfARoleGetsALimitedMembersMentionOnce(t *testing.T) {
 	t.Parallel()
 	listener, _ := apitest.NewMentionListener(t)
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun, Relay: true})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Rebuild the quay", "before").Key
 	apitest.WantStatus(t, "route the issue to the role's holder", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue,
 		map[string]any{"route": "session:s1"}, "alice"), http.StatusOK)
@@ -179,11 +206,12 @@ func TestTheHolderOfARoleGetsALimitedMembersMentionOnce(t *testing.T) {
 	comment := apitest.CreateThreadComment(t, handler, issue, map[string]any{
 		"body": "Please look.", "mentions": []map[string]any{{"target": "role:reviewer", "delivery": "steer"}},
 	}, "bob@example.com").ID
+	twice := publishedToSession(t, deps, issue, comment, "s1")
 	settled := testserver.SettledCommentDeliveries(t, database, comment)
 	if len(settled) != 1 || settled[0].State != model.DeliveryStateSent || settled[0].SessionID == nil || *settled[0].SessionID != "s1" {
 		t.Fatalf("the mention of the role = %#v, want its one attempt sent to s1", settled)
 	}
-	if publishedToSession(t, deps, issue, comment, "s1") {
+	if twice {
 		t.Errorf("an event of comment %s went to s1 beside the mention, want the mention alone", comment)
 	}
 }

@@ -122,6 +122,7 @@ type resolvedDelivery struct {
 	deadline       func() time.Time
 	anyPrivate     bool
 	protected      access.ProtectedProjects
+	byLimited      bool
 
 	throughRoleService bool
 }
@@ -158,8 +159,10 @@ func (s *Server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery
 }
 
 const (
-	audienceUnreadText = "could not read the receiving session's audience"
-	noLoginForPostText = "not sent: no login of this session names a project that gives it this post"
+	audienceUnreadText  = "could not read the receiving session's audience"
+	noLoginForPostText  = "not sent: no login of this session names a project that gives it this post"
+	noLoginForShownText = "not sent: this post shows words of an invited person, and this agent does not work in a project where it may read them. " +
+		"Write to it in a post of its own."
 )
 
 func (s *Server) loginFailure(ctx context.Context, d resolvedDelivery) string {
@@ -172,10 +175,13 @@ func (s *Server) loginFailure(ctx context.Context, d resolvedDelivery) string {
 		slog.Error("dispatch: read whether a session has used a login that a delivery goes to", apirefusal.LogFields(err)...)
 		return audienceUnreadText
 	}
-	if lacks {
+	switch {
+	case !lacks:
+		return ""
+	case d.byLimited:
 		return noLoginForPostText
 	}
-	return ""
+	return noLoginForShownText
 }
 
 // lacksLogin says that no login of session ever named a project of protected.Login.

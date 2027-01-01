@@ -84,7 +84,7 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		return state, err
 	}
 
-	var deliveredLater, mentionGone, documentGone, commentDeleted, anyPrivate bool
+	var deliveredLater, mentionGone, documentGone, commentDeleted, anyPrivate, byLimited bool
 	var protected access.ProtectedProjects
 	if err := tx.QueryRow(ctx, `
 		with `+access.HiddenProjectsCTE+`, `+access.LimitedPeopleCTE+`
@@ -94,7 +94,7 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		       coalesce((select c.deleted_at is not null from comments c where c.id = d.comment_id), true),
 		       `+access.AnyPrivateProjectSQL+`,
 		       `+access.ProtectedProjectsSQL("item.project", "item.owner", "item.targets", "item.copied")+`,
-		       `+access.LoginsSQL(access.WriterLoginsSQL("coalesce(wrote.actor, c.author)", "wrote.caused_by"), "'{}'::text[]", "c.project_key")+`
+		       `+postLoginsSQL("c.author", "c.project_key")+`
 		from comment_deliveries d
 		join comments c on c.id = d.comment_id
 		`+postWriterJoin("c.id", "('comment.created', 'comment.answered', 'comment.edited')")+`
@@ -111,7 +111,7 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
 	`, intent.PostID, intent.Target, intent.Attempt).Scan(
 		&deliveredLater, &mentionGone, &documentGone, &commentDeleted, &anyPrivate,
-		&protected.Keys, &protected.Undecided, &protected.Login, &protected.Own,
+		&protected.Keys, &protected.Undecided, &protected.Login, &protected.Own, &byLimited,
 	); err != nil {
 		return relayAttemptState{}, err
 	}
@@ -135,7 +135,8 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	}
 
 	state := relayAttemptState{
-		claim: AttemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried, anyPrivate: anyPrivate, protected: protected,
+		claim: AttemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried, anyPrivate: anyPrivate,
+		protected: protected, byLimited: byLimited,
 	}
 	switch {
 	case commentDeleted:
@@ -223,7 +224,7 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		project: created.Project, target: target, route: target.Target,
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID},
 		body: comment.Body, idempotencyKey: c.Intent.DedupeID, wanted: commentExpectsReply(comment), frame: frame,
-		anyPrivate: state.anyPrivate, protected: state.protected, throughRoleService: c.throughRoleService,
+		anyPrivate: state.anyPrivate, protected: state.protected, byLimited: state.byLimited, throughRoleService: c.throughRoleService,
 	}, nil, nil
 }
 
