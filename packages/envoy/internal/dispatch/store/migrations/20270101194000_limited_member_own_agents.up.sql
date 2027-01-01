@@ -1,4 +1,4 @@
--- 20270101180000_limited_member_own_agents.up.sql: a limited member is passed the agents of their own person alone.
+-- 20270101194000_limited_member_own_agents.up.sql: a limited member is passed the agents of their own person alone.
 --
 -- Of somebody else's agent they see its id, its kind and whom it works for, on an item that they may read, and no list names
 -- it. For every other reader both functions answer as before.
