@@ -2825,7 +2825,7 @@ A person can end the repeated line with an edit or move that writes the issue's 
   A pass whose transaction rolled back writes no line.
 - **`admission: the owed pass failed; the pass stays owed`** (a warning with `error` and `failures`).
   The daemon could not apply its owed admission pass: `error` says why. The daemon writes this line once, at the first failure in a row.
-  A try that fails after another pass has paid the count it was for writes no line and starts no failures: nothing stays owed.
+  A try that fails after another pass has paid the count it was for starts no new run of failures and writes no new warning or cap line: nothing stays owed. It can still write the line that ends an earlier run, where that pass paid the count the run failed on.
   The pass stays owed. Each try comes the rest after the failure, doubled for each failure in a row before it, and never more than five minutes after the failure, even where the rest is longer. The daemon sets that wait when the try fails, from the rest at that moment, so a pass of another fact that pays nothing it failed on moves no try, even where it makes the rest longer. Once the wait reaches five minutes, the later tries of that run of failures stay five minutes apart, even where the rest falls. The rest counts the time the failed apply took as it counts a committed pass's `duration`; a pass owed with no failure before it waits the whole rest.
   While the owed pass fails no owed pass commits, and an issue that a fact made ready waits for the pass of a fact that keeps its own, such as the controller tick's, which pays what is owed.
 - **`admission: the owed pass keeps failing; it tries again at its longest wait until a try applies`** (an error with `error`, `failures` and `every`).
@@ -2838,7 +2838,7 @@ A person can end the repeated line with an edit or move that writes the issue's 
   The owed pass applies each listing that admission held for it on its own, and this one failed: `error` says why.
   Its changes rolled back, the other listings and the pass applied, and the next owed pass tries the listing again. `failures` counts its failures in a row, up to `limit`.
 - **`admission: a retained listing failed in owed passes in a row and is dropped; a later listing of its issue queues it again`** (an error with `issue`, `seq`, `failures` and `error`).
-  The listing failed in 6 owed passes in a row, and the owed pass stopped trying it. The issue's record stays as it was: Dispatch's change at `seq` is not applied.
+  The listing failed in 6 owed passes in a row, and the owed pass stopped trying it. Dispatch's change at `seq` is not applied to the issue's record; the pass's other work commits.
   Five minutes after the first drop of a wait, the daemon asks the issue reconcile to read each issue dropped since (the next line); a later drop joins that wait, so its issue is asked for sooner. That reconcile reads the issue from Dispatch and queues the listing again where the record still differs; a boot or another listing of the issue does too.
   Where the same `error` comes back each time, fix its cause.
 - **`admission: the issues of dropped retained listings are listed again`** (an info line with `issues` and `after`).
