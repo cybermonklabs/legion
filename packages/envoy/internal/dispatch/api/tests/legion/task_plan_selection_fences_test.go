@@ -100,38 +100,43 @@ func TestDaemonPlanRelayRequiresTheCurrentArchitectSession(t *testing.T) {
 
 func TestGeneratedDefaultNeedsAnAttestationUnderHeldPlanCustody(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewTaskWorkflowRig(t)
-	testserver.ActivateTaskTeam(t, rig)
-	custody := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read held plan task",
-		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)).PlanCustody
-	if custody == nil || custody.Attempt == "" {
-		t.Fatalf("fixture does not hold the plan task: %+v", custody)
+	for _, tc := range []struct {
+		name, role, kind string
+	}{
+		{name: "implementer testing", role: "implementer", kind: "testing"},
+		{name: "implementer reviewing", role: "implementer", kind: "review"},
+		{name: "built-in reviewer", role: "reviewer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := testserver.NewTaskWorkflowRig(t)
+			testserver.ActivateTaskTeam(t, rig)
+			custody := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read held plan task",
+				rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)).PlanCustody
+			if custody == nil || custody.Attempt == "" {
+				t.Fatalf("fixture does not hold the plan task: %+v", custody)
+			}
+			work := map[string]any{"id": "implementer", "role": "implementer", "type": "implementation"}
+			accept := map[string]any{"id": "acceptance", "role": "acceptance", "agent": "owner", "needs": []string{"implementer"}}
+			body := map[string]any{"source": "default", "plan_group": "default", "generation": 1,
+				"plan_attempt": custody.Attempt, "architect_session": "session-architect", "production_check_role": "",
+				"tasks": []map[string]any{work, accept}}
+			path := "/plans/" + uuid.NewString()
+			denied := rig.Call(t, http.MethodPut, path, rig.Daemon, body)
+			apitest.RequireRefused(t, denied, http.StatusBadRequest, "PLAN_INPUT")
+			if !strings.Contains(denied.Body.String(), "no task checks implementer. Add a task whose attests names implementer.") {
+				t.Fatalf("the refusal did not explain the generated plan's missing check: %s", denied.Body)
+			}
+			check := map[string]any{"id": "reviewer", "role": tc.role, "needs": []string{"implementer"}, "attests": []string{"implementer"}}
+			tasks := []map[string]any{work, check}
+			if tc.kind != "" {
+				check["type"] = tc.kind
+				tasks = append(tasks, apitest.GraphTester("check-the-checker", "reviewer"))
+			}
+			accept["needs"] = []string{"reviewer"}
+			body["tasks"] = append(tasks, accept)
+			apitest.WantStatus(t, "select the default with the named checker", rig.Call(t, http.MethodPut, path, rig.Daemon, body), http.StatusOK)
+		})
 	}
-	work := map[string]any{"id": "implementer", "role": "implementer", "type": "implementation"}
-	accept := map[string]any{"id": "acceptance", "role": "acceptance", "agent": "owner", "needs": []string{"implementer"}}
-	body := map[string]any{"source": "default", "plan_group": "default", "generation": 1,
-		"plan_attempt": custody.Attempt, "architect_session": "session-architect", "production_check_role": "",
-		"tasks": []map[string]any{work, accept}}
-	path := "/plans/" + uuid.NewString()
-	denied := rig.Call(t, http.MethodPut, path, rig.Daemon, body)
-	apitest.RequireRefused(t, denied, http.StatusBadRequest, "PLAN_INPUT")
-	if !strings.Contains(denied.Body.String(), "task implementer has no independent attester") {
-		t.Fatalf("the refusal did not explain the generated plan's missing check: %s", denied.Body)
-	}
-	for _, typ := range []string{"testing", "review"} {
-		fake := map[string]any{"id": "reviewer", "role": "implementer", "type": typ,
-			"needs": []string{"implementer"}, "attests": []string{"implementer"}}
-		body["tasks"] = []map[string]any{work, fake, accept}
-		denied := rig.Call(t, http.MethodPut, path, rig.Daemon, body)
-		apitest.RequireRefused(t, denied, http.StatusBadRequest, "PLAN_INPUT")
-		if !strings.Contains(denied.Body.String(), "task implementer has no independent attester") {
-			t.Fatalf("an implementer declared as %s did not trigger the missing check: %s", typ, denied.Body)
-		}
-	}
-	review := map[string]any{"id": "reviewer", "role": "reviewer", "needs": []string{"implementer"}, "attests": []string{"implementer"}}
-	accept["needs"] = []string{"reviewer"}
-	body["tasks"] = []map[string]any{work, review, accept}
-	apitest.WantStatus(t, "a reviewer alone can attest the default", rig.Call(t, http.MethodPut, path, rig.Daemon, body), http.StatusOK)
 }
 
 func TestArchitectPlanSelectionAndRelayRefuseUncheckedWrites(t *testing.T) {
@@ -201,22 +206,17 @@ func TestArchitectPlanSelectionAndRelayRefuseUncheckedWrites(t *testing.T) {
 			requireUnchecked := func(task string, answer *httptest.ResponseRecorder) {
 				t.Helper()
 				apitest.RequireRefused(t, answer, http.StatusBadRequest, "PLAN_INPUT")
-				if !strings.Contains(answer.Body.String(), "task "+task+" has no independent attester") ||
-					!strings.Contains(answer.Body.String(), "attests names "+task) {
+				if !strings.Contains(answer.Body.String(), "no task checks "+task+". Add a task whose attests names "+task+".") {
 					t.Fatalf("refusal does not name unchecked task %s and what to add: %s", task, answer.Body)
 				}
 			}
 			empty := logSnapshot("before first selection")
 			requireUnchecked("work", selectVersion(1, build))
-			contradiction := apitest.WithFields(check, map[string]any{"type": "implementation"})
-			unchecked := selectVersion(2, build, contradiction)
-			requireUnchecked("work", unchecked)
+			producingCheck := apitest.WithFields(check, map[string]any{"type": "implementation"})
+			unchecked := selectVersion(2, build, producingCheck)
 			requireUnchecked("review", unchecked)
-			for _, typ := range []string{"testing", "review"} {
-				mislabelled := apitest.WithFields(check, map[string]any{"role": "implementer", "type": typ})
-				denied := selectVersion(2, build, mislabelled)
-				requireUnchecked("work", denied)
-				requireUnchecked("review", denied)
+			if strings.Contains(unchecked.Body.String(), "no task checks work.") {
+				t.Fatalf("the declared implementation task's attests did not count: %s", unchecked.Body)
 			}
 			if !relay {
 				requireUnchecked("work", rig.Call(t, http.MethodPut, path, architect, map[string]any{
@@ -250,8 +250,12 @@ func TestArchitectPlanSelectionAndRelayRefuseUncheckedWrites(t *testing.T) {
 				len(after.Tasks) != len(before.Tasks) || len(after.Attempts) != len(before.Attempts) {
 				t.Fatalf("refusal changed the selected plan, slots or running binding: before %+v, after %+v", before, after)
 			}
-			builtin := apitest.WithFields(check, map[string]any{"role": "tester", "attests": []string{"work", "follow"}})
-			apitest.WantStatus(t, "select an untyped built-in tester", selectVersion(3, build, builtin, more), http.StatusOK)
+			role := "architect"
+			if relay {
+				role = "planner"
+			}
+			checker := apitest.WithFields(check, map[string]any{"role": role, "attests": []string{"work", "follow"}})
+			apitest.WantStatus(t, "select the version with the named checker", selectVersion(3, build, checker, more), http.StatusOK)
 		})
 	}
 }

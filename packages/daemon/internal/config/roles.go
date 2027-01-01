@@ -131,7 +131,7 @@ func DefaultTaskAttestationError(graph []taskgraph.Task) error {
 		switch task.Role.Type {
 		case string(plan.TypeImplementation), "joining":
 			if !attested[task.ID] {
-				return fmt.Errorf("task %s has no testing or review task that attests it. Add a tester or reviewer step after it.", task.ID)
+				return fmt.Errorf("no task checks %s. Add a task whose attests names %s.", task.ID, task.ID)
 			}
 		}
 	}

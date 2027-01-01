@@ -739,7 +739,7 @@ func TestStartWarnsOnceAboutAnUncheckedDefault(t *testing.T) {
 	config := projectsConfig(t, "projects:\n  DEMO:\n    default_steps: [implementer, acceptance:owner]\n")
 	var errb bytes.Buffer
 	code := runDaemon(t, context.Background(), []string{"legion", "start", "--config", config}, io.Discard, &errb)
-	const want = "projects.DEMO.default_steps: task implementer has no testing or review task that attests it. Add a tester or reviewer step after it."
+	const want = "projects.DEMO.default_steps: no task checks implementer. Add a task whose attests names implementer."
 	warnings := 0
 	for line := range strings.Lines(errb.String()) {
 		var record struct{ Level, Msg string }
@@ -794,7 +794,7 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	out.Reset()
 	errb.Reset()
 	code = runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-	want = "legion config check: projects.OTHER.default_steps: task implementer has no testing or review task that attests it. Add a tester or reviewer step after it.\n"
+	want = "legion config check: projects.OTHER.default_steps: no task checks implementer. Add a task whose attests names implementer.\n"
 	if code != 1 || out.Len() != 0 || errb.String() != want {
 		t.Fatalf("unchecked default: exit code = %d, stdout %q, stderr %q; want 1, no stdout and %q",
 			code, out.String(), errb.String(), want)

@@ -2,7 +2,7 @@ package api
 
 // 20270101005401 refuse-unattested-task-plans: register_plan relays Dispatch's PLAN_INPUT as
 // PLAN_REFUSED when a version selected under a held plan task leaves unfinished local work
-// without an attester. The reason names the task and how to add an attestation.
+// that no other task names in attests. The reason names the work that needs a check.
 const refuseUnattestedTaskPlansContract = 20270101005401
 
 func init() {

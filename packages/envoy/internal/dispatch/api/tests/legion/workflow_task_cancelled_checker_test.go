@@ -142,7 +142,7 @@ func TestArchitectCanCancelTheOnlyRunningTesterAndStillNeedsAnIndependentPass(t 
 	amendment := apitest.WithFields(first, map[string]any{"version": 2, "tasks": []map[string]any{build}})
 	refused := f.Call(t, http.MethodPut, path, architect, amendment)
 	apitest.RequireRefused(t, refused, http.StatusBadRequest, "PLAN_INPUT")
-	if !strings.Contains(refused.Body.String(), "task work has no independent attester") ||
+	if !strings.Contains(refused.Body.String(), "no task checks work. Add a task whose attests names work.") ||
 		apitest.TaskSlotIn(t, f.Workflow(t), "test").Attempt != checking {
 		t.Fatalf("unchecked amendment did not leave the tester running: %s", refused.Body)
 	}
