@@ -977,7 +977,7 @@ const OLDER_THREAD = ["ses_new", "ses_old"]
 async function besideOlderServer(
   way: "starts in" | "moves to",
   path: readonly string[],
-  { hasRole = true, waitsForLeftRole = true, isOwnRoleTaken = false } = {},
+  { hasRole = true, holder = INSTANCE, waitsForLeftRole = true, isOwnRoleTaken = false } = {},
 ) {
   const stateDirectory = scratchState()
   const handoff = sessionHandoffFile(stateDirectory, process.pid)
@@ -987,7 +987,7 @@ async function besideOlderServer(
   let served = way === "starts in" ? last : person
   const listener = roleListener(served)
   listener.register("ses_old", INSTANCE)
-  if (hasRole) {
+  if (hasRole && holder === INSTANCE) {
     listener.give("architect", { session: "ses_old", instance: INSTANCE })
     await writePersistedRole(older, OLDER_RECORD)
   }
@@ -1029,6 +1029,7 @@ async function besideOlderServer(
   }
   if (way === "starts in") for (const thread of path) await goTo(thread)
   const started = await start()
+  if (holder === SUCCESSOR) await started.take("architect")
   if (way === "moves to") for (const thread of path) await moveTo(thread)
   else await listener.heartbeats()
   return {
@@ -1114,12 +1115,14 @@ test("a Codex server that hears only at a heartbeat that another session has its
 })
 
 test.each([
-  ["moves to", "the next thread", NEXT_THREAD],
-  ["starts in", "a third thread", THIRD_THREAD],
+  ["moves to", "the next thread", NEXT_THREAD, INSTANCE],
+  ["moves to", "the next thread after it took the role itself", NEXT_THREAD, SUCCESSOR],
+  ["starts in", "a third thread", THIRD_THREAD, INSTANCE],
 ] as const)(
   "where a Codex server %s %s and the older session runs on, that one keeps its role, and the agent is told once, and again only when the role comes",
-  async (way, _, path) => {
-    const { listener, session, notices, older, endOlder } = await besideOlderServer(way, path)
+  async (way, _, path, holder) => {
+    const beside = await besideOlderServer(way, path, { holder })
+    const { listener, session, notices, older, endOlder } = beside
     try {
       expect(ofArchitect(notices)).toEqual([])
       setSystemTime(new Date(Date.now() + ROLE_CLAIM_WAIT_MS + 1_000))
@@ -1128,9 +1131,12 @@ test.each([
       const lost = expect.stringContaining(lostRoleText("architect", "ses_old"))
       expect(ofArchitect(notices)).toEqual([lost])
       expect(session.role()).toBe("none")
-      expect(listener.holders()).toEqual({ architect: INSTANCE })
+      expect(listener.holders()).toEqual({ architect: holder })
       expect(listener.registered()).toContain("ses_old")
-      expect(await readPersistedRole(older)).toEqual(OLDER_RECORD)
+      expect(await readPersistedRole(older)).toEqual({
+        ...OLDER_RECORD,
+        client_instance_id: holder,
+      })
 
       await endOlder()
       await waitFor(async () => ofArchitect(notices).length > 1, "the line that the role came")

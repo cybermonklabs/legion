@@ -4903,7 +4903,10 @@ function installRoleRecord(
       if (holder === sessionID) return "pending"
       const isUnnamed = isNative && holder === UNNAMED_HOLDER
       if (isLeft && (isUnnamed || holder === persisted.session_id)) {
-        if (isNative && sameRole(persisted.role, vars.heldRole)) vars.heldRole = undefined
+        if (sameRole(persisted.role, vars.heldRole)) {
+          vars.heldRole = undefined
+          endRole({ identity, vars, followedTopics, role: persisted.role })
+        }
         const named = isUnnamed ? holder : previousSessionID
         return waitForRole(persisted.role, previousSessionID, named)
       }
