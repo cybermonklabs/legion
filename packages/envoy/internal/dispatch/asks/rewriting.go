@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -103,9 +104,22 @@ func (r Rewriting) RecordCalls(ctx context.Context, pool *store.Pool, calls []by
 	return err
 }
 
-// QueueQuestion stores the message in which the run asks the ask's author something.
+// ErrRunEnded is the failure of a write that a run makes only while it holds its ask's row
+// rewriting, where it no longer does: it wrote its own outcome, or a newer run took its place.
+var ErrRunEnded = errors.New("the rewrite run no longer holds its ask's row rewriting")
+
+// QueueQuestion stores the message in which the run asks the ask's author something. It fails the
+// batch with ErrRunEnded where the run no longer holds the ask's row rewriting, so the message's
+// transaction rolls back: the session gets no question for a run that has written its outcome or
+// that a newer run replaced, whose own press may have asked one.
 func (r Rewriting) QueueQuestion(b *store.WriteBatch, messageID string) {
-	b.Queue("", `update ask_rewrites set question_message = $3 where ask_id = $1 and run = $2`, r.AskID, r.Run, messageID)
+	b.Queue("", `update ask_rewrites set question_message = $3 where ask_id = $1 and run = $2 and state = 'rewriting'`,
+		r.AskID, r.Run, messageID).Exec(func(tag pgconn.CommandTag) error {
+		if tag.RowsAffected() == 0 {
+			return ErrRunEnded
+		}
+		return nil
+	})
 }
 
 // QueueRewritten ends the run whose words the ask took over at a time.
