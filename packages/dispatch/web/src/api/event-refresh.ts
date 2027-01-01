@@ -1297,6 +1297,7 @@ function changesTimeline(event: DispatchEvent): boolean {
     case "issue.pull_request_attribution_changed":
     case "issue.pull_request_closed":
     case "pull_request.finalized":
+    case "workflow.task.github_readiness.changed":
       return true;
     case "issue.updated": {
       const changes = issueChanges(event);
@@ -1306,6 +1307,25 @@ function changesTimeline(event: DispatchEvent): boolean {
     }
     default:
       return changesSteps(event);
+  }
+}
+
+function changesListedTimeline(event: DispatchEvent): boolean {
+  switch (event.type) {
+    case "artifact.created":
+    case "artifact.removed":
+    case "artifact.renamed":
+    case "artifact.restored":
+    case "artifact.version":
+    case "document.retired":
+    case "issue.closed":
+      return true;
+    case "issue.updated": {
+      const changes = issueChanges(event);
+      return changes === undefined || changes.has("title") || changes.has("status");
+    }
+    default:
+      return false;
   }
 }
 
@@ -1545,6 +1565,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
         queryKey: doneIssuesKey(event.project || issueProject(issue)),
       },
       { exact: true, queryKey: ["issue", issue, "timeline"] },
+      timelinesListing([issue]),
     ];
   }
   if (event.type === "priority.updated") {
@@ -1649,6 +1670,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push({ exact: true, queryKey: ["issue", key, "timeline"] });
   }
   if (movesChild(event)) targets.push(timelinesListing([key, event.payload.child_key]));
+  else if (changesListedTimeline(event)) targets.push(timelinesListing([key]));
   if (event.type === "decision.kept") {
     targets.push({ queryKey: ["decisions", key] });
     return targets;
