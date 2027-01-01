@@ -69,7 +69,7 @@ var UnmarkedGates = []string{
 	"select members from merge_bot_stagings where repo=$1 and id=any($2)",
 	"select coalesce(bool_and(newest.login = $2), false) from",
 	"c.number, 1 as depth",
-	"as address from unnest($2::integer[]) as given(number)",
+	core.PullRequestIssuesSQLForTest,
 }
 
 type GateReads struct {
