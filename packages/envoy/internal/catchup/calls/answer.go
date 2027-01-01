@@ -43,7 +43,7 @@ func listOf(at lists.State, scope native.CanonicalScope) *native.SessionList {
 		SessionListBase: native.SessionListBase{LogID: at.Log.Name, ListSeq: valueOf(mailrules.HeartbeatListSequence(entry)), Write: mailrules.HeartbeatListWrite(entry)},
 		ListID:          at.NewestList.ListID,
 		Topics:          at.NewestList.Topics,
-		LeavesOut:       leavesOut(at, scope),
+		LeavesOut:       leavesOut(at.Session, scope, at.Log.Info.Config.Subjects, at.NewestList.Topics),
 		TakenOff:        at.NewestList.TakenOff,
 		LeftOut:         at.NewestList.LeftOut,
 		CameBy:          valueOf(at.NewestList.CameBy),
@@ -54,10 +54,10 @@ func listOf(at lists.State, scope native.CanonicalScope) *native.SessionList {
 	return list
 }
 
-func leavesOut(at lists.State, scope native.CanonicalScope) []native.SessionTopicGap {
+func leavesOut(session string, scope native.CanonicalScope, stored, asked []string) []native.SessionTopicGap {
 	var out []native.SessionTopicGap
 	noneIsPrivate := visible.PrivateList{State: visible.ListWhole}
-	for _, verdict := range topics.Judge(at.Session, scope, []string{topics.EveryTopic}, at.Log.Info.Config.Subjects, noneIsPrivate, at.NewestList.Topics) {
+	for _, verdict := range topics.Judge(session, scope, []string{topics.EveryTopic}, stored, noneIsPrivate, asked) {
 		if len(verdict.LeavesOut) != 0 {
 			out = append(out, native.SessionTopicGap{Topic: verdict.Topic, What: verdict.LeavesOut})
 		}

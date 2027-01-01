@@ -49,9 +49,7 @@ paths:
   - packages/envoy/internal/dispatch/api/delivery/deps_delivery.go
   - packages/envoy/internal/dispatch/api/core/deps_delivery.go
   - packages/envoy/internal/dispatch/api/delivery/server_delivery_state.go
-  - packages/envoy/internal/dispatch/api/core/server_delivery_nohooks.go
   - packages/envoy/internal/dispatch/api/core/server_delivery_state.go
-  - packages/envoy/internal/dispatch/api/core/server_delivery_testhooks.go
   - packages/envoy/internal/dispatch/api/apitest/testserver_delivery.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_delivery.go
   - packages/envoy/cmd/dispatch/window_settings_test.go

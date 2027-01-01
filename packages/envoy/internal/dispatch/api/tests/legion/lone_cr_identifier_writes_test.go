@@ -348,30 +348,30 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 					}
 				}
 			})
-			t.Run("broadcast session_ids", func(t *testing.T) {
-				for index, sent := range identifierForms("gone-session") {
-					key := uuid.NewString()
-					before := apitest.CountRows(t, database, `select count(*) from broadcasts`)
-					response := apitest.KeyedRequest(t, handler, http.MethodPost, prefix+"/broadcasts", map[string]any{"body": fmt.Sprintf("Ship it, %d.", index), "delivery": "btw", "session_ids": []string{"s1", sent}}, "alice", key)
-					if _, err := model.ParseRoute("session:" + strings.TrimSpace(sent)); err != nil {
-						apitest.RequireRefused(t, response, http.StatusBadRequest, "BROADCAST_INPUT")
-						if apitest.CountRows(t, database, `select count(*) from broadcasts`) != before {
-							t.Fatal("a refused broadcast was stored")
-						}
-						continue
-					}
-					id := idOf(t, apitest.WantStatus(t, "broadcast", response, http.StatusCreated))
-					testserver.AwaitBroadcastDeliveries(t, handler, id)
-					if got := stored(t, "the recovery point", `select recovery->'excluded'->0->>'session_id' from request_keys where idempotency_key = $1`, key); got != strings.TrimSpace(sent) {
-						t.Errorf("excluded session = %q, want trim of %q", got, sent)
-					}
-					if apitest.CountRows(t, database, `select count(*) from broadcasts where id = $1::uuid`, id) != 1 {
-						t.Fatal("the broadcast was not stored")
-					}
-				}
-			})
 		})
 	}
+	t.Run("broadcast session_ids", func(t *testing.T) {
+		for index, sent := range identifierForms("gone-session") {
+			key := uuid.NewString()
+			before := apitest.CountRows(t, database, `select count(*) from broadcasts`)
+			response := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/broadcasts", map[string]any{"body": fmt.Sprintf("Ship it, %d.", index), "delivery": "btw", "session_ids": []string{"s1", sent}}, "alice", key)
+			if _, err := model.ParseRoute("session:" + strings.TrimSpace(sent)); err != nil {
+				apitest.RequireRefused(t, response, http.StatusBadRequest, "BROADCAST_INPUT")
+				if apitest.CountRows(t, database, `select count(*) from broadcasts`) != before {
+					t.Fatal("a refused broadcast was stored")
+				}
+				continue
+			}
+			id := idOf(t, apitest.WantStatus(t, "broadcast", response, http.StatusCreated))
+			testserver.AwaitBroadcastDeliveries(t, handler, id)
+			if got := stored(t, "the recovery point", `select recovery->'excluded'->0->>'session_id' from request_keys where idempotency_key = $1`, key); got != strings.TrimSpace(sent) {
+				t.Errorf("excluded session = %q, want trim of %q", got, sent)
+			}
+			if apitest.CountRows(t, database, `select count(*) from broadcasts where id = $1::uuid`, id) != 1 {
+				t.Fatal("the broadcast was not stored")
+			}
+		}
+	})
 	for _, field := range []string{"url", "config_fingerprint"} {
 		t.Run("deploy "+field, func(t *testing.T) {
 			for _, sent := range identifierForms("external-resource") {
