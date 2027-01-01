@@ -421,6 +421,7 @@ async function step(out: Json, name: string, body: () => Promise<Json>): Promise
   } catch (error) {
     out[name] = {
       ...(out[name] ?? {}),
+      ...((error as Json)?.partial ?? {}),
       began,
       ok: false,
       error: String(error),
@@ -1394,10 +1395,37 @@ async function daemonPass(stack: Stack, v: string, withDispatch: boolean): Promi
     LEGION_CLAUDE_PATH: rig.claude,
     LEGION_BUN_PATH: rig.bun,
     LEGION_CLAUDE_PLUGIN_DIR: rig.plugins[v],
+    LEGION_GH_PATH: join(root, "gh"),
     ...(withDispatch ? rig.brokerEnv : {}),
   };
   out.env = { ...env };
-  mkdirSync(join(root, "home", ".omp"), { recursive: true });
+  mkdirSync(join(root, "home", ".omp", "agent"), { recursive: true });
+  writeFileSync(
+    join(root, "home", ".omp", "agent", "models.yml"),
+    [
+      "providers:",
+      "  anthropic:",
+      `    baseUrl: ${stack.model.url}`,
+      "    auth: apiKey",
+      "    api: anthropic-messages",
+      "    apiKey: fixture-not-a-secret",
+      "    models:",
+      "      - {id: claude-haiku-4-5, name: claude-haiku-4-5, reasoning: true, input: [text], contextWindow: 200000, maxTokens: 8192}",
+      "",
+    ].join("\n")
+  );
+  writeFileSync(
+    join(root, "home", ".omp", "agent", "config.yml"),
+    [
+      "defaultThinkingLevel: off",
+      "modelRoles:",
+      ...["default", "smol", "slow", "vision", "plan", "commit", "tiny", "task", "advisor", "review", "oracle", "deep"].map(
+        (role) => `  ${role}: anthropic/claude-haiku-4-5`
+      ),
+      "",
+    ].join("\n")
+  );
+  writeFileSync(join(root, "gh"), "#!/bin/sh\necho 'fixture gh: no GitHub in this run' >&2\nexit 1\n", { mode: 0o700 });
   if (rig.ompNatives && existsSync(rig.ompNatives)) {
     spawnSync("ln", ["-sfT", rig.ompNatives, join(root, "home", ".omp", "natives")]);
   }
@@ -1430,7 +1458,11 @@ async function daemonPass(stack: Stack, v: string, withDispatch: boolean): Promi
   };
   try {
     out.healthy = await until("the daemon to answer /healthz", 240_000, async () => {
-      if (daemon.exitCode !== null) throw new Error(`the daemon exited with ${daemon.exitCode}`);
+      if (daemon.exitCode !== null) {
+        const refused = new Error(`the daemon exited with ${daemon.exitCode}`) as Error & { partial?: Json };
+        refused.partial = { ...out, daemonLines: daemonLog(logFile, [/legion start:/, ...DAEMON_PATTERNS]) };
+        throw refused;
+      }
       const ok = await fetch(`http://127.0.0.1:${port}/healthz`).then((r) => r.ok).catch(() => false);
       return ok ? Date.now() : undefined;
     }, 1000);
