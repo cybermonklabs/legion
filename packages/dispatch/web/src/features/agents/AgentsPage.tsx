@@ -574,7 +574,7 @@ function lastPathSegment(dir: string): string {
  *  sentence, so it keeps its line box (`dispatch-inline-link`, `styles.css`) rather than taking
  *  the 44 px touch floor below 1280 px where a pointer of the device is coarse. The floor would
  *  make every row on a phone a line taller. The link's padding reaches the hit size instead. */
-const machineLink = `dispatch-inline-link rounded underline outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
+const machineLink = `dispatch-inline-link rounded max-md:any-pointer-coarse:pt-1! underline outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
 
 /**
  * One session's row. Its groups, in this order: Who (the select box, the name that opens the row,
@@ -1156,11 +1156,13 @@ function SelectionHeader({
     () => null
   );
   return (
-    // Reserve 44 px for Clear selection on touch below 1280 px so selecting a row does not
-    // move the list. With a mouse alone, the header stays 32 px from 768 px.
+    // Reserve 44 px on touch: Clear selection does not move the list when a row is selected, and
+    // the press square of the box stays clear of the search field. With a mouse alone, the header
+    // stays 32 px from 768 px.
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the header took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the header (`armOnPress`), so the header needs no role of its own.
     <div
-      className="mb-2 flex min-h-11 items-center gap-x-2 px-[13px] md:min-h-8 touch-floor:min-h-11"
+      // biome-ignore lint/plugin/literal-style: 13 px is a row's edge of 1 px and its padding of 12 px, so this box stands right above the boxes of the rows
+      className="mb-2 flex min-h-11 items-center gap-x-2 px-[13px] md:min-h-8 any-pointer-coarse:min-h-11"
       {...ARM_ON_PRESS}
       onFocus={noteFocus}
       ref={header}

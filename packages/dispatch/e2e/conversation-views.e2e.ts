@@ -15,6 +15,7 @@ import {
   patchIssue,
   userHeaders,
 } from "./api";
+import { whileStagedElementsAreCreated } from "./block-schema";
 import { expectView, type IssueView, openView, viewButton, viewPanel } from "./issue-views";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
@@ -45,7 +46,7 @@ async function postIn(key: string, body: string): Promise<string> {
   return id;
 }
 
-async function requirementIn(key: string, text: string): Promise<void> {
+async function requirementIn(key: string, text: string): Promise<string> {
   const id = await postIn(key, "Keep the photos too.");
   const written = await fetch(new URL(`/api/v2/issues/${key}/node-operations`, baseUrl), {
     body: JSON.stringify({
@@ -56,6 +57,21 @@ async function requirementIn(key: string, text: string): Promise<void> {
     method: "POST",
   });
   expect(written.status, `a requirement in ${key}: ${await written.clone().text()}`).toBe(200);
+  const { nodes }: { readonly nodes: readonly { readonly address: string }[] } =
+    await written.json();
+  const [node] = nodes;
+  if (node === undefined) throw new Error("the proposal wrote no node");
+  return node.address;
+}
+
+async function planOfOneStep(key: string, words: string, serves: readonly string[]): Promise<void> {
+  const lines = Array.from({ length: 60 }, (_, at) => `Line ${at + 1} of the written plan.`);
+  await whileStagedElementsAreCreated(() =>
+    createIssueArtifact(key, {
+      content: `${lines.join("\n\n")}\n\n:::plan_task{#t0 serves="${serves.join(" ")}"}\n${words}\n:::\n`,
+      name: "plan.md",
+    })
+  );
 }
 
 async function expectNoOldTab(page: Page): Promise<void> {
@@ -458,3 +474,122 @@ for (const width of [390, 800, 1280]) {
     expect(new Set(tops).size, `the buttons stand at ${tops.join(", ")}`).toBe(1);
   });
 }
+
+// SLOW(>=2s): one issue with two requirements and a plan, a page load and two presses.
+test("views-plan-query: the Plan view shows each requirement of the tree with the plan step that serves it above the written plan, and each press on the step opens it there", async ({
+  page,
+}) => {
+  const { key } = await createIssue({ project: PROJECT, title: "Keep the log" });
+  const photos = await requirementIn(key, "The log keeps every photo.");
+  const order = await requirementIn(key, "The log keeps the order of its writes.");
+  const words = "Write each photo to the log at its place.";
+  await planOfOneStep(key, words, [photos, order]);
+
+  await page.setViewportSize({ height: 800, width: 1280 });
+  await page.goto(`/issues/${key}/plan`);
+  await expectView(page, "Plan");
+  const tree = page.locator('[data-tree-view="plan"]');
+  const rows = tree.locator("[data-view-requirement]");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText("The log keeps every photo.");
+  await expect(rows.nth(1)).toContainText("The log keeps the order of its writes.");
+  for (const at of [0, 1]) await expect(rows.nth(at).locator("[data-view-step]")).toHaveText(words);
+
+  const written = viewPanel(page, "Plan").getByTestId("plan-tab");
+  const first = written.getByText("Line 1 of the written plan.", { exact: true });
+  await expect(first).toBeVisible();
+  await expect(written.getByText("Line 60 of the written plan.", { exact: true })).toBeVisible();
+  const [above, below] = await Promise.all([tree.boundingBox(), written.boundingBox()]);
+  if (above === null || below === null) throw new Error("the view draws no box");
+  expect(above.y + above.height).toBeLessThanOrEqual(below.y);
+
+  const step = written.getByRole("textbox", { name: "Document editor" }).getByText(words);
+  await expect(step).not.toBeInViewport();
+  const link = rows.nth(1).locator("[data-view-open-step]");
+  await expect(link).toHaveAccessibleName(`Open in the plan: ${words}`);
+  for (const press of ["first", "second"]) {
+    await link.click();
+    await expect(step, `the ${press} press opens the step`).toBeInViewport();
+    await expect(page).toHaveURL(new RegExp(`/issues/${key}/plan#b-t0$`));
+    await link.scrollIntoViewIfNeeded();
+    await expect(step).not.toBeInViewport();
+  }
+});
+
+// SLOW(>=2s): one plan of 60 lines, three page loads that each hold one read back, and Back.
+test("views-plan-late: while the tree or the view's code is read the loaded plan is not on the screen, then it comes in one frame with the requirements above it, at the top or at the step its address names, and Back returns there", async ({
+  page,
+}) => {
+  const { key } = await createIssue({ project: PROJECT, title: "Keep the log" });
+  const photos = await requirementIn(key, "The log keeps every photo.");
+  const words = "Write each photo to the log at its place.";
+  await planOfOneStep(key, words, [photos]);
+  await page.setViewportSize({ height: 800, width: 1280 });
+  const written = page.getByTestId("plan-tab");
+  const rows = page.locator('[data-tree-view="plan"] [data-view-requirement]');
+  const step = written.getByRole("textbox", { name: "Document editor" }).getByText(words);
+
+  const treeRead = "**/api/v2/issues/*/tree**";
+  const viewCode = "**/assets/TreeViewTab-*.js";
+  for (const [address, held, answered] of [
+    ["plan", treeRead, viewCode],
+    ["plan", viewCode, treeRead],
+    ["plan#b-t0", treeRead, viewCode],
+  ] as const) {
+    const asked = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    await page.route(held, async (route) => {
+      asked.resolve();
+      await answer.promise;
+      await route.continue();
+    });
+    await page.goto("about:blank");
+    const other = page.waitForResponse(answered);
+    await page.goto(`/issues/${key}/${address}`);
+    await Promise.all([asked.promise, other]);
+    await expect(written).toContainText("Line 60 of the written plan.");
+    await expect(written, `${address} without ${held}`).toBeHidden();
+    const frames = await page.evaluateHandle(() => {
+      const seen: string[] = [];
+      const look = () => {
+        const drawn = ['[data-tree-view="plan"]', '[data-testid="plan-tab"]'].filter(
+          (part) => (document.querySelector(part)?.getClientRects().length ?? 0) > 0
+        );
+        const now = drawn.join(" ");
+        if (now !== seen.at(-1)) seen.push(now);
+        requestAnimationFrame(look);
+      };
+      look();
+      return seen;
+    });
+    answer.resolve();
+    await expect(rows).toHaveCount(1);
+    await expect(written).toBeVisible();
+    expect(await frames.jsonValue(), `${address} without ${held}`).toEqual([
+      "",
+      '[data-tree-view="plan"] [data-testid="plan-tab"]',
+    ]);
+    if (address === "plan") {
+      await expect(viewButton(page, "Plan")).toBeInViewport();
+      await expect(rows).toBeInViewport();
+      expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    } else {
+      await expect(step).toBeInViewport();
+    }
+    await page.unroute(held);
+  }
+
+  const placeOf = async () => Math.round((await step.boundingBox())?.y ?? Number.NaN);
+  await expect(async () => {
+    const before = await placeOf();
+    await page.evaluate(() => new Promise((drawn) => setTimeout(drawn, 300)));
+    expect(await placeOf()).toBe(before);
+  }).toPass();
+  const read = await placeOf();
+  await viewButton(page, "Decisions").evaluate((button: HTMLElement) => button.click());
+  await expectView(page, "Decisions");
+  await page.goBack();
+  await expectView(page, "Plan");
+  await expect(step).toBeInViewport();
+  await expect.poll(placeOf).toBe(read);
+});
