@@ -1,7 +1,10 @@
-import { expect, onTestFinished, test } from "bun:test";
+import { beforeAll, expect, onTestFinished, test } from "bun:test";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import type { ActResult } from "../../../skills/owner-proxy/scripts/lib/act-state.ts";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import {
   entrySection,
@@ -16,10 +19,49 @@ import {
   readLedgerLocation,
   writeLedgerLocation,
 } from "../../../skills/owner-proxy/scripts/lib/lifecycle-location.ts";
+import { actsProgram, bundleActsPrograms } from "./fixtures/acts-programs.ts";
 import { appendDecideMeasurements } from "./fixtures/decide-measurements.ts";
 
-const command = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url)
-  .pathname;
+type CommandReply = [number, Partial<ActResult> & { error?: string }];
+
+const root = memoryRoot();
+const programs = temporaryDirectory("owner-proxy-act-cli-programs", { root });
+const bundledCliWorker = join(programs, "fixture-act-cli.ts");
+const cliWorker = `import { parentPort } from "node:worker_threads";
+import { registerActCommand } from ${JSON.stringify(actsProgram("act.ts"))};
+import { registerCommand, runCommand } from ${JSON.stringify(actsProgram("cli.ts"))};
+import { switchLedgerCommand } from ${JSON.stringify(actsProgram("ledger-switch.ts"))};
+
+const spawn = Bun.spawn;
+Bun.spawn = (command, options) => {
+  if (Array.isArray(command))
+    return spawn(command, { ...options, env: options?.env ?? process.env });
+  return spawn({ ...command, env: command.env ?? process.env });
+};
+registerActCommand();
+registerCommand("switch-ledger", switchLedgerCommand);
+parentPort.on("message", async ({ argv, session }) => {
+  process.env.OMP_SESSION_ID = session;
+  process.exitCode = 0;
+  const output = [];
+  const log = console.log;
+  console.log = (value) => output.push(String(value));
+  try {
+    await runCommand(argv);
+    parentPort.postMessage([process.exitCode, JSON.parse(output.join("\\n"))]);
+  } finally {
+    console.log = log;
+    process.exitCode = 0;
+  }
+});
+`;
+
+beforeAll(async () => {
+  const source = join(programs, "source", "fixture-act-cli.ts");
+  await Bun.write(source, cliWorker);
+  await bundleActsPrograms(programs, [source, actsProgram("act.ts"), actsProgram("act-send.ts")]);
+});
+
 const judge = "e2a53422-7c11-4437-944a-b2d79a711172";
 const recoveryJudge = "c3feffcf-b520-464e-930e-3ccd5dd4ae77";
 const ask = "806174c9-c818-4daf-a574-f833d3b7499d";
@@ -90,7 +132,7 @@ for (const scenario of [
         : scenario === "handoff"
           ? "ASK_WAITING_PERSON_CHANGED"
           : undefined;
-    const dir = await mkdtemp(join(tmpdir(), "owner-proxy-test-secrets-"));
+    const dir = await mkdtemp(join(root, "owner-proxy-test-secrets-"));
     const calls: string[] = [];
     let completed = false;
     onTestFinished(async () => {
@@ -105,6 +147,8 @@ for (const scenario of [
         JSON.stringify({ scenario, calls, broker, phases: ledger.map(({ type }) => type) })
       );
     });
+    let worker: Worker | undefined;
+    let closing = false;
     const keyedRequests: { key: string; body: string }[] = [];
     let answer: Record<string, unknown> | null = null;
     let readBackUnavailable = committedReadFault;
@@ -297,6 +341,14 @@ for (const scenario of [
         return new Response("", { status: 404 });
       },
     });
+    const cleanup = async () => {
+      if (closing) return;
+      closing = true;
+      server.stop(true);
+      await worker?.terminate();
+      await rm(dir, { recursive: true, force: true });
+    };
+    onTestFinished(cleanup);
     try {
       const config = join(dir, "proxy.yaml");
       const ledgerPath = join(dir, "ledger.md");
@@ -334,16 +386,25 @@ ${observe("write")}printf '%s\\n' "$2" >> "$ACT_RELEASE_LOG"
 shift 3
 [ "$1" = --reason ] && [ "$3" = -- ] || exit 6
 shift 3
-exec env OWNER_PROXY_ACT_CREDENTIAL=${bearer} "$@"
+export OWNER_PROXY_ACT_CREDENTIAL=${bearer}
+exec "$@"
 `
         ),
         Bun.write(
           dispatchFixture,
-          `#!/bin/sh
+          `#!/bin/bash
 [ "$1" = api ] || exit 4
 ${observe("dispatch")}while [ "$#" -gt 0 ] && [ "$1" != --path ]; do shift; done
 [ "$#" -eq 2 ] || exit 7
-exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$2"
+port="\${DISPATCH_URL#http://127.0.0.1:}"
+[[ "$port" =~ ^[0-9]+$ ]] || exit 7
+exec 3<>"/dev/tcp/127.0.0.1/$port" || exit 7
+printf 'GET %s HTTP/1.0\\r\\nHost: 127.0.0.1\\r\\nAuthorization: Bearer %s\\r\\nConnection: close\\r\\n\\r\\n' "$2" '${bearer}' >&3
+IFS=$' \\r' read -r version status description <&3
+[[ "$status" == 200 ]] || exit 22
+while IFS= read -r header <&3 && [[ "$header" != $'\\r' ]]; do :; done
+IFS= read -r -d '' body <&3
+printf '%s' "$body"
 `
         ),
       ]);
@@ -476,13 +537,35 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$2"
         ...(missingRoute && { OWNER_PROXY_SHADOW_DISPATCH_ORIGIN: server.url.origin }),
         OWNER_PROXY_ACT_CREDENTIAL: "ambient-credential-control",
       };
-      const runAs = (session: string, entry: string, ...args: string[]) => {
-        const child = Bun.spawn(
-          [process.execPath, command, "act", "--config", config, "--entry", entry, ...args],
-          { env: { ...env, OMP_SESSION_ID: session }, stdout: "pipe", stderr: "inherit" }
-        );
-        return Promise.all([child.exited, new Response(child.stdout).json()]);
+      const executor = new Worker(bundledCliWorker, { env, execArgv: [] });
+      worker = executor;
+      let workerError: Error | undefined;
+      let rejectCommand: ((error: Error) => void) | undefined;
+      executor.on("error", (error: Error) => {
+        if (closing) return;
+        workerError = error;
+        rejectCommand?.(error);
+      });
+      executor.on("exit", (code) => {
+        if (closing) return;
+        workerError ??= new Error(`Act command worker exited with ${code}`);
+        rejectCommand?.(workerError);
+      });
+      const runCLI = async (argv: string[], session = judge) => {
+        if (workerError) throw workerError;
+        const { promise, resolve, reject } = Promise.withResolvers<CommandReply>();
+        rejectCommand = reject;
+        executor.once("message", resolve);
+        try {
+          executor.postMessage({ argv, session });
+          return await promise;
+        } finally {
+          executor.off("message", resolve);
+          rejectCommand = undefined;
+        }
       };
+      const runAs = (session: string, entry: string, ...args: string[]) =>
+        runCLI(["act", "--config", config, "--entry", entry, ...args], session);
       const run = (entry = verdict.id, ...args: string[]) => runAs(judge, entry, ...args);
       const originalPath = join(dir, "original.md");
       let stagedContents: string | undefined;
@@ -497,18 +580,7 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$2"
           expect(result.error).toContain("owner-proxy switch-ledger");
           expect(await Bun.file(ledgerPath).text()).toBe(stagedContents);
         }
-        const switcher = Bun.spawn(
-          [process.execPath, command, "switch-ledger", "--config", config],
-          {
-            env: { ...env, OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION: attestation },
-            stdout: "pipe",
-            stderr: "inherit",
-          }
-        );
-        const [switched, receipt] = await Promise.all([
-          switcher.exited,
-          new Response(switcher.stdout).json(),
-        ]);
+        const [switched, receipt] = await runCLI(["switch-ledger", "--config", config]);
         expect(switched, JSON.stringify(receipt)).toBe(0);
         expect(readLedgerLocation(config)).toBe(ledgerPath);
       }
@@ -809,8 +881,7 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$2"
       expect(await Bun.file(ledgerPath).text()).not.toContain(bearer);
       completed = true;
     } finally {
-      server.stop(true);
-      await rm(dir, { recursive: true, force: true });
+      await cleanup();
     }
   };
   test(`Dispatch act through the CLI: ${scenario}`, runScenario);

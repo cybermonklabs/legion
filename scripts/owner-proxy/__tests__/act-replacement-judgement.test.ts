@@ -1,32 +1,39 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { ReplacementObservation } from "./fixtures/act-replacement-judgement.ts";
+import { actsProgram, bundleActsPrograms } from "./fixtures/acts-programs.ts";
 
-const fixture = new URL("./fixtures/act-replacement-judgement.ts", import.meta.url).pathname;
+const fixture = fileURLToPath(new URL("./fixtures/act-replacement-judgement.ts", import.meta.url));
+const root = memoryRoot();
+const programs = temporaryDirectory("owner-proxy-replacement-programs", { root });
+const coordinator = join(programs, "act-replacement-judgement.ts");
+
+beforeAll(async () => {
+  await bundleActsPrograms(programs, [
+    fixture,
+    actsProgram("judge-run.ts"),
+    actsProgram("act-send.ts"),
+  ]);
+});
 
 test("a cancelled stale act queues a judge that reads the replacement instructions", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "owner-proxy-replacement-judgement-"));
+  const dir = await mkdtemp(join(root, "owner-proxy-replacement-judgement-"));
   try {
-    const child = Bun.spawn([process.execPath, fixture, dir], {
-      cwd: dir,
-      env: {
-        HOME: dir,
-        TMPDIR: dir,
-        XDG_STATE_HOME: dir,
-        PATH: `${dir}:/usr/bin:/bin`,
-      },
+    const child = Bun.spawn([process.execPath, coordinator, dir], {
       stdout: "pipe",
       stderr: "pipe",
     });
-    const [code, stdout, stderr] = await Promise.all([
+    const [exitCode, stdout, stderr] = await Promise.all([
       child.exited,
       new Response(child.stdout).text(),
       new Response(child.stderr).text(),
     ]);
-    expect(code, stderr).toBe(0);
-    const result = JSON.parse(stdout) as ReplacementObservation;
+    expect(exitCode, stderr || stdout).toBe(0);
+    const result: ReplacementObservation = JSON.parse(stdout);
     expect(result.editedDuringSend, JSON.stringify(result)).toBe(true);
     expect(result.posts, "stale judge sent a POST").toEqual([]);
     expect(result.work, "wake did not queue the cancelled act for replacement").toEqual([

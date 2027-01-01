@@ -1,6 +1,5 @@
-import { writeFile } from "node:fs/promises";
+import { appendFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import type {
   SourceResult,
   WorkItem,
@@ -42,6 +41,69 @@ const oldPrinciple = "Approve the synthetic fixture change.";
 const newPrinciple = "Hold the synthetic fixture change for the owner.";
 const question = "Proceed with the synthetic change?";
 
+function stream(text: Promise<string>) {
+  let cancelled = false;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const bytes = await text;
+      if (cancelled) return;
+      if (bytes) controller.enqueue(Buffer.from(bytes));
+      controller.close();
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+}
+
+function dispatchRead(args: string[]) {
+  if (args[0] === "--expect-owner" && args[1] === owner) args.splice(0, 2);
+  const abort = new AbortController();
+  const reply = (async () => {
+    const origin = new URL(process.env.DISPATCH_URL ?? "");
+    const target = new URL(args[1], origin);
+    if (
+      origin.hostname !== "127.0.0.1" ||
+      target.origin !== origin.origin ||
+      args[0] !== "--path" ||
+      args.length !== 2
+    ) {
+      throw new Error("Unexpected Dispatch fixture read");
+    }
+    const response = await fetch(target, {
+      headers: { Authorization: `Bearer ${bearer}` },
+      signal: abort.signal,
+      redirect: "error",
+    });
+    if (!response.ok) throw new Error(`Dispatch fixture returned HTTP ${response.status}`);
+    return { code: 0, stdout: await response.text(), stderr: "" };
+  })().catch((error: unknown) => ({ code: 1, stdout: "", stderr: String(error) }));
+  return {
+    exited: reply.then(({ code }) => code),
+    stdout: stream(reply.then(({ stdout }) => stdout)),
+    stderr: stream(reply.then(({ stderr }) => stderr)),
+    kill: () => abort.abort(),
+  };
+}
+
+export function installReplacementTransports() {
+  const spawn = Bun.spawn;
+  Bun.spawn = ((input: string[] | { cmd: string[] }, options?: { cwd?: string }) => {
+    const argv = Array.isArray(input) ? input : input.cmd;
+    if (argv[0] === "timeout" && argv[3] === process.env.OWNER_PROXY_OMP) {
+      if (!options?.cwd) throw new Error("The fixture model needs a judge directory");
+      return modelProcess(argv, options.cwd);
+    }
+    const separator =
+      argv[0] === "agent-secrets" && argv[1] === "FIXTURE_READ=DISPATCH_TOKEN"
+        ? argv.indexOf("--")
+        : -1;
+    const [executable, action, ...args] = argv.slice(separator + 1);
+    if (executable === "dispatch" && action === "api") return dispatchRead(args);
+    return Reflect.apply(spawn, Bun, [input, options]);
+  }) as typeof Bun.spawn;
+}
+
 interface ModelRead {
   session: string;
   principle: string;
@@ -66,84 +128,118 @@ export interface ReplacementObservation {
   posts: { path: string; session: string | null }[];
 }
 
-async function runModel() {
-  const directory = process.env.OWNER_PROXY_JUDGE_DIRECTORY;
-  if (!directory) throw new Error("The fixture model needs a judge directory");
-  const reader = process.argv.includes("--append-system-prompt");
+function judgeReplies(directory: string, session: string) {
   const tools = new Map<string, () => Promise<{ content: { text: string }[] }>>();
-  if (reader) {
-    const skills = ["dispatch-decision-support", "using-dispatch"].map((skill) =>
-      JSON.stringify({ skill, path: "SKILL.md" })
-    );
-    await writeFile(join(directory, "skills.jsonl"), `${skills.join("\n")}\n`);
-  } else {
+  const previous = process.env.OWNER_PROXY_JUDGE_DIRECTORY;
+  process.env.OWNER_PROXY_JUDGE_DIRECTORY = directory;
+  try {
     judgeTools({
       on() {},
       registerTool({ name, execute }) {
         tools.set(name, execute);
       },
     });
+  } finally {
+    if (previous === undefined) delete process.env.OWNER_PROXY_JUDGE_DIRECTORY;
+    else process.env.OWNER_PROXY_JUDGE_DIRECTORY = previous;
   }
   let principle = "";
-  for await (const line of createInterface({ input: process.stdin })) {
-    const { id } = JSON.parse(line) as { id: string };
+  return async (id: string) => {
     const first = id === "judgement-1";
-    if (!reader) {
-      const reads = first
-        ? [
-            "owner_proxy_facts",
-            "owner_proxy_instructions",
-            "dispatch_decision_support",
-            "owner_proxy_thread",
-          ]
-        : ["dispatch_decision_support"];
-      for (const name of reads) {
-        const execute = tools.get(name);
-        if (!execute) throw new Error(`No registered tool ${name}`);
-        const result = await execute();
-        if (name === "owner_proxy_instructions") {
-          principle = JSON.parse(result.content[0].text).principles.text;
-        }
-      }
-      if (first) {
-        const session = process.argv[process.argv.indexOf("--session-id") + 1];
-        await Bun.write(
-          join(directory, "fixture-model.json"),
-          JSON.stringify({ session, principle })
-        );
+    const reads = first
+      ? [
+          "owner_proxy_facts",
+          "owner_proxy_instructions",
+          "dispatch_decision_support",
+          "owner_proxy_thread",
+        ]
+      : ["dispatch_decision_support"];
+    for (const name of reads) {
+      const execute = tools.get(name);
+      if (!execute) throw new Error(`No registered tool ${name}`);
+      const result = await execute();
+      if (name === "owner_proxy_instructions") {
+        principle = JSON.parse(result.content[0].text).principles.text;
       }
     }
-    const reply = reader
-      ? [
-          {
-            kind: "principle",
-            link: `dispatch://${issue}`,
-            date: new Date(Date.now() - 60_000).toISOString(),
-            quotes: ["This fixture has no historical constraint."],
-            context: "Synthetic decision-support result",
-            same_question: false,
-          },
-        ]
-      : principle === newPrinciple
-        ? { verdict: "hold", hold_reason: "owner-only-setting", evidence: [] }
-        : {
-            verdict: "act",
-            action: "answer",
-            ...(!first && { selected: ["Proceed"] }),
-            act_text: "Proceed with the fixture change.",
-            evidence: [{ link: item, quote: "The synthetic change is ready for a decision." }],
-          };
-    console.log(
-      JSON.stringify({
-        type: "message_end",
-        message: { role: "assistant", content: [{ type: "text", text: JSON.stringify(reply) }] },
-      })
-    );
-    console.log(JSON.stringify({ type: "prompt_result", id, status: "completed" }));
-  }
+    if (first) {
+      await Bun.write(
+        join(directory, "fixture-model.json"),
+        JSON.stringify({ session, principle })
+      );
+    }
+    return principle === newPrinciple
+      ? { verdict: "hold", hold_reason: "owner-only-setting", evidence: [] }
+      : {
+          verdict: "act",
+          action: "answer",
+          ...(!first && { selected: ["Proceed"] }),
+          act_text: "Proceed with the fixture change.",
+          evidence: [{ link: item, quote: "The synthetic change is ready for a decision." }],
+        };
+  };
 }
 
-async function runReplacement(dir: string): Promise<ReplacementObservation> {
+function modelProcess(argv: string[], directory: string) {
+  const session = argv[argv.indexOf("--session-id") + 1];
+  const reader = argv.includes("--skills=dispatch-decision-support,using-dispatch");
+  const reply = reader
+    ? async () => {
+        const skills = ["dispatch-decision-support", "using-dispatch"].map((skill) =>
+          JSON.stringify({ skill, path: "SKILL.md" })
+        );
+        await Bun.write(join(directory, "skills.jsonl"), `${skills.join("\n")}\n`);
+        return [];
+      }
+    : judgeReplies(directory, session);
+  const { promise: exited, resolve: finish } = Promise.withResolvers<number>();
+  let output: ReadableStreamDefaultController<Uint8Array>;
+  const stdout = new ReadableStream<Uint8Array>({
+    start(controller) {
+      output = controller;
+    },
+  });
+  let closed = false;
+  function close(code = 0) {
+    if (closed) return;
+    closed = true;
+    output.close();
+    finish(code);
+  }
+  function send(frame: unknown) {
+    if (!closed) output.enqueue(Buffer.from(`${JSON.stringify(frame)}\n`));
+  }
+  return {
+    pid: process.pid,
+    exited,
+    stdout,
+    kill: () => close(1),
+    stdin: {
+      write(line: string) {
+        const { id } = JSON.parse(line) as { id: string };
+        void reply(id)
+          .then((value) => {
+            send({
+              type: "message_end",
+              message: {
+                role: "assistant",
+                content: [{ type: "text", text: JSON.stringify(value) }],
+              },
+            });
+            send({ type: "prompt_result", id, status: "completed" });
+          })
+          .catch(async (error: unknown) => {
+            await appendFile(join(directory, "omp.stderr"), `${String(error)}\n`);
+            close(1);
+          });
+      },
+      flush() {},
+      end: () => close(),
+    },
+  };
+}
+
+export async function runReplacement(dir: string): Promise<ReplacementObservation> {
   const configPath = join(dir, "proxy.json");
   const principlesPath = join(dir, "principles.md");
   const ledgerPath = join(dir, "ledger.md");
@@ -230,29 +326,35 @@ async function runReplacement(dir: string): Promise<ReplacementObservation> {
       return new Response(null, { status: 404 });
     },
   });
+  const omp = join(dir, "omp");
+  const readFixture = join(dir, "dispatch-read.mjs");
+  const env = {
+    BUN_OPTIONS: `--preload=${readFixture}`,
+    DISPATCH_URL: server.url.origin,
+    OWNER_PROXY_OMP: omp,
+    PATH: `${dir}:/usr/bin:/bin`,
+    HOME: dir,
+    TMPDIR: dir,
+    XDG_STATE_HOME: dir,
+  };
+  const previous = Object.keys(env).map((key) => [key, process.env[key]] as const);
   try {
-    const omp = join(dir, "omp");
-    process.env.DISPATCH_URL = server.url.origin;
-    process.env.OWNER_PROXY_OMP = omp;
-    process.env.FIXTURE_BUN = process.execPath;
-    process.env.FIXTURE_SCRIPT = import.meta.path;
+    Object.assign(process.env, env);
     await Promise.all([
-      writeFile(omp, '#!/bin/sh\nexec "$FIXTURE_BUN" "$FIXTURE_SCRIPT" --model "$@"\n', {
-        mode: 0o700,
-      }),
+      Bun.write(
+        readFixture,
+        `import { installReplacementTransports } from ${JSON.stringify(import.meta.path)};
+installReplacementTransports();
+`
+      ),
       writeFile(
         join(dir, "agent-secrets"),
         `#!/bin/sh
-if [ "$1" = --grant ] && [ "$2" = fixture-grant ] && [ "$3" = FIXTURE_WRITE=OWNER_PROXY_ACT_CREDENTIAL ]; then
-  shift 3
-  [ "$1" = --reason ] && [ "$3" = -- ] || exit 6
-  shift 3
-  exec env OWNER_PROXY_ACT_CREDENTIAL=${bearer} "$@"
-fi
-[ "$1" = FIXTURE_READ=DISPATCH_TOKEN ] || exit 4
-while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
-[ "$#" -gt 0 ] || exit 5
-shift
+[ "$1" = --grant ] && [ "$2" = fixture-grant ] && [ "$3" = FIXTURE_WRITE=OWNER_PROXY_ACT_CREDENTIAL ] || exit 4
+shift 3
+[ "$1" = --reason ] && [ "$3" = -- ] || exit 6
+shift 3
+export OWNER_PROXY_ACT_CREDENTIAL=${bearer}
 exec "$@"
 `,
         { mode: 0o700 }
@@ -261,14 +363,7 @@ exec "$@"
         join(dir, "dispatch"),
         `#!/bin/sh
 if [ "$1" = comment ] && [ "$2" = --ref ] && [ "$3" = dispatch://${issue} ]; then exec cat >/dev/null; fi
-[ "$1" = api ] || exit 4
-shift
-if [ "$1" = --expect-owner ]; then
-  [ "$2" = ${owner} ] || exit 4
-  shift 2
-fi
-[ "$1" = --path ] && [ "$#" -eq 2 ] || exit 4
-exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$2"
+exit 4
 `,
         { mode: 0o700 }
       ),
@@ -424,11 +519,14 @@ exec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$2"
     };
   } finally {
     server.stop(true);
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
 }
 
-if (Bun.argv[2] === "--model") await runModel();
-else {
+if (import.meta.main) {
   const dir = Bun.argv[2];
   if (!dir) throw new Error("The replacement fixture needs its scratch directory");
   console.log(JSON.stringify(await runReplacement(dir)));
