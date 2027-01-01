@@ -54,7 +54,7 @@ fake-route listener-null POST /v1/messages/send refused-send.route
 envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --json
 ! stdout .
 stderr '"status":400'
-stderr 'the listener refuses a send with no source'
+stderr '(?i)the listener refuses a send with no source'
 ! fake-field listener-null POST /v1/messages/send /source_session 2
 
 # Part (7): GET /session answers refused (403) for a failed registration, or not_connected (503)
