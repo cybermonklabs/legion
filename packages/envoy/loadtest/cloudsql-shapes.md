@@ -164,6 +164,12 @@ It counts with `complete=true`, and with `complete=false` where every part of `l
 With another reason, as `, out of time`, the run ends with the line's own text.
 A line without the field `complete` counts where its `bytes` reach `expected_bytes`, the main forks of the relations that the worker reads, in its order and as far as `effective_cache_size` has room for them; else the run ends.
 At most 256 MB, and at most a tenth, may be missing, since the table can grow between the read and the check: that is about 38,000 rows of 6.8 KB.
+Google can start the database, stop it and start it again within one start or restart of an instance.
+A prewarm step counts from the first connection to the last of those starts (`accepting_at`): what failed before it belongs to the outage, which `restart_to_accepting_s` and `outage_count_5xx` hold.
+Each step's record names how many starts there were (`database_starts`), the first connection to any of them (`first_accepting_at`) and the search answers 5xx from there on (`between_starts_count_5xx`).
+The graphs and the read of `search_items` are read after the tool's return, so they count from the last start too.
+The step's stream of the prewarm's lines begins at the restart's request, and `loadgen prewarm-rate` waits at most 120 s for the first line of each worker's read since the last start, as a worker writes it at its pass's end.
+A worker without one stands in the record's `no_line_from`, and `to_prewarm_end` is then unmeasured.
 After the restart inside a prewarm step the load goes on without that wait, as production's does, and *prewarm-restart.json*'s `search_read` gives the seconds from the database's start to the line, or no `read_at` where none came.
 Beside it `searches_by_read` counts the searches over 15 s that ended until the read was done and those after it. A restart's read is judged by the sizes before the step's load, and the next step does not start on one that does not count.
 Both records hold the server's whole line, and the reports give its fields.

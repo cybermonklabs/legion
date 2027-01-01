@@ -1787,11 +1787,14 @@ case $verb in
         date -u +%Y-%m-%dT%H:%M:%S.%3NZ
         ;;
       # A prewarm step's poll from the restart's request (# prewarm-accepting), which prints the time
-      # the instance accepted a fresh connection again after refusing one: 7 s after the poll
-      # started; each poll's script goes into prewarm-runs.
+      # of the first connection to each start of the database, and that start: the one before the
+      # restart, the last one 7 s after the poll started and, with FAKE_STARTS_TWICE, one between
+      # them; each poll's script goes into prewarm-runs.
       *"# prewarm-accepting"*)
         printf '%s\n' "$c" >>"$FAKE_DIR/prewarm-runs"
-        date -u -d '+7 seconds' +%Y-%m-%dT%H:%M:%S.%3NZ
+        date -u '+%Y-%m-%dT%H:%M:%S.%3NZ 2026-12-22T09:00:00.25Z'
+        [ -z "${FAKE_STARTS_TWICE:-}" ] || date -u -d '+3 seconds' '+%Y-%m-%dT%H:%M:%S.%3NZ %Y-%m-%dT%H:%M:%S.1Z'
+        date -u -d '+7 seconds' '+%Y-%m-%dT%H:%M:%S.%3NZ %Y-%m-%dT%H:%M:%S.1Z'
         ;;
       # loadgen hnsw-count on the DSN the runner composes, each call's script into hnsw-runs. With
       # FAKE_HNSW=refuse a count with -compare refuses, naming the index, as loadgen does one whose
@@ -2852,7 +2855,7 @@ case $verb in
       # follow with no such line gives the whole log and ends once the listing holds the pod no more.
       # With no livelog the log is FAKE_DIR/followlog.POD, ten of its lines to a second, else the lines
       # of its meaning-vector prewarm, one in each build's words, among its other lines, and a follow
-      # ends once it is printed. The call becomes the awk that prints the log wherever nothing follows
+      # gives it whole, from whatever time it is asked, and ends once it is printed. The call becomes the awk that prints the log wherever nothing follows
       # the print, so that a kill of the call ends its lines, as it does kubectl's.
       *" -c envoy-dispatch -since-time="*" -timestamps ")
         since=$* jobs=outbox
@@ -2890,7 +2893,9 @@ case $verb in
         elif [ -f "$FAKE_DIR/followlog.$pod" ]; then
           exec {log_fd}<"$FAKE_DIR/followlog.$pod"
           per_second=10
+          ! "$follows" || since=""
         else
+          ! "$follows" || since=""
           exec {log_fd}< <(printf '%s\n' 'time=2026-12-22T10:00:00Z level=INFO msg="http: GET /readyz 200"' \
             'time=2026-12-22T10:00:01Z level=INFO msg="dispatch: prewarming meaning vector partitions"' \
             'time=2026-12-22T10:00:02Z level=INFO msg="outbox: published 12"' \
@@ -8154,6 +8159,15 @@ followed_logs_check() {
     followed_wait "the streams of a shape run did not bring the line that came after their first follows fell silent" followed_streams
     after_hour_streams_stop
     replay_prewarm_stream_stop
+    printf '1 stall\n' >"$fake/livelog.dispatch-since.follows"
+    cp -- "$fake/livelog.dispatch-stream" "$fake/livelog.dispatch-since"
+    followed_pods dispatch-since=1
+    SHAPE_PREWARM_LOG_PATTERN=n=
+    runner_exec() { mkdir -p "$fake/runner/work/steps/since"; }
+    replay_prewarm_stream_start since 2026-12-28T10:00:02Z
+    followed_since() { [ "$(cat "$fake/runner/work/steps/since/$(prewarm_log_file since)")" = "dispatch-since: $(tail -n1 "$dir/stream")" ]; }
+    followed_wait "a prewarm step's stream from its restart on did not bring that second's line alone, also where its first follow fell silent before it" followed_since
+    replay_prewarm_stream_stop
     REPLAY_LOG_SEEN=" "
     printf '1 stop\n' >"$fake/livelog.dispatch-halted.follows"
     cp -- "$fake/livelog.dispatch-stream" "$fake/livelog.dispatch-halted"
@@ -12603,7 +12617,7 @@ shape_prewarm_logs() {
     [ "$k" != shape ] || log=prewarm-log.txt rate=prewarm-rate.json
     grep -qxF "/work/steps/$k/$log: dispatch-5d9c: time=2026-12-22T10:00:01Z level=INFO msg=\"dispatch: prewarming meaning vector partitions\"" "$fake/graph-stall-logs" ||
       fail "the step $k's graph wait did not read the pods' prewarm lines streaming into its stall log $log while it ran: $(cat "$fake/graph-stall-logs" 2>/dev/null)"
-    grep -qxF "/work/loadgen prewarm-rate -log /work/steps/$k/$log -out /work/steps/$k/$rate" "$fake/prewarm-runs" &&
+    grep -qxE "/work/loadgen prewarm-rate -log /work/steps/$k/$log$([ "$k" = shape ] || [[ $k == headroom-* ]] || echo ' -since 2[0-9T:.-]+Z -pods dispatch-5d9c -wait 120s') -out /work/steps/$k/$rate" "$fake/prewarm-runs" &&
       grep -qF 'msg="dispatch: prewarming meaning vector partitions"' "$fake/runner/work/steps/$k/$log" ||
       fail "the step $k has no $log of the pods' prewarm lines and loadgen prewarm-rate of it into $rate: $(grep prewarm-rate "$fake/prewarm-runs")"
   done
@@ -12618,14 +12632,16 @@ shape_prewarm_later_files() {
 
 shape_prewarm_step() {
   local k=$1 x=$2 st=$3
+  grep -qF -- "server-log-read -dir /var/run/server-log -positions -timestamps -follow -since-time=$(jq -r .restart_at "$fake/runner/work/steps/prewarm-$k/prewarm-arm-$k.json")" "$fake/kubectl.log" ||
+    fail "the prewarm step $k's stream does not begin at its restart's request: $(grep -- ' -follow' "$fake/kubectl.log")"
   grep -qE "^replay-mix-prewarm-$k .* -duration 1m " "$fake/runner-starts" || fail "no prewarm step $k of -duration 1m: $(grep '^replay-mix-' "$fake/runner-starts")"
   grep -qE -- "-wait -stall-log /work/steps/prewarm-$k/prewarm-log-$k.txt -stall-after 30m -timeout [1-9][0-9]*s $bound_flags -out /work/steps/prewarm-$k/graphs-warm-$k.json" "$fake/graph-runs" ||
     fail "the prewarm step $k did not wait for the graphs for the rest of its window: $(cat "$fake/graph-runs" 2>/dev/null)"
-  grep -qxE "/work/loadgen prewarm-report -step /work/steps/prewarm-$k -name $k -restart-at [0-9T:.-]+Z -accepting-at [0-9T:.-]+Z -ready-at [0-9T:.-]+Z -walkable /work/steps/prewarm-$k/graphs-warm-$k.json -out /work/steps/prewarm-$k/prewarm-$k.json" "$fake/prewarm-runs" ||
-    fail "no prewarm-report of step $k with -accepting-at and -walkable: $(grep prewarm-report "$fake/prewarm-runs")"
+  grep -qxE "/work/loadgen prewarm-report -step /work/steps/prewarm-$k -name $k -restart-at [0-9T:.-]+Z -accepting-at [0-9T:.-]+Z -first-accepting-at [0-9T:.-]+Z -database-starts ${4:-1} -ready-at [0-9T:.-]+Z -walkable /work/steps/prewarm-$k/graphs-warm-$k.json -prewarm-rate /work/steps/prewarm-$k/prewarm-rate-$k.json -out /work/steps/prewarm-$k/prewarm-$k.json" "$fake/prewarm-runs" ||
+    fail "no prewarm-report of step $k with -accepting-at, -walkable and -prewarm-rate: $(grep prewarm-report "$fake/prewarm-runs")"
   grep -qxE "prewarm-$k [^ ]+ prewarm-$k.json prewarm-arm-$k.json graphs-warm-$k.json prewarm-log-$k.txt prewarm-rate-$k.json" "$fake/job-files-runs" ||
     fail "job-files did not ship prewarm-$k.json, its arm's record and graphs-warm-$k.json: $(cat "$fake/job-files-runs")"
-  jq -e --arg k "$k" --argjson x "$x" --arg st "$st" '.step == $k and .kind == ($k | sub("-[0-9]+$"; ""))
+  jq -e --arg k "$k" --argjson x "$x" --arg st "$st" --argjson n "${4:-1}" '.step == $k and .database_starts == $n and (.first_accepting_at < .accepting_at) == ($n > 1) and .kind == ($k | sub("-[0-9]+$"; ""))
     and .settings == (if $st == "-" then {} else $st | split(",") | map(split("=") | {(.[0]): .[1]}) | add end)
     and .ready_source == "first accepted connection" and (.requested_at | test("^[0-9]{4}-")) and .restart_at == .requested_at
     and (.accepting_at | test("^[0-9]{4}-")) and .restart_to_accepting_s > 5 and .restart_to_accepting_s < 60
@@ -12823,7 +12839,7 @@ grep -qF '"gave_up": "unmeasured"' "$fake/runner/work/steps/shape/graphs-warm.js
 part_shape_prewarm_stop() {
 
 local run_dir set_at
-shape_prewarm_run "$tmp/root-shape" "" "restart:$prewarm_settings,stop:DISPATCH_MEANING_PREWARM_SCOPE=rerank"
+FAKE_STARTS_TWICE=1 shape_prewarm_run "$tmp/root-shape" "" "restart:$prewarm_settings,stop:DISPATCH_MEANING_PREWARM_SCOPE=rerank"
 shape_prewarm_own "
 restart $inst
 stop $inst
@@ -12831,11 +12847,11 @@ start $inst" "shape prewarm-restart prewarm-stop" '["clone", "set", "restart", "
   '.prewarm == ["restart:DISPATCH_MEANING_VECTOR_ARMS=off,DISPATCH_MEANING_PREWARM_SESSIONS=3", "stop:DISPATCH_MEANING_PREWARM_SCOPE=rerank"] and .prewarm_skipped == false
   and ([.prewarm_steps[] | {step, kind, settings}] == [{step: "prewarm-restart", kind: "restart", settings: {DISPATCH_MEANING_VECTOR_ARMS: "off", DISPATCH_MEANING_PREWARM_SESSIONS: "3"}},
     {step: "prewarm-stop", kind: "stop", settings: {DISPATCH_MEANING_PREWARM_SCOPE: "rerank"}}])
-  and all(.prewarm_steps[]; (.restart_at | test("^[0-9]{4}-")) and (.accepting_at | test("^[0-9]{4}-")) and .restart_to_accepting_s > 5)
+  and all(.prewarm_steps[]; (.restart_at | test("^[0-9]{4}-")) and (.accepting_at | test("^[0-9]{4}-")) and .restart_to_accepting_s > 5 and .database_starts == 2)
   and ([.steps[].step] == ["graphs-warm-shape"]) and .prewarm_rate_exit == {shape: 0, "prewarm-restart": 0, "prewarm-stop": 0}'
 ! grep -q '/work/steps/prewarm-[a-z]*/graphs-warm.json' "$fake/graph-runs" || fail "a prewarm step waited for the graphs before its replay"
 shape_prewarm_logs prewarm-restart prewarm-stop
-shape_prewarm_step stop 1 DISPATCH_MEANING_PREWARM_SCOPE=rerank
+shape_prewarm_step stop 1 DISPATCH_MEANING_PREWARM_SCOPE=rerank 2
 in_order "stop=$(awk -v i="$inst" '$2 == "stop" && $3 == i { print $1 }' "$fake/scratch-sql-calls")" \
   "start=$(awk -v i="$inst" '$2 == "start" && $3 == i { print $1 }' "$fake/scratch-sql-calls")" \
   "ready=$(kline '# prewarm-ready' last)" "graphs-warm=$(kline '-out /work/steps/prewarm-stop/graphs-warm-stop.json')" \

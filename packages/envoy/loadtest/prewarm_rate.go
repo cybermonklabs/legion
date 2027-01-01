@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 const (
@@ -45,6 +47,9 @@ type prewarmRateOut struct {
 	LastPassEnd    time.Time               `json:"last_pass_end"`
 	ElapsedS       float64                 `json:"elapsed_s"`
 	RateBytesPerS  *float64                `json:"rate_bytes_per_s"`
+	WaitLimitS     float64                 `json:"wait_limit_s,omitempty"`
+	WaitedS        float64                 `json:"waited_s,omitempty"`
+	NoLineFrom     []string                `json:"no_line_from,omitempty"`
 }
 
 type prewarmPass struct {
@@ -501,6 +506,8 @@ func summarizePrewarmScope(reads []prewarmSessionRead) prewarmScope {
 	}
 	return s
 }
+
+func prewarmRateCommand(args []string, _ clock.Clock) error { return runPrewarmRate(args) }
 
 func runPrewarmRate(args []string) error {
 	fs := newCommandFlagSet("prewarm-rate", "", "")

@@ -613,6 +613,36 @@ func TestPrewarmReportPostsTheSearchUntilTheGraphsAreWalkable(t *testing.T) {
 // until the meaning graphs were walkable, null where they never were. The search's own check fails
 // on a 5xx answer from that moment, on a prewarm that ends more than an hour after it, or one that
 // never ends, and passes otherwise.
+func TestPrewarmReportCountsFromTheDatabasesLastStartOfTheStep(t *testing.T) {
+	step, out := prewarmStep(t, []int64{5000, 700, 700, 700, 700}, 0, 0), filepath.Join(t.TempDir(), "r.json")
+	walkable := prewarmRestartAt.Add(210 * time.Second)
+	if err := prewarmReportCommand(context.Background(), []string{"-step", step, "-name", "stop", "-out", out, "-restart-at", prewarmRestartAt.Format(time.RFC3339),
+		"-first-accepting-at", prewarmReadyAt.Format(time.RFC3339), "-accepting-at", prewarmReadyAt.Add(time.Minute).Format(time.RFC3339), "-database-starts", "2",
+		"-ready-at", prewarmReadyAt.Add(time.Minute).Format(time.RFC3339), "-walkable", walkableFile(t, prewarmReadyAt.Add(50*time.Second), &walkable)}, cloudsqlTestTokens, loggingPacing{}); err != nil {
+		t.Fatal(err)
+	}
+	r, _, err := readStepFile[struct {
+		FirstAcceptingAt    time.Time `json:"first_accepting_at"`
+		DatabaseStarts      int       `json:"database_starts"`
+		RestartToAcceptingS float64   `json:"restart_to_accepting_s"`
+		Outage5xx           int       `json:"outage_count_5xx"`
+		BetweenStarts5xx    int       `json:"between_starts_count_5xx"`
+		SearchCheck         struct {
+			Count5xx int  `json:"count_5xx"`
+			Passed   bool `json:"passed"`
+		} `json:"search_check"`
+	}](out, "prewarm step", "a prewarm-report output", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.FirstAcceptingAt.Equal(prewarmReadyAt) || r.DatabaseStarts != 2 || r.RestartToAcceptingS != 150 {
+		t.Errorf("the record %+v does not hold both starts, the first one's connection and the outage of 150 s up to the last one's", r)
+	}
+	if !r.SearchCheck.Passed || r.SearchCheck.Count5xx != 0 || r.BetweenStarts5xx != 1 || r.Outage5xx != 6 {
+		t.Errorf("the record %+v does not keep the 500 between the two starts out of the server's faults and among the outage's 6 failed answers", r)
+	}
+}
+
 func TestPrewarmReportRunsEveryTimeFromTheAcceptingMoment(t *testing.T) {
 	step := prewarmStep(t, []int64{5000, 3000, 700, 700, 700}, 0, 0)
 	run := func(acceptingAt time.Time, walkableAt *time.Time) prewarmReport {
@@ -750,6 +780,14 @@ func TestPrewarmReportPostsTheWindowToThePrewarmsEnd(t *testing.T) {
 
 	if r, err = run(withWalkable...); err != nil || r.ToPrewarmEnd == nil || !strings.Contains(r.ToPrewarmEnd.Unmeasured, "-prewarm-rate") {
 		t.Errorf("without -prewarm-rate to_prewarm_end is %+v (err %v), want it unmeasured naming the flag", r.ToPrewarmEnd, err)
+	}
+	if r, err = run("-walkable", walkableFile(t, prewarmServerStarted, nil), "-prewarm-rate", rate); err != nil || r.ToPrewarmEnd == nil || !strings.Contains(r.ToPrewarmEnd.Unmeasured, "never became walkable") {
+		t.Errorf("with graphs never walkable to_prewarm_end is %+v (err %v), want it unmeasured: the last read is no end", r.ToPrewarmEnd, err)
+	}
+	silent := filepath.Join(step, "silent-rate.json")
+	writeJSON(silent, map[string]any{"last_pass_end": prewarmReadyAt.Add(2 * time.Minute), "wait_limit_s": 120, "no_line_from": []string{"dispatch-b"}})
+	if r, err = run(append(withWalkable, "-prewarm-rate", silent)...); err != nil || r.ToPrewarmEnd == nil || !strings.Contains(r.ToPrewarmEnd.Unmeasured, "no line within 120 s of the reads of dispatch-b") {
+		t.Errorf("with no line of dispatch-b's read to_prewarm_end is %+v (err %v), want it unmeasured naming that pod", r.ToPrewarmEnd, err)
 	}
 	if _, err := run("-base-build", "-prewarm-rate", rate); err == nil || !strings.Contains(err.Error(), "-prewarm-rate") {
 		t.Errorf("a base build with -prewarm-rate gives %v, want a refusal", err)

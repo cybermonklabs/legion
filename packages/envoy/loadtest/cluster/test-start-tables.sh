@@ -212,6 +212,28 @@ grep -qF "servers do not have DISPATCH_SEARCH_KEYWORD_LIST at one" "$tmp/out" ||
 jq -es '[.[] | [.database_started_at, .read_at, .waited_s]] == [["2026-12-22T09:00:00.25Z", "2026-12-22T09:05:00Z", 0], ["2026-12-22T12:00:00.5Z", "2026-12-22T12:04:00Z", 0]]' \
   "$tmp/search-read-kept/steps/headroom-1.2/search-read.json" "$tmp/search-read-kept/steps/prewarm-restart/search-read.json" >/dev/null ||
   fail "a later step's record is not of the read since the database's last start: $(cat "$tmp"/search-read-kept/steps/*/search-read.json)"
+mkdir "$tmp/starts"
+cat >"$tmp/starts/loadgen" <<'FAKE'
+#!/bin/sh
+cd "${0%/*}" && echo >>calls
+case $(wc -l <calls) in
+  1 | 2) echo 2026-12-22T09:00:00.25Z ;;
+  4 | 5) echo 2026-12-22T12:00:00.5Z ;;
+  7) : >returned && exit 1 ;;
+  8) echo 2026-12-22T12:00:28Z ;;
+  *) exit 1 ;;
+esac
+FAKE
+chmod +x "$tmp/starts/loadgen"
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  COPY_DSN_ENV_PREFIX='f=dsn'
+  script=$(prewarm_accepting_script) script=${script//sleep 1/:}
+  sh -c "${script//\/work\/loadgen/$tmp/starts/loadgen}" sh "$tmp/starts/returned"
+) >"$tmp/out" 2>&1 || fail "the poll of a restart's starts ended with $?: $(cat "$tmp/out")"
+[ "$(awk 'NF == 2 && $1 ~ /^2.*Z$/ { print $2 }' "$tmp/out" | xargs)" = "2026-12-22T09:00:00.25Z 2026-12-22T12:00:00.5Z 2026-12-22T12:00:28Z" ] ||
+  fail "the poll does not name each start of the database up to the last one before the tool's return: $(cat "$tmp/out")"
 pass "the read of search_items is waited for once after each start of the database: a later step takes it from the step that saw it, and the step after a restart from the restart's report; one worker that gives up does not end the wait while another can still read"
 }
 
