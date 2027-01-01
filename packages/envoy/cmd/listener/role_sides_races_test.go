@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -56,16 +57,24 @@ func TestAHardConditionalClaimLeavesTheRoleToWhoeverTookItMeanwhile(t *testing.T
 
 func TestAClaimAgainstAHolderThatItsCallerMayNotSee(t *testing.T) {
 	t.Parallel()
+	losesPrivateList := func(t *testing.T, rig *sidesRig) {
+		rolestoretest.Drop(t, rig.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)
+	}
 	for _, state := range []struct {
-		name  string
-		makes func(t *testing.T, rig *sidesRig)
-		want  int
+		name     string
+		makes    func(t *testing.T, rig *sidesRig)
+		want     int
+		unlisted bool
 	}{
-		{"it runs", func(*testing.T, *sidesRig) {}, http.StatusConflict},
-		{"nobody knows whether it runs", func(t *testing.T, rig *sidesRig) { rig.dropsPresence(t, sidesHolder, "epoch-1") }, http.StatusServiceUnavailable},
-		{"nobody can say which projects are private", func(t *testing.T, rig *sidesRig) {
-			rolestoretest.Drop(t, rig.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)
-		}, http.StatusServiceUnavailable},
+		{"it runs", func(*testing.T, *sidesRig) {}, http.StatusConflict, false},
+		{"nobody knows whether it runs", func(t *testing.T, rig *sidesRig) { rig.dropsPresence(t, sidesHolder, "epoch-1") }, http.StatusServiceUnavailable, false},
+		{"nobody can say which projects are private", losesPrivateList, http.StatusServiceUnavailable, false},
+		{"nobody can say that, and its presence record is gone without a trace", func(t *testing.T, rig *sidesRig) {
+			if err := rig.harness.client.JS().PurgeStream("KV_" + native.PresenceBucket); err != nil {
+				t.Fatal(err)
+			}
+			losesPrivateList(t, rig)
+		}, http.StatusServiceUnavailable, true},
 	} {
 		for _, claim := range []struct {
 			name, path string
@@ -99,10 +108,51 @@ func TestAClaimAgainstAHolderThatItsCallerMayNotSee(t *testing.T) {
 				if held.session != sidesOther || held.epoch <= epoch {
 					t.Errorf("the lease is %+v, want %s with an epoch after %d", held, sidesOther, epoch)
 				}
-				if named := rig.heartbeat(t, owner, sidesHolder, "epoch-1"); len(named) != 0 {
+				if named := rig.heartbeat(t, owner, sidesHolder, "epoch-1"); len(named) != 0 && !state.unlisted {
 					t.Errorf("the heartbeat of the hidden former holder names %v, want no role", named)
 				}
 			})
 		}
+	}
+}
+
+func TestAHardClaimTellsNoHeldRoleFromAFreeOneWhileNobodyKnowsIfItsProjectIsPrivate(t *testing.T) {
+	t.Parallel()
+	rig := onlyService(t)
+	owner, caller := rig.register(t, sidesHolder, "epoch-1", "CORE"), rig.register(t, sidesOther, "epoch-1", "INFRA")
+	const held, free = "CORE.reviewer", "CORE.nobody"
+	epoch := rig.takes(t, owner, sidesHolder, held)
+	rolestoretest.Drop(t, rig.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)
+	for _, role := range []string{held, free} {
+		answer := rig.claimRole(t, caller, "/v1/roles/set", map[string]any{"session_id": sidesOther, "role": role})
+		requireTryAgain(t, answer, "a hard claim of "+role, listenerwire.CodeRoleClaimNotWritten, "", "it cannot say now who holds the role")
+		if strings.Contains(answer.Body.String(), sidesHolder) {
+			t.Errorf("the answer names the holder: %s", answer.Body)
+		}
+	}
+	if lease := rig.storedHolder(t, held); lease.session != sidesHolder || lease.epoch != epoch {
+		t.Errorf("the lease is %+v, want %s with epoch %d", lease, sidesHolder, epoch)
+	}
+}
+
+func TestAHardClaimEndsWhereTheServiceCanSayNothingAtItsSecondQuestion(t *testing.T) {
+	t.Parallel()
+	rig := onlyService(t)
+	owner, caller := rig.register(t, sidesHolder, "epoch-1", "PRIV", "CORE"), rig.register(t, sidesOther, "epoch-1", "INFRA")
+	const role = "CORE.reviewer"
+	epoch := rig.takes(t, owner, sidesHolder, role)
+	rig.makePrivate(t, "PRIV")
+	asked := false
+	defer rig.atCall(3, func() {
+		asked = true
+		rolestoretest.Drop(t, rig.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)
+	})()
+	answer := rig.claimRole(t, caller, "/v1/roles/set", map[string]any{"session_id": sidesOther, "role": role})
+	if !asked {
+		t.Fatalf("UNKNOWN: the claim ended before its second question: %s", answer.Body)
+	}
+	requireTryAgain(t, answer, "the claim", listenerwire.CodeRoleClaimNotWritten, "", "it cannot say now who holds the role")
+	if lease := rig.storedHolder(t, role); lease.session != sidesHolder || lease.epoch != epoch {
+		t.Errorf("the lease is %+v, want %s with epoch %d", lease, sidesHolder, epoch)
 	}
 }
