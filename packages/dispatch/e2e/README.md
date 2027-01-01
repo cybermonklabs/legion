@@ -71,6 +71,9 @@ A spec of these groups that no group lists runs in the group that its name's has
 `e2e/population.bzl` builds it from the rules the BUILD file has made, so it cannot drift from them, and `//packages/dispatch:e2e_all` is the test suite of every target that runs a spec.
 `//packages/dispatch:spec_targets_test` fails on a spec file that no target runs and that names no reason in `e2e_population`'s `on_demand`, and on a target that runs no spec.
 A target that lists spec files and runs none, such as `e2e_cross_build_roster`, goes in `e2e_population`'s `discovery`: the index names it apart, with no project, and it covers no spec file.
+`e2e/tools/shard-weights.ts` reads a row's time from the JUnit report Playwright writes for each `e2e_full_shard_<n>` and `e2e_layout_shard_<n>` target, passed or failed: one attempt's time, the passing attempt's if there is one, else the first's.
+The `bazel-bep` CI artifact identifies test targets and cache hits.
+It holds each target's `test.xml`, and a browser shard's is Playwright's JUnit report: one attempt's time for each row, but not the Playwright JSON report `lane-cost.ts` reads.
 The full browser lane checks Rewrite with instructions: `ask-card-rewrite-instructions.e2e.ts` (Shift+R, the menu item, the refusal past 2,000 characters, Rewritten, Rewrite failed and its reopened box, and the reading pane's edit record) and `ask-card-menu.e2e.ts` (Escape closes the menu).
 
 Two-process mode runs two Dispatch servers against the one database, behind a round-robin proxy, the way a rolling release serves a browser from two builds at once.
