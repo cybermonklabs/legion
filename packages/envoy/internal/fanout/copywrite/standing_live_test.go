@@ -470,6 +470,8 @@ func TestWhatEntriesOweStandsOnceForTheNextOwner(t *testing.T) {
 		{"a word below an earlier entry's word that was written once more", []owed{at(12, second), at(11, first)}, []owed{at(12, second)}, 2},
 		{"an earlier entry's word above a gap, both owed again", []owed{at(12, gap), at(11, first)}, []owed{at(11, first), at(12, gap)}, 2},
 		{"a gap below a message that was written late, and a later stay above both", []owed{at(12, gap), message(11), inLaterStay(message(12))}, []owed{at(12, gap)}, 2},
+		{"a gap in front of two messages that waited for its entry", []owed{at(90, gap), message(40), message(50)}, []owed{at(90, gap), message(40), message(50)}, 0},
+		{"a word in front of two messages that waited for its entry", []owed{at(90, first), message(40), message(50)}, []owed{at(90, first), message(40), message(50)}, 0},
 		{"only an earlier message", []owed{message(9)}, []owed{gap, first, second}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

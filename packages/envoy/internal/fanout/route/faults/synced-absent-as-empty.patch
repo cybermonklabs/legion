@@ -10,7 +10,7 @@ diff --git a/packages/envoy/internal/visible/visible.go b/packages/envoy/interna
  }
  
  func (p PrivateList) sightOf(origin OriginFamily) sight {
-@@ -509,8 +509,6 @@
+@@ -510,8 +510,6 @@
  	switch {
  	case !named && public == hidden:
  		return hidden
