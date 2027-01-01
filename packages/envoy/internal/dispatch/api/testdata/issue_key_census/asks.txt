@@ -249,3 +249,5 @@ routes.ResolveAskStateInput actor.proven none
 routes.ResolveAskStateInput actor.service none
 routes.ResolveAskStateInput reason none
 routes.ResolveAskStateInput state none
+routes.WithdrawAskAnswerStateInput expected_answer_at none
+routes.WithdrawAskAnswerStateInput state none
