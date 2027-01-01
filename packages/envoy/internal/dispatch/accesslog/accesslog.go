@@ -189,6 +189,8 @@ type recorder struct {
 	hijacked                                         bool
 	flushed                                          bool
 	cut                                              CutSource
+	answer                                           *AnswerObservation
+	answerLine                                       answerLine
 	refusal                                          string
 	timing                                           Timing
 	commit                                           string
@@ -492,6 +494,9 @@ func (rec *recorder) FlushError() error {
 		rec.stream.firstByte = rec.clock.Now()
 	}
 	rec.sent()
+	if err != nil {
+		rec.browserTimingID = ""
+	}
 	return err
 }
 
@@ -584,8 +589,11 @@ func (rec *recorder) Unwrap() http.ResponseWriter { return rec.ResponseWriter }
 // aborts with http.ErrAbortHandler) still writes its line, marked aborted=true, as the panic
 // passes on to net/http, unless the request was marked closed by its client (MarkClosedByClient):
 // that line reads 499 and carries no aborted, whether the handler ended its body by panicking or
-// not. The line's address is the caller's as Dispatch keys it (auth.ForwardedAddress). Each
-// request's database time is charged to its caller on shares (Shares), nil charging nothing.
+// not. Under the answer boundary (httpanswer), the line reads the answer's one outcome
+// (AnswerObservation.Outcome): a write-deadline cut and an unexpected panic that the boundary
+// recovered outrank that mark, and the line keeps the status sent and reads aborted=true. The
+// line's address is the caller's as Dispatch keys it (auth.ForwardedAddress). Each request's
+// database time is charged to its caller on shares (Shares), nil charging nothing.
 //
 // Each request is timed on clk, nil being clock.Real(). Its line goes to logger, nil being the
 // line's output as it is when the line is written (SetOutput, else stderr), and the one debug line
@@ -620,7 +628,9 @@ func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc, sh
 	serveLogged(w, r, RefusedRoute, auth.PeerAddress, refuse, clock.Real(), nil, shares)
 }
 
-const bufferBeforeChunkingSize = 2048
+// BufferBeforeChunkingSize is how many body bytes net/http buffers before it chunks an answer: an
+// answer that ends within them goes out whole, with a Content-Length.
+const BufferBeforeChunkingSize = 2048
 
 type commitKey struct{}
 
@@ -641,6 +651,14 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 	if !resolved {
 		caller = callerFacts{kind: KindAnonymous}
 	}
+	bounded := boundaryOf(w)
+	var answer *AnswerObservation
+	if bounded != nil {
+		answer = bounded.AnswerObservation()
+	}
+	if answer != nil && answer.Route == "" {
+		answer.Route = route
+	}
 	rec := &recorder{
 		ResponseWriter: w,
 		route:          route,
@@ -651,6 +669,7 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 		clock:          clk,
 		start:          start,
 		logger:         logger,
+		answer:         answer,
 		commit:         commitOf(r.Context()),
 	}
 	if observer := observerOf(r.Context()); observer != nil {
@@ -659,15 +678,25 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 	completed := false
 	defer func() {
 		returned := clk.Now()
-		rec.write(r, address(r), returned.Sub(start), returned, !completed, shares)
+		aborted := !completed
+		peer := address(r)
+		if answer != nil && answer.complete == nil {
+			rec.answerLine = answerLine{recorder: rec, request: r, address: peer, elapsed: returned.Sub(start), returned: returned, aborted: aborted, shares: shares}
+			answer.complete = &rec.answerLine
+			return
+		}
+		rec.write(r, peer, returned.Sub(start), returned, aborted, shares)
 	}()
 	next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), callerKey{}, rec)))
 	if rec.browserTiming && rec.status == 0 {
 		rec.startResponse(http.StatusOK)
 	}
-	if rec.hijacked || (!rec.flushed && rec.written <= bufferBeforeChunkingSize) {
+	if rec.hijacked || (!rec.flushed && rec.written <= BufferBeforeChunkingSize) {
 		completed = true
 		return
+	}
+	if bounded != nil {
+		bounded.BeginLastFlush()
 	}
 	err := rec.FlushError()
 	if err == nil || errors.Is(err, http.ErrNotSupported) || rec.closedByClient.Load() || MarkClosedByClient(rec) {
@@ -1586,7 +1615,7 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 	for {
 		switch layer := w.(type) {
 		case *recorder:
-			if !errors.Is(layer.request.Err(), context.Canceled) {
+			if layer.answer.outranksClientClose() || !errors.Is(layer.request.Err(), context.Canceled) {
 				return nil
 			}
 			return layer
@@ -1620,7 +1649,8 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 // body it has begun when its client closes panics with http.ErrAbortHandler
 // after it marks the request closed, so net/http drops the connection and a client that only
 // half-closed does not read the cut body as whole; the line of a marked request reads 499 and
-// never aborted.
+// carries no aborted, unless the answer boundary recorded an outcome that outranks it
+// (AnswerObservation.Outcome).
 func MarkClosedByClient(w http.ResponseWriter) bool {
 	return markClosedByClient(w) != nil
 }
@@ -1629,10 +1659,13 @@ func markClosedByClient(w http.ResponseWriter) *recorder {
 	for {
 		switch layer := w.(type) {
 		case *recorder:
-			if !errors.Is(layer.request.Err(), context.Canceled) || layer.timedOut() {
+			if layer.answer.outranksClientClose() || !errors.Is(layer.request.Err(), context.Canceled) || layer.timedOut() {
 				return nil
 			}
 			layer.closedByClient.Store(true)
+			if layer.answer != nil {
+				layer.answer.Record(ClientClosed)
+			}
 			return layer
 		case Part:
 			return closedRecorder(layer.PartOf())
@@ -1809,6 +1842,8 @@ const (
 
 	fieldCut = "cut"
 
+	fieldWriteMS = "write_ms"
+
 	fieldWebBuild   = "web_build"
 	fieldWebBrowser = "web_browser"
 	fieldWebTab     = "web_tab"
@@ -1897,9 +1932,31 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	edit := rec.edit
 	overloadRefusal := rec.overloadRefusal
 	rec.mu.Unlock()
-	status, closed := rec.status, rec.closedByClient.Load()
+	closedByClient, deadlineCut := rec.closedByClient.Load(), false
+	writeMS := int64(0)
+	hasWriteMS := false
+	if rec.answer != nil {
+		if closedByClient {
+			rec.answer.Record(ClientClosed)
+		}
+		outcome := rec.answer.Outcome
+		closedByClient, deadlineCut = outcome == ClientClosed, outcome == DeadlineCut
+		aborted = outcome != Answered && !closedByClient
+		if rec.answer.Status != 0 {
+			rec.status = rec.answer.Status
+		}
+		if rec.answer.FixedBody != 0 {
+			rec.written = rec.answer.FixedBody
+		}
+		if rec.answer.Whole && !rec.answer.CommittedAt.IsZero() {
+			ended := cmp.Or(rec.answer.ReturnedAt, returned)
+			writeMS = max(ended.Sub(rec.answer.CommittedAt).Milliseconds(), 0)
+			hasWriteMS = true
+		}
+	}
+	status := rec.status
 	switch {
-	case closed:
+	case closedByClient:
 		status = StatusClientClosed
 	case status == 0:
 		status = http.StatusOK
@@ -1909,7 +1966,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	if rec.observer != nil && !rec.observed {
 		observedEnd, observed := cmp.Or(rec.lastWrite, returned), status
-		if aborted && !closed {
+		if aborted && !closedByClient {
 			observed = http.StatusInternalServerError
 		}
 		rec.observer.observe(rec.method, rec.route, observed, observedEnd.Sub(rec.start))
@@ -1987,8 +2044,13 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		attrs = append(attrs, slog.Int(fieldCIHeadsWhole, ciHeads.Whole), slog.Int(fieldCIHeadsNotWhole, ciHeads.NotWhole),
 			slog.Int(fieldCIHeadsUnknown, ciHeads.Unknown), slog.Int(fieldCIHeadsFailed, ciHeads.Failed))
 	}
-	if word := cut.word(); word != "" {
+	if deadlineCut {
+		attrs = append(attrs, slog.String(fieldCut, "write_deadline"))
+	} else if word := cut.word(); word != "" {
 		attrs = append(attrs, slog.String(fieldCut, word))
+	}
+	if hasWriteMS {
+		attrs = append(attrs, slog.Int64(fieldWriteMS, writeMS))
 	}
 	attrs = webPageOf(rec.route, r).attrs(attrs, rec.start)
 	var query url.Values
@@ -2007,7 +2069,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		attrs = append(attrs, slog.String(fieldStreamEnd, rec.stream.end))
 	}
 	attrs = edit.attrs(attrs)
-	if rec.browserTimingID != "" && caller.kind == KindUser && !aborted && !closed && rec.request.Err() == nil {
+	if rec.browserTimingID != "" && caller.kind == KindUser && !aborted && !closedByClient && rec.request.Err() == nil {
 		attrs = append(attrs, slog.String(fieldRequestID, rec.browserTimingID))
 	}
 	if logID != "" {
@@ -2044,7 +2106,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if refusal != "" {
 		attrs = append(attrs, slog.String(fieldCode, ClipShown(refusal)))
 	}
-	if aborted && !closed {
+	if aborted && !closedByClient {
 		attrs = append(attrs, slog.Bool(fieldAborted, true))
 	}
 	if page := continuationPage(rec.route, query); page != "" {

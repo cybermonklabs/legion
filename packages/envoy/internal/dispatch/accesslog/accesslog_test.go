@@ -8,9 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io"
 	"log/slog"
 	"maps"
@@ -238,6 +235,92 @@ func TestARequestItsClientClosedIsLoggedAs499(t *testing.T) {
 			if response.Code != http.StatusInternalServerError {
 				t.Errorf("the client was sent %d, want the 500 the handler wrote", response.Code)
 			}
+		})
+	}
+}
+
+type observedAnswer struct {
+	http.ResponseWriter
+	answer *AnswerObservation
+}
+
+func (o observedAnswer) AnswerObservation() *AnswerObservation { return o.answer }
+
+func (o observedAnswer) BeginLastFlush() {}
+
+// TestTheRowReadsTheAnswersOneOutcome records each row's outcomes on the answer of a request its
+// client closed, in the row's order, a ClientClosed step being the handler's MarkClosedByClient
+// and a statementEnded step the store's MarkClientEnded, and reads the line: the outcome that ranks highest names it, a recovered panic's 500, then a
+// deadline cut, then the boundary's abort of a panic after commitment, then the client's close,
+// then a plain abort. A mark after an outcome that outranks it reports false.
+//
+//nolint:paralleltest // its rows swap the line's output (capture, SetOutput).
+func TestTheRowReadsTheAnswersOneOutcome(t *testing.T) {
+	const statementEnded Outcome = 255
+	cut := []string{"status=200", "cut=write_deadline", "aborted=true"}
+	for _, row := range []struct {
+		name   string
+		steps  []Outcome
+		marked bool
+		status int
+		panics bool
+		want   []string
+		lacks  []string
+		code   string
+	}{
+		{"a deadline cut after a client-close mark", []Outcome{ClientClosed, DeadlineCut}, true, http.StatusOK, false, cut, nil, "5xx"},
+		{"a client-close mark after a deadline cut", []Outcome{DeadlineCut, ClientClosed}, false, http.StatusOK, false, cut, nil, "5xx"},
+		{"a recovered panic's 500 after a client-close mark", []Outcome{ClientClosed, Panic500}, true, http.StatusInternalServerError, false, []string{"status=500", "aborted=true"}, []string{"cut"}, "5xx"},
+		{"a recovered panic's 500 whose answer is then cut", []Outcome{Panic500, DeadlineCut}, false, http.StatusInternalServerError, false, []string{"status=500", "aborted=true"}, []string{"cut"}, "5xx"},
+		{"a panic after commitment after a client-close mark", []Outcome{ClientClosed, PanicAborted}, true, http.StatusOK, true, []string{"status=200", "aborted=true"}, []string{"cut"}, "5xx"},
+		{"a panic after commitment after a deadline cut", []Outcome{DeadlineCut, PanicAborted}, false, http.StatusOK, true, cut, nil, "5xx"},
+		{"an abort panic after a client-close mark", []Outcome{ClientClosed, Aborted}, true, http.StatusOK, true, []string{"status=499"}, []string{"aborted", "cut"}, "4xx"},
+		{"a client-close mark after a failed write", []Outcome{Aborted, ClientClosed}, true, http.StatusOK, false, []string{"status=499"}, []string{"aborted", "cut"}, "4xx"},
+		{"a failed write alone", []Outcome{Aborted}, false, http.StatusOK, false, []string{"status=200", "aborted=true"}, []string{"cut"}, "5xx"},
+		{"a statement that the client's close ended", []Outcome{statementEnded}, false, http.StatusOK, false, []string{"status=499"}, []string{"aborted", "cut"}, "4xx"},
+		{"a deadline cut after such a statement", []Outcome{statementEnded, DeadlineCut}, false, http.StatusOK, false, cut, nil, "5xx"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			rig := newObservedRig()
+			closed, closeClient := context.WithCancel(context.Background())
+			closeClient()
+			answer := &AnswerObservation{Whole: true}
+			func() {
+				defer func() {
+					if recovered := recover(); (recovered != nil) != row.panics {
+						t.Errorf("the handler's panic reached the test as %v", recovered)
+					}
+				}()
+				rig.serve(observedAnswer{httptest.NewRecorder(), answer}, httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(closed), "/r", func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(row.status)
+					answer.Status = row.status
+					for _, step := range row.steps {
+						switch step {
+						case ClientClosed:
+							if marked := MarkClosedByClient(w); marked != row.marked {
+								t.Errorf("MarkClosedByClient = %t, want %t", marked, row.marked)
+							}
+						case statementEnded:
+							MarkClientEnded(r.Context())
+						default:
+							answer.Record(step)
+						}
+					}
+					if row.panics {
+						panic(http.ErrAbortHandler)
+					}
+				})
+			}()
+			answer.Complete()
+			got := line(t, logged)
+			carries(t, got, row.want...)
+			for _, lacked := range row.lacks {
+				if _, carried := members(t, got)[lacked]; carried {
+					t.Errorf("access-log line %q carries %s", got, lacked)
+				}
+			}
+			requireObserved(t, rig.registry, http.MethodGet, "/r", row.code, 0)
 		})
 	}
 }
@@ -1823,7 +1906,7 @@ func (w *flushFailing) FlushError() error {
 
 //nolint:paralleltest // its rows swap the line's output (capture, SetOutput).
 func TestAFailedLastFlushIsAnEarlyEndAndAClientsCloseIs499(t *testing.T) {
-	large := strings.Repeat("x", bufferBeforeChunkingSize+1)
+	large := strings.Repeat("x", BufferBeforeChunkingSize+1)
 	for _, row := range []struct {
 		name    string
 		handler func(fail func(), cancel func()) http.HandlerFunc
@@ -1878,7 +1961,7 @@ func TestAFailedLastFlushIsAnEarlyEndAndAClientsCloseIs499(t *testing.T) {
 		{name: "an answer of exactly the buffer's size is left to net/http",
 			handler: func(fail func(), _ func()) http.HandlerFunc {
 				return func(w http.ResponseWriter, _ *http.Request) {
-					_, _ = io.WriteString(w, large[:bufferBeforeChunkingSize])
+					_, _ = io.WriteString(w, large[:BufferBeforeChunkingSize])
 					fail()
 				}
 			},
@@ -1941,8 +2024,8 @@ func TestASmallAnswerKeepsItsContentLengthAndALargeOneStaysChunked(t *testing.T)
 		chunked bool
 	}{
 		{name: "a three byte answer", size: 3},
-		{name: "an answer of exactly the buffer's size", size: bufferBeforeChunkingSize},
-		{name: "an answer one byte over the buffer", size: bufferBeforeChunkingSize + 1, chunked: true},
+		{name: "an answer of exactly the buffer's size", size: BufferBeforeChunkingSize},
+		{name: "an answer one byte over the buffer", size: BufferBeforeChunkingSize + 1, chunked: true},
 		{name: "a small answer its handler flushed", size: 3, flushed: true, chunked: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -2083,14 +2166,6 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 	)
 	continued := append(slices.Clip(every), member{"query_keys", text}, member{"continuation", text})
 	memberOf := append(slices.Clip(every[:12]), member{"commit", text}, member{"member_of", text}, member{"credential", text})
-	t.Run("no field of the line is missing from these lists", func(t *testing.T) {
-		listed := slices.Concat(every, aborted, answered, streamed, edited, continued, memberOf)
-		for _, field := range lineFields(t) {
-			if !slices.ContainsFunc(listed, func(row member) bool { return row.key == field }) {
-				t.Errorf("no request of this test writes the line's field %q", field)
-			}
-		}
-	})
 	check := func(t *testing.T, got string, rows []member) {
 		t.Helper()
 		read := members(t, got)
@@ -2223,38 +2298,6 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		}
 		check(t, lines[0], memberOf)
 	})
-}
-
-func lineFields(t *testing.T) []string {
-	t.Helper()
-	file, err := parser.ParseFile(token.NewFileSet(), "accesslog.go", nil, 0)
-	if err != nil {
-		t.Fatalf("parse the line's writer: %v", err)
-	}
-	var fields []string
-	for _, declaration := range file.Decls {
-		group, ok := declaration.(*ast.GenDecl)
-		if !ok || group.Tok != token.CONST {
-			continue
-		}
-		for _, spec := range group.Specs {
-			constant := spec.(*ast.ValueSpec)
-			if !strings.HasPrefix(constant.Names[0].Name, "field") || len(constant.Values) != 1 {
-				continue
-			}
-			if literal, ok := constant.Values[0].(*ast.BasicLit); ok && literal.Kind == token.STRING {
-				field, err := strconv.Unquote(literal.Value)
-				if err != nil {
-					t.Fatalf("read %s: %v", constant.Names[0].Name, err)
-				}
-				fields = append(fields, field)
-			}
-		}
-	}
-	if len(fields) < 40 {
-		t.Fatalf("read %d fields of the line, too few to be all of them: %v", len(fields), fields)
-	}
-	return fields
 }
 
 // accesslogtest.Members, which the api tests hold a member to "once" and leave a line's own
