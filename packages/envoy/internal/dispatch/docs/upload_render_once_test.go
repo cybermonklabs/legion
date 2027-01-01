@@ -3,6 +3,7 @@
 package docs
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -45,43 +46,41 @@ func renderedList(rendered []string) string {
 	return strings.Join(quoted, "\n")
 }
 
-const uploadRenders = 2
-
-const uploadRendersOfTheUpload = 1
-
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it records every document render the process makes in the package variable documentRenders (countRenders), which refuses a second recorder and would count the renders of the tests beside it.
 func TestUploadRenderOnceCountsTheRendersOfAnUpload(t *testing.T) {
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "The quick brown fox.\n")
-	settleCurrentGeneration(t, service, artifactID)
-	const beforeUpload = "The quick brown fox jumps.\n"
-	if _, err := joinedReplaceText(service, artifactID, beforeUpload, model.Actor{Kind: "user", ID: "alice"}); err != nil {
-		t.Fatalf("warm the room with a first upload: %v", err)
-	}
+	const before, uploadedText = "The quick brown fox jumps.\n", "The quick brown dog.\n"
+	for _, test := range []struct {
+		name   string
+		closed bool
+		want   []string
+	}{
+		{name: "an open document"},
+		{name: "a closed document", closed: true, want: []string{before}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "The quick brown fox.\n")
+			settleCurrentGeneration(t, service, artifactID)
+			if _, err := joinedReplaceText(service, artifactID, before, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+				t.Fatalf("warm the room with a first upload: %v", err)
+			}
+			if test.closed {
+				closeDocumentRoom(t, service, artifactID)
+			}
 
-	renders := countRenders(t)
-	const uploadedText = "The quick brown dog.\n"
-	uploaded, err := joinedReplaceText(service, artifactID, uploadedText, model.Actor{Kind: "user", ID: "alice"})
-	rendered := renders()
-	if err != nil {
-		t.Fatalf("upload the replacement: %v", err)
-	}
-	t.Logf("an upload that changes the document rendered %d documents:\n%s", len(rendered), renderedList(rendered))
-	if uploaded != uploadedText {
-		t.Fatalf("the upload wrote %q, want the uploaded markdown", uploaded)
-	}
-	if ofUpload := rendersOf(rendered, uploadedText); ofUpload != uploadRendersOfTheUpload {
-		t.Fatalf("the upload rendered the document it wrote %d times, want %d:\n%s",
-			ofUpload, uploadRendersOfTheUpload, renderedList(rendered))
-	}
-	if before := rendersOf(rendered, beforeUpload); before != uploadRenders-uploadRendersOfTheUpload {
-		t.Fatalf("the upload rendered the document as it stood before it %d times, want %d:\n%s",
-			before, uploadRenders-uploadRendersOfTheUpload, renderedList(rendered))
-	}
-	if len(rendered) != uploadRenders {
-		t.Fatalf("the upload rendered %d documents, want %d:\n%s", len(rendered), uploadRenders, renderedList(rendered))
+			renders := countRenders(t)
+			uploaded, err := joinedReplaceText(service, artifactID, uploadedText, model.Actor{Kind: "user", ID: "alice"})
+			rendered := renders()
+
+			if err != nil || uploaded != uploadedText {
+				t.Fatalf("the upload wrote %q, %v, want the uploaded markdown", uploaded, err)
+			}
+			if !slices.Equal(rendered, test.want) {
+				t.Fatalf("the upload rendered\n%s\nwant\n%s", renderedList(rendered), renderedList(test.want))
+			}
+		})
 	}
 }

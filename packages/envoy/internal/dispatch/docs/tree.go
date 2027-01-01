@@ -251,11 +251,20 @@ func readUpload(parse uploadParser, live *pmdoc.Node, markdown string) (uploadRe
 	if stored.tree, upload.stands, upload.read, err = parseUploadWith(parse, live, markdown); err != nil {
 		return uploadReading{}, &textRefusalError{err}
 	}
-	if stored.markdown, stored.offsets, stored.layout, err = renderTreeWithLayout(stored.tree); err != nil {
+	if err := stored.renderAs(upload.read); err != nil {
 		return uploadReading{}, &textRefusalError{err}
 	}
 	upload.read = stored.readAs(upload.read)
 	return upload, nil
+}
+
+func (r *renderedTree) renderAs(written pmdoc.WrittenReadBack) (err error) {
+	if whole := written.RenderingOf(r.tree); whole != nil {
+		r.markdown, r.offsets, r.layout = whole.Markdown, whole.Offsets, whole.Layout
+		return nil
+	}
+	r.markdown, r.offsets, r.layout, err = renderTreeWithLayout(r.tree)
+	return err
 }
 
 func (r *renderedTree) readAs(written pmdoc.WrittenReadBack) pmdoc.WrittenReadBack {
@@ -280,6 +289,9 @@ func parseUploadWith(parse uploadParser, live *pmdoc.Node, markdown string) (*pm
 func writtenInput(markdown string, parsed *pmdoc.Node, parseErr error) (*pmdoc.Node, error) {
 	if err := writtenRefusal(markdown, parseErr); err != nil {
 		return nil, err
+	}
+	if !pmdoc.UploadTakesOut(parsed) {
+		return parsed, nil
 	}
 	return asUploaded(parsed), nil
 }
@@ -522,11 +534,6 @@ func documentRenderingValidWithLayout(tree pmdoc.ValidDocument) (string, []pmdoc
 	markdown, offsets, layout, err := tree.RenderWithLayout()
 	countDocumentRender(markdown)
 	return markdown, offsets, layout, documentSchemaError(err)
-}
-
-func documentMarkdownValid(tree pmdoc.ValidDocument) (string, error) {
-	markdown, _, err := documentMarkdownValidWithOffsets(tree)
-	return markdown, err
 }
 
 func documentMarkdownValidWithOffsets(tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, error) {
