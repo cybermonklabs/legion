@@ -13,12 +13,14 @@ body: |-
   The declaration list that holds at a head folds the lists of the pull request's reports at the
   head and its former heads: a newer list keeps each test that an older list declared unless the
   declaring file changed, so a report that leaves out a test of an unchanged file gives no pass.
-  Where two pull requests of the issue hold one commit, each one's reports are asked, and one that
-  does not pass answers for the commit. The check state names the report's answer as its `ci_case`
+  Where two pull requests of the issue hold one commit, the reports of each one that the check
+  applies to, by its repository and branches, are asked, and one that does not pass answers for the
+  commit. The check state names the report's answer as its `ci_case`
   (`test_pass`, `test_fail`, `test_unknown` and `test_stale` end the check's CI; `test_not_run`
-  does not), and a failed test names its run as the failed run, its log and its workflow, so the task
-  workflow and the Legion daemon take a failed declaring test as a failed CI job, and a second
-  failing run at the same head is a new `check.state_changed`. A pull request's report also marks,
+  does not). A failing report names its run as the failed run and its log, and in the place of a
+  job's name the declaring tests that fail, so the task workflow and the Legion daemon take a failed
+  declaring test as a failed CI job, and a second failing run at the same head is a new
+  `check.state_changed`. A pull request's report also marks,
   and appends `test_report.recorded` on, an issue that holds the pull request by a link alone. The
   Dispatch page shows such a check's state from the report and lists its run, attempt, workflow,
   tested commit and tests.

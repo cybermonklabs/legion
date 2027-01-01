@@ -106,8 +106,8 @@ type attemptKey struct {
 }
 
 // Evidence is one read of the test reports at a basis's commit, with each report's declaration
-// list read once, and of their bindings to the checks of one issue. Its Decide and Declarations
-// answer every check of that issue from the one read.
+// list read once, and of their bindings to the checks of one issue. Its Decide answers every check
+// of that issue from the one read.
 type Evidence struct {
 	basis   Basis
 	reports []reportAt
