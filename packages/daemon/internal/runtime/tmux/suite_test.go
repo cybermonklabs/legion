@@ -93,6 +93,12 @@ func TestClaudeReadinessRejectsSleepOutsideThePane(t *testing.T) {
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
 		})
+		// Start returns when the exec has closed the descriptors marked close-on-exec. The kernel sets where
+		// the new program's arguments start and end after that, and /proc/<pid>/cmdline reads empty until then.
+		testwait.Eventually(t, "sleep "+strconv.Itoa(cmd.Process.Pid)+" to show its arguments", func() bool {
+			argv := procCmdline(cmd.Process.Pid)
+			return len(argv) > 0 && filepath.Base(argv[0]) == "sleep"
+		})
 		return cmd.Process.Pid
 	}
 	panePID, unrelatedPID := startSleep(), startSleep()

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -27,9 +28,9 @@ import (
 // own key, builds nothing where a session holds this key (ErrIndexBuildDeferred), and the job reads
 // their keys only once it holds this key, so of two such builds one always finds the other and
 // neither waits for the other's build; a meaning graph build's own key is MeaningGraphBuildsKey,
-// which its backend holds past its process's end. A migration run's give-way cancels only a session that holds
-// this key (pgmigrate.Locking.GiveWayKey). The two builds of a roll read the same key, so it never
-// changes.
+// which its backend holds past its process's end. A migration run's give-way requires this key or
+// one of the other background tasks' keys (pgmigrate.Locking.GiveWayKeys). Two builds of a roll read
+// the same key, so it never changes.
 const OwedIndexLockKey int64 = 0x4F57454449445842
 
 const owedIndexKeyName = "the owed index build's advisory lock"
@@ -57,11 +58,15 @@ var ErrOwedIndexBuildHeld = errors.New("another session holds the owed index bui
 // OwedIndexLockKey.
 var ErrIndexBuildDeferred = errors.New("an index build is deferred to a later round")
 
-const owedIndexBuildLockTimeout = 2147483647 * time.Millisecond
+const (
+	owedIndexBuildLockTimeout   = 2147483647 * time.Millisecond
+	owedIndexBuildWatchInterval = time.Minute
+)
 
 const (
 	owedIndexBuildingLine = "dispatch: building an owed index"
 	owedIndexBuiltLine    = "dispatch: built an owed index"
+	owedIndexHeldUpLine   = "dispatch: a session holds up an owed index build"
 )
 
 // OwedIndex is an index the store's set owes: an OwableIndex whose version schema_migrations
@@ -93,6 +98,7 @@ type IndexBuildFailure struct {
 	Table    string
 	SQLState SQLState
 	Err      error
+	reported sync.Once
 }
 
 func (f *IndexBuildFailure) Error() string {
@@ -103,17 +109,17 @@ func (f *IndexBuildFailure) Unwrap() error { return f.Err }
 
 const indexBuildFailedLine = "dispatch: an index build failed"
 
-// Report writes the failure's line, "dispatch: an index build failed", at ERROR, with its index,
-// its table, its SQLSTATE, empty where it carries none, and its error: the contract with the
-// deployment's alert, whose policy selects the line by its level and message alone. The job's loop
-// (platform.RunOwedIndexBuild) reports each failure BuildOwedIndexes answers, and BuildOwedIndexes
-// reports the failure of a build that ran on past ctx's end itself.
+// Report writes the failure's alert line at ERROR once, with its index, table, SQLSTATE and error.
+// A received statement error is reported before ReadyForQuery or settings restore; the job's loop
+// can report the same failure again without producing a second line.
 func (f *IndexBuildFailure) Report() {
-	var sqlstate string
-	if pgErr := f.SQLState.PgError(); pgErr != nil {
-		sqlstate = pgErr.Code
-	}
-	slog.Error(indexBuildFailedLine, "index", f.Index.String(), "table", f.Table, "sqlstate", sqlstate, "error", f.Err)
+	f.reported.Do(func() {
+		var sqlstate string
+		if pgErr := f.SQLState.PgError(); pgErr != nil {
+			sqlstate = pgErr.Code
+		}
+		slog.Error(indexBuildFailedLine, "index", f.Index.String(), "table", f.Table, "sqlstate", sqlstate, "error", f.Err)
+	})
 }
 
 // OwedIndexRetry is an owed build's failure that a later round may not meet: a lock timeout, a
@@ -239,7 +245,11 @@ func deferToIndexBuildKeys(ctx context.Context, conn *pgx.Conn, keys ...indexBui
 func takeIndexBuildKeys(ctx context.Context, conn *pgx.Conn, keys ...indexBuildKey) ([]indexBuildKey, error) {
 	refused, err := indexBuildKeysWhere(ctx, conn, "not pg_try_advisory_lock(k)", keys)
 	if err != nil {
-		return nil, fmt.Errorf("take another index build's key: %w", err)
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		taken, readErr := indexBuildKeysWhere(cleanup, conn, `exists (select from pg_locks l where l.pid = pg_backend_pid()
+			and l.database = (select oid from pg_database where datname = current_database()) and `+pgmigrate.AdvisoryKeyHeld("l", "k")+`)`, keys)
+		return taken, errors.Join(fmt.Errorf("take another index build's key: %w", err), readErr)
 	}
 	var taken []indexBuildKey
 	for _, key := range keys {
@@ -278,8 +288,8 @@ var owedIndexesSQL = `select w.place, m.applied_at, (extract(epoch from now() - 
 	` + owedIndexOnTable + `
 	order by w.place`
 
-// OwedIndexes reads the store's owed set (OwedIndex), in version order, in one statement over
-// OwableIndexes on a connection of the shared pool.
+// OwedIndexes reads the store's owed set (OwedIndex), in version order, over OwableIndexes on the
+// shared pool. A database that no build has migrated owes none.
 func (s *Store) OwedIndexes(ctx context.Context) ([]OwedIndex, error) {
 	return s.owedIndexesOn(ctx, s.Pool)
 }
@@ -287,6 +297,9 @@ func (s *Store) OwedIndexes(ctx context.Context) ([]OwedIndex, error) {
 func (s *Store) owedIndexesOn(ctx context.Context, q Queryer) ([]OwedIndex, error) {
 	owable, err := s.OwableIndexes()
 	if err != nil || len(owable) == 0 {
+		return nil, err
+	}
+	if stands, err := runnerTableStands(ctx, q, "public."+versionTable); err != nil || !stands {
 		return nil, err
 	}
 	versions, uniques := make([]int64, len(owable)), make([]bool, len(owable))
@@ -312,6 +325,14 @@ func (s *Store) owedIndexesOn(ctx context.Context, q Queryer) ([]OwedIndex, erro
 	return owed, nil
 }
 
+func runnerTableStands(ctx context.Context, q Queryer, table string) (bool, error) {
+	var stands bool
+	if err := q.QueryRow(ctx, "select to_regclass($1) is not null", table).Scan(&stands); err != nil {
+		return false, fmt.Errorf("read whether %s stands: %w", table, err)
+	}
+	return stands, nil
+}
+
 var declaredIndexesSQL = `select w.version, w.schema, w.table_name, w.index_name, w.unique_build, w.owed_since,
 		(extract(epoch from now() - w.owed_since) * 1000000)::bigint, coalesce(x.building, false)
 	from public.index_build_declarations w
@@ -326,17 +347,12 @@ var declaredIndexesSQL = `select w.version, w.schema, w.table_name, w.index_name
 // owed_since. Where public.index_build_declarations does not stand, as on a database that only a
 // build before the table's has migrated, it answers no row and no error and creates nothing: only
 // the migration runner creates that table. It leaves out each row whose index the store retires
-// (RetiredIndexes), and deletes nothing: RetireIndexes deletes those rows. A row
-// never goes because its index is built, so a hand drop makes it read again; and the read answers an
-// index only a later build declared, which this build's job does not build
-// (store/background-index-builds.md).
+// (RetiredIndexes). Version 0 records a search or meaning-vector build's first try rather than a
+// migration (SettleFirstTries). A migration declaration never goes because its index is built, so a
+// hand drop makes it read again. RetireIndexes deletes both kinds for retired indexes.
 func (s *Store) DeclaredIndexes(ctx context.Context) ([]OwedIndex, error) {
-	var stands bool
-	if err := s.Pool.QueryRow(ctx, `select to_regclass('public.index_build_declarations') is not null`).Scan(&stands); err != nil {
-		return nil, fmt.Errorf("read whether index_build_declarations stands: %w", err)
-	}
-	if !stands {
-		return nil, nil
+	if stands, err := runnerTableStands(ctx, s.Pool, declarationsTable); err != nil || !stands {
+		return nil, err
 	}
 	rows, err := s.Pool.Query(ctx, declaredIndexesSQL)
 	if err != nil {
@@ -385,8 +401,12 @@ type owedOutcome struct {
 // its own (finishIndexBuildSession): the key freed, the connection closed and never given back to
 // the pool, so no pooled session carries the name.
 //
-// It takes the owed indexes in version order, those last names after the others in last's order,
-// so an index whose failure comes back each round holds no later owed index behind it. Before each
+// It takes the owed indexes in version order, but two before all others. Until check_states_artifact
+// stands, each new document reads all of check_states; its table is small, so its build is short and
+// goes first. Until events_pull_request_finalized stands, the first write of a large repository's
+// default branch can reach its time limit, with that repository's pull request writes waiting
+// behind it. Those last names come after the others in last's order, those two too, so an index
+// whose failure comes back each round holds no later owed index behind it. Before each
 // index's drop and before its build it reads on its session, in the current database alone, in one
 // statement (readOwedIndexState): whether a session holds SearchIndexLockKey, the meaning vector
 // index build's key or MeaningGraphBuildsKey, which a graph build's backend holds to its end though
@@ -432,7 +452,7 @@ type owedOutcome struct {
 // arrived since the earlier read, defers the build, and a table that now resolves elsewhere fails
 // it, with nothing sent. The INVALID index a build left whose statement was sent and failed in a
 // way no retry fixes is dropped at once where no other build of its table is in progress
-// (dropFailedOwedBuild), else at a later round; a build that failed before its statement was sent
+// (cleanUpFailedOwedBuild), else at a later round; a build that failed before its statement was sent
 // left none, and nothing is dropped.
 //
 // *IndexBuildFailure and *OwedIndexRetry come back unjoined, ahead of a deferral of an earlier index
@@ -462,8 +482,7 @@ func (s *Store) BuildOwedIndexes(ctx context.Context, leftAlone func(IndexName) 
 		}
 	}()
 	round := owedRound{pooled: pooled, conn: pooled.Conn(), build: s.locking, drop: s.locking, set: set}
-	if _, err := round.conn.Exec(ctx, `select set_config('application_name', $1, false), set_config('statement_timeout', '0', false)`,
-		pgx.QueryExecModeExec, IndexBuildApplication); err != nil {
+	if _, err := round.conn.Exec(ctx, `select set_config('statement_timeout', '0', false)`, pgx.QueryExecModeExec); err != nil {
 		return nil, fmt.Errorf("set the owed index build's session: %w", err)
 	}
 	round.build.WatchConn, round.drop.WatchConn = s.indexBuildWatchConn(conns), s.indexBuildWatchConn(conns)
@@ -489,19 +508,20 @@ func (s *Store) BuildOwedIndexes(ctx context.Context, leftAlone func(IndexName) 
 	return built, nil
 }
 
+var buildFirst = []int{20261229080206, 20261229114100}
+
 func inBuildOrder(owed []OwedIndex, last []IndexName) []OwedIndex {
-	ordered := make([]OwedIndex, 0, len(owed))
-	for _, index := range owed {
-		if !slices.Contains(last, index.Name()) {
-			ordered = append(ordered, index)
+	place := func(index OwedIndex) int {
+		if at := slices.Index(last, index.Name()); at >= 0 {
+			return at + 1
 		}
-	}
-	for _, name := range last {
-		at := slices.IndexFunc(owed, func(index OwedIndex) bool { return index.Name() == name })
-		if at >= 0 && !slices.ContainsFunc(ordered, func(index OwedIndex) bool { return index.Name() == name }) {
-			ordered = append(ordered, owed[at])
+		if at := slices.Index(buildFirst, index.Version); at >= 0 {
+			return at - len(buildFirst)
 		}
+		return 0
 	}
+	ordered := slices.Clone(owed)
+	slices.SortStableFunc(ordered, func(a, b OwedIndex) int { return cmp.Compare(place(a), place(b)) })
 	return ordered
 }
 
@@ -549,7 +569,11 @@ func owedIndexRefused(index OwedIndex, alone bool, err error) (owedOutcome, erro
 	if alone {
 		return owedOutcome{deferred: owedDeferral{index: index.Name().String(), why: "its build failed for good in this process, and the job's read or drop of it meets a failure no retry fixes", err: err}}, nil
 	}
-	return owedOutcome{}, &IndexBuildFailure{Index: index.Name(), Table: index.qualifiedTable(), SQLState: ReadSQLState(err), Err: err}
+	state := ReadSQLState(err)
+	if state.Is(pgerrcode.UniqueViolation) {
+		err = fmt.Errorf("%w. The job drops the INVALID index, and this process does not build it again: once the rows differ, restart the worker", err)
+	}
+	return owedOutcome{}, &IndexBuildFailure{Index: index.Name(), Table: index.qualifiedTable(), SQLState: state, Err: err}
 }
 
 func (s *Store) buildOwed(ctx context.Context, round owedRound, index OwedIndex) (owedOutcome, error) {
@@ -561,8 +585,7 @@ func (s *Store) buildOwed(ctx context.Context, round owedRound, index OwedIndex)
 	migration := round.set[at]
 	var refused, deferred error
 	var started time.Time
-	answered := make(chan struct{})
-	options := pgmigrate.ExecOptions{DeferLeftover: true, Answered: func() { close(answered) }, Before: func(ctx context.Context, session *pgx.Conn) error {
+	options := pgmigrate.ExecOptions{DeferLeftover: true, Before: func(ctx context.Context, session *pgx.Conn) error {
 		state, err := readOwedIndexState(ctx, session, index)
 		if err != nil {
 			return fmt.Errorf("its last check before the build, which sent no build: %w", err)
@@ -581,29 +604,54 @@ func (s *Store) buildOwed(ctx context.Context, round owedRound, index OwedIndex)
 		started = time.Now()
 		return nil
 	}}
-	reportFailure := func(err error) bool {
-		_, failed := owedIndexFailed(ctx, index, false, err)
-		failure, permanent := errors.AsType[*IndexBuildFailure](failed)
-		if permanent {
-			failure.Report()
+	var statementFailure *IndexBuildFailure
+	receiveError := func(result error) {
+		if statementFailure == nil && permanentIndexBuildFailure(result) {
+			result = fmt.Errorf("migration %s: %w", migration.Name, result)
+			if index.Unique {
+				result = pgmigrate.UniqueBuildError(result, index.Index, true)
+			}
+			_, failure := owedIndexFailed(ctx, index, false, result)
+			statementFailure, _ = errors.AsType[*IndexBuildFailure](failure)
+			statementFailure.Report()
 		}
-		return permanent
 	}
-	var sent bool
-	outlived, err := s.buildOutlivingContext(ctx, round.pooled, index.Index, pgx.Identifier{index.Schema, index.Table}.Sanitize(), answered, reportFailure, func(signal func()) error {
-		if err := round.build.PinSession(ctx, round.conn); err != nil {
+	reportFailure := func(_ error) bool {
+		if statementFailure != nil {
+			statementFailure.Report()
+			return true
+		}
+		return false
+	}
+	var built bool
+	build := round.build
+	build.WatchInterval, build.OnWait = owedIndexBuildWatchInterval, logOwedBuildHolders(migration.Name, name, table)
+	outlived, err := s.buildOutlivingContext(ctx, round.pooled, index.Index, pgx.Identifier{index.Schema, index.Table}.Sanitize(), reportFailure, func(signal, answered func()) error {
+		defer delete(round.conn.PgConn().CustomData(), indexBuildErrorObserver)
+		if err := build.PinSession(ctx, round.conn); err != nil {
 			return fmt.Errorf("pin the owed index build's settings: %w", err)
 		}
+		options.Answered = func(result error) {
+			built = result == nil
+			delete(round.conn.PgConn().CustomData(), indexBuildErrorObserver)
+			receiveError(result)
+			answered()
+		}
 		options.Sent = func() {
-			sent = true
+			round.conn.PgConn().CustomData()[indexBuildErrorObserver] = receiveError
 			signal()
 		}
-		return round.build.ExecNonTransactionalWith(ctx, round.conn, migration, nil, options)
+		return build.ExecNonTransactionalWith(ctx, round.conn, migration, nil, options)
 	})
 	if outlived {
 		return owedOutcome{outlived: true}, fmt.Errorf("build the owed index %s: %w", name, err)
 	}
 	switch {
+	case built && err != nil:
+		return owedOutcome{built: true}, &OwedIndexRetry{Index: index.Name(), Err: err}
+	case statementFailure != nil:
+		s.cleanUpFailedOwedBuild(ctx, round, index, statementFailure)
+		return owedOutcome{}, statementFailure
 	case refused != nil && errors.Is(err, refused):
 		return owedIndexRefused(index, false, refused)
 	case deferred != nil && errors.Is(err, deferred):
@@ -611,14 +659,23 @@ func (s *Store) buildOwed(ctx context.Context, round owedRound, index OwedIndex)
 	case errors.Is(err, pgmigrate.ErrIndexBuildLeftover):
 		return owedOutcome{deferred: owedDeferral{index: name, why: "an INVALID index of its name arrived before the build; a later round checks it before cleanup", err: err}}, nil
 	case err != nil:
-		outcome, failed := owedIndexFailed(ctx, index, false, err)
-		if failure, ok := errors.AsType[*IndexBuildFailure](failed); ok && sent {
-			s.cleanUpFailedOwedBuild(ctx, round, index, failure)
-		}
-		return outcome, failed
+		return owedIndexFailed(ctx, index, false, err)
 	}
 	slog.Info(owedIndexBuiltLine, "index", name, "table", table, "took", time.Since(started).Round(time.Microsecond))
 	return owedOutcome{built: true}, nil
+}
+
+func logOwedBuildHolders(migration, index, table string) func(pgmigrate.LockWait) {
+	logged := map[uint32]bool{}
+	return func(wait pgmigrate.LockWait) {
+		for _, holder := range wait.Holders {
+			if logged[holder.PID] {
+				continue
+			}
+			logged[holder.PID] = true
+			slog.Info(owedIndexHeldUpLine, "migration", migration, "index", index, "table", table, "mode", wait.Mode, "object", wait.Object, "pid", holder.PID, "holder", holder.String())
+		}
+	}
 }
 
 func (s *Store) cleanUpFailedOwedBuild(ctx context.Context, round owedRound, index OwedIndex, failure *IndexBuildFailure) {

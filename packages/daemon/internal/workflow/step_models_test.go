@@ -277,6 +277,128 @@ func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 	}
 }
 
+type neededReadStep struct {
+	*Engine
+	agent    claim.Token
+	start    bool
+	attempts int
+	answers  *[]record.ModelCalls
+}
+
+func (h *neededReadStep) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
+	h.attempts++
+	run, ran, err := h.store.RunOfClaim(ctx, tx, "LEGION-208", 1, h.agent)
+	if err != nil || !ran {
+		return intake.Result{}, fmt.Errorf("read the run of %s: ran %t, %v", h.agent, ran, err)
+	}
+	if h.start {
+		started := h.now()
+		return intake.Result{}, h.keepStartTotals(ctx, tx, run.Ref, &record.StepRecord{ID: "0ff864dd-db8d-5414-a33b-b9edaf2d05bd",
+			Agent: string(h.agent), StartedAt: &started})
+	}
+	baseline := totalsOf(modelA, calls(modelA, 1))
+	baseline.Read = 1
+	run.StartTotals = &record.StartTotals{Generation: 2, Live: true, Read: &record.LaunchRead{Totals: *baseline}, FromZero: 3}
+	write := record.StepRecord{ID: "0ff864dd-db8d-5414-a33b-b9edaf2d05bd", Task: "default", Step: 2,
+		Kind: "step", Role: "implementer", Agent: string(h.agent), Generation: 1}
+	err = h.writeCounts(ctx, tx, run, 0, &write)
+	h.answers = write.Answers
+	return intake.Result{}, err
+}
+
+func TestAStepThatNeedsAStartingAgentsReadLetsTheFactCommit(t *testing.T) {
+	t.Parallel()
+	boundary := time.Date(2026, 9, 23, 0, 0, 1, 0, time.UTC)
+	read := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 3)), At: boundary}
+	read.Totals.Read = 2
+	for _, tc := range []struct {
+		name      string
+		live      bool
+		start     bool
+		readFirst bool
+		final     bool
+	}{
+		{name: "end of the live launch", live: true},
+		{name: "end on ReadFirst's context", live: true, readFirst: true},
+		{name: "end of a launch no longer live without a final"},
+		{name: "start of the live launch", live: true, start: true},
+		{name: "end of a launch no longer live with a final", final: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			const issue = "LEGION-208"
+			const event = "needs-a-read"
+			seedAt(t, pool, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main",
+				GitHubRepo: "acme/widgets", Tree: issue, Project: "LEGION", Title: "root",
+				Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
+			agent := seedPhaseWorker(t, pool, issue, claim.RoleImplementer, "")
+			if tc.live {
+				if _, err := pool.Exec(t.Context(), `update claims set locator = '{}'::jsonb where token = $1`, string(agent)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			key := record.LaunchKey{Claim: agent, Generation: 2}
+			if tc.final {
+				final := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 4)), At: boundary.Add(-time.Second)}
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return record.NewStore().KeepFinal(t.Context(), tx, key, final, "")
+				})
+			}
+			project := testpg.ForProject(pool)
+			var requested []record.LaunchKey
+			var resume func(context.Context, *record.LaunchRead)
+			engine.cfg.ReadTotals = func(_ string, _ FactAgents) *FactTotals {
+				return &FactTotals{Boundary: boundary, AfterRead: func(got record.LaunchKey, use func(context.Context, *record.LaunchRead)) {
+					applied, err := intake.Applied(t.Context(), project, "test", []string{event})
+					if err != nil || !applied[event] {
+						t.Errorf("the step requested a read before its fact committed: %v, %v", applied, err)
+					}
+					requested = append(requested, got)
+					resume = use
+				}}
+			}
+			step := &neededReadStep{Engine: engine, agent: agent, start: tc.start}
+			fact := intake.ClaimFailed{Issue: issue, Role: claim.RoleImplementer, Claim: agent, Reason: "the harness exited"}
+			ctx := t.Context()
+			if tc.readFirst {
+				ctx = intake.ReadFirst(ctx, project, fact, step)
+			}
+			if _, err := intake.ApplyFact(ctx, project, "test", event, fact, step); err != nil {
+				t.Fatal(err)
+			}
+			if step.attempts != 1 {
+				t.Fatalf("the fact ran %d attempts, want one before the totals are available", step.attempts)
+			}
+			if tc.final {
+				if len(requested) != 0 || !reflect.DeepEqual(step.answers, answered(record.ModelCalls{Model: modelA, Calls: 3})) {
+					t.Fatalf("the end requested %v and counted %s, want no read and 3 calls from its stored final", requested, shownAnswers(step.answers))
+				}
+				return
+			}
+			if !slices.Equal(requested, []record.LaunchKey{key}) {
+				t.Fatalf("the step requested reads of %v, want %v", requested, key)
+			}
+			if !tc.start && step.answers != nil {
+				t.Fatalf("the end recorded %s before its agent replied", shownAnswers(step.answers))
+			}
+			resume(t.Context(), &read)
+			if tc.start {
+				var run record.Run
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					var err error
+					run, _, err = record.NewStore().RunOfClaim(t.Context(), tx, issue, 1, agent)
+					return err
+				})
+				if run.StartTotals == nil || run.StartTotals.Read == nil || !reflect.DeepEqual(*run.StartTotals.Read, read) {
+					t.Fatalf("the start kept totals %+v, want %+v", run.StartTotals, read)
+				}
+			}
+		})
+	}
+}
+
 func TestAnEndKeepsALateCountOnlyForMissingFinalTotals(t *testing.T) {
 	t.Parallel()
 	totals := func(calls uint64) *shimwire.Totals {

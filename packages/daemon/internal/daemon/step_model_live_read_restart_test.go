@@ -81,7 +81,7 @@ func checkLiveReadRestart(t *testing.T, coversEnd bool, startMode restartStartRe
 	issue := r.root(r.issue(1), phase.Planning)
 	issue.HandedOver, issue.LastDispatchSeq = false, 1
 	planner := r.running(issue.Key, claim.RolePlanner, supervise.StateWorking)
-	planner.Generation, planner.TreeEpoch = 2, 1
+	planner.Generation = 2
 	planner.Locator.Sandbox.Generation = 2
 	planner.Locator.Incarnation = runtime.SandboxIncarnation(planner.Locator.Sandbox.PodUID, 2)
 	key := record.LaunchKey{Claim: planner.Token, Generation: 2}

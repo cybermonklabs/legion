@@ -95,7 +95,7 @@ func TestAnEndedStepCountsADelayedReplyFromItsReplacedLaunch(t *testing.T) {
 	activate := func(key record.LaunchKey) {
 		t.Helper()
 		c := supervise.Claim{Token: key.Claim, Project: "legion", Issue: issue.Key, Tree: issue.Key,
-			Role: claim.RolePlanner, State: supervise.StateWorking, Generation: key.Generation, ServingGeneration: 1, TreeEpoch: 1,
+			Role: claim.RolePlanner, State: supervise.StateWorking, Generation: key.Generation, ServingGeneration: 1,
 			Session: "ses-delayed-end", SessionFile: "/tmp/ses-delayed-end.jsonl", Locator: &runtime.Locator{
 				Runtime: runtime.RuntimeTmux, Claim: key.Claim, Incarnation: fmt.Sprintf("4242:%d", key.Generation),
 				Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"},

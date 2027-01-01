@@ -1,0 +1,15 @@
+# nats-session-move-family-deny-skipped: FamilyDeny adds no deny to the grant of the tool that moves a session.
+# package: ./natsgrant/
+# must fail: TestEarlyFamilyGrants
+# must fail: TestEarlyFamilyServer
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -225,8 +225,6 @@
+ 		name = writerRoleStorage
+ 	case FamilyGrantCatchupStore:
+ 		name = writerCatchupStore
+-	case FamilyGrantSessionMove:
+-		name = writerSessionMove
+ 	}
+ 	if name == "" {
+ 		return p

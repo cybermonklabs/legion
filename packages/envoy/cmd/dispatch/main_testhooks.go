@@ -14,7 +14,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -42,7 +43,7 @@ func testHookAgentPublisher() core.AgentPublisher {
 		return nil
 	}
 	slog.Info("dispatch: targeted messages for a session no store holds go to the test hook's recorder")
-	return api.NewAgentPublishRecorder()
+	return conversations.NewAgentPublishRecorder()
 }
 
 const createStagedLine = "dispatch: this test process creates the elements its block schema stages for the next version"
@@ -191,6 +192,16 @@ func oidcGiveUpClock(boot bootConfig) clock.Timeouts {
 		return nil
 	}
 	return giveUpTimeouts{at: boot.OIDCGiveUp}
+}
+
+// brokerTokenGiveUpArm ends both waits of the broker-token check, the broker's introspection and the
+// spend of the token's DPoP proof, at DISPATCH_TEST_BROKER_TOKEN_GIVE_UP in place of their own
+// bounds; unset, it is nil and each wait keeps its bound.
+func brokerTokenGiveUpArm(boot bootConfig) func(context.Context, time.Duration) (context.Context, context.CancelFunc) {
+	if boot.BrokerTokenGiveUp.IsZero() {
+		return nil
+	}
+	return giveUpTimeouts{at: boot.BrokerTokenGiveUp}.WithTimeout
 }
 
 type giveUpTimeouts struct{ at clock.Deadline }

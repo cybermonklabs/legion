@@ -21,8 +21,8 @@ func TestTheLargestRecordsFitAndOversizedRecordsAreNeverSent(t *testing.T) {
 	handover := sizedRecord(t, []byte(`{"context_id":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","scope":{},"list_id":"l","rests_on":null,"first_write":"55555555555555555555555555555555","taken_off":{},"left_out":0,"sign_in":false,"handover":{"to":"ses_b","since":1798525300000,"of_list":9007199254740991,"of_write":"44444444444444444444444444444444","own_end":false}}`), 81_920)
 	value := ListCopy{
 		RecordsID: "records-a", LogID: "log-a",
-		Newest:      &FinishedList{Seq: last, FirstSeq: last, Write: strings.Repeat("1", 32), Count: 17, List: list},
-		Before:      &FinishedList{Seq: last - 1, FirstSeq: last - 1, Write: strings.Repeat("2", 32), Count: 16, List: list},
+		Newest:      &FinishedList{Seq: last, FirstSeq: last, Write: strings.Repeat("1", 32), FirstWrite: strings.Repeat("4", 32), Count: 17, LoggedAt: 1798525300000, List: list},
+		Before:      &FinishedList{Seq: last - 1, FirstSeq: last - 1, Write: strings.Repeat("2", 32), FirstWrite: strings.Repeat("4", 32), Count: 16, LoggedAt: 1798525300000, List: list},
 		Writing:     &WritingList{LogID: strings.Repeat("l", 100), Write: strings.Repeat("3", 32), Count: 18, After: last, WriteBefore: strings.Repeat("1", 32), Why: "lost", Above: last, Noted: true, Since: 1798525300000, List: handover},
 		WholeWanted: &WholeWanted{Above: last, Every: true, Since: 1798525300000},
 	}

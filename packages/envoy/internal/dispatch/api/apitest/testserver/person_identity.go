@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -21,11 +21,31 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type IdentityRig struct {
 	BrokerTokenRig
+}
+
+func NewIdentityListener(t *testing.T) string {
+	t.Helper()
+	const sessions = `[{"session_id":"` + apitest.BrokerTestSession + `","title":"alice's agent","capabilities":["btw","steer"]}]`
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/"+apitest.BrokerTestSession:
+			apitest.WriteSessionRecord(t, w, sessions, apitest.BrokerTestSession)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
+			_, _ = w.Write([]byte(sessions))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+			_, _ = w.Write([]byte(`{"event_id":"identity-envelope","recipient":"` + apitest.BrokerTestSession + `"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	testcleanup.Add(t, listener.Close)
+	return listener.URL
 }
 
 func NewIdentityRigOn(t *testing.T, envoyURL string) *IdentityRig {
@@ -96,18 +116,13 @@ func (r *IdentityRig) StoredAuthor(t *testing.T, comment string) model.Actor {
 	}](t, response).Comment.Author
 }
 
-func (r *IdentityRig) Page(t *testing.T, person, login string) core.PersonNodesForTest {
+func (r *IdentityRig) Page(t *testing.T, person, login string) graph.PersonNodesForTest {
 	t.Helper()
 	response := apitest.DispatchRequest(t, r.Handler, http.MethodGet, "/api/v1/people/"+url.PathEscape(person)+"/nodes", nil, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the page of %q as %s: status=%d body=%s", person, login, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[core.PersonNodesForTest](t, response)
-}
-
-func (r *IdentityRig) PagePerson(t *testing.T, login, reader string) string {
-	t.Helper()
-	return r.Page(t, login, reader).Person
+	return apitest.DecodeBody[graph.PersonNodesForTest](t, response)
 }
 
 func (r *IdentityRig) AliasOf(t *testing.T, session string) string {

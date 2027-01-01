@@ -313,6 +313,17 @@ const SCOPED_BODY = [
     ]),
   },
   {
+    match: routes([["POST", "/api/v2/issues/{key}/role-failures"]]),
+    fields: exclusions(
+      ["at", "timestamps and cursors"],
+      ["cause kind", "state or routing tags"],
+      ["detail", "the Legion daemon's own sentence about a failure; no agent writes to this route"],
+      ["role", "agent, model and role selectors"],
+      ["session", "attribution or recipients"],
+      ["task", "references to other records"]
+    ),
+  },
+  {
     match: routes([["POST", "/api/v2/issues/{key}/parent-approvals"]]),
     fields: exclusions([
       "carries.* divides.*",
@@ -396,8 +407,12 @@ const SCOPED_BODY = [
       ["POST", "/api/v1/projects/{key}/results"],
       ["POST", "/api/v2/issues/{key}/results"],
       ["POST", "/api/v2/issues/{key}/results/dry-run"],
+      ["POST", "/api/v2/projects/{key}/spec-check-results"],
     ]),
-    fields: exclusions(["verdict", "state or routing tags"]),
+    fields: exclusions(
+      ["verdict", "state or routing tags"],
+      ["request_id", "keys, selectors or scope codes"]
+    ),
   },
   {
     match: routes([["POST", "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert"]]),
@@ -618,6 +633,14 @@ const SCOPED_BODY = [
     ),
   },
   {
+    match: routes([
+      ["PATCH", "/api/v1/comments/{id}"],
+      ["PATCH", "/api/v2/comments/{id}"],
+      ["PATCH", "/api/v2/asks/{id}"],
+    ]),
+    fields: exclusions(["words_revision", "write precondition, not the replacement"]),
+  },
+  {
     match: routes([["POST", "/api/v2/going-requests"]]),
     fields: exclusions(
       ["context.block context.path context.project", "unused context inputs on this route"],
@@ -675,7 +698,7 @@ const SCOPED_BODY = [
       ["POST", "/api/v2/session-moves/consume"],
     ]),
     fields: exclusions([
-      "generation person registration_proof sandbox_uid session_id",
+      "generation legacy_source_sandbox_uid person registration_proof sandbox_uid session_id",
       "session move identifiers, proof, timestamp and owner login",
     ]),
   },

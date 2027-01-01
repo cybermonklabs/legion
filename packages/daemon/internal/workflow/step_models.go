@@ -61,7 +61,7 @@ var _ intake.Reader = (*Engine)(nil)
 func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
 	boundary := e.now()
 	switch fact.(type) {
-	case intake.ClaimLaunched, intake.DispatchCheckState:
+	case intake.ChildArchitectStopped, intake.ClaimLaunched, intake.DispatchCheckState:
 		return withAppliedFact(ctx, fact, pool, nil, boundary)
 	}
 	issue, named := intake.IssueOf(fact)
@@ -515,10 +515,14 @@ func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, run record.Run, bef
 	}
 	var awaitRead *record.AwaitedEnd
 	key := record.LaunchKey{Claim: agent, Generation: now.Generation}
-	if applied.totals != nil && applied.totals.AfterRead != nil && now.Live && !pending[key] &&
+	last := slices.IndexFunc(awaits, func(end record.AwaitedEnd) bool { return end.Generation == now.Generation })
+	if applied.totals != nil && applied.totals.AfterRead != nil && !pending[key] && (now.Live || last >= 0) &&
 		(now.Generation >= began.FromZero || began.Live && now.Generation == began.Generation) {
 		if _, sampled := reads[key]; !sampled && spans[len(spans)-1].end == nil {
 			awaitRead = &record.AwaitedEnd{Span: len(spans) - 1, Generation: now.Generation, LiveReadOnly: provisional}
+			if last >= 0 {
+				awaits = slices.Delete(awaits, last, last+1)
+			}
 		}
 	}
 	if count, ok := lateCountOf(run.Ref.Issue(), *write, spans, awaits, startGeneration, awaitRead); ok {

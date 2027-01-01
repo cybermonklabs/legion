@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -150,7 +150,7 @@
+ 		s = &session{name: name}
+ 		w.sessions[name] = s
+ 	}
+-	if len(s.queue) > 0 {
++	if len(s.queue) > 1 {
+ 		return false
+ 	}
+ 	s.position, s.held = position{seq: seq, at: at, known: seq, unread: seq}, false

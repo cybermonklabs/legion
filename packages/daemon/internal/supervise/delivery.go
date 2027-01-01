@@ -296,7 +296,8 @@ func MergingTask(task, issue string, comment bool) string {
 
 func mergingTask(task, issue string, comment, native bool) string {
 	names := "the pull request, the head and any review that a base merge of yours asked for"
-	freshReview := "After pushing a base merge, ask the reviewer for a fresh review of the new head only if the repository requires it. "
+	freshReview := "After pushing a base merge, ask the reviewer for a fresh review of the new head only if the repository requires it or the pull request holds changes that the earlier review did not cover. " +
+		"If you resolved a conflict by hand, give the architect the pull request and the head, and wait for a passing review of that resolution before you enqueue or submit the head. "
 	if comment {
 		names = "the pull request and the head"
 		freshReview = ""
@@ -586,7 +587,23 @@ func (c Claim) answeredOpenRound() bool {
 }
 
 func (c Claim) openRoundHoldsTask() bool {
-	return c.answeredOpenRound() && !updatesRound(c.Pending, c.UpdateRound)
+	if updatesRound(c.Pending, c.UpdateRound) {
+		return false
+	}
+	return c.answeredOpenRound() || c.podRoundHoldsNextTask()
+}
+
+// podRoundHoldsNextTask says that an open update round replaces the pod of this claim's process, and
+// that its pending delivery is a task its agent has not begun. That task starts in the new pod. A
+// task already begun goes on.
+func (c Claim) podRoundHoldsNextTask() bool {
+	p := c.Pending
+	return c.InOpenPodRound() && p != nil && p.TaskLaunch != nil && !p.Begun()
+}
+
+// Begun says that the daemon has begun to send this delivery to its agent, or that the agent has it.
+func (d *Delivery) Begun() bool {
+	return d != nil && (d.Prompted || !d.DeliveredAt.IsZero() || !d.ConfirmedAt.IsZero())
 }
 
 func (m *Machine) sendPending(ctx context.Context) error {
@@ -603,7 +620,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	if m.deps.ProjectReleaseHolds != nil && m.deps.ProjectReleaseHolds() {
 		return nil
 	}
-	if m.claim.answeredOpenRound() {
+	if m.claim.answeredOpenRound() || m.claim.podRoundHoldsNextTask() {
 		return nil
 	}
 	p := m.claim.Pending
@@ -791,7 +808,7 @@ const (
 )
 
 func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error) {
-	if _, asks := updateRoundOf(p.ID); asks {
+	if p.UpdateAsk() {
 		return dropUpdateAsk, nil
 	}
 	if p.Relaunch() && !m.claim.EndedWork.Tells() {
@@ -1334,7 +1351,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 }
 
 func (m *Machine) retirementLanded(ctx context.Context, state ClaimState) {
-	m.rowState = state
+	m.rowWritten(state)
 	if m.owedWrite != nil {
 		m.owedWrite.retire = ""
 	}

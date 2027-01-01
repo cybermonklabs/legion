@@ -36,10 +36,13 @@ const (
 	SequenceAbsent
 )
 
-// SequenceResult is an exact read or a final membership proof for one selected target.
+// SequenceResult is an exact read or a final membership proof for one selected target. Answered is
+// whether the server answered the target's exact read: a batch reads no target after the first one
+// that got no answer.
 type SequenceResult struct {
 	Sequence uint64
 	Presence SequencePresence
+	Answered bool
 	Err      error
 }
 
@@ -73,6 +76,7 @@ func (c *Client) ReadSequencePresence(ctx context.Context, stream string, bindin
 			result.Err = sequenceUnknown(target.Sequence, err)
 			continue
 		}
+		result.Answered = true
 		switch {
 		case answer.present:
 			result.Presence = SequencePresent
@@ -213,7 +217,7 @@ func decodeSequenceSnapshot(data []byte, stream string, binding SequenceBinding)
 		return sequenceSnapshot{}, response.Error
 	}
 	if response.Type != "io.nats.jetstream.api.v1.stream_info_response" || response.Config == nil || response.Config.Name != stream {
-		return sequenceSnapshot{}, errors.New("detailed stream info has an unexpected type or stream name")
+		return sequenceSnapshot{}, fmt.Errorf("%w: detailed stream info has an unexpected type or stream name", ErrOtherAnswer)
 	}
 	if err := answeredByLeader(response.Cluster, response.Config.Replicas); err != nil {
 		return sequenceSnapshot{}, err

@@ -1,5 +1,10 @@
 // Package claudecode is the file of the agent program Claude Code: how it starts behind its ACP
 // adapter (@agentclientprotocol/claude-agent-acp), and what the messages of the two mean.
+//
+// The code relies on what Claude Code 2.1.355 did: it writes rows of an assistant by itself, with the model
+// "<synthetic>", when a request failed and when it loads a conversation after a death. All parts of one answer have the
+// same message ID. The turn of the command /compact ends with end_turn also when nothing was compacted. After a stop,
+// a turn can need more than four seconds to end.
 package claudecode
 
 import (
@@ -61,10 +66,11 @@ type Claude struct {
 	roleText string
 	route    claudelaunch.ModelRouteSettings
 
-	mu    sync.Mutex
-	turn  turn
-	over  []turn
-	spent float64
+	mu       sync.Mutex
+	turn     turn
+	over     []turn
+	spent    float64
+	children map[acp.SessionId]bool
 
 	reading sync.Mutex
 	kept    conversation
@@ -81,7 +87,7 @@ func Prepare(settings Settings) (*Claude, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
-	return &Claude{settings: settings, roleText: string(text)}, nil
+	return &Claude{settings: settings, roleText: string(text), children: make(map[acp.SessionId]bool)}, nil
 }
 
 // UseModelRoute gives the program the deployment's route to the model: what Claude Code reads as settings, and
@@ -96,8 +102,15 @@ func (c *Claude) Skills() (host, directory string) {
 	return "claude", filepath.Join(c.settings.ConfigDir, "skills")
 }
 
-// Capabilities declare nothing beyond ACP's defaults.
-func (c *Claude) Capabilities() acp.ClientCapabilities { return acp.ClientCapabilities{} }
+// Capabilities ask the adapter for the sessions of subagents, and for the output of a command while it runs.
+// They do not name JetBrains AIR, for which the adapter sends its updates in another form and leaves out the
+// text of a file that Claude Code read.
+func (c *Claude) Capabilities() acp.ClientCapabilities {
+	return acp.ClientCapabilities{
+		Subagents: &acp.SubagentCapabilities{},
+		Meta:      acp.Meta{"terminal_output_delta": json.RawMessage("true")},
+	}
+}
 
 // Background gives no job. When Claude Code opens the conversation again, it tells the agent itself which of
 // its background jobs did not end.
@@ -180,7 +193,7 @@ func (c *Claude) meta() map[string]any {
 		options["settings"] = json.RawMessage(c.route.Inline)
 	}
 	return map[string]any{
-		"systemPrompt": map[string]any{"append": c.roleText},
+		"systemPrompt": map[string]any{"append": c.roleText, "snapshot": false},
 		"claudeCode": map[string]any{
 			"options": options,
 			"emitRawSDKMessages": []map[string]any{
@@ -201,6 +214,9 @@ func (c *Claude) Ask(ctx context.Context, _ *acpclient.Conn, session *acpclient.
 	}
 	return err
 }
+
+// Withholds names nothing: Claude Code has no command that turns its plan mode on.
+func (c *Claude) Withholds() map[string]string { return nil }
 
 // Takes follows the adapter, which drops a sound, and each picture and file of a kind that the
 // model's API does not know, without a word.

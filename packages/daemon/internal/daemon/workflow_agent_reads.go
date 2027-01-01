@@ -85,6 +85,7 @@ func (w *workflowRuntime) finalWriteCovers(key record.LaunchKey, boundary time.T
 }
 
 const noTotalsLine = "workflow: a read of an agent's calls gave no totals"
+const skippedReadLine = "workflow: a fact sent no read to a starting agent"
 
 func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.FactAgents) *workflow.FactTotals {
 	r := w.outboxWake.Load()
@@ -98,13 +99,48 @@ func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.Fact
 	pending := workflow.FactPendingFinals{}
 	reading := map[claim.Token]uint64{}
 	onRead := map[record.LaunchKey][]func(context.Context, *record.LaunchRead){}
+	deferred := map[record.LaunchKey]bool{}
 	var finished bool
+	observed := factTotalsObserver{issue: issue, boundary: boundary, started: func(key record.LaunchKey) {
+		mu.Lock()
+		reading[key.Claim] = key.Generation
+		mu.Unlock()
+	}, observe: func(key record.LaunchKey, read *record.LaunchRead) func() {
+		mu.Lock()
+		listeners := onRead[key]
+		delete(onRead, key)
+		if read == nil {
+			pending[key] = true
+		} else {
+			reads[key] = *read
+		}
+		mu.Unlock()
+		return func() {
+			for _, notify := range listeners {
+				notify(ctx, read)
+			}
+		}
+	}}
+	initial := observed
+	initial.skipBooting = func(key record.LaunchKey) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(onRead[key]) != 0 {
+			return false
+		}
+		deferred[key] = true
+		return true
+	}
 	go func() {
 		defer func() {
 			mu.Lock()
 			defer mu.Unlock()
 			finished = true
-			clear(onRead)
+			for key := range onRead {
+				if _, waiting := deferred[key]; !waiting {
+					delete(onRead, key)
+				}
+			}
 		}()
 		readCtx, cancel := context.WithTimeout(ctx, streamDrainBound)
 		agents, err := w.discoverFactAgents(readCtx, issue, discover)
@@ -116,26 +152,7 @@ func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.Fact
 		if len(agents) == 0 {
 			return
 		}
-		w.readTotals(ctx, agents, factTotalsObserver{issue: issue, boundary: boundary, started: func(key record.LaunchKey) {
-			mu.Lock()
-			reading[key.Claim] = key.Generation
-			mu.Unlock()
-		}, observe: func(key record.LaunchKey, read *record.LaunchRead) func() {
-			mu.Lock()
-			listeners := onRead[key]
-			delete(onRead, key)
-			if read == nil {
-				pending[key] = true
-			} else {
-				reads[key] = *read
-			}
-			mu.Unlock()
-			return func() {
-				for _, notify := range listeners {
-					notify(ctx, read)
-				}
-			}
-		}})
+		w.readTotals(ctx, agents, initial)
 	}()
 	return &workflow.FactTotals{
 		Boundary: boundary,
@@ -153,14 +170,29 @@ func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.Fact
 			mu.Lock()
 			read, available := reads[key]
 			final := pending[key]
-			if !available && !final && !finished {
+			skipped, waiting := deferred[key]
+			need := !available && !final
+			if need && (!finished || waiting) {
 				onRead[key] = append(onRead[key], use)
+			}
+			if need && skipped {
+				deferred[key] = false
 			}
 			mu.Unlock()
 			if available {
 				go use(ctx, &read)
 			} else if final {
 				go use(ctx, nil)
+			} else if skipped {
+				go func() {
+					targeted := observed
+					targeted.only = key
+					w.readTotals(ctx, []claim.Token{key.Claim}, targeted)
+					mu.Lock()
+					delete(deferred, key)
+					delete(onRead, key)
+					mu.Unlock()
+				}()
 			}
 		},
 	}
@@ -237,10 +269,12 @@ type modelTotalsFlight struct {
 }
 
 type factTotalsObserver struct {
-	issue    string
-	boundary time.Time
-	started  func(record.LaunchKey)
-	observe  func(record.LaunchKey, *record.LaunchRead) func()
+	issue       string
+	boundary    time.Time
+	started     func(record.LaunchKey)
+	observe     func(record.LaunchKey, *record.LaunchRead) func()
+	skipBooting func(record.LaunchKey) bool
+	only        record.LaunchKey
 }
 
 func (w *workflowRuntime) readSharedModelTotals(ctx context.Context, clock supervise.Clock, token claim.Token, conn runtime.Conn, boundary time.Time) (modelTotalsObservation, bool) {
@@ -301,6 +335,14 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token, 
 		}
 		view := machine.View()
 		if view.Locator == nil {
+			continue
+		}
+		key := record.LaunchKey{Claim: agent, Generation: view.Generation}
+		if observed.only.Claim != "" && observed.only != key {
+			continue
+		}
+		if observed.skipBooting != nil && supervise.IsBooting(view.State) && observed.skipBooting(key) {
+			w.log.Info(skippedReadLine, "claim", string(agent), "generation", view.Generation)
 			continue
 		}
 		conn, ok := sup.deps.Conns.Conn(agent)

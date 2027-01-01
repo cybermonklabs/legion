@@ -1,4 +1,4 @@
-import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
+import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream-constants";
 import type {
   AgentInterruptNoAnswerCause,
   AskThreadPage,
@@ -47,6 +47,7 @@ import {
   WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
 } from "@legion/contracts/dispatch-api-limits";
 import type { CommentBodyInput, CommentBodyV2, MeInbox } from "@legion/contracts/dispatch-api-v2";
+import { everyRow } from "@legion/contracts/whole-list";
 
 import {
   type BrowserRequestTiming,
@@ -61,8 +62,6 @@ import { runningBuild } from "./build";
 import type { DeleteRoute } from "./delete-routes";
 import { noteDispatchTime } from "./dispatch-clock";
 import { noteEndedRoute } from "./event-compatibility";
-import { everyRow } from "./every-row";
-import { everyRow as wholeList } from "./every-row-by-key";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -104,6 +103,7 @@ import type {
   NewIssueSettings,
   ParentStatusConflictIssue,
   ProjectDefaultAssignee,
+  RecordResponse,
   StatusChangeEntry,
   TargetCandidate,
   UserIssueState,
@@ -429,6 +429,14 @@ export function isDecisionBlockInBody(error: unknown): error is ApiError {
   return error instanceof ApiError && error.code === "DECISION_BLOCK_IN_BODY";
 }
 
+export function isDocumentLoads(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409 && error.code === "DOCUMENT_LOADS";
+}
+
+export function isDocumentLive(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409 && error.code === "DOCUMENT_LIVE";
+}
+
 export function isDocumentUnloadable(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409 && error.code === "DOCUMENT_UNLOADABLE";
 }
@@ -514,6 +522,10 @@ export function isReadRefusal(error: unknown): boolean {
   );
 }
 
+export function isMissingOrForbidden(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 403 || error.status === 404);
+}
+
 export function isRetryableQueryError(error: unknown): boolean {
   return (
     !isUnauthorized(error) &&
@@ -531,6 +543,7 @@ export function isRetryableQueryError(error: unknown): boolean {
 }
 
 const BUSY_CODES: ReadonlySet<string> = new Set(["DATABASE_BUSY", "REQUEST_TIMEOUT"]);
+const ENDED_ROUTE_CODES: ReadonlySet<string> = new Set(["API_V1_ENDED", "API_ROUTE_ENDED"]);
 
 export function busyRetryAfterMs(error: unknown): number | undefined {
   if (!(error instanceof ApiError) || error.status !== 503) return undefined;
@@ -705,10 +718,30 @@ export function revokeSignInRequest(signInId: string): WriteRequest<void> {
 }
 
 export function revokeCredentialGrantRequest(grantId: string): WriteRequest<void> {
-  return {
-    method: "POST",
-    path: routeUrl("/api/v1/credential-grants/{id}/revoke", { id: grantId }),
-  };
+  return writeRequest("delete", "/api/v2/credential-grants/{id}", {
+    id: grantId,
+  }) as WriteRequest<void>;
+}
+
+function credentialRequestStateRequest(
+  recordId: string,
+  body: Body<"/api/v2/credential-requests/{id}/state", "put">
+) {
+  return writeRequest("put", "/api/v2/credential-requests/{id}/state", { id: recordId }, body);
+}
+
+export function credentialDenialRequest(
+  recordId: string,
+  { code }: { readonly code: string }
+): WriteRequest<RecordResponse> {
+  return credentialRequestStateRequest(recordId, {
+    code,
+    state: "denied",
+  }) as WriteRequest<RecordResponse>;
+}
+
+export function credentialDismissalRequest(recordId: string): WriteRequest<void> {
+  return credentialRequestStateRequest(recordId, { state: "dismissed" }) as WriteRequest<void>;
 }
 
 export function askFollowerRequest(id: string, sessionId: string): WriteRequest<void> {
@@ -873,8 +906,9 @@ async function errorFrom(response: Response): Promise<ApiError> {
   );
 }
 
+export const LIST_KEPT_CHANGING = "This list kept changing while it was read. Try again.";
+
 const REFERENCE_READS_IN_FLIGHT = 6;
-const LIST_PAGE = 200;
 
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
 
@@ -1263,16 +1297,26 @@ export class DispatchApiClient {
       );
       if (!response.ok) {
         const refusal = await errorFrom(response);
-        if (refusal.status === 410 && refusal.code === "API_V1_ENDED") noteEndedRoute();
+        if (refusal.status === 410 && apiErrorCodeIn(refusal, ENDED_ROUTE_CODES)) noteEndedRoute();
         throw refusal;
       }
       return response;
     };
-    return retryNoRoute(attempt, isNoRoute, {
-      exhausted: notOfferedYetError,
-      signal: init.signal,
-      sleep: this.wait,
-    });
+    const rewriteStream =
+      (init.method ?? "GET") === "GET" &&
+      /^\/api\/v2\/asks\/[^/?]+\/rewrites\/stream\?/.test(path) &&
+      new URLSearchParams(path.slice(path.indexOf("?") + 1)).has("at");
+    return retryNoRoute(
+      attempt,
+      (error) =>
+        isNoRoute(error) ||
+        (rewriteStream &&
+          error instanceof ApiError &&
+          error.status === 400 &&
+          error.code === "QUERY_KEY_UNKNOWN" &&
+          error.body.key === "at"),
+      { exhausted: notOfferedYetError, signal: init.signal, sleep: this.wait }
+    );
   }
 
   private response(
@@ -1478,8 +1522,10 @@ export class DispatchApiClient {
   }
 
   async listProjectDefaultAssignees(): Promise<ProjectDefaultAssignee[]> {
-    const projects = await everyRow((offset) =>
-      this.read("/api/v2/projects", {}, { include: ["default_assignee"], limit: LIST_PAGE, offset })
+    const projects = await everyRow(
+      (page) => this.read("/api/v2/projects", {}, { include: ["default_assignee"], ...page }),
+      (project) => project.key,
+      LIST_KEPT_CHANGING
     );
     return projects.flatMap(({ default_assignee: assignee, key }) =>
       assignee === undefined ? [] : [{ assignee, project: key }]
@@ -1539,8 +1585,10 @@ export class DispatchApiClient {
   }
 
   listAgentTokens() {
-    return everyRow((offset) =>
-      this.read("/api/v2/me/agent-tokens", {}, { limit: LIST_PAGE, offset })
+    return everyRow(
+      (page) => this.read("/api/v2/me/agent-tokens", {}, page),
+      (token) => token.id,
+      LIST_KEPT_CHANGING
     );
   }
 
@@ -1561,7 +1609,11 @@ export class DispatchApiClient {
   }
 
   listUsers(): Promise<DispatchUser[]> {
-    return everyRow((offset) => this.read("/api/v2/users", {}, { limit: LIST_PAGE, offset }));
+    return everyRow(
+      (page) => this.read("/api/v2/users", {}, page),
+      (user) => user.login,
+      LIST_KEPT_CHANGING
+    );
   }
 
   async listIssues(query: Query<"/api/v1/issues", "get"> = {}) {
@@ -1692,16 +1744,21 @@ export class DispatchApiClient {
     );
   }
 
-  getAsksWaitingCount() {
-    return this.read("/api/v2/me/asks/waiting-count", {});
-  }
-
   getProjectAsksWaitingCount(key: string) {
     return this.read("/api/v1/projects/{key}/asks/waiting-count", { key });
   }
 
   getProjectLabels(key: string) {
     return this.read("/api/v2/projects/{key}/labels", { key });
+  }
+
+  listProjectPlans(key: string, offset: number, signal?: AbortSignal) {
+    return this.read(
+      "/api/v2/projects/{key}/plans",
+      { key },
+      { offset },
+      { signal, cache: "no-store" }
+    );
   }
 
   getSessionAskCounts() {
@@ -2523,18 +2580,22 @@ export class DispatchApiClient {
 
   denyCredentialRecord(
     recordId: string,
-    body: Body<"/api/v1/credential-requests/{id}/deny", "post">,
+    typed: { readonly code: string },
     bounds: WriteBounds
-  ) {
-    return this.post("/api/v1/credential-requests/{id}/deny", { id: recordId }, body, bounds);
+  ): Promise<RecordResponse> {
+    return this.send(credentialDenialRequest(recordId, typed), bounds);
   }
 
   lookupMachineCredential(code: string, bounds: WriteBounds) {
-    return this.post("/api/v1/credential-requests/machine-lookup", {}, { code }, bounds);
+    return this.post("/api/v2/machine-login-lookups", {}, { code }, bounds);
   }
 
   getCredentialGrants() {
-    return this.read("/api/v1/credential-grants", {}, { approver: "me" });
+    return everyRow(
+      (page) => this.read("/api/v2/credential-grants", {}, page),
+      (grant) => grant.grant_id,
+      LIST_KEPT_CHANGING
+    );
   }
 
   async revokeCredentialGrant(grantId: string, bounds: WriteBounds): Promise<void> {
@@ -2542,18 +2603,14 @@ export class DispatchApiClient {
   }
 
   async dismissCredentialRequest(recordId: string, bounds: WriteBounds): Promise<void> {
-    await this.post(
-      "/api/v1/credential-requests/{id}/dismiss",
-      { id: recordId },
-      undefined,
-      bounds
-    );
+    await this.send(credentialDismissalRequest(recordId), bounds);
   }
 
   getMachineLogins() {
-    return wholeList(
+    return everyRow(
       (page) => this.read("/api/v2/machine-logins", {}, page),
-      (login) => login.credential_id
+      (login) => login.credential_id,
+      LIST_KEPT_CHANGING
     );
   }
 
@@ -2562,9 +2619,10 @@ export class DispatchApiClient {
   }
 
   getSignIns() {
-    return wholeList(
+    return everyRow(
       (page) => this.read("/api/v2/me/signins", {}, page),
-      (signIn) => signIn.signin_id
+      (signIn) => signIn.signin_id,
+      LIST_KEPT_CHANGING
     );
   }
 
@@ -2573,7 +2631,7 @@ export class DispatchApiClient {
   }
 
   getCredentialCapabilities() {
-    return this.read("/api/v1/credentials/capabilities", {});
+    return this.read("/api/v2/settings/credential-broker", {});
   }
 
   getNewIssueSettings(): Promise<NewIssueSettings> {

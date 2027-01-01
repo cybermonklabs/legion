@@ -482,13 +482,13 @@ async function seed() {
     default_assignee: input.person,
   });
   need(project.status === 201, "producer-creates-public-project");
-  const parent = await person("POST", "/api/v1/issues", {
+  const parent = await person("POST", "/api/v2/issues", {
     project: "CLNT",
     title: "Client proof ordinary parent",
     force: true,
     priority: 2,
   });
-  const p0 = await person("POST", "/api/v1/issues", {
+  const p0 = await person("POST", "/api/v2/issues", {
     project: "CLNT",
     title: "Client proof P0 parent",
     force: true,
@@ -661,7 +661,7 @@ async function consent() {
       await typed.fill(code);
       const lookup = activePage.waitForResponse(
         (response) =>
-          new URL(response.url()).pathname === "/api/v1/credential-requests/machine-lookup" &&
+          new URL(response.url()).pathname === "/api/v2/machine-login-lookups" &&
           response.request().method() === "POST"
       );
       await activePage.getByRole("button", { name: "Look up", exact: true }).click();
