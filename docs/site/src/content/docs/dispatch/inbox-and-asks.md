@@ -395,7 +395,7 @@ Under those two lines the row has its own line of controls:
   From 1024 px the card opens in the right column. Below 1024 px the row opens in place of the
   list. In the drawer the card opens in the row.
   After **Save answer** the row stays where it was and reads **Answer changed**.
-- Where Dispatch takes no change, the reason stands in its place: `An approval can't be changed`, `Closed, so it can't be changed`, `Taken back: answer it again from the Inbox` after you took the answer back, `Open again: answer it from the Inbox`, or `Changed since` when a later answer replaced yours.
+- Where Dispatch takes no change, the reason stands in its place: `An approval can't be changed`, `Closed, so it can't be changed`, `Taken back: answer it again from the Inbox` while the ask you took your answer back from is open, `Open again: answer it from the Inbox`, or `Changed since` when a later answer replaced yours.
 
 A row of an ask you only replied on has neither control.
 On the row you are on, `a` presses **Agree** and `r` presses **Change answer**, and `Tab` reaches both.
@@ -627,12 +627,17 @@ An answer you gave can also be changed from its row in [Done](#done).
 
 An answer you sent by mistake can be taken back.
 Under your answer, beside **Change answer**, the card shows **Take back answer**, to you and nobody else.
+The **Change answer** form shows it too, after **Cancel**.
 One press opens the ask again, with no option picked and the words you wrote back in the box, and the focus on the first option.
+In the Conversation tab's tree, open your answer's row with **Edit** or `e` and press **Take back answer**:
+the answer's row goes, and the question's row opens its answer box with your words and the focus in it.
 Approvals have no Take back answer: record a new review on the document instead.
 
 The agent that asked receives the ask opened again, with the answer you took back.
+The ask is back in your Inbox under **Waiting on you**.
 The answer stays on the ask, marked taken back:
 the card reads **Answer taken back** and the time, the issue's history and Activity say you took back the answer, and Done and your answer list mark it `taken back`.
+The card keeps that answer in its history after the agent closes the ask.
 You can then answer again, reply with **Ask back**, or leave the ask open.
 
 If the agent closed the ask, or someone changed the answer, after you opened the card, Dispatch takes nothing back and says why.
@@ -655,6 +660,7 @@ offers **Ask back instead** and **Answer with it anyway**.
 A pick you did not mean can be cleared before you send.
 On an ask where only one option can be picked, **Clear selection** stands under the options once you pick one.
 Press it and no option is picked, the focus goes back to the first option, and the action reads **Ask back** again, so your words go as a reply and record no answer.
+The **Change answer** form has no **Clear selection**: use **Take back answer** there to remove your answer.
 On an ask where several options can be picked, press a picked option again to clear it.
 
 ### Reply thread
