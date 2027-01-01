@@ -92,7 +92,7 @@ _CONTROLS = [
         patch = "faults/" + fault + ".patch",
         services = [],
         target_compatible_with = ["@platforms//os:linux"],
-        test = ":logread_natslive_test",
+        test = ":logread_natslive_test_shard_1",
     )
     for fault, case, message in _CONTROLS
 ]

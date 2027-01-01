@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { legacyDispatchIssueSubject, uncapturedTopicWarning } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
+import { hostRecord } from "@legion/envoy-client/host/records";
 import { wssServers } from "@legion/envoy-client/test/path-token";
-import { hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
+import { HOST_RECORD_ENTRY, hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -1652,6 +1653,54 @@ describe("task subagents on the native path", () => {
       );
       expect(mail).toHaveLength(2);
       expect(host.shown("words on the")).toEqual([]);
+    })
+  );
+});
+
+describe("a session on the native path whose messages envoy-agent brought before", () => {
+  restoreEnvironment(["ENVOY_ASKED_FILE"]);
+  const KEPT = "notifications.team.native-way-kept";
+  const LEFT = "notifications.team.native-way-left";
+  const NEW = "notifications.team.native-way-new";
+
+  test(
+    "starts, and follows what the agent followed there, also a topic that was there only for a role before",
+    inRow(async () => {
+      const file = join(workDirectory(), "envoy-asked.json");
+      writeFileSync(file, JSON.stringify({ topics: [NEW], session: RECORDED_SESSION }));
+      process.env.ENVOY_ASKED_FILE = file;
+      const binding = { sessionId: RECORDED_SESSION, journalId: RECORDED_SESSION };
+      const topics = [RECORDED_AGENT, KEPT, LEFT];
+      const list = hostRecord(
+        binding,
+        "follow-change",
+        { operation: "replace", topics, asked: [KEPT, LEFT], rowTaken: true },
+        1
+      );
+      const journal = new ConfirmedJournal([
+        earlierRow("custom", { customType: HOST_RECORD_ENTRY, data: { records: [list] } }),
+      ]);
+      journal.append("custom", {
+        customType: "envoy-borrowed-follows",
+        data: { sessionID: RECORDED_SESSION, bySubagents: [], byRole: [NEW] },
+      });
+
+      const { envoy } = await start(
+        "asked-file",
+        new StandInEnvoy(),
+        { followedAtListener: [RECORDED_AGENT, KEPT, NEW] },
+        journal
+      );
+
+      const followed = await envoy.library.options.host.wholeList();
+      const names = followed === "not-known" ? followed : followed.map(({ topic }) => topic);
+      expect(names).toContain(KEPT);
+      expect(names).toContain(NEW);
+      expect(names).not.toContain(LEFT);
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+        session: RECORDED_SESSION,
+        taken_over: true,
+      });
     })
   );
 });

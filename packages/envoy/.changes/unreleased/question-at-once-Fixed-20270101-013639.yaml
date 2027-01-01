@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  On an issue's Threads tab, a question opened from the list is drawn at once from the list's copy
+  of it. Before, the answer box came only after the question was read again, so Enter, the digit for
+  an option or the digit for Other pressed at once, and the letters typed after them, went to the
+  page: a digit could change the issue's priority. Now they act on the card, and the answer box
+  keeps its words, caret, place and undo when the question's own read arrives. Until that read
+  arrives, no send of the card goes out: Answer, Ask back, Decline, Reply, Retry, Hand this question
+  to, Rewrite, Define, Pin and uploads do nothing, keep their words, say "Send waits until the
+  thread loads.", and send nothing later by themselves. If the read brings a changed question, the
+  typed words stay, an option that is gone or reworded is no longer picked, and the same press
+  repeated within one second of the change is refused. If the read is refused (403 or 404), the card
+  goes and the pane says "Could not load this thread.". If the read fails in another way, the card
+  stays, the same words and a Retry stand above it, and its sends still wait. Approvals and decisions
+  whose document is loading still wait for their read, and the Inbox is unchanged.
+time: 2027-01-01T01:36:39Z
+custom:
+  Issue: INFRA-9221
