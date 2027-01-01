@@ -76,10 +76,10 @@ func (w *sightWalk) try(writer sightCaller, rule string, write sightWrite) *http
 	if other, changed := w.atNobodys(write); changed {
 		nobodys = sync.OnceValue(func() *httptest.ResponseRecorder { return w.send(writer, other) })
 	}
-	if nobodys != nil && (write.pair || writer.who == sightOutsiderReader && !taken(response)) {
+	if nobodys != nil && (write.pair || writer.who == w.outsider.who && !taken(response)) {
 		w.judge.tells(route, writer.who, call, response, nobodys())
 	}
-	if member := w.told[name+step]; member != nil && (writer.who == sightOutsiderReader || response.Code >= http.StatusInternalServerError) {
+	if member := w.told[name+step]; member != nil && (writer.who == w.outsider.who || response.Code >= http.StatusInternalServerError) {
 		w.judge.status(route, writer.who, call, member, response, nobodys)
 	}
 	return response
@@ -228,7 +228,7 @@ func (w *sightWalk) statuses(writer sightCaller) {
 
 func (w *sightWalk) walkStatuses() {
 	w.t.Helper()
-	for _, writer := range []sightCaller{w.member, w.outsider, w.restricted, w.agent} {
+	for _, writer := range w.some(w.member, w.outsider, w.restricted, w.agent) {
 		w.statuses(writer)
 	}
 }
@@ -291,11 +291,11 @@ func (w *sightWalk) direct() {
 	const pattern = "/agents/{session_id}/messages"
 	const post, get = http.MethodPost, http.MethodGet
 	const hidden = testserver.SightHiddenAgentSession
-	for _, writer := range []sightCaller{
+	for _, writer := range w.some(
 		w.member, w.hiddenAgent, w.outsider, w.restricted, w.agent, w.noList, w.token,
-		{who: "outsiders-agent", agent: w.agentOf("session-of-outsider-1", apitest.SightOutsider, apitest.SightSeen)},
+		sightCaller{who: "outsiders-agent", agent: w.agentOf("session-of-outsider-1", apitest.SightOutsider, apitest.SightSeen)},
 		w.unseeing,
-	} {
+	) {
 		for _, version := range []string{"/api/v1", "/api/v2"} {
 			on := version + "/agents/" + hidden + "/messages"
 			sent := w.try(writer, "", sightWrite{step: "a direct message to the hidden agent", method: post, pattern: version + pattern, path: on,
@@ -324,7 +324,7 @@ const (
 
 func (w *sightWalk) onHidden() {
 	w.t.Helper()
-	writers := []sightCaller{w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.unseeing}
+	writers := w.some(w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.unseeing)
 	hidden := w.f.Hidden
 	w.judge.place = sightOnHidden
 	defer func() { w.judge.place = "" }()
@@ -390,7 +390,9 @@ func (w *sightWalk) keptRefusals() {
 
 func (w *sightWalk) repeats(hub apitest.ProjectFixture) {
 	w.t.Helper()
-	w.keptRefusals()
+	if w.world == sightWhilePrivate {
+		w.keptRefusals()
+	}
 	f, hidden := w.f, w.f.Hidden.Issue
 	if issues := f.PlantedIDs["issue"]; len(issues) > 0 {
 		hidden = issues[0]
@@ -424,7 +426,7 @@ func (w *sightWalk) repeats(hub apitest.ProjectFixture) {
 			continue
 		}
 		w.judge.witness(route, sightHiddenAgentReader, call, f.ServeAgent(w.t, f.HiddenAgent, http.MethodPost, write.path, write.body, key))
-		repeat := f.ServeAgent(w.t, f.SeenAgent, http.MethodPost, write.path, write.body, key)
+		repeat := f.ServeAgent(w.t, *w.agent.agent, http.MethodPost, write.path, write.body, key)
 		w.judge.answer(route, w.agent.who, call, repeat)
 		if repeat.Code >= http.StatusInternalServerError {
 			w.t.Errorf("a repeat of POST %s by the agent for SEEN answers %d %.300s", write.path, repeat.Code, repeat.Body.String())

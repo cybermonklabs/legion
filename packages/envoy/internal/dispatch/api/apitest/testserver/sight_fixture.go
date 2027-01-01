@@ -117,6 +117,19 @@ func NewSightFixtureServing(t *testing.T, register RegisterServer) *SightFixture
 
 func SightFixtureOn(t *testing.T, rig *BrokerTokenRig, seed func(*SightFixture)) *SightFixture {
 	t.Helper()
+	return sightFixtureOn(t, rig, seed, true)
+}
+
+// SightFixtureWhilePublicOn holds the world of SightFixtureOn but for one thing: HIDDEN never turns
+// private. It keeps its list, which names the member, so no project is private, and of the
+// people only a limited member who is not on that list may not see it.
+func SightFixtureWhilePublicOn(t *testing.T, rig *BrokerTokenRig, seed func(*SightFixture)) *SightFixture {
+	t.Helper()
+	return sightFixtureOn(t, rig, seed, false)
+}
+
+func sightFixtureOn(t *testing.T, rig *BrokerTokenRig, seed func(*SightFixture), private bool) *SightFixture {
+	t.Helper()
 	fixture := &SightFixture{Rig: rig, HiddenSession: apitest.SightHiddenSession, WalkValues: map[string]string{}, seenValues: map[string]string{},
 		PlantedIDs: map[string][]string{}, DriveValues: map[string]string{}, WalkCalls: map[string][]apitest.SightCall{}}
 	plant := func(string, string, string) string { return "" }
@@ -151,13 +164,15 @@ func SightFixtureOn(t *testing.T, rig *BrokerTokenRig, seed func(*SightFixture))
 	}
 	ctx := context.Background()
 	by := model.Actor{Kind: "user", ID: "alice"}
-	apitest.AccessWrite(t, rig.Database, "make HIDDEN private", func(tx pgx.Tx) error {
-		if _, _, err := access.SetOwner(ctx, tx, rig.Deps.Events, apitest.SightHidden, "alice", by); err != nil {
+	if private {
+		apitest.AccessWrite(t, rig.Database, "make HIDDEN private", func(tx pgx.Tx) error {
+			if _, _, err := access.SetOwner(ctx, tx, rig.Deps.Events, apitest.SightHidden, "alice", by); err != nil {
+				return err
+			}
+			_, _, err := access.SetVisibility(ctx, tx, rig.Deps.Events, apitest.SightHidden, model.ProjectPrivate, by)
 			return err
-		}
-		_, _, err := access.SetVisibility(ctx, tx, rig.Deps.Events, apitest.SightHidden, model.ProjectPrivate, by)
-		return err
-	})
+		})
+	}
 	SeedMember(t, rig.Database, rig.Deps, apitest.SightControl, "full", apitest.SightHidden)
 	SeedMember(t, rig.Database, rig.Deps, apitest.SightOutsider, "full", "")
 	SeedMember(t, rig.Database, rig.Deps, apitest.SightRestricted, "restricted", apitest.SightSeen)

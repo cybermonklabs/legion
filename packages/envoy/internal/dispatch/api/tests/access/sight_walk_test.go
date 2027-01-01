@@ -256,15 +256,17 @@ func sightRunReportRow(route core.ApiRouteForTest) bool {
 	return route.Method == http.MethodGet && slices.Contains([]string{run + "/launches/{number}", run + "/report", run + "/reports/{receipt}"}, route.Pattern)
 }
 
-func holdSightWalkPart(t *testing.T) {
+func holdSightWalkPart(t *testing.T) { holdSightWalkIn(t, sightWhilePrivate) }
+
+func holdSightWalkIn(t *testing.T, world sightWorld) {
 	t.Parallel()
-	part, began := testPartOf(t, sightWalkParts, sightWalkTests()), time.Now()
+	part, began := testPartOf(t, sightWalkParts, world.tests()), time.Now()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	planSightOnce(t, tour)
-	w := &sightWalk{t: t, tour: tour, routes: map[string]core.ApiRouteForTest{}, told: map[string]*httptest.ResponseRecorder{}, heard: map[string]bool{}}
+	w := &sightWalk{world: world, t: t, tour: tour, routes: map[string]core.ApiRouteForTest{}, told: map[string]*httptest.ResponseRecorder{}, heard: map[string]bool{}}
 	t.Cleanup(func() { w.end(part) })
 	var seeds sightSeeds
-	f := testserver.SightFixtureOn(t, sightTourRig(tour), func(f *testserver.SightFixture) { seeds = plantSight(t, tour, f) })
+	f := world.fixture(t, sightTourRig(tour), func(f *testserver.SightFixture) { seeds = plantSight(t, tour, f) })
 	seenChild, seenHub := seeds.seenChild, seeds.hub
 	w.routed = seeds.routed
 	const privateReportText = "private-report-body-for-the-sight-walk"
@@ -273,7 +275,7 @@ func holdSightWalkPart(t *testing.T) {
 		t.Fatalf("raise HIDDEN's fence to 1: %v", err)
 	}
 	reportPaths := privateReport.Paths()
-	otherWorker := testserver.NewReportReadWorker(t, f.Rig, apitest.SightSeen, apitest.SightOutsider)
+	otherWorker := testserver.NewReportReadWorker(t, f.Rig, apitest.SightSeen, world.reportReader())
 	reportMarkers := []string{apitest.SightHidden, privateReport.ID, privateReport.Run, privateReport.HandoffID, privateReport.Session, privateReport.Summary, privateReportText}
 	f.WalkMarkers = append(f.WalkMarkers, privateReport.ID, privateReport.HandoffID, privateReportText)
 	if searched := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/search-results?q=Hidden+work", nil, apitest.SightControl); searched.Code != http.StatusOK {
@@ -406,7 +408,9 @@ func holdSightWalkPart(t *testing.T) {
 			continue
 		}
 		walked++
-		w.accounts(route)
+		if w.world == sightWhilePrivate {
+			w.accounts(route)
+		}
 		w.refusals(route)
 		if route.Method == http.MethodGet || answersEveryBrowserItsRule(route) || sightWalkWant(route, apitest.SightRestricted, true) || sightWalkWant(route, apitest.SightOutsider, true) {
 			visits.Add(route)

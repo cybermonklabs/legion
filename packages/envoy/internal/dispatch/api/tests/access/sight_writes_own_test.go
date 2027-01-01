@@ -202,20 +202,22 @@ func (w *sightWalk) issueAlone() string {
 func (w *sightWalk) walkOwn() {
 	w.t.Helper()
 	w.reset()
-	for _, writer := range []sightCaller{w.member, w.outsider, w.restricted, w.agent, w.noList} {
+	for _, writer := range w.some(w.member, w.outsider, w.restricted, w.agent, w.noList) {
 		person, past := writer.login, w.routed.past[writer.who]
 		if person == "" {
-			person = apitest.SightControl
+			person = w.world.agentsPerson()
 		}
 		if past == nil {
 			past = &sightPast{}
 		}
 		w.own(writer, person, past)
 	}
-	verified := sightCaller{who: "outsider-verified", login: apitest.TourPrincipalLogin}
-	if signedIn := w.send(verified, sightWrite{step: "a verified sign-in", method: http.MethodGet, path: "/api/v2/me"}); signedIn.Code != http.StatusOK {
-		w.t.Errorf("seed a verified sign-in: %d %.300s", signedIn.Code, signedIn.Body.String())
+	if w.world == sightWhilePrivate {
+		verified := sightCaller{who: "outsider-verified", login: apitest.TourPrincipalLogin}
+		if signedIn := w.send(verified, sightWrite{step: "a verified sign-in", method: http.MethodGet, path: "/api/v2/me"}); signedIn.Code != http.StatusOK {
+			w.t.Errorf("seed a verified sign-in: %d %.300s", signedIn.Code, signedIn.Body.String())
+		}
+		w.try(verified, "", sightWrite{step: "a verified person's GitHub account removed", method: http.MethodDelete, pattern: "/api/v2/me/github-account", path: "/api/v2/me/github-account"})
 	}
-	w.try(verified, "", sightWrite{step: "a verified person's GitHub account removed", method: http.MethodDelete, pattern: "/api/v2/me/github-account", path: "/api/v2/me/github-account"})
 	w.reset()
 }

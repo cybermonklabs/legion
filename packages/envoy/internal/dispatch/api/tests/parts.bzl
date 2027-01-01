@@ -752,6 +752,14 @@ _PARTS = {
         tags = _MEMORY + ["cpu:4"],
     )
     for part in range(1, 13)
+} | {
+    "limited_walk_%d_test" % part: _part(
+        ["limited_walk_%d" % part],
+        check = _SKIPS_CHECK,
+        plain = True,
+        tags = _MEMORY + ["cpu:4"],
+    )
+    for part in range(1, 13)
 }
 
 # These parts add a build, a server or a setting to a test, hold one that the race build leaves
