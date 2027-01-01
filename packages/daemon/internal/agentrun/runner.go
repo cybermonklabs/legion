@@ -175,6 +175,9 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 	if err := r.completeProofs(); err != nil {
 		return err
 	}
+	if err := r.newWorkspace(); err != nil {
+		return err
+	}
 	r.hub = acphub.New(filepath.Dir(settings.Journal), asked{r}, settings.Log)
 	if held, known := kept.Conversation(); known && held.ID == settings.Conversation {
 		r.findEarlier()
@@ -510,7 +513,7 @@ func (r *runner) announce() {
 	r.endsUnsent = len(r.journal.Unconfirmed()) > 0
 	state := State{Conversation: r.conversation, WantsTask: r.wantsTask, EndsUnsent: r.endsUnsent}
 	if r.turn != nil {
-		state.Turn = r.turn.id
+		state.Turn, state.Compacting = r.turn.id, r.turn.kind == journal.KindCompact
 	}
 	r.daemon.Changed(state)
 }

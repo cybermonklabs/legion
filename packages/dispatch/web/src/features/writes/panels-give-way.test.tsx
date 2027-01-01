@@ -15,7 +15,6 @@ import ConversationTreeTab from "../conversation-tree/ConversationTreeTab";
 import TreeViewTab from "../conversation-tree/TreeViewTab";
 import { samplePage } from "../conversation-tree/tree-fixtures";
 import { TREE_WORDS } from "../conversation-tree/tree-words";
-import { DeliverySettingsForm } from "../delivery/DeliverySettingsForm";
 import { CollaboratorsTab } from "../issue/CollaboratorsTab";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { PlanTab } from "../plan/PlanTab";
@@ -102,12 +101,6 @@ const PANELS = {
         legion_registry: "available",
         people: [],
       } as never),
-  },
-  "The delivery settings": {
-    draw: () => <DeliverySettingsForm />,
-    message: "Couldn't load the delivery settings.",
-    part: "main",
-    reads: () => spyOn(api, "getDeliverySettings").mockResolvedValue(null as never),
   },
   Activity: {
     draw: () => <ActivityTab issueKey="CORE-1" state={{}} />,

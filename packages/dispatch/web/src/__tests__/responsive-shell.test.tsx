@@ -101,7 +101,6 @@ const issue: IssueDetails = {
 const originalApi = {
   getCredentialCapabilities: api.getCredentialCapabilities,
   getCredentialPending: api.getCredentialPending,
-  getDeliverySettings: api.getDeliverySettings,
   getInbox: api.getInbox,
   getIssue: api.getIssue,
   getIssueReferences: api.getIssueReferences,
@@ -993,7 +992,6 @@ function answerGoToPages(): void {
     dispatch_sign_in: false,
     machine_code_page: false,
   });
-  api.getDeliverySettings = async () => null;
   api.getLegionDaemon = async () => null;
   api.getProjectAccess = () => new Promise<never>(() => {});
   api.getPushPublicKey = async () => ({ public_key: null });

@@ -9,6 +9,7 @@ import { firstFocusableIn, focusLost, landWhole } from "../../../components/focu
 import { focusGoesTo } from "../../../components/press-focus";
 import { useIsHuman } from "../../../hooks/useIsHuman";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
+import { NewMessageThread } from "../../issue-threads/NewMessageThread";
 import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-queries";
 import { useKeymap } from "../../shell/keymap";
@@ -18,7 +19,6 @@ import { issueAddress } from "../issue-address";
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, PRESET_NAMES, THREADS_WORDS } from "../page-words";
 import type { SlotProps } from "../slot-props";
-import { NewThread } from "./NewThread";
 import { ThreadList, useThreadLists } from "./ThreadList";
 import { OpenedRecord } from "./ThreadRecord";
 import { focusedEntry, recordChoice } from "./thread-address";
@@ -176,7 +176,7 @@ export function ThreadsView({
           />
         ) : null
       ) : newThread ? (
-        <NewThread
+        <NewMessageThread
           issueKey={issue.key}
           onSent={(message) => {
             setSent(message);

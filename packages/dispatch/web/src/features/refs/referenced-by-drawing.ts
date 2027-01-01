@@ -2,7 +2,6 @@ import type { InfiniteData } from "@tanstack/react-query";
 
 import { standsFailed } from "./reference-target";
 import {
-  heldReferencedByRows,
   type ReferencedByCount,
   type ReferencedByListState,
   type ReferencedByPage,
@@ -42,14 +41,8 @@ export function referencedByDrawing({
 }: ReferencedByDrawingInput): ReferencedByDrawing {
   const { pressing, window } = state;
   const view = referencedByView(state, pages, count, window);
-  const held = heldReferencedByRows(pages)?.length ?? 0;
-  const follows = pages?.pages.at(-1)?.more === true;
   const retries = view.failed || pressing === "retry";
-  const more =
-    state.surface === "details"
-      ? view.left !== undefined || held > window || view.reads
-      : view.more;
-  const control = pressing ?? (retries ? "retry" : more ? "more" : undefined);
+  const control = pressing ?? (retries ? "retry" : view.more ? "more" : undefined);
   const unavailable =
     !retries &&
     (standsFailed({ data: pages, errorUpdateCount: read.errorUpdateCount }) || view.refreshFailed)
@@ -63,7 +56,7 @@ export function referencedByDrawing({
         ? { disabled: busy, kind: "more", left: view.left }
         : undefined;
   return {
-    empty: pages !== undefined && !follows && held === 0,
+    empty: view.empty,
     footer,
     loading: read.isPending && !retries && unavailable === undefined,
     rows: view.rows,

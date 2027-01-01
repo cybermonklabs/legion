@@ -191,7 +191,14 @@ export async function fetchPinnedEvents(
   const events = await Promise.all(
     pinnedEventBatches(ids).map((batch) => listIssueEvents(issueKey, { ids: batch.join(",") }))
   );
-  return shownEvents(events.flat()).sort((left, right) => left.seq - right.seq);
+  return events.flat().sort((left, right) => left.seq - right.seq);
+}
+
+export function pinnedEventQueries(issueKey: string, ids: readonly string[]) {
+  return pinnedEventBatches(ids).map((batch) => ({
+    queryFn: () => fetchPinnedEvents(api.getIssueEvents.bind(api), issueKey, batch),
+    queryKey: ["events", issueKey, "margin-pinned", batch],
+  }));
 }
 
 function withoutAskThreadReplies(comments: Comment[]): Comment[] {
@@ -465,21 +472,18 @@ export function useMarginItems(
     owner?.kind === "issue" ? (userState.data?.[owner.key]?.dismissed ?? NO_PINS) : NO_PINS;
   const pinnedIds = pinnedEventIds(dismissed);
   const readsPins = tab === "pinned" && issueKey !== undefined;
-  const pinnedEventQueries = readsPins
-    ? pinnedEventBatches(pinnedIds).map((batch) => ({
-        queryFn: () => fetchPinnedEvents(api.getIssueEvents.bind(api), issueKey, batch),
-        queryKey: ["events", issueKey, "margin-pinned", batch],
-      }))
-    : [];
-  const pinnedEventResults = useQueries({ queries: pinnedEventQueries });
+  const eventPinQueries = readsPins ? pinnedEventQueries(issueKey, pinnedIds) : [];
+  const pinnedEventResults = useQueries({ queries: eventPinQueries });
   const pinnedEventReads = usePageReads(
-    pinnedEventQueries.map(({ queryKey }) => queryKey),
+    eventPinQueries.map(({ queryKey }) => queryKey),
     pinnedEventResults
   );
   const pinned = useSameRows(
-    pinnedEventResults
-      .flatMap(({ data }, at) => (pinnedEventReads[at]?.replaced === true ? [] : (data ?? [])))
-      .sort((left, right) => left.seq - right.seq)
+    shownEvents(
+      pinnedEventResults.flatMap(({ data }, at) =>
+        pinnedEventReads[at]?.replaced === true ? [] : (data ?? [])
+      )
+    ).sort((left, right) => left.seq - right.seq)
   );
   const showsDecisions =
     owner?.kind === "issue" && visibleArtifact?.primary === true && documentShown;
