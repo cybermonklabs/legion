@@ -22,7 +22,7 @@ import {
 import { useHeldSendOutcomes, useHeldSendsUnder } from "../conversation/held-sends";
 import { takesText } from "../shell/keymap";
 import { answerFormOf } from "./answer-form-element";
-import { sendsFromFocus } from "./ask-card-keys";
+import { sendsFromFocus } from "./ask-card";
 import { type AskPress, useInboxWrites } from "./ask-writes";
 import {
   INBOX_PANE_SELECTOR,

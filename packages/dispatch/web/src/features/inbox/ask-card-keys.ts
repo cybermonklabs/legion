@@ -1,6 +1,7 @@
 import { type KeyBinding, type KeymapScope, useKeymap } from "../shell/keymap";
 import { quoteReplyKey, quoteSelection } from "../threads/quote-reply";
 import { focusAnswerField } from "./answer-place";
+import { sendsFromFocus } from "./ask-card";
 import { ASK_OPTION_KEYS, allInOwnCard, askOptionForKey, inOwnCard } from "./option-digits";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 
@@ -78,13 +79,6 @@ export function askCardLeadKeys(card: () => Element | null): KeyBinding[] {
 }
 
 const OPTION_PLACES = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
-
-export function sendsFromFocus(card: Element | null, focus: Element | null): boolean {
-  if (card === null || focus === null || !card.contains(focus)) return false;
-  if (focus.matches(PANE_SCROLLER_SELECTOR)) return false;
-  const outside = focus.closest("[data-ask-documents], [data-ask-card-head]");
-  return outside === null || !card.contains(outside);
-}
 
 export function useAskCardKeys(
   card: () => Element | null,
