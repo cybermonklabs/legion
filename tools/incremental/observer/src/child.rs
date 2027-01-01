@@ -383,10 +383,11 @@ fn hear(said: &mut File, pid: i32) -> Result<i32> {
                 Err(_) => break,
             };
         }
-        // It stays there for who waits for it.
+        // It stays there for who waits for it. Where a thread of this process traces the child, the kernel also names one that only stopped.
         let mut how: siginfo_t = unsafe { std::mem::zeroed() };
         let asked = unsafe { waitid(P_PID, pid.cast_unsigned(), &raw mut how, WEXITED | WNOHANG | WNOWAIT) };
-        if asked != 0 && errno() == ECHILD || asked == 0 && unsafe { how.si_pid() } == pid {
+        let has_ended = [CLD_EXITED, CLD_KILLED, CLD_DUMPED].contains(&how.si_code);
+        if asked != 0 && errno() == ECHILD || asked == 0 && has_ended {
             break;
         }
     }
@@ -541,6 +542,34 @@ mod tests {
         let (say, said) = std::sync::mpsc::channel();
         std::thread::spawn(move || say.send(hear(&mut from, pid).is_err()));
         assert_eq!(said.recv_timeout(std::time::Duration::from_secs(5)), Ok(true), "it waits for a child that is dead");
+    }
+
+    /// Where the recorder traces, its tracer can have the child stopped for longer than a look takes.
+    #[test]
+    fn a_child_that_its_tracer_has_stopped_has_not_ended() {
+        let (from, to) = std::io::pipe().unwrap();
+        let mut from = File::from(OwnedFd::from(from));
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            unsafe {
+                pause();
+                _exit(0);
+            }
+        }
+        let (say, said) = std::sync::mpsc::channel();
+        let traces = std::thread::spawn(move || unsafe {
+            assert_eq!(ptrace(PTRACE_SEIZE, pid, 0, 0), 0);
+            assert_eq!(ptrace(PTRACE_INTERRUPT, pid, 0, 0), 0);
+            say.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert_eq!(write(to.as_raw_fd(), 7i32.to_ne_bytes().as_ptr().cast(), 4), 4);
+            kill(pid, SIGKILL);
+        });
+        said.recv().unwrap();
+        let heard = hear(&mut from, pid).map_err(|error| error.to_string());
+        traces.join().unwrap();
+        wait(pid);
+        assert_eq!(heard, Ok(7));
     }
 
     /// A process that has closed its first three descriptors gets those numbers for what it opens next, and the child puts the ends of
