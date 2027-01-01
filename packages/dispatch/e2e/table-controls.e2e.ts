@@ -3162,7 +3162,11 @@ test("a references Retry on the Artifacts tab keeps the keyboard focus while its
     reads.mode = "refuse";
     await createMessage(source.key, { body: `Once more dispatch://${issue.key}.` });
     await expect(alert).toBeVisible();
-    await alert.getByRole("button", { exact: true, name: "Retry" }).focus();
+    const retry = alert.getByRole("button", { exact: true, name: "Retry" });
+    await expect(retry, `${where}: a refused read offers Retry`).toHaveCount(0);
+    reads.mode = "fail";
+    await createMessage(source.key, { body: `And again dispatch://${issue.key}.` });
+    await retry.focus();
     reads.mode = "hold";
     await page.keyboard.press("Enter");
     await expect.poll(() => reads.held.length, `${where}: Retry sent no read`).toBe(1);

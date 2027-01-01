@@ -23,6 +23,7 @@ import {
 import { drawnIds } from "./inbox-view";
 import { inboxRead } from "./pick-writes";
 import { SPLIT_WIDTH } from "./reading-pane";
+import { expectFocusKept, expectHandedOn, returnToTab } from "./refused-read";
 import { answeredPost, refusePosts, WRITE_REFUSED } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -252,7 +253,7 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
 });
 
 // SLOW(>=2s): seeds asks and threads, then reads a refusal, an outage and a held recovery.
-test("inbox access: a refused read of the Inbox takes every row and the number away through no answer, and one Retry brings both halves back", async ({
+test("inbox access: a refused read of the Inbox takes every row, the number and Retry away, a later read with no answer brings back Retry alone, and one Retry brings both halves back", async ({
   page,
 }) => {
   const seeded = await seed();
@@ -277,27 +278,28 @@ test("inbox access: a refused read of the Inbox takes every row and the number a
     await page.goto("/");
     await expect.poll(() => listState(page)).toEqual({ empty: [], refused: false, rows });
     await expect(sidebarInbox(page)).toHaveText(/\d/);
+    const replyComes = (body: string) =>
+      createComment(seeded.thread.issueKey, { body, reply_to: seeded.thread.rootId }, asSession());
     ending = "refused";
-    await createComment(
-      seeded.thread.issueKey,
-      { body: "Recheck access to this reply.", reply_to: seeded.thread.rootId },
-      asSession()
-    );
+    await replyComes("Recheck access to this reply.");
     const failure = page.getByRole("alert").filter({ hasText: INBOX_REFUSED_TEXT });
     const retry = failure.getByRole("button", { name: "Retry", exact: true });
-    const nothing = async () => {
-      await expect(retry).toBeVisible();
+    const nothing = async (retries: 0 | 1) => {
+      await expect(failure).toBeVisible();
+      await expect(retry).toHaveCount(retries);
       await expect(page.locator("[data-inbox-row]")).toHaveCount(0);
       await expect(sidebarInbox(page)).toHaveText("Inbox");
     };
-    await nothing();
+    await nothing(0);
     ending = "unanswered";
+    await replyComes("Recheck it once more.");
+    await nothing(1);
     const beforeOutage = reads;
     await retry.click();
     await expect
       .poll(() => reads, { message: "a retry of the outage's read is out" })
       .toBeGreaterThan(beforeOutage + 1);
-    await nothing();
+    await nothing(1);
     await expect(page.getByText(STALE_TEXT, { exact: true })).toHaveCount(0);
     ending = "recovering";
     const beforeRecovery = reads;
@@ -369,7 +371,7 @@ for (const [which, reads] of [
 }
 
 // SLOW(>=2s): seeds asks and threads, then holds, refuses and lets through the new choice's read.
-test("a pick in Assignee whose read is refused gives the focus of the filter to the error's Retry, and its press brings the rows of the choice", async ({
+test("a pick in Assignee whose read is refused hands the focus of the filter on to the error's place, and the rows of the choice come on the return to the tab", async ({
   page,
 }) => {
   const { search, seeded } = await readyToPickBob(page);
@@ -386,14 +388,14 @@ test("a pick in Assignee whose read is refused gives the focus of the filter to 
     await expect(search).toBeFocused();
     release();
     const failure = page.getByRole("alert").filter({ hasText: INBOX_REFUSED_TEXT });
-    const retry = failure.getByRole("button", { exact: true, name: "Retry" });
-    await expect(retry).toBeFocused();
+    await expectHandedOn(failure);
     await expect(page.locator("[data-inbox-row]")).toHaveCount(0);
     refuses = false;
-    await page.keyboard.press("Enter");
+    await returnToTab(page);
     await expect
       .poll(() => listState(page, INBOX_REFUSED_TEXT))
       .toEqual({ empty: [], refused: false, rows: listedRows("/", seeded) });
+    await expectFocusKept(page);
   } finally {
     release();
   }
@@ -497,7 +499,7 @@ const ALL_THREADS: ChoicePress = {
 
 for (const press of [...CHOICE_PRESSES, ALL, ALL_THREADS]) {
   // SLOW(>=2s): seeds asks and threads, loads the page three times and waits out a read's retries.
-  test(`the Inbox press ${press.name}, which starts a read, keeps the focus with an answer and with none, and gives it to the error's Retry at a refusal`, async ({
+  test(`the Inbox press ${press.name}, which starts a read, keeps the focus with an answer and with none, and hands it on to the error's place at a refusal`, async ({
     page,
   }) => {
     const { search } = await readyToPickBob(page);
@@ -518,7 +520,7 @@ for (const press of [...CHOICE_PRESSES, ALL, ALL_THREADS]) {
         release();
         if (status === 403) {
           const failure = page.getByRole("alert").filter({ hasText: INBOX_REFUSED_TEXT });
-          await expect(failure.getByRole("button", { name: "Retry" })).toBeFocused();
+          await expectHandedOn(failure);
           continue;
         }
         const failed = page

@@ -1421,10 +1421,9 @@ test("an unsubscribe on the old issue page whose list Dispatch refuses after it 
     act(() => within(dialog).getByRole("button", { name: "Confirm" }).focus());
     await user.keyboard("{Enter}");
     const words = "Subscribed agents unavailable — Envoy listener unreachable.";
-    const alert = (await screen.findByText(words)).closest<HTMLElement>('[role="alert"]');
-    if (alert === null) throw new Error("the refused list stands in no alert");
-    const retry = within(alert).getByRole("button", { name: "Retry" });
-    await waitFor(() => expect(retry).toHaveFocus());
+    await screen.findByText(words);
+    await afterFrameAndTasks();
+    expectReplaced(words);
   } finally {
     view.unmount();
     restore();
@@ -5333,7 +5332,7 @@ test("the issue page goes when Dispatch refuses the issue's whole read and the p
 
 test.each([
   ["answers", async () => issue, "Conversation"],
-  ["is refused with a 403", () => Promise.reject(refusal()), "Retry"],
+  ["is refused with a 403", () => Promise.reject(refusal()), "Back to inbox"],
   [
     "is refused with a 404",
     () => Promise.reject(new ApiError(404, { error: "Issue not found" })),
