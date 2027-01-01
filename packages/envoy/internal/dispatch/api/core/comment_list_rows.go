@@ -115,15 +115,6 @@ func (c *CommentListCache) Get(key CommentListKey) *CommentList {
 	return element.Value.(*commentListEntry).list
 }
 
-func (c *CommentListCache) put(key CommentListKey, kept *CommentList) {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.putLocked(key, kept)
-}
-
 // KeepFrom keeps the list a read built unless Forget ran after the read took generation
 // (GenerationNow): after a test restore, the same basis can come again with other rows behind it.
 func (c *CommentListCache) KeepFrom(key CommentListKey, kept *CommentList, generation uint64) {

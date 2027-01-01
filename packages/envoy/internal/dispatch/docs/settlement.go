@@ -275,8 +275,13 @@ func (st *settlement) take(mayLoad bool) (settleStep, settleOutcome) {
 	if s.srv.GetDoc(room) == nil {
 		state.mu.Lock()
 		state.settleWarming++
+		reopens := state.opened
 		s.unlockState(room, state)
 		warmCtx := withOwnerVerified(st.parent)
+		// The document closed with this settlement still due. A first load by a write stays open for the writes after it.
+		if reopens {
+			warmCtx = withSettlementLoad(warmCtx)
+		}
 		if shuttingDown {
 			warmCtx = withShutdownLoad(warmCtx)
 		}

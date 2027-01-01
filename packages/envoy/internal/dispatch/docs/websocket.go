@@ -529,6 +529,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	}
 	state := s.lockState(room)
 	settlementLoads := state.settleWarming > 0
+	state.opened = true
 	state.recordIssueLocked(issue)
 	if isSettlementLoad(ctx) && state.liveWriter == nil {
 		state.warmed = &warmedRoom{doc: doc, load: counted}

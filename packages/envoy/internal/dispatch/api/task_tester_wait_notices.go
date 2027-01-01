@@ -104,7 +104,7 @@ func (s *server) noticeTesterWaits(ctx context.Context, now time.Time, issueBoun
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return 0, errors.New("tell architects of waiting tester reports: database unavailable")
 	}
-	ctx = store.WithBackgroundPass(poolguard.WithTransactionTracking(ctx))
+	ctx = s.Deps.WorkflowContext(store.WithBackgroundPass(poolguard.WithTransactionTracking(ctx)))
 	cutoff := now.Add(-testerWaitNoticeAfter)
 	var issues []string
 	if err := s.Deps.Store.Pool.QueryRow(ctx, testerWaitsOwedIssues, cutoff).Scan(&issues); err != nil {
