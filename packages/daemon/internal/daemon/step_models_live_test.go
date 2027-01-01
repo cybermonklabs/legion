@@ -114,8 +114,8 @@ type stepModelsEvent struct {
 }
 
 type stepModelsCopyRun struct {
-	command, output string
-	isError, ran    bool
+	command, branch, output string
+	isError, ran            bool
 }
 
 type stepModelsStandin struct {
@@ -417,6 +417,26 @@ func stepModelsWorkingCopyIn(text string) string {
 	return text[open+1 : at+end]
 }
 
+const stepModelsBranchLine = "Your task's branch is "
+
+func stepModelsBranchIn(text string) string {
+	_, rest, found := strings.Cut(text, stepModelsBranchLine)
+	if !found {
+		return ""
+	}
+	for at := strings.IndexByte(rest, '.'); at >= 0; {
+		if at+1 == len(rest) || rest[at+1] == ' ' || rest[at+1] == '\n' {
+			return rest[:at]
+		}
+		next := strings.IndexByte(rest[at+1:], '.')
+		if next < 0 {
+			break
+		}
+		at += next + 1
+	}
+	return rest
+}
+
 func stepModelsIdentityIn(text string) string {
 	_, object, found := strings.Cut(text, stepModelsIdentityLine)
 	if !found {
@@ -497,7 +517,7 @@ func (s *stepModelsStandin) place(turn stepModelsTurn) (int, stepModelsStep, int
 		}
 		s.step, s.inStep, s.inTurn = s.next, 0, true
 		s.identity, s.workingCopy = stepModelsIdentityIn(turn.text), stepModelsWorkingCopyIn(turn.text)
-		s.copies = append(s.copies, stepModelsCopyRun{command: s.workingCopy})
+		s.copies = append(s.copies, stepModelsCopyRun{command: s.workingCopy, branch: stepModelsBranchIn(turn.text)})
 		s.next++
 	} else if !s.inTurn {
 		return -1, stepModelsStep{}, 0
@@ -1724,9 +1744,18 @@ func (r *stepModelsLive) checkTaskCopy(issue *stepModelsIssue, step int) {
 		r.fails("the brief's working copy", "the daemon's layout names no working copy of %s: %v", branch, err)
 	}
 	run, found := r.panes[issue.implementer].copyRunOf(step)
+	pull := fmt.Sprintf("the head branch of %s#%d", liveRepo, issue.number)
 	switch {
-	case !found || run.command == "":
-		r.fails("the brief's working copy", "the brief of %s's implementer step %d names no working-copy command; each implementer brief must name it, retries too", issue.key, step+1)
+	case !found:
+		r.fails("the brief's working copy", "the stand-in of %s's implementer saw no brief of step %d", issue.key, step+1)
+	case step > 0:
+		if run.branch != pull || run.command != "" {
+			r.fails("the brief's working copy", "the brief of %s's implementer step %d names the branch %q and the working-copy command %q; want %q and no command: each implementer report links the open pull request #%d, and a retry keeps the head branch of the pull request an earlier attempt reported",
+				issue.key, step+1, run.branch, run.command, pull, issue.number)
+		}
+	case run.command == "" || run.branch != "`"+branch+"`":
+		r.fails("the brief's working copy", "the brief of %s's implementer step %d names the branch %q and the working-copy command %q; want `%s` and its working-copy command",
+			issue.key, step+1, run.branch, run.command, branch)
 	case !run.ran:
 		r.fails("the brief's working copy", "%s's implementer step %d ran `%s`, and its stand-in saw no result of that shell call", issue.key, step+1, run.command)
 	case run.isError || !slices.ContainsFunc(stepModelsOutputLines(run.output), func(line string) bool { return strings.TrimSpace(line) == dir }):
@@ -1754,6 +1783,11 @@ func (r *stepModelsLive) checkTaskCopy(issue *stepModelsIssue, step int) {
 	if stands != pushed || pushed != issue.head || issueStands != issue.base {
 		r.fails("the brief's working copy", "%s's working copy %s stands on %s, and its %s@origin is %s; want both at %s, the commit the implementer's report names. The issue's working copy %s stands on %s; want %s. Before its report the implementer runs the working-copy command of its brief, which fetches %s and makes its own copy on it",
 			issue.key, dir, stands, branch, pushed, issue.head, issue.workspace, issueStands, issue.base, branch)
+	}
+	if step > 0 {
+		r.note("the brief of %s's implementer step %d names %s and no working-copy command; the copy %s that step 1 made stands on %s, the commit %s@origin holds, and the issue's working copy stands on %s",
+			issue.key, step+1, pull, dir, stands, branch, issueStands)
+		return
 	}
 	r.note("%s's implementer step %d ran its brief's `%s`, which printed %s; that copy stands on %s, the commit %s@origin holds, and the issue's working copy stands on %s",
 		issue.key, step+1, run.command, dir, stands, branch, issueStands)
