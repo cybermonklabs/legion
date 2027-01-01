@@ -52,10 +52,16 @@ func FromArchive(ctx context.Context, database *store.Store) error {
 // which contain generated UUIDs or physical transaction IDs. For search_text_versions_spec.fill_token
 // it records whether the token matches the fill cursor, since only that comparison affects searches.
 func Digest(ctx context.Context, database *store.Store, tables []string) (string, error) {
+	return digestRows(ctx, database.Pool, tables)
+}
+
+func digestRows(ctx context.Context, conn interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, tables []string) (string, error) {
 	sum := sha256.New()
 	for _, table := range slices.Sorted(slices.Values(tables)) {
 		var digest string
-		if err := database.Pool.QueryRow(ctx, digestQuery(table)).Scan(&digest); err != nil {
+		if err := conn.QueryRow(ctx, digestQuery(table)).Scan(&digest); err != nil {
 			return "", fmt.Errorf("digest the rows of %s: %w", table, err)
 		}
 		fmt.Fprintf(sum, "%q %s\n", table, digest)

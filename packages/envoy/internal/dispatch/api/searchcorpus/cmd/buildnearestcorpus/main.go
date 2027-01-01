@@ -1,15 +1,18 @@
 package main
 
 import (
+	"context"
 	cryptorand "crypto/rand"
 	"fmt"
 	"math/rand/v2"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -24,6 +27,8 @@ func main() {
 	switch {
 	case len(os.Args) == 4 && os.Args[1] == "compare":
 		err = storetest.CompareSnapshotServers(os.Args[2], os.Args[3])
+	case len(os.Args) == 4 && os.Args[1] == "fixture-digest":
+		err = fixtureDigest(os.Args[2], os.Args[3])
 	case len(os.Args) == 3 && os.Args[1] == "fill-copy":
 		err = fillCopy(os.Args[2])
 	case len(os.Args) == 2 && os.Args[1] == "dump-key":
@@ -31,7 +36,7 @@ func main() {
 	case len(os.Args) == 2:
 		err = run(os.Args[1])
 	default:
-		fmt.Fprintln(os.Stderr, "usage: buildnearestcorpus clock | <socket directory> | compare <socket directory> <socket directory> | fill-copy <socket directory> | dump-key")
+		fmt.Fprintln(os.Stderr, "usage: buildnearestcorpus clock | <socket directory> | compare <restored socket> <fresh socket> | fill-copy <socket directory> | dump-key | fixture-digest <socket directory> <template>")
 		os.Exit(2)
 	}
 	if err != nil {
@@ -95,5 +100,26 @@ func fillCopy(socket string) error {
 	}
 	fmt.Fprintf(os.Stderr, "buildnearestcorpus: built %s in %s\n", reader, time.Since(began).Round(time.Millisecond))
 	fmt.Println(base, reader)
+	return nil
+}
+
+func fixtureDigest(socket, database string) error {
+	ctx := context.Background()
+	dsn := &url.URL{
+		Scheme:   "postgres",
+		User:     url.User("postgres"),
+		Path:     "/" + database,
+		RawQuery: url.Values{"host": {socket}, "sslmode": {"disable"}}.Encode(),
+	}
+	conn, err := pgx.Connect(ctx, dsn.String())
+	if err != nil {
+		return fmt.Errorf("connect to the fresh fixture %s: %w", database, err)
+	}
+	defer conn.Close(ctx)
+	digest, err := searchcorpus.NearestFixtureDigest(ctx, conn)
+	if err != nil {
+		return err
+	}
+	fmt.Println(digest)
 	return nil
 }

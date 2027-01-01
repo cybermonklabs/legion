@@ -229,7 +229,7 @@ func checkNearestArchiveCases(t *testing.T, all storetest.Filled) {
 					filled = few
 				}
 				database := storetest.OpenFilled(t, filled)
-				if err := searchcorpus.FromArchive(t.Context(), database); err != nil {
+				if err := searchcorpus.CheckNearestArchive(t.Context(), database, c.few); err != nil {
 					t.Fatal(err)
 				}
 				database.TextVersionsReachMargin = searchcorpus.CutReadsReachMargin

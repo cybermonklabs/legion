@@ -71,6 +71,13 @@ if [ -n "${PG_SNAPSHOT_ARCHIVE:-}" ]; then
       echo "pg_server.sh: invalid snapshot digest in $archive/archive.sha256" >&2
       exit 1
     fi
+    mapfile -t fixture_digests <"$archive/fixture.sha256"
+    if ((${#fixture_digests[@]} != 2)) ||
+       [[ ! ${fixture_digests[0]} =~ ^[a-f0-9]{64}$ || ! ${fixture_digests[1]} =~ ^[a-f0-9]{64}$ ]]; then
+      echo "pg_server.sh: invalid fresh fixture digests in $archive/fixture.sha256" >&2
+      exit 1
+    fi
+    set -- -c "legion_test.snapshot_fixture_digests=${fixture_digests[0]},${fixture_digests[1]}" "$@"
     archive=$archive/$digest.tar.zst
     actual=$(sha256sum -- "$archive")
     if [[ ${actual%% *} != "$digest" ]]; then

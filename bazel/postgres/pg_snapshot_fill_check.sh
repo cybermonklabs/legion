@@ -90,6 +90,7 @@ for template in "${templates[@]}"; do
 done
 expected=$(printf '%s\n' "${templates[@]}" | LC_ALL=C sort)
 key=$("$builder" dump-key)
+fixture_digests=()
 for side in restored fresh; do
   observed=$(sql "$side" postgres -c "select case when datallowconn or datconnlimit = -2 then 'unusable:' else '' end || datname
     from pg_database where starts_with(datname::text, 'dispatch_snapshot_') order by datname collate \"C\"")
@@ -113,6 +114,24 @@ for side in restored fresh; do
       where n.nspname in ('public', 'corpus', 'search_corpus') and c.relkind in ('r', 'm', 'i')
       order by 1, 2" >"$work/$side-$template.relations"
     [[ -s $work/$side-$template.relations ]] || fail "empty relation inventory for $side template $template"
+    # Read the map itself. Updating a row can clear a bit without changing a fork's size or
+    # pg_class.relallvisible before the next maintenance run.
+    sql "$side" "$template" -c "begin;
+      create schema snapshot_visibility_check;
+      create extension pg_visibility with schema snapshot_visibility_check;
+      select n.nspname, c.relname, v.blkno, v.all_visible, v.all_frozen
+      from pg_class c join pg_namespace n on n.oid = c.relnamespace
+      cross join lateral snapshot_visibility_check.pg_visibility_map(c.oid) v
+      where n.nspname in ('public', 'corpus', 'search_corpus') and c.relkind in ('r', 'm')
+        and (v.all_visible or v.all_frozen)
+      order by 1, 2, 3;
+      rollback" >"$work/$side-$template.visibility"
+    if [[ $side == fresh ]]; then
+      [[ -s $work/$side-$template.visibility ]] || fail "empty visibility maps for fresh template $template"
+      fixture_digest=$("$builder" fixture-digest "$work/$side" "$template") || fail "cannot digest fresh template $template"
+      [[ $fixture_digest =~ ^[a-f0-9]{64}$ ]] || fail "invalid fresh fixture digest for $template"
+      fixture_digests+=("$fixture_digest")
+    fi
     sql "$side" postgres -c "alter database \"$template\" with allow_connections false"
   done
 done
@@ -120,6 +139,7 @@ for template in "${templates[@]}"; do
   cmp -- "$work/restored-$template.dump" "$work/fresh-$template.dump" || fail "restored template $template differs from the fresh fill"
   cmp -- "$work/restored-$template.indexes" "$work/fresh-$template.indexes" || fail "restored template $template has different index definitions or readiness"
   cmp -- "$work/restored-$template.relations" "$work/fresh-$template.relations" || fail "restored template $template has different main or visibility-map fork sizes"
+  cmp -- "$work/restored-$template.visibility" "$work/fresh-$template.visibility" || fail "restored template $template has different visibility maps"
   printf 'Restored template %s and fresh fill agree on all %s dump bytes\n' "$template" "$(wc -c <"$work/restored-$template.dump")"
 done
 cmp -- "$work/restored.settings" "$work/fresh.settings" || fail 'restored databases have different role or database settings'
@@ -127,4 +147,5 @@ cmp -- "$work/restored.settings" "$work/fresh.settings" || fail 'restored databa
 mkdir -p -- "$verified"
 cp --reflink=auto -- "$archive" "$verified/$digest.tar.zst"
 printf '%s\n' "$digest" >"$verified/archive.sha256"
+printf '%s\n' "${fixture_digests[@]}" >"$verified/fixture.sha256"
 printf 'Verified PostgreSQL archive sha256:%s\n' "$digest"
