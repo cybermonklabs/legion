@@ -166,7 +166,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		case ownerWriteLock:
 			return ownerWrite(row, key)
 		case ownersTryShared:
-			take := OwnerLocks(Tried, []string{key})
+			take := ownerLock(row, Tried, key)
 			take.statement = statement
 			return take
 		}
