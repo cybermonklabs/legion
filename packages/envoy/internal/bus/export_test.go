@@ -6,8 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -93,10 +91,6 @@ var UnreadableCount = unreadableCount
 const UnreadableSubjectLine = unreadableSubjectLine
 
 const ListedDeletedMax = listedDeletedMax
-
-func BeforeReportEndsLife(conn *nats.Conn, before func()) {
-	lifeOf(conn).reportTaken.Store(&before)
-}
 
 var (
 	SkipAsRoot         = skipAsRoot

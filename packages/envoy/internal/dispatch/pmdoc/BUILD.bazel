@@ -412,6 +412,7 @@ go_test(
         "unchanged_rows_test.go",
         "uncovered_blocks_test.go",
         "units16_cases_test.go",
+        "update_empty_text_test.go",
         "update_runs_test.go",
         "update_test.go",
         "update_text_equality_test.go",

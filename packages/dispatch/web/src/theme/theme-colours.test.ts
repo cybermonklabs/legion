@@ -572,9 +572,9 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › pageRowBorder": ["border=page-line/slate-800"],
   "classes.ts › pageRowHoverBg": ["hover:bg=page-mark/slate-800"],
   "classes.ts › pageRowOption": [
-    "aria-pressed:bg=page-waiting-tint/orange-950",
-    "aria-pressed:text=page-ink/slate-100",
-    "hover:bg=page-waiting-tint/orange-950",
+    "has-aria-pressed:before:bg=page-waiting-tint/orange-950",
+    "has-aria-pressed:text=page-ink/slate-100",
+    "hover:before:bg=page-waiting-tint/orange-950",
   ],
   "classes.ts › pageSegmentBg": ["bg=page-hair/slate-700"],
   "classes.ts › pageSegmentProgressBg": ["bg=page-in-progress/amber-400"],
