@@ -164,7 +164,9 @@ async function command(
     }
     const http = /(?:HTTP |\()([45]\d\d)\b/.exec(stderr);
     if (http?.[1]) throw new HTTPError(Number(http[1]), argv[0] ?? "command", argv[2] ?? "read");
-    throw new Error(`${label} exited ${status}`);
+    // The Dispatch CLI prints its refusal on stdout, so name whichever stream holds one.
+    const said = (stdout.trim() || stderr.trim()).replace(/\s+/g, " ").slice(0, 400);
+    throw new Error(`${label} exited ${status}${said ? `: ${said}` : ""}`);
   }
   return stdout;
 }
