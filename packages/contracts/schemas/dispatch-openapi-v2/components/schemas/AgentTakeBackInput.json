@@ -1,10 +1,14 @@
 {
+  "additionalProperties": false,
   "properties": {
     "cursor": {
+      "maxLength": 256,
+      "minLength": 1,
       "type": "string"
     },
     "seq": {
       "format": "int64",
+      "minimum": 1,
       "type": "integer"
     }
   },

@@ -10,12 +10,20 @@
       "required": [
         "thinking"
       ]
+    },
+    {
+      "required": [
+        "take_back_turn"
+      ]
     }
   ],
   "properties": {
     "model": {
       "minLength": 1,
       "type": "string"
+    },
+    "take_back_turn": {
+      "$ref": "#/components/schemas/AgentTakeBackInput"
     },
     "thinking": {
       "minLength": 1,

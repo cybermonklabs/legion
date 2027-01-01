@@ -1,6 +1,6 @@
 {
   "patch": {
-    "description": "Change one setting of an agent, its model or its thinking level, under the same caller rules as sending the session a message. The body holds exactly one of model and thinking, with the new value, one of the values that the live view lists. A body that names neither, names both, names another member or gives an empty value is 400 INVALID_BODY. The route serves the sessions whose settings in the live view carry settable; a person changes those of any other session with a message, and here it answers 409 AGENT_NO_ANSWER with cause no_responder, as for a session that the caller may not see. Dispatch sends the change to the agent in the caller's name and waits up to five seconds for the answer, even if the client disconnects. Outcome set means that the agent took the change, and the live view shows the new value when the agent reports it. Outcome refused includes the agent's reason, and nothing changed. With no answer in time it is 409 AGENT_NO_ANSWER with cause timeout, and the setting may still change. An unconfigured or failed relay is 503 STREAM_UNAVAILABLE. Dispatch stores nothing.",
+    "description": "Change an agent: its model, its thinking level, or its conversation, which it takes back from a message, under the same caller rules as sending the session a message. The body holds exactly one of model, thinking and take_back_turn; anything else is 400 INVALID_BODY, and nothing changes. Dispatch sends the change to the agent in the caller's name and waits for the answer even if the client disconnects. Outcome refused includes the agent's reason. A session that nobody serves this way, or that the caller may not see, answers 409 AGENT_NO_ANSWER with cause no_responder. An unconfigured or failed relay is 503 STREAM_UNAVAILABLE. Model and thinking hold the new value, one of the values that the live view lists. They serve the sessions whose settings in the live view carry settable; a person changes those of any other session with a message. Dispatch waits up to five seconds. Outcome set means that the agent took the change, and the live view shows the new value when the agent reports it. With no answer in time it is 409 AGENT_NO_ANSWER with cause timeout, and the setting may still change. Dispatch stores nothing. Take_back_turn holds cursor, the takeBackCursor of a message in the live view, and seq, the highest seq that the caller's view has. The message and everything after it leave the agent's conversation. What the agent changed or sent stays. When somebody else wrote after seq, nothing is taken back. The agent first stops the turn that runs, also when the outcome is refused later. Dispatch waits up to 25 seconds. Outcome taken_back means that the message is out of the conversation, and the live view starts again without it. With no answer in time it is 409 AGENT_NO_ANSWER with cause timeout, and the message may still be taken back. Dispatch marks the messages that left the conversation as withdrawn, and with taken_back a reason says that it could not.",
     "operationId": "patchApiV2AgentsBySessionId",
     "parameters": [
       {
@@ -54,7 +54,7 @@
       "content": {
         "application/json": {
           "schema": {
-            "$ref": "#/components/schemas/AgentSettingInput"
+            "$ref": "#/components/schemas/AgentChangeInput"
           }
         }
       },
@@ -94,7 +94,14 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/AgentSettingResponse"
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/AgentSettingResponse"
+                },
+                {
+                  "$ref": "#/components/schemas/AgentTakeBackResponse"
+                }
+              ]
             }
           },
           "application/problem+json": {
