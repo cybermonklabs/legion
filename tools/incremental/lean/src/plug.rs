@@ -761,7 +761,6 @@ fn not_done(unit: &str) -> Ran {
         observed_by: None,
         took_ms: 0,
         read: Vec::new(),
-        copies: Box::default(),
         said_at: None,
     }
 }

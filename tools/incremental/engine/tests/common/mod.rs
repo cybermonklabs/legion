@@ -761,7 +761,6 @@ pub fn done(unit: &str, asked: Vec<Asked>) -> Ran {
         word: None,
         outputs: BTreeMap::new(),
         left: BTreeMap::new(),
-        copies: Box::default(),
         asked,
         parts: Vec::new(),
         used: None,

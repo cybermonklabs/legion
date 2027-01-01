@@ -182,40 +182,6 @@ fn what_the_run_left_and_the_store_reads_keeps_its_unit() {
     runs_then_keeps(&scratch, &mut plugin);
 }
 
-/// A host that keeps a copy of each output in its cache names it (`copies`), and the store keeps that file as its object where
-/// nobody may write it: the stamp is then that of the store's read there. `itself` is the output linked into the cache, as a
-/// checkout by hard links leaves it, and `beside` another file with the same bytes. The plug-in takes the stamp after it made
-/// its copy, as a link moves the time of a change.
-#[test]
-fn a_stamp_holds_where_the_store_keeps_the_copy_of_the_host() {
-    let scratch = Scratch::new();
-    let cache = scratch.store_dir().with_file_name("cache");
-    fs::create_dir_all(&cache).unwrap();
-    let run = |name: &str| {
-        let (out, copy) = (scratch.path(name), cache.join(name));
-        let _ = fs::remove_file(&copy);
-        fs::write(&out, name).unwrap();
-        if name == "itself" {
-            fs::set_permissions(&out, fs::Permissions::from_mode(0o444)).unwrap();
-            fs::hard_link(&out, &copy).unwrap();
-        } else {
-            fs::write(&copy, name).unwrap();
-            fs::set_permissions(&copy, fs::Permissions::from_mode(0o444)).unwrap();
-        }
-        let mut ran = with_path(done(name, Vec::new()), "o", name);
-        ran.copies.insert(out.clone(), copy);
-        with_left(ran, json!({"o": {"stamp": stamp_of(&out)}}))
-    };
-    let names = ["itself", "beside"];
-    let mut plugin = Closures::new(names.map(unit).into(), |_, asked| yes(asked), run);
-    runs_then_keeps(&scratch, &mut plugin);
-    let number = |path: &Path| fs::metadata(path).map(|there| (there.dev(), there.ino())).unwrap();
-    for name in names {
-        let object = scratch.store_dir().join("objects").join(digest(name.as_bytes()));
-        assert_eq!(number(&object), number(&cache.join(name)), "{name}: the store took a copy of its own");
-    }
-}
-
 /// A stamp is of a plain file alone: one of a directory or of a link says nothing of what is in it. A name in `left` that is
 /// no output of the line, and a text output, are not what a run left at a place either. Each of them makes the record not
 /// complete.

@@ -23,14 +23,14 @@ use memchr::memmem;
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, OnceCell, Ref, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, File, FileType, Metadata, TryLockError};
 use std::hash::{BuildHasher as _, BuildHasherDefault};
 use std::io::{self, ErrorKind, Read};
 use std::os::fd::AsRawFd as _;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -3523,115 +3523,8 @@ pub fn take_in_stamped(
     })
 }
 
-/// What [`take_in_beside`] found of the host's file.
-pub enum Beside {
-    /// It can't be kept, and nothing was read.
-    Not,
-    /// It had other bytes, or it changed while it was read, or it could not be linked: the file is to be copied, and `see` saw
-    /// each part of it once by then.
-    Other,
-    /// It had the same bytes. It is the object with this digest, or `scratch` is another name of it now.
-    Same {
-        /// The digest.
-        digest: String,
-        /// Whether somebody has the file of the output open for writing.
-        is_written_to: bool,
-        /// Whether `scratch` is another name of it, which goes in place of the object.
-        at_scratch: bool,
-        /// Its stamp right before the store's name, and the clock right before that name, where that stamp is the one that
-        /// the read found, and its handle held a lease for reading from the open to the name: the store looks at the object,
-        /// after its rename into the objects where `scratch` is the name, and takes its time of a change as its own move where
-        /// only that moved, and within this clock and the next one ([`is_named_between`]).
-        named: Option<(Stamp, SystemTime)>,
-        /// Its stamp and links as the read found them, before the link moved its time of a change.
-        read: (Stamp, u64),
-    },
-}
-
-/// As [`take_in`], where the host says that the file at `beside` has the same bytes: in place of a copy, each part is compared
-/// with that file, and where the output is that file itself, as a checkout by hard links leaves it, it is read once alone. It
-/// counts only where it is no link, nobody may write it, it is this user's on the file system of `objects` (a file there has
-/// `device`, which is not always the device of the directory), and where its open handle shows the same stamp before the
-/// read and after: a write moves its times. Where it is the same,
-/// and is not the object of that digest in `objects` already, `scratch` becomes another name of it. Where it is that object
-/// already, its time of a change moves, as a new name's would: a collection takes the age of a file with several names from
-/// it, and this run names the object in a record only later.
-///
-/// All of this is done with files that are open in the thread that reads ([`reading`]): another one has none of them. With
-/// `stamp`, and where it is [`Beside::Same`], it also gives the stamp of the output's own file right before the read, where it
-/// still had that one right after it, as [`take_in_stamped`] does.
-pub fn take_in_beside(
-    path: &Path,
-    beside: &Path,
-    objects: &Path,
-    device: u64,
-    scratch: &Path,
-    stamp: bool,
-    see: &mut (dyn FnMut(&[u8]) + Send),
-) -> io::Result<(Beside, Option<Stamp>)> {
-    thread_local! {
-        static PARTS: Cell<(Vec<u8>, Vec<u8>)> = const { Cell::new((Vec::new(), Vec::new())) };
-    }
-    reading(path, move || {
-        let Some((mut other, before, is_leased)) = open_beside(beside, device) else {
-            return Ok((Beside::Not, None));
-        };
-        let (mut file, is_written_to) = open(path)?;
-        let opened = file.metadata()?;
-        if opened.size() != before.size {
-            return Ok((Beside::Not, None));
-        }
-        // The output is the file beside itself, as a checkout by hard links leaves it: its bytes are those beside, and the one
-        // read gives their digest. Its stamp after the read still has to be the one before it.
-        let is_itself = (opened.dev(), opened.ino()) == before.file;
-        if IS_COUNTED.load(Ordering::Relaxed) && !is_itself {
-            READ.lock().unwrap_or_else(PoisonError::into_inner).push(beside.to_owned());
-        }
-        let (mut part, mut theirs) = PARTS.take();
-        part.resize(1 << 17, 0);
-        theirs.resize(1 << 17, 0);
-        let mut hash = Sha256::new();
-        let mut is_same = true;
-        loop {
-            let size = file.read(&mut part)?;
-            if size == 0 {
-                break;
-            }
-            profile::bytes(Class::Hash, size);
-            hash.update(&part[..size]);
-            see(&part[..size]);
-            is_same = is_same
-                && (is_itself || (other.read_exact(&mut theirs[..size]).is_ok() && theirs[..size] == part[..size]));
-        }
-        PARTS.set((part, theirs));
-        let after = if stamp { file.metadata().ok().map(|after| Stamp::of(&after)) } else { None };
-        let stamped = after.filter(|after| *after == Stamp::of(&opened));
-        let read = other.metadata()?;
-        let is_whole = is_itself || matches!(other.read(&mut [0]), Ok(0));
-        if !(is_same && is_whole && Stamp::of(&read) == before) {
-            return Ok((Beside::Other, None));
-        }
-        let digest = hex(hash);
-        let is_it = |there: Metadata| (there.dev(), there.ino()) == before.file;
-        let at_scratch = !fs::symlink_metadata(objects.join(&digest)).is_ok_and(is_it);
-        // The look right before the name, the clock, the name: nothing comes between them. Where its mode is set as it is, as
-        // for a file that is the object already, that moves its time of a change as a name does. The store reads the clock
-        // after it, once the rename into the objects that moves it too is done.
-        let last = other.metadata()?;
-        let from = SystemTime::now();
-        let is_named = if at_scratch { link_open(&other, scratch) } else { other.set_permissions(last.permissions()) };
-        if is_named.is_err() {
-            return Ok((Beside::Other, None));
-        }
-        // Who had it open for writing, or mapped so, can have changed it with no time that moves: it is kept then, but not as
-        // checked, and its first use reads it.
-        let named = (is_leased && Stamp::of(&last) == before && is_still_leased(&other)).then_some((before, from));
-        Ok((Beside::Same { digest, is_written_to, at_scratch, named, read: (before, read.nlink()) }, stamped))
-    })
-}
-
-/// Whether a file whose stamp was `before` right before this process made or removed a name of it between `from` and `to`, or
-/// set its mode as it was, now has `after` only for that: nothing but its time of a change moved, and that time lies between
+/// Whether a file whose stamp was `before` right before this process made or removed a name of it between `from` and `to` now
+/// has `after` only for that: nothing but its time of a change moved, and that time lies between
 /// the two, or within a [`crate::clock::TICK`] before, as a file system's clock can be behind. A write after `to` gives it a
 /// later time, and the store reads it again before it trusts it. A write between the look that gave `before` and the name is
 /// hidden by the time that the name gives: that is the limit that is left, so nothing comes between the two.
@@ -3643,33 +3536,6 @@ pub(crate) fn is_named_between(before: &Stamp, after: &Stamp, from: SystemTime, 
     let Ok(nanos) = u32::try_from(after.changed.1) else { return false };
     let at = SystemTime::UNIX_EPOCH + Duration::new(seconds, nanos);
     at + crate::clock::TICK >= from && at <= to
-}
-
-/// The file at this path, open, its stamp, and whether its handle has a lease for reading ([`lease`]), where the store can
-/// keep it ([`take_in_beside`]).
-fn open_beside(path: &Path, device: u64) -> Option<(File, Stamp, bool)> {
-    let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).ok()?;
-    let there = file.metadata().ok()?;
-    let fits = there.is_file()
-        && there.mode() & 0o222 == 0
-        && there.dev() == device
-        && there.uid() == unsafe { libc::geteuid() };
-    fits.then(|| {
-        let is_leased = lease(&file, &there);
-        (file, Stamp::of(&there), is_leased)
-    })
-}
-
-/// Makes `to` another name of this open file, where nothing is at `to`. It names the file itself and not a path to it, which
-/// can lead to another file by then: by the files that this thread has open, which can be others than those of the process.
-fn link_open(file: &File, to: &Path) -> io::Result<()> {
-    let from = CString::new(format!("/proc/thread-self/fd/{}", file.as_raw_fd())).map_err(io::Error::other)?;
-    let to = CString::new(to.as_os_str().as_bytes()).map_err(io::Error::other)?;
-    let follows = libc::AT_SYMLINK_FOLLOW;
-    match unsafe { libc::linkat(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), follows) } {
-        0 => Ok(()),
-        _ => Err(io::Error::last_os_error()),
-    }
 }
 
 /// How often [`check`] reads a file whose stamp moves during each read before it gives up.

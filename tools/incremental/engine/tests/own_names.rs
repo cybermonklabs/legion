@@ -401,8 +401,7 @@ fn three_by_link(scratch: &Scratch) -> Closures<'_> {
     plugin
 }
 
-/// Takes the right to write from each object of the store, as a host's copy that the store keeps as its object is: only
-/// such an object is put back as one more name of it.
+/// Takes the right to write from each object of the store: only such an object is put back as one more name of it.
 fn objects_read_only(scratch: &Scratch) {
     for entry in fs::read_dir(scratch.store_dir().join("objects")).unwrap() {
         set_mode(&entry.unwrap().path(), 0o444);

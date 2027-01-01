@@ -498,17 +498,8 @@ pub struct Store {
     /// The path and the stamps of each file right before and right after a name that the store made of it itself, which moved
     /// nothing but its time of a change, since this was asked last ([`Store::named`]).
     named: RefCell<Vec<(PathBuf, world::Stamp, world::Stamp)>>,
-    /// For each file of the outputs that are kept now, the file of the host's that it says has the same bytes
-    /// ([`Store::copies_are`]).
-    copies: RefCell<HashMap<PathBuf, PathBuf>>,
-    /// Of each file of the host's that the store kept as its object since this was asked last, by each path at which it was read
-    /// (the output's, and the host's own): the stamp, links and digest as the read found them, before the store's name of it moved
-    /// its time of a change ([`Store::read_before`]).
-    read_before: RefCell<Vec<(PathBuf, world::Stamp, u64, String)>>,
     /// The path of the file whose stamp [`Store::put_stamped`] takes as the store reads it, and that stamp once it has one.
     stamp_read: RefCell<Option<(PathBuf, Option<world::Stamp>)>>,
-    /// The device of a file in `scratch/`, and so in `objects/`, where each file of `scratch/` goes ([`Store::file_device`]).
-    file_device: Cell<Option<u64>>,
     /// The object that the last [`Store::restore`] found damaged, where it did, and where it is now ([`Store::set_aside`]).
     object_damaged: RefCell<Option<(PathBuf, PathBuf)>>,
     /// What the last [`Store::restore`] put, as it wrote it ([`Store::stamps_put`]).
@@ -593,10 +584,7 @@ impl Store {
             to_note: RefCell::default(),
             checked_before: RefCell::default(),
             named: RefCell::default(),
-            copies: RefCell::default(),
-            read_before: RefCell::default(),
             stamp_read: RefCell::default(),
-            file_device: Cell::default(),
             object_damaged: RefCell::default(),
             put: RefCell::default(),
             written_to: RefCell::default(),
@@ -637,7 +625,6 @@ impl Store {
         self.to_note.get_mut().clear();
         *self.checked_before.get_mut() = None;
         self.named.get_mut().clear();
-        self.copies.get_mut().clear();
         self.object_damaged.get_mut().take();
         *self.withdrawn.get_mut() = Rc::default();
         self.runs.set(None);
@@ -1691,14 +1678,6 @@ impl Store {
         std::mem::take(&mut *self.named.borrow_mut())
     }
 
-    /// Takes that the host has a file with the same bytes as each of these files of the outputs that are kept now, by their
-    /// whole paths ([`crate::message::Ran::copies`]), in place of those that it named before.
-    pub fn copies_are(&self, copies: &BTreeMap<PathBuf, PathBuf>) {
-        let mut ours = self.copies.borrow_mut();
-        ours.clear();
-        ours.extend(copies.iter().map(|(path, copy)| (path.clone(), copy.clone())));
-    }
-
     /// The output with this name of each good run that has a record here, with its unit and the file of the store that has its
     /// content. A host whose outputs name things that the store does not know, in a cache of its own say, keeps them by this.
     /// Fails where a file of records was refused, because nobody knows what it names. An output whose content is lost is left
@@ -1760,13 +1739,6 @@ impl Store {
         std::mem::take(&mut *self.written_to.borrow_mut())
     }
 
-    /// Of each file of the host's that the store kept as its object since this was asked last, by each path at which it was read
-    /// (the output's, and the host's own): the stamp, links and digest as its read found them. The name that the store made of it
-    /// later moved its time of a change.
-    pub fn read_before(&self) -> Vec<(PathBuf, world::Stamp, u64, String)> {
-        std::mem::take(&mut *self.read_before.borrow_mut())
-    }
-
     /// Copies what is at this path into the store, and looks in its bytes for the places. Gives its content as the engine
     /// answers it, or `None` where nothing is there. A symbolic link is kept as the link, where it leads in its content: what
     /// it leads to is no part of the output, and whoever reads through it asks for that.
@@ -1810,11 +1782,6 @@ impl Store {
     }
 
     fn put_object(&self, object: Object, search: &mut Search) -> io::Result<String> {
-        if let Object::File(path) = object
-            && let Some(digest) = self.put_beside(path, search)?
-        {
-            return Ok(digest);
-        }
         let scratch = self.scratch();
         let digest = match object {
             Object::File(path) => {
@@ -1858,67 +1825,6 @@ impl Store {
         }
         drop(held);
         Ok(digest)
-    }
-
-    /// Keeps the file of the host's that it says has the same bytes as the one at `path` ([`Store::copies_are`]) as the object,
-    /// in place of a copy, where that is so ([`world::take_in_beside`]): both are one file then, and nothing is written. An
-    /// object with that digest that is another file goes, as it would for a copy. Gives `None` where the host named no such
-    /// file or it can't be kept, and the caller copies.
-    /// The object then has every name the host's file has (its cache's copy, say, and a project file that a checkout linked to
-    /// it) and one more, in this store's private directory, and since a file is kept so only where nobody may write to it
-    /// (no write bit), only someone who first makes it writable (or root) can change its bytes through that private name, which
-    /// then changes what a push or a checkout of the host's file gives just as a write through the host's own names does
-    /// without this.
-    fn put_beside(&self, path: &Path, search: &mut Search) -> io::Result<Option<String>> {
-        let Some(beside) = self.copies.borrow().get(path).cloned() else { return Ok(None) };
-        let Some(device) = self.file_device() else { return Ok(None) };
-        let scratch = self.scratch();
-        search.begin();
-        let objects = self.dir.join("objects");
-        let stamps = self.takes_stamp(path);
-        let (taken, stamped) =
-            world::take_in_beside(path, &beside, &objects, device, &scratch, stamps, &mut |part| search.part(part))?;
-        let world::Beside::Same { digest, is_written_to, at_scratch, named, read } = taken else {
-            return Ok(None);
-        };
-        if stamps {
-            self.found_stamp(stamped);
-        }
-        let object = self.object(&digest);
-        if at_scratch {
-            fs::rename(&scratch, &object)?;
-        }
-        // The clock after the name and the rename, the look: where only the time of a change moved, and within the two
-        // clocks, the store moved it itself, and the file holds what the read found.
-        let to = SystemTime::now();
-        if let Some((before, from)) = named
-            && let Ok(now) = fs::metadata(&object)
-            && world::is_named_between(&before, &world::Stamp::of(&now), from, to)
-        {
-            let after = world::Stamp::of(&now);
-            self.is_sound(&digest, (after, now.nlink()));
-            self.named.borrow_mut().push((beside.clone(), before, after));
-        }
-        if is_written_to {
-            self.written_to.borrow_mut().push(path.to_owned());
-        }
-        let mut read_before = self.read_before.borrow_mut();
-        read_before.push((path.to_owned(), read.0, read.1, digest.clone()));
-        read_before.push((beside, read.0, read.1, digest.clone()));
-        Ok(Some(digest))
-    }
-
-    /// The device that `stat` gives a file of `scratch/`, and so of `objects/`, to which each one goes by a rename. It is not
-    /// always that of the directory: on an overlay a file has the device of the layer that holds it, and a directory that of
-    /// the overlay. `None` where no file can be written there: the store copies then.
-    fn file_device(&self) -> Option<u64> {
-        if self.file_device.get().is_none() {
-            let probe = self.scratch();
-            let device = fs::File::create(&probe).and_then(|file| file.metadata()).map(|there| there.dev());
-            let _ = fs::remove_file(&probe);
-            self.file_device.set(device.ok());
-        }
-        self.file_device.get()
     }
 
     /// Puts this content at a path, in place of what is there. `None` where the store does not have all of it as it was;
@@ -3407,10 +3313,9 @@ impl Store {
 }
 
 /// When a file of `objects` or `scratch` was written, for its age: the later of its time of a modification and its time of a
-/// change where it has other names. A run that keeps a host's file as the object ([`Store::put_beside`]) gives it a name here,
-/// which moves only its time of a change, however long ago the host wrote it, and names it in a record only later. A file of
-/// the store's own has one name, and its time of a modification says when the store wrote it, also in a store that was copied
-/// with its times. Another name or a change of its mode only makes a file younger: it goes later, never earlier.
+/// change where it has other names. A file of the store's own has one name, and its time of a modification says when the store
+/// wrote it, also in a store that was copied with its times. Another name or a change of its mode only makes a file younger: it
+/// goes later, never earlier.
 fn written_or_named(there: &fs::Metadata) -> io::Result<SystemTime> {
     let written = there.modified()?;
     if there.nlink() < 2 {

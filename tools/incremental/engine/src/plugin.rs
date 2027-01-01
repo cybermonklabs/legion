@@ -290,9 +290,9 @@ pub struct WithoutRun {
     pub record: Option<Rc<Record>>,
 }
 
-/// A name that the store made itself of a file ([`Plugin::named`]): one more name of an object of the store in the project,
-/// the rename of such a name into the place of an output, or a host's copy that the store keeps as its object. Or a file that the
-/// store put back, as it was found last: then both stamps are the same.
+/// A name that the store made itself of a file ([`Plugin::named`]): one more name of an object of the store in the project, or
+/// the rename of such a name into the place of an output. Or a file that the store put back, as it was found last: then both
+/// stamps are the same.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnName {
     /// Where the file has the name.
@@ -367,7 +367,6 @@ impl Names {
             word: ran.word,
             outputs: ran.outputs,
             left: ran.left,
-            copies: ran.copies,
             asked: self.asked(ran.asked)?,
             parts: parts.collect::<Result<_>>()?,
             used: ran.used,

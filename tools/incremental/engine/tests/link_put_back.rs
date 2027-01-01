@@ -23,8 +23,7 @@ fn set_mode(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
 
-/// The store's content of the file or directory at `name`, with its objects in the store, which nobody may write, as a
-/// host's copy that the store keeps as its object is.
+/// The store's content of the file or directory at `name`, with its objects in the store, which nobody may write then.
 fn stored(scratch: &Scratch, name: &str) -> String {
     let mut search = Places::new(scratch.path("")).search();
     let content = scratch.store().put(&scratch.path(name), &mut search).unwrap().unwrap();
