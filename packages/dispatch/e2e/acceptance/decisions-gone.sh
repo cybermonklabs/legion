@@ -85,6 +85,7 @@ kept_class() {
   case "$1" in
     "$catalog_migration") printf 'catalog-only-migration' ;;
     */CHANGELOG.md | CHANGELOG.md | */.changes/*) printf 'changelog' ;;
+    tools/moves/registry/*) printf 'move-map' ;;
     *_test.go | *.test.ts | *.test.tsx | */testdata/* | packages/envoy/internal/dispatch/api/apitest/* | packages/dispatch/e2e/acceptance/* | packages/dispatch/e2e/fixtures/*) printf 'test-material' ;;
   esac
 }
