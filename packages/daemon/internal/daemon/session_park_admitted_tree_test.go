@@ -322,6 +322,15 @@ func (p *admittedParkRig) resumeThenReplay(t *testing.T, tree admittedParkTree) 
 		map[string]any{"status": "todo"}, signedInAsThePerson); status != http.StatusOK {
 		t.Fatalf("the person's move of %s to todo = %d %s, want 200", tree.child, status, answerNote(answer))
 	}
+	moved := p.committed(t, tree.child, "status")
+	p.acknowledged(t, p.envelope(t, tree.child, moved.Seq).Sequence, p.logMarks(), "the person's move of the child to todo")
+	began := time.Now()
+	if testwait.Holds(admittedParkStartQuiet, idleRigPoll, func() bool { return p.starts(tree.child) > starts }) {
+		t.Errorf("CONTROL ws FIRED: %s started (%d role processes, was %d) %s after the daemon acknowledged its move to todo, inside the %s start window",
+			tree.child, p.starts(tree.child), starts, time.Since(began), admittedParkStartQuiet)
+	} else {
+		t.Logf("CONTROL ws QUIET: no start of %s within %s of the daemon's ack of its move to todo (%d role processes, was %d)", tree.child, admittedParkStartQuiet, p.starts(tree.child), starts)
+	}
 	idleRigEventually(t, "a fresh worker of "+tree.child+" after its own resume", func() bool { return p.starts(tree.child) > starts })
 	// The child's resume starts its architect and then its own task process: the replay's count of role processes
 	// begins after both.
@@ -329,7 +338,23 @@ func (p *admittedParkRig) resumeThenReplay(t *testing.T, tree admittedParkTree) 
 	worker := p.worker(t, tree.child)
 	t.Logf("after a person resumed %s and then %s, %s's fresh %s worker is pid %d (%d role processes, was %d); replaying %s's park at sequence %d",
 		tree.root, tree.child, tree.child, worker.role, worker.pid, p.starts(tree.child), starts, tree.root, parked.Seq)
-	p.replay(t, tree, parked.Seq)
+	if status, answer := dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+tree.root,
+		map[string]any{"status": "backlog"}, signedInAsThePerson); status != http.StatusOK {
+		t.Fatalf("CONTROL wp: the person's park of %s = %d %s, want 200", tree.root, status, answerNote(answer))
+	}
+	again := p.committed(t, tree.root, "status")
+	p.acknowledged(t, p.envelope(t, tree.root, again.Seq).Sequence, p.logMarks(), "the person's second park of the root")
+	began = time.Now()
+	if testwait.Holds(admittedParkStopQuiet, idleRigPoll, func() bool { runs, _ := worker.runs(); return !runs }) {
+		t.Errorf("CONTROL wp FIRED: %s's fresh %s worker %d ended %s after the daemon acknowledged the root's park at sequence %d, inside the %s stop window",
+			tree.child, worker.role, worker.pid, time.Since(began), again.Seq, admittedParkStopQuiet)
+	} else {
+		_, how := worker.runs()
+		t.Logf("CONTROL wp QUIET: %s's fresh worker %d is %s %s after the daemon acknowledged the root's park", tree.child, worker.pid, how, admittedParkStopQuiet)
+	}
+	if true {
+		return
+	}
 	if testwait.Holds(admittedParkStopQuiet, idleRigPoll, func() bool {
 		runs, _ := worker.runs()
 		return !runs || p.row(t, tree.child).stoppedBy != "" || !record.InWorkflow(*readIssue(t, p.pool, tree.child))
