@@ -126,6 +126,63 @@ func TestAWritingIsFinishedByWhoeverMeetsIt(t *testing.T) {
 	})
 }
 
+func TestACallFinishesTheWritingInItsHandAfterTheRecordChanged(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	finishes := func(t *testing.T, before State, call func(s service) (State, error)) {
+		t.Helper()
+		session := before.Session
+		network := testnats.StartProxy(t, r.cluster.URLs()[0])
+		slow := r.replica(network.URL())
+		last := network.Withhold(recordsSubject+"session."+session, "")
+		type answer struct {
+			at  State
+			err error
+		}
+		answered := make(chan answer, 1)
+		go func() {
+			at, err := call(slow)
+			answered <- answer{at, err}
+		}()
+		testwait.Receive(t, "the call to come to its last step", last.Held())
+		_, err := r.Note(r.ctx(), r.store, before, movesTo(3))
+		require.NoError(t, err)
+		require.Len(t, r.entries(session), 2)
+		r.reads(session)
+		last.Release()
+
+		got := testwait.Receive(t, "the call", answered)
+		require.NoError(t, got.err)
+		entries := r.entries(session)
+		require.Len(t, entries, 2)
+		require.Equal(t, entries[1].seq, got.at.Newest.Number)
+		require.Equal(t, []string{"two"}, got.at.NewestList.Topics)
+		_, copied := r.copyOf(session)
+		require.Nil(t, copied.Writing)
+		require.Equal(t, entries[1].Write, copied.Newest.Write)
+		_, record, gaps := r.recordOf(session)
+		require.Equal(t, uint64(3), record.Place.Seq)
+		require.Empty(t, gaps)
+		cases, _, _ := slow.heard.take()
+		require.Empty(t, cases)
+	}
+	next := Next{List: list("two"), Kind: "list", Why: Change}
+	t.Run("it began the writing", func(t *testing.T) {
+		before, ctx := r.stores("ses_a", "one"), r.ctx()
+		finishes(t, before, func(s service) (State, error) { return s.Write(ctx, s.store, before, next) })
+	})
+	t.Run("it has taken the writing up", func(t *testing.T) {
+		before, ctx := r.stores("ses_b", "one"), r.ctx()
+		first := r.losing(native.SessionListPrefix+"ses_b", 0)
+		_, err := first.Write(r.short(), first.store, before, next)
+		requireAgain(t, err)
+		r.clock.Advance(WriterHas)
+		finishes(t, before, func(s service) (State, error) {
+			return s.Settle(ctx, s.store, "ses_b", Ask{AllSlices: true})
+		})
+	})
+}
+
 func TestAListThatLandsWhileASessionIsReadIsNoLoss(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

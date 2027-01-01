@@ -362,6 +362,9 @@ func (k *Keeper) meets(ctx context.Context, c *call, r *reading) (bool, error) {
 		}
 		return false, k.finish(ctx, c, r, false)
 	}
+	if c.holds(r) {
+		return false, k.finish(ctx, c, r, true)
+	}
 	since := w.Since
 	if w.TakenUp != nil {
 		since = max(since, *w.TakenUp)

@@ -231,7 +231,7 @@ The session then asks for its mail.
 The presence is written first. Whatever is wrong with the mail, the answer says `stands` once the presence does:
 
 - The mail part begins once the presence stands, and gives back the presence's place among the 1,024 writes before that. At most 4,096 mail parts are under way at one time.
-- It has 4 seconds. After that, or where a store cannot be read, or where no place is free, the state is `unknown`, with a wait between 5 and 30 seconds, drawn at random. So a heartbeat with mail is answered within about 8 seconds, and the session waits 10.
+- It has 4 seconds. After that, or where a store cannot be read, or where no place is free, the state is `unknown`, with a wait between 5 and 30 seconds, or between 1 and 2 while the session's list is being written, drawn at random. So a heartbeat with mail is answered within about 8 seconds, and the session waits 10.
 - A `mail` of the wrong form is `unknown` with a wait of 60 seconds, since the same library would send it again. The presence is then stored without it.
 
 A heartbeat without `mail` reads nothing: its presence is written, and the answer has no part `mail`.
@@ -244,7 +244,7 @@ The replicas share this call and those [of the mail](#the-mail-of-a-session) thr
 
 1. A request that cannot be read is refused with `bad_request`. Without a valid `request_id` it gets no answer. It is counted and logged all the same.
 2. The header `Envoy-Role-Authority` states the caller's rights. It counts only if the context of the subject is the hash of these rights. Without exactly one that fits, the answer is `unavailable` with a wait of 60 seconds, and the log names a session but never the header.
-3. Every other answer comes within 9 seconds of the call. Where nothing could be decided by then the call is `unavailable`, with a wait between 5 and 30 seconds, or between 2 and 10 for a sign-in that waited behind others.
+3. Every other answer comes within 9 seconds of the call. Where nothing could be decided by then the call is `unavailable`, with a wait between 5 and 30 seconds, between 2 and 10 for a sign-in that waited behind others, or between 1 and 2 while the session's list is being written.
 
 A replica reads each call of `list` as it comes, and only then lets it wait for a place, so calls of one kind hold up none of the other:
 
@@ -291,7 +291,7 @@ Three calls stand beside `list`, on `envoy.catchup.v1.<call>.session.<session>.<
 
 Each call has its own bound, so reads of mail that hang hold up no receipt.
 
-A page of `mail` says `more` where the session can read on at once, or names a wait: 1 to 2 seconds where only fan-out's note of the newest copy is behind, else 5 to 30.
+A page of `mail` says `more` where the session can read on at once, or names a wait: 1 to 2 seconds where only fan-out's note of the newest copy is behind, or where the replica that reads [old mail](#old-mail) met the session's list while it was being written, else 5 to 30.
 Its texts are judged on the connections that read the stores and on the one that answers.
 If any of them is lost or made anew before the page is sent, the page does not go out: the call gets no answer, is counted as `not_sent`, and the session asks again.
 Nothing is lost by that, since only a receipt moves a place.
@@ -562,7 +562,7 @@ That copy counts only if the look before found the same one: an agent that comes
 | `list_too_large` | `list` | The list would be above its limit |
 | `no_list` | `list`, `mail` | No list counts, and the session has to sign in first |
 | `page` | `mail` | A page that is whole, or that says `more` |
-| `page_waits_for_row` | `mail` | A page with a wait of 1 to 2 seconds, since only fan-out's note is behind |
+| `page_waits_for_row` | `mail` | A page with a wait of 1 to 2 seconds, since only fan-out's note is behind, or since the replica that reads [old mail](#old-mail) met the session's list while it was being written |
 | `page_waits_for_old` | `mail` | A page with a wait of 5 to 30 seconds, for [old mail](#old-mail), or for anything else that cannot be read or judged now |
 | `handed_on` | `mail` | The replica that reads [old mail](#old-mail) has answered the session instead of this one. It counts nothing here for that |
 | `gaps_full` | `mail` | The record holds 32 gaps or more that no receipt has named, and the page gives the first 32 of them alone |
