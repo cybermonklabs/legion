@@ -250,7 +250,7 @@ func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kind
 	issue := `meaning_issue_candidates as (
   select w.item as issue_key, w.item as id, w.kept->>'title' as issue_title, w.kept->>'status' as issue_status,
          (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
-    from ` + searchAsOfWindows("issue", cut, `e.id`, scope, "", searchAsOfVisibleItem("issue", "e.id", seen),
+    from ` + searchAsOfWindows("issue", cut, `e.id`, scope, searchAsOfVisibleItem("issue", "e.id", seen),
 		`jsonb_build_object('title', i.title, 'status', i.status, 'updated_at', i.updated_at)`, `
                 from (
                   with issue_row as materialized (
@@ -288,10 +288,12 @@ func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kind
 		searchAsOfPostWindows("message_block", cut, scope,
 			searchAsOfVisibleItem("message", windowItemUUID+"::text", seen), `
                 select jsonb_build_object('issue_key', m.issue_key, 'created_at', m.created_at)
-                from public.messages m
-                join `+searchAsOfVersionThen("message", "m", cut)+` on v.body = m.body, q
+                from public.messages m, q
                where m.id = `+windowItemUUID+` and m.deleted_at is null and m.created_at <= `+cut+`
-                 `+project(searchAsOfIssueProject("m.issue_key"))+" and "+searchAsOfReadable("v.project_key")+searchAuthorFilter("m.author")+searchAsOfPostFilters("messages", "m", cut),
+                 and (case when coalesce(m.edited_at, m.created_at) <= `+cut+`
+                           then exists (select from public.search_text_versions n where n.kind = 'message' and n.id = m.id::text and n.started_at <= `+cut+`)
+                           else (select v.body = m.body from `+searchAsOfVersionThen("message", "m", cut)+`) end)
+                 `+project(searchAsOfIssueProject("m.issue_key"))+" and "+searchAsOfReadable("(select v.project_key from "+searchAsOfVersionThen("message", "m", cut)+")")+searchAuthorFilter("m.author")+searchAsOfPostFilters("messages", "m", cut),
 			searchAsOfEntryIssueAtCut(cut))) + `,
 ` + searchMeaningMessageProjection
 	return joinMeaningSearchArms(kinds|searchMeaningUnindexedKinds, [...]string{issue, "", "", ask, message})
@@ -303,65 +305,80 @@ const (
 	searchCopiedIssues = "1500"
 )
 
-func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, windowFilter, visible, kept, check, depth string) string {
-	project, filter := "null", ""
+func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, visible, kept, check, depth string) string {
+	project, first := "null", searchCopiedTexts
 	if scope == meaningOneProject {
 		project = "$2"
 	}
-	if windowFilter != "" {
-		filter = `
-           where ` + windowFilter
-	}
-	first := searchCopiedTexts
 	if kind == "issue" {
 		first = searchCopiedIssues
 	}
 	texts := `('` + kind + `', $11, ` + cut + `, ` + project + `, $9::vector`
 	return `(
       with copies as materialized (
-        select public.meaning_vectors_kind_filled('` + kind + `') and public.vector_norm($9::vector) between 0.1 and 1000 as ready
+        select public.meaning_vectors_kind_filled('` + kind + `') and public.vector_norm($9::vector) between 0.1 and 1000 as ready,
+               1 - $10::float8 as floor
       ),
       first as materialized (
         select n.id, n.covers, n.distance, row_number() over () as place
           from public.search_texts_copied` + texts + `, ` + first + `) n
          where (select copies.ready from copies)
       ),
-      reach as materialized (
-        select border.half, border.half - ` + searchCopiedMargin + ` as exact
-          from (select case when copies.ready then coalesce(least(
-                         (select f.distance from first f where f.place = ` + depth + `::bigint * 5 / 4 + 100) + 2 * ` + searchCopiedMargin + `,
-                         (select f.distance from first f where f.place = ` + first + `)), 'infinity') else '-infinity' end as half
-                  from copies) border
+      rest as materialized (
+        select n.id, n.covers, n.distance, row_number() over () as place
+          from public.search_texts_copied` + texts + `, null) n
+         where (select f.distance from first f where f.place = ` + first + `) <= (select copies.floor + ` + searchCopiedMargin + ` from copies)
+        offset ` + first + `
+      ),
+      texts as materialized (
+        select t.* from (
+          select * from first
+          union all
+          select * from rest
+          union all
+          select n.id, n.covers, n.distance, row_number() over ()
+            from public.search_texts_nearest` + texts + `) n
+           where not (select copies.ready from copies)
+        ) t
+         where t.distance <= (select copies.floor + ` + searchCopiedMargin + ` from copies)
+      ),
+      -- One look at each text, in the order of the copies, and no look past the last that is asked for.
+      tested as materialized (
+        select e.id as window_id, e.covers, ` + item + ` as item, e.distance,
+               case when ` + visible + ` then (select ` + kept + check + `
+                 limit 1) end as kept
+          from texts e
+      ),
+      border as materialized (
+        select coalesce((select t.distance from tested t where t.kept is not null offset ` + depth + `::bigint - 1 limit 1), 'infinity') as distance
+      ),
+      -- Every text that stands among the nearest by its exact distance is here: a copy is wrong by less than the margin.
+      found as materialized (
+        select t.* from (
+          select * from tested
+           limit (select t.place - 1 from texts t where t.distance > (select border.distance + 2 * ` + searchCopiedMargin + ` from border) limit 1)
+        ) t
+         where t.kept is not null
+      ),
+      best as materialized (
+        select case when count(*) = $7 then max(i.distance) else 'infinity' end as distance
+          from (select min(f.distance) as distance from found f group by f.item order by 1 limit $7) i
       )
-      select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
-        from (
-          select e.id as window_id, e.covers, ` + item + ` as item, e.distance,
-                 case when ` + visible + ` then (select ` + kept + check + `
-                   limit 1) end as kept
-            from (
-              (select e.id, e.covers, e.distance
-                 from (select f.id, f.covers,
-                              (select (x.embedding <=> $9::vector) + 0 from public.embeddings x where x.kind = '` + kind + `' and x.id = f.id) as distance
-                         from first f
-                        where f.distance <= (select reach.half from reach)
-                       offset 0) e
-                where e.distance <= (select reach.exact from reach)
-                order by e.distance, e.id)
-              union all
-              (select e.id, e.covers, e.distance
-                 from public.search_texts_nearest` + texts + `) e
-                where (select reach.half < 'infinity' from reach)
-                  and e.distance > (select reach.exact from reach))
-            ) e` + filter + `
-          offset 0
-        ) tested
-       where tested.kept is not null
+      -- The exact distance decides which items are the best and in what order, which texts are the last and which pass
+      -- the floor. Between these the distance by the copy tells as much.
+      select f.window_id, f.covers, f.item, f.kept,
+             case when not copies.ready
+                    or f.distance > best.distance + 2 * ` + searchCopiedMargin + `
+                   and f.distance < least(border.distance - 2 * ` + searchCopiedMargin + `, copies.floor - ` + searchCopiedMargin + `) then f.distance
+                  else (select (x.embedding <=> $9::vector) + 0 from public.embeddings x where x.kind = '` + kind + `' and x.id = f.window_id) end as distance
+        from found f, copies, border, best
+       order by distance, f.window_id
        limit ` + depth + `
     ) w`
 }
 
-func searchAsOfPostWindows(kind, cut string, scope meaningProjectScope, windowFilter, item, held string) string {
-	return searchAsOfWindows(kind, cut, windowItemUUID, scope, windowFilter, "true", "entry.kept", `
+func searchAsOfPostWindows(kind, cut string, scope meaningProjectScope, visible, item, held string) string {
+	return searchAsOfWindows(kind, cut, windowItemUUID, scope, visible, "entry.kept", `
                   from (select (`+item+`
                  limit 1) as kept offset 0) entry, q
                  where case when entry.kept is null then false else `+held+` end`, strconv.Itoa(searchWindowCandidates))
